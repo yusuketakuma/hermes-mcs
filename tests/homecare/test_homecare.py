@@ -80,7 +80,7 @@ def test_database_is_private_migrated_per_module_and_reopenable(tmp_path):
     assert path.stat().st_mode & 0o777 == 0o600 and path.parent.stat().st_mode & 0o777 == 0o700
     again = homecare_store.connect(path, REGISTRY.modules)
     assert [tuple(row) for row in again.execute("SELECT module, number FROM schema_migrations")] == [
-        ("core", 1), ("core", 2), ("core", 3), ("core", 4), ("pharmacy", 1)]
+        ("core", 1), ("core", 2), ("core", 3), ("core", 4), ("core", 5), ("pharmacy", 1)]
     again.close()
 
 
@@ -1446,3 +1446,52 @@ def test_unpublished_snapshot_reads_fail_closed_as_unavailable(tmp_path):
     assert sent[0][0] == 503
     assert sent[0][1] == b'{"error": "snapshot_unavailable"}'
 
+
+
+def test_scope_resolver_maps_people_facilities_units_and_home(db):
+    import homecare_scope
+    me = first_staff(db)
+    clerk = staff(db, me["staff_id"])
+    mine = patient(db, clerk["staff_id"], name="合成 受持")
+    home = patient(db, clerk["staff_id"], name="合成 個人宅")
+    resident = patient(db, clerk["staff_id"], name="合成 入居")
+    now = time.time()
+    with db:
+        db.execute("INSERT INTO facilities(facility_id,name,created_at,updated_at) VALUES(1,'合成施設',?,?)", (now, now))
+        db.execute("INSERT INTO facility_units(unit_id,facility_id,name,created_at,updated_at) VALUES(2,1,'合成ユニット',?,?)", (now, now))
+        db.execute("INSERT INTO patient_residencies(patient_id,facility_id,unit_id,started_on) VALUES(?,1,2,'2026-01-01')",
+                   (resident["patient_id"],))
+        db.execute("INSERT INTO care_team(patient_id,staff_id,role,started_at,started_by) VALUES(?,?,?,?,?)",
+                   (mine["patient_id"], clerk["staff_id"], "core.clerk", now, clerk["staff_id"]))
+        db.execute("INSERT INTO patient_mcs_links(patient_id,project_id,action,actor_staff_id,at) VALUES(?,?,?,?,?)",
+                   (mine["patient_id"], 101, "link", clerk["staff_id"], now))
+        db.execute("INSERT INTO patient_mcs_links(patient_id,project_id,action,actor_staff_id,at) VALUES(?,?,?,?,?)",
+                   (resident["patient_id"], 103, "link", clerk["staff_id"], now))
+    mine_scope = homecare_scope.scope_projects(db, "mine", actor=clerk["staff_id"], mcs_projects={101, 102, 103})
+    assert mine_scope["projects"] == frozenset({101}) and mine_scope["patients"] == frozenset({mine["patient_id"]})
+    unit = homecare_scope.scope_projects(db, "unit:2", mcs_projects={101, 103})
+    assert unit["projects"] == frozenset({103}) and unit["unlinked"] == 0
+    facility = homecare_scope.scope_projects(db, "facility:1", mcs_projects={103})
+    assert facility["patients"] == frozenset({resident["patient_id"]})
+    home_scope = homecare_scope.scope_projects(db, "home", mcs_projects={101, 102, 103})
+    assert home_scope["patients"] == frozenset({mine["patient_id"], home["patient_id"]})
+    assert home_scope["projects"] == frozenset({101, 102})
+    assert home_scope["unlinked"] == 1 and home_scope["unlinked_mcs"] == 1
+    with pytest.raises(ValueError, match="actor_required"):
+        homecare_scope.scope_projects(db, "mine")
+    with pytest.raises(ValueError, match="bad_scope"):
+        homecare_scope.scope_projects(db, "ward:1")
+
+
+def test_scope_resolver_handles_six_hundred_patients_without_in_expansion(db):
+    import homecare_scope
+    me = first_staff(db)
+    clerk = staff(db, me["staff_id"])
+    now = time.time()
+    with db:
+        for number in range(600):
+            pid = patient(db, clerk["staff_id"], name=f"合成 {number}")["patient_id"]
+            db.execute("INSERT INTO patient_mcs_links(patient_id,project_id,action,actor_staff_id,at) VALUES(?,?,?,?,?)",
+                       (pid, 1000 + number, "link", clerk["staff_id"], now))
+    resolved = homecare_scope.scope_projects(db, "all", mcs_projects=range(1000, 1600))
+    assert len(resolved["projects"]) == 600 and len(resolved["patients"]) == 600
