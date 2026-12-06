@@ -25,7 +25,7 @@
 | `importers` | 外のシステムのファイルを読む取込の符号 |
 | `suggesters` / `drafters` | 候補と下書きを作る読取りの符号 |
 | `outputs` | 印刷用表示・CSVへ出す帳票の符号 |
-| `event_kinds` | 訪問以外の予定の種類 |
+| `event_kinds` | 訪問以外の予定の種類。`unavailable_events` に挙げた種類は、その時間は訪問に出られない予定として警告に使う |
 | `system_actors` | 定期ジョブや取込など、人でない実行者の符号と表示名 |
 
 `api` はモジュール自身の経路 `api/hc/<module>/` を持つ object で、`read`・`write`・`sheet` に加え、見込み日を返す `outlook(db, patient_ids, today)` を実装できる。core は `outlook` の種類の意味を知らず、並べる・絞る・知らせる共通処理だけを持つ。

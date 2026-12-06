@@ -1,0 +1,23 @@
+{
+  "category": "added",
+  "title": "会議・研修・休みなどを訪問と同じ日の一覧で管理できるようにする",
+  "summary": "職員の会議・研修・休み・店内の調剤当番などを、訪問と同じ日の一覧に登録・表示・編集できるようになりました。訪問に出られない種類の予定と重なる訪問を保存すると、確認の警告を表示します。",
+  "upgrade": "既存の台帳は自動で移行されます。既存の訪問は変わらず、訪問以外の予定は必要な日から登録できます。",
+  "details": [
+    "予定の種類は共通の休み・会議・研修・その他と、有効な職種モジュールが宣言する種類です。薬局モジュールでは店内の調剤当番を使えます。",
+    "予定は終日または開始・終了時刻で登録します。題とメモは患者に結ばない予定のため、患者情報を書かない旨を画面に表示します。",
+    "警告は登録を止めず、休み・会議・研修・店内の調剤当番と重なったことを保存後に示します。繰り返し予定と所要時間を使った重なり判定は後続です。"
+  ],
+  "refs": [
+    "#639",
+    "mcs/homecare/core/migrations/0009_staff_events.sql",
+    "mcs/homecare/core/homecare_schedule.py",
+    "mcs/homecare/core/homecare_modules.py",
+    "mcs/homecare/pharmacy/pharmacy_module.py",
+    "mcs/homecare/core/homecare_api.py",
+    "mcs/views/local_chat/homecare.js",
+    "docs/guides/LOCAL_CHAT.md",
+    "docs/specs/homecare-module-contract.md",
+    "tests/homecare/test_homecare.py"
+  ]
+}

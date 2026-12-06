@@ -13,6 +13,7 @@ import homecare_followups
 import homecare_absences
 import homecare_facilities
 import homecare_rounds
+import homecare_schedule
 import homecare_scope
 import homecare_visits as visits
 from homecare_records import record_id as _id
@@ -59,6 +60,8 @@ def _read(db, route, params, *, registry, mcs_patients, followup_items):
         return {"items": homecare_facilities.list_facilities(db)}
     if route == "facility-candidates":
         return {"items": homecare_facilities.candidates(db)}
+    if route == "schedule":
+        return homecare_schedule.for_day(db, registry, params.get("date") or visits.site_today())
     if route == "rounds":
         facility = params.get("facility")
         return {"items": homecare_rounds.for_day(db, params.get("date") or visits.site_today(),
@@ -119,6 +122,15 @@ def _require_linkable(project, allowed, scope):
         raise ValueError("project_not_allowed")
 
 
+def _event_warnings(db, registry, visit):
+    if visit["status"] != "planned":
+        return []
+    return [{"code": "staff_unavailable", "event_id": row["event_id"], "kind": row["kind"],
+             "label": registry.event_kinds.get(row["kind"], row["kind"]), "title": row["title"]}
+            for row in homecare_schedule.visit_conflicts(db, registry, visit["staff_id"],
+                                                         visit["visit_date"], visit["start_time"])]
+
+
 def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None, followup_items=_no_items):
     """POST api/hc/<op>; the body names its actor, and updates carry the version they edit.
 
@@ -172,10 +184,17 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
         return {"mark": homecare_followups.mark(db, body.get("item"), body.get("action"), actor=actor,
                                                  known_items=followup_items, note=body.get("note", ""))}
     if op == "visit.create":
-        return {"record": visits.create(db, registry, body.get("values"), actor=actor)}
+        created = visits.create(db, registry, body.get("values"), actor=actor)
+        return {"record": created, "warnings": _event_warnings(db, registry, created)}
     if op == "visit.update":
-        return {"record": visits.update(db, registry, _id(body.get("id")), body.get("values"),
-                                        expected_version=body.get("expected_version"), actor=actor)}
+        updated = visits.update(db, registry, _id(body.get("id")), body.get("values"),
+                                expected_version=body.get("expected_version"), actor=actor)
+        return {"record": updated, "warnings": _event_warnings(db, registry, updated)}
+    if op == "staff-event.create":
+        return {"record": homecare_schedule.create(db, registry, body.get("values"), actor=actor)}
+    if op == "staff-event.update":
+        return {"record": homecare_schedule.update(db, registry, _id(body.get("id")), body.get("values"),
+                                                   expected_version=body.get("expected_version"), actor=actor)}
     if op in ("staff.create", "patient.create"):
         return {"record": records.create(db, op.split(".")[0], body.get("values"), actor=actor, registry=registry)}
     if op in ("staff.update", "patient.update"):
