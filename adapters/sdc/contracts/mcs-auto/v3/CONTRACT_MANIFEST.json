@@ -3,12 +3,12 @@
   "document_version": "3.0",
   "created_date": "2026-11-10",
   "status": "specification_not_production_authority",
-  "bundle_digest": "1c64ad32d448bf015d68ce02be4d3fcd679bfc28162bd4a346de1542eeb54443",
+  "bundle_digest": "dab9c7adfd1097da34532942cb617402ee7510a94b1e5a4872ef927eacf0c00a",
   "entries": [
     {
       "path": "03_CONTRACTS.md",
-      "sha256": "94013fcaf69cfa5cfbade90c2e1df98ead1b0f9b51929aa4463a9c6794a01999",
-      "size": 32899
+      "sha256": "74fcd9fa308417b21f1d2b94b4022088935dfd69f5677f351aea1ebb55d739e8",
+      "size": 33093
     },
     {
       "path": "07_CSDC_BACKEND.md",
@@ -22,8 +22,8 @@
     },
     {
       "path": "contracts/FIELD_CATALOG.md",
-      "sha256": "ffb310e8a85b7f88f2c7493c8c1dd608e24fc32ce792aa608caa991a7b5fccdb",
-      "size": 55134
+      "sha256": "d5da380eb5a4af966d778bb01d7441ce028d72be2a8e944eebeb602ecf9c178c",
+      "size": 56210
     },
     {
       "path": "contracts/README.md",
@@ -32,13 +32,13 @@
     },
     {
       "path": "contracts/api-contract.json",
-      "sha256": "49e355d031c05e8a59adead425fb0fe76915be13a8c79387eba05fc365c89738",
-      "size": 9389
+      "sha256": "03ff28c1e152b8cfa098372f1336c8a2dcf3f61382d8f44cd4728c1bc8d6959c",
+      "size": 9714
     },
     {
       "path": "contracts/contracts-v3.schema.json",
-      "sha256": "51b59a79d5f5ccb493fa173ddda1684c6b8a324d6352a6358899698093331910",
-      "size": 122816
+      "sha256": "98685f70205b52ae160769dfd831a276b75977233fe6d893c4bb41fce78553f6",
+      "size": 125049
     },
     {
       "path": "examples/README.md",

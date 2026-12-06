@@ -1,0 +1,25 @@
+{
+  "category": "added",
+  "title": "在宅台帳に施設・単位と入居期間を登録できるようにしました",
+  "summary": "施設と、その中の単位・棟・フロアを台帳へ登録し、施設画面で患者の入居と退去（開始日と最終日）を記録できるようになりました。施設のカードには今日の入居者数と、入居中・入居予定の患者が並びます。これは施設に入っている患者と在宅の患者を同じ範囲ルールで扱うための基礎です。",
+  "upgrade": "在宅台帳は初回アクセス時に自動で移行されます。追加の操作は不要です。",
+  "details": [
+    "施設と単位は在宅台帳の共通コアに保存し、職種別モジュールから同じ基礎として使えます。",
+    "入居者は開始日から最終日までの記録で数えます。開始日が先の入居は入居予定として表示し、その日までは数えません。",
+    "1人の患者が同じ時期に2つの施設へ入居する記録は作れません。存在しない日付（13月や2月31日など）は保存しません。",
+    "同じ施設に同じ名前の単位を登録しようとすると、保存の失敗ではなく入力の誤りとして名前の欄を示します。",
+    "施設・単位の作成と入居・退去は台帳の監査記録に残ります。"
+  ],
+  "refs": [
+    "#597",
+    "#446",
+    "mcs/homecare/core/migrations/0005_facilities.sql",
+    "mcs/homecare/core/homecare_facilities.py",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/homecare/core/homecare_scope.py",
+    "mcs/homecare/core/homecare_api.py",
+    "tests/homecare/test_homecare.py",
+    "tests/homecare/test_homecare_facilities.py",
+    "docs/guides/LOCAL_CHAT.md"
+  ]
+}

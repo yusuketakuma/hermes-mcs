@@ -45,7 +45,7 @@ import structured_view
 from notify_scope import latest_signals, notify_cfg
 from signal_store import _signal_tier
 import clinical_urgency
-from notify_card_identity import ACTION_FIRST_LAYOUT as ACTION_FIRST_LAYOUT, QUIET_STAMP_LAYOUT as QUIET_STAMP_LAYOUT, REPLY_LAYOUTS as REPLY_LAYOUTS, UNKNOWN_DATE as UNKNOWN_DATE, anchor_keys as anchor_keys, inline_text as inline_text, mmdd as mmdd, own_post as own_post, patient_label as patient_label, patient_name as patient_name, plain_notice as plain_notice, posted_time_label as posted_time_label, project_display_name as project_display_name, project_identity as project_identity, reply_layout as reply_layout, reply_source as reply_source, room_url as room_url
+from notify_card_identity import ACTION_FIRST_LAYOUT as ACTION_FIRST_LAYOUT, QUIET_STAMP_LAYOUT as QUIET_STAMP_LAYOUT, REPLY_LAYOUTS as REPLY_LAYOUTS, TIERED_LAYOUT as TIERED_LAYOUT, quiet_stamp_layout as quiet_stamp_layout, UNKNOWN_DATE as UNKNOWN_DATE, anchor_keys as anchor_keys, inline_text as inline_text, mmdd as mmdd, own_post as own_post, patient_label as patient_label, patient_name as patient_name, plain_notice as plain_notice, posted_time_label as posted_time_label, project_display_name as project_display_name, project_identity as project_identity, reply_layout as reply_layout, reply_source as reply_source, room_url as room_url
 from notify_signal_text import SIGNAL_TYPE_LABEL as SIGNAL_TYPE_LABEL, URGENCY_PLAIN as URGENCY_PLAIN, _signal_compact as _signal_compact, patient_heading as patient_heading, signal_evidence as signal_evidence, signal_label as signal_label, signal_state_suffix
 from notify_preview import _preview_post as _preview_post, extraction_failed as extraction_failed, masked_name as masked_name, notification_preview as notification_preview, preview_header as preview_header, preview_line as preview_line, preview_privacy as preview_privacy, structured_block as structured_block
 from notify_card_footer import UNKNOWN_ACTOR as UNKNOWN_ACTOR, _footer as _footer, actor_label as actor_label, card_reaction_lines as card_reaction_lines, card_reactions as card_reactions, current_ackers as current_ackers, feedback_pending as feedback_pending, lineworks_member_names as lineworks_member_names, open_tasks as open_tasks, today_jst as today_jst
@@ -193,11 +193,11 @@ def summary_empty_state(db, mid, progress) -> str:
 
 def _summary_block(db, mid, *, cfg=None, progress_by_mid=None, label=True,
                    include_progress=True, compact_progress=True, legacy_ocr=False,
-                   request_first=False) -> dict:
+                   request_first=False, tiered=False) -> dict:
     """📋 要約 of one post, or its visible empty state — a post with no
     usable extraction says whether it is still queued or exhausted its
     retries instead of silently showing nothing."""
-    block = structured_block(db, mid, plain=not label, request_first=request_first, grouped=True)
+    block = structured_block(db, mid, plain=not label, request_first=request_first, grouped=True, tiered=tiered)
     if block and not label:
         # layout 2: the post line above already heads the summary
         block = dict(block, text=block["text"].removeprefix("📋 要約\n"))
@@ -485,7 +485,8 @@ def _message_post(db, mid, m, sender, head="", stamps=True, *, cfg=None,
         # the same plain wording and item rows as the card face
         out.append(_summary_block(db, mid, cfg=cfg, label=layout < 2,
                                   include_progress=include_progress,
-                                  request_first=layout >= ACTION_FIRST_LAYOUT)["text"])
+                                  request_first=layout >= ACTION_FIRST_LAYOUT,
+                                  tiered=layout >= TIERED_LAYOUT)["text"])
     stamp_line = ""
     if stamps:
         stamp_line = thread_stamp_row(
@@ -699,7 +700,8 @@ def _card_content(db, card, *, cfg=None, waiting=frozenset(), visible_providers=
                                              progress_by_mid=progress_by_mid,
                                              label=layout < 2, include_progress=(layout < 2 if _provider_version == 0 else _provider_version in (1, 2)),
                                              compact_progress=_provider_version >= 4, legacy_ocr=True,
-                                             request_first=layout >= ACTION_FIRST_LAYOUT))
+                                             request_first=layout >= ACTION_FIRST_LAYOUT,
+                                             tiered=layout >= TIERED_LAYOUT))
             rendered.append(_fit_item(blocks))
         item_shown = [[m["message_id"]] for m in msgs]
         max_count = PAGE_THREAD
@@ -767,7 +769,7 @@ def _card_content(db, card, *, cfg=None, waiting=frozenset(), visible_providers=
     # LINE WORKS cannot edit a post: on layout 7 its per-post stamp rows
     # refresh with the next render for another reason, and a stamp-only
     # change neither enters the fingerprint nor the footer aggregate
-    quiet_stamps = (kind == "thread" and layout >= QUIET_STAMP_LAYOUT and "transport" in card.keys()
+    quiet_stamps = (kind == "thread" and quiet_stamp_layout(layout) and "transport" in card.keys()
                     and getattr(presenter(card["transport"]), "QUIET_STAMPS", False))
     stamp_details = quiet_stamps or (kind == "thread" and layout >= 3
                      and "transport" in card.keys()

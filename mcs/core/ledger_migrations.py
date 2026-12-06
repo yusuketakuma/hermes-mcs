@@ -4,7 +4,8 @@ import re
 import time
 
 from ledger_table_ddl import (NOTIFICATION_SCHEMA, PATIENT_LIST_STATS_SCHEMA,
-                              PATIENT_LIST_STATS_TRIGGERS, REQUEST_SCHEMA)
+                              PATIENT_LIST_STATS_TRIGGERS, PATIENT_SIGNAL_STATS_SCHEMA,
+                              PATIENT_SIGNAL_STATS_TRIGGERS, FOLLOWUP_ITEMS_SCHEMA, REQUEST_SCHEMA)
 from mcs_queries import posted_epoch
 from mcs_util import html_to_text, loads_dict
 
@@ -57,6 +58,8 @@ def _migrate(db, *, schema_version: int, fts: bool, fts_created: bool = False):
 
 def _migrate_body(db, cols, old_version: int):
     db.execute(PATIENT_LIST_STATS_SCHEMA)
+    db.execute(PATIENT_SIGNAL_STATS_SCHEMA)
+    _script(db, FOLLOWUP_ITEMS_SCHEMA)
     if old_version < 11 and db.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' "
             "AND name='notification_render_parts'").fetchone():
@@ -347,7 +350,7 @@ def _install_stats_triggers(db):
     # Trigger names match without case, so a differently cased copy is replaced too.
     installed = dict(db.execute(
         "SELECT lower(name),sql FROM main.sqlite_schema WHERE type='trigger'").fetchall())
-    for name, ddl in PATIENT_LIST_STATS_TRIGGERS.items():
+    for name, ddl in (PATIENT_LIST_STATS_TRIGGERS | PATIENT_SIGNAL_STATS_TRIGGERS).items():
         if installed.get(name) != ddl:
             db.execute(f"DROP TRIGGER IF EXISTS main.{name}")
             db.execute(ddl)

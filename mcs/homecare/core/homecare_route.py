@@ -20,6 +20,7 @@ import urllib.request
 from mcs_util import NoRedirect, no_proxy_opener
 from homecare_records import require_actor
 from homecare_store import audit, transaction
+from homecare_facilities import RESIDENT_ON
 import homecare_visits as visits
 
 GEOCODE_URL = "https://msearch.gsi.go.jp/address-search/AddressSearch"
@@ -116,6 +117,57 @@ def _located(db, patient, *, fetch):
     return point
 
 
+def _located_facility(db, facility_id, address, *, fetch):
+    digest = hashlib.sha256(address.encode()).hexdigest()
+    row = db.execute("SELECT lon, lat FROM facility_locations WHERE facility_id=? AND address_sha256=?",
+                     (facility_id, digest)).fetchone()
+    if row is not None:
+        return row["lon"], row["lat"]
+    point = geocode(address, fetch=fetch)
+    if point is not None:
+        db.execute("INSERT INTO facility_locations VALUES(?,?,?,?,?) ON CONFLICT(facility_id) DO UPDATE SET "
+                   "address_sha256=excluded.address_sha256, lon=excluded.lon, lat=excluded.lat, "
+                   "located_at=excluded.located_at", (facility_id, digest, *point, time.time()))
+    return point
+
+
+def _round(db, round_id):
+    return dict(db.execute("SELECT r.round_id,r.start_time,r.facility_id,f.name AS facility_name,f.address "
+                           "FROM visit_rounds r JOIN facilities f USING(facility_id) WHERE r.round_id=?",
+                           (round_id,)).fetchone())
+
+
+def _homes(db, day, patient_ids):
+    """The facility each of ``patient_ids`` lives in on ``day``, for visits made one resident at a time."""
+    ids = list(dict.fromkeys(patient_ids))
+    if not ids:
+        return {}
+    rows = db.execute("SELECT r.patient_id,r.facility_id,f.address FROM patient_residencies r "
+                      f"JOIN facilities f USING(facility_id) WHERE {RESIDENT_ON} AND r.patient_id IN "
+                      f"({','.join('?' * len(ids))})", (day, day, *ids))
+    return {row["patient_id"]: dict(row) for row in rows}
+
+
+def _stop_place(db, rows, facility, cache, *, fetch):
+    """A stop's place: its facility when that has an address, else the first of its patients that has one.
+
+    Each facility and each patient address is looked up at most once per plan.
+    """
+    address = (facility["address"] or "").strip() if facility is not None else ""
+    if address:
+        key = ("facility", facility["facility_id"])
+        if key not in cache:
+            cache[key] = _located_facility(db, facility["facility_id"], address, fetch=fetch)
+        return cache[key]
+    patient = next((row for row in rows if (row["address"] or "").strip()), None)
+    if patient is None:
+        return None
+    key = ("address", patient["address"].strip())
+    if key not in cache:
+        cache[key] = _located(db, patient, fetch=fetch)
+    return cache[key]
+
+
 def plan(db, settings, visit_date, *, actor, staff_id=None, fetch=_fetch):
     """The day's planned visits in driving order from the starting address and back, with arrival estimates.
 
@@ -129,7 +181,11 @@ def plan(db, settings, visit_date, *, actor, staff_id=None, fetch=_fetch):
         raise ValueError("bad_request")
     day = [row for row in visits.for_day(db, visit_date)
            if row["status"] == "planned" and (staff_id is None or row["staff_id"] == staff_id)]
-    if len(day) > MAX_STOPS:
+    # A round is one stop however many residents it visits, so the cap counts stops, not visits.
+    grouped = {}
+    for row in day:
+        grouped.setdefault(("round", row["round_id"]) if row.get("round_id") else ("visit", row["visit_id"]), []).append(row)
+    if len(grouped) > MAX_STOPS:
         raise ValueError("too_many_stops")
     # The request is recorded before the first address leaves this Mac: who asked, for which day and how
     # many visits.  No address, name or patient ID.
@@ -138,16 +194,21 @@ def plan(db, settings, visit_date, *, actor, staff_id=None, fetch=_fetch):
     origin = geocode(settings.origin, fetch=fetch)
     if origin is None:
         raise ValueError("route_failed")
-    jobs, unlocated, placed = [], [], []
-    for row in day:
-        point = _located(db, {"patient_id": row["patient_id"], "address": row["address"]}, fetch=fetch)
+    homes = _homes(db, visit_date, [row["patient_id"] for row in day if not row.get("round_id")])
+    jobs, unlocated, placed, cache = [], [], [], {}
+    for rows in grouped.values():
+        first = rows[0]
+        round_row = _round(db, first["round_id"]) if first.get("round_id") else None
+        point = _stop_place(db, rows, round_row or homes.get(first["patient_id"]), cache, fetch=fetch)
         if point is None:
-            unlocated.append(row["visit_id"])
+            unlocated.extend(row["visit_id"] for row in rows)
             continue
-        placed.append(row)
-        job = {"id": len(placed), "location": list(point), "service": SERVICE_SECONDS}
-        if row["start_time"]:
-            booked = _seconds(row["start_time"])
+        item = {"rows": rows, "round": round_row, "service": SERVICE_SECONDS * len(rows),
+                "start_time": round_row["start_time"] if round_row is not None else first["start_time"]}
+        placed.append(item)
+        job = {"id": len(placed), "location": list(point), "service": item["service"]}
+        if item["start_time"]:
+            booked = _seconds(item["start_time"])
             job["time_windows"] = [[max(0, booked - WINDOW_SECONDS), min(DAY_END, booked + WINDOW_SECONDS)]]
         jobs.append(job)
     stops, unscheduled = [], []
@@ -182,19 +243,22 @@ def plan(db, settings, visit_date, *, actor, staff_id=None, fetch=_fetch):
                     or not settings.depart <= arrival <= DAY_END or arrival + waiting > DAY_END:
                 raise ValueError("route_failed")
             positions.add(position)
-            row = placed[position - 1]
+            item = placed[position - 1]
             start = arrival + waiting
-            if start < previous_finish or start + SERVICE_SECONDS > DAY_END:
+            if start < previous_finish or start + item["service"] > DAY_END:
                 raise ValueError("route_failed")
-            previous_finish = start + SERVICE_SECONDS
-            if row["start_time"]:
-                booked = _seconds(row["start_time"])
+            previous_finish = start + item["service"]
+            if item["start_time"]:
+                booked = _seconds(item["start_time"])
                 if not max(0, booked - WINDOW_SECONDS) <= start <= min(DAY_END, booked + WINDOW_SECONDS):
                     raise ValueError("route_failed")
+            first = item["rows"][0]
+            name = item["round"]["facility_name"] if item["round"] is not None else first["patient_name"]
             # Arriving early means waiting for the booked window, so the shown time is when the visit can start.
-            stops.append({"visit_id": row["visit_id"], "patient_name": row["patient_name"],
-                          "start_time": row["start_time"], "arrival": _clock(start),
+            stops.append({"visit_id": first["visit_id"], "visit_ids": [row["visit_id"] for row in item["rows"]],
+                          "round_id": first.get("round_id"), "patient_name": name, "visits": len(item["rows"]),
+                          "start_time": item["start_time"], "arrival": _clock(start),
                           "travel_seconds": step.get("duration")})
-        routed = {stop["visit_id"] for stop in stops}
-        unscheduled = [row["visit_id"] for row in placed if row["visit_id"] not in routed]
+        routed = {visit for stop in stops for visit in stop["visit_ids"]}
+        unscheduled = [row["visit_id"] for item in placed for row in item["rows"] if row["visit_id"] not in routed]
     return {"date": visit_date, "stops": stops, "unlocated": unlocated, "unscheduled": unscheduled}

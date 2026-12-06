@@ -201,6 +201,42 @@ def _post_buttons(parts) -> dict:
                       "value": a["button"]["token"]}
             for a in own.get("post_actions") or []}
 
+def summary_blocks(text: str) -> list:
+    """One まとめ配信 message as Block Kit: the title as a header, the counts and the posts as the
+    lines of one rich text (icon, patient name bold, time and summary), and the notes as a small
+    context line. Rich text carries the emphasis, so staff text is
+    never read as mrkdwn."""
+    import summary_markup
+
+    def run(value, **style):
+        return {"type": "text", "text": value, **({"style": style} if style else {})}
+
+    blocks, posts = [], []
+
+    def close():
+        if posts:
+            blocks.append({"type": "rich_text", "elements": list(posts)})
+            posts.clear()
+
+    for row in summary_markup.parse(text):
+        kind = row[0]
+        if kind == "entry":
+            _kind, icon, who, when, summary = row
+            posts.append({"type": "rich_text_section", "elements": [
+                run(icon + " "), run(who, bold=True), run(" " + when + ("　" + summary if summary else ""))]})
+            continue
+        if kind == "line":
+            posts.append({"type": "rich_text_section", "elements": [run(row[1])]})
+            continue
+        close()
+        if kind == "title":
+            blocks.append({"type": "header", "text": {"type": "plain_text", "text": row[1][:HEADER_MAX]}})
+        else:
+            blocks += contexts(row[1])
+    close()
+    return blocks
+
+
 def context_list_blocks(view: dict, allowed) -> list | None:
     """Block Kit for a private patient-context view: title header, the
     status/participants lines as context, a bold heading per group, each

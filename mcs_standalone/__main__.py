@@ -344,8 +344,7 @@ def check(root: str) -> int:
     # Runtime() schedules these jobs; fail here with the code, not a crash-loop.
     _coded(configured_cron_jobs, cfg)
     used = {t for t in (config.interactive(cfg),) if t}
-    for key in ("notify_target", "notify_system_target"):
-        target = cfg.get(key)
+    for target in config.text_targets(cfg):
         if isinstance(target, str) and target.split(":", 1)[0] in config.TOKENS:
             used.add(config.channel(cfg, target)[0])
     if used and inspect_credential_gate(root) in ("held", "unknown"):

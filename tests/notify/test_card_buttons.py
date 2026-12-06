@@ -861,9 +861,9 @@ def test_urgency_badge_names_its_source(led):
     texts = [c["text"] for c in _spec(led)["parts"]["containers"]
              if c["type"] == "text"]
     lines = [ln for t in texts for ln in t.split("\n")]
-    assert any(ln.startswith("・🚨 緊急度高 ") or ln == "・🚨 緊急度高" for ln in lines)
+    assert any(ln.startswith("🚨 緊急度高 ") or ln == "🚨 緊急度高" for ln in lines)
     assert not any("AI" in ln for ln in lines)
-    assert "・🚨" in lines
+    assert "🚨" in lines
 
 
 def test_urgency_reads_the_same_artifact_as_the_body(led):

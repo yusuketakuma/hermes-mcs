@@ -823,6 +823,40 @@ def test_pharmacist_request_registered_or_unverified(led):
 
 
 
+def test_request_target_words_follow_own_profession(led):
+    """#520: the same detector follows the configured own profession —
+    a nurse office treats nurse/station spellings as its own targets."""
+    cfg = {"signals": {"self_professions": ["看護師"]}}
+    _msg(led.db, 1, ts=NOW - 4 * DAY)
+    _extract_doc(led.db, 1, "h1",
+                 requests=[_req_item("訪問看護ステーション", "残薬調整の確認")])
+    _msg(led.db, 2, ts=NOW - 4 * DAY, chash="h2")
+    _extract_doc(led.db, 2, "h2",
+                 requests=[_req_item("薬剤師", "残薬調整の確認")])
+    _ev(led, cfg=cfg)
+    items = mcs_signals.current_open(led.db)["items"]
+    assert [s["evidence"]["message_ids"] for s in items
+            if s["type"] == "pharmacist_request_unanswered"] == [[1]]
+    assert [s["evidence"]["message_ids"] for s in items
+            if s["type"] == "rx_request_visibility"] == [[2]]
+
+
+def test_request_targets_remain_exact_and_parameterized(led):
+    """#520: configured extra target spellings stay exact matches even
+    when they contain SQL syntax."""
+    cfg = {"signals": {"request_targets": ["みどり在宅さま", "x' OR 1=1 --"]}}
+    _msg(led.db, 1, ts=NOW - 4 * DAY)
+    _extract_doc(led.db, 1, "h1",
+                 requests=[_req_item("みどり在宅さま", "残薬調整の確認")])
+    _msg(led.db, 2, ts=NOW - 4 * DAY, chash="h2")
+    _extract_doc(led.db, 2, "h2",
+                 requests=[_req_item("みどり在宅さま御中", "残薬調整の確認")])
+    _ev(led, cfg=cfg)
+    assert [s["evidence"]["message_ids"]
+            for s in mcs_signals.current_open(led.db)["items"]
+            if s["type"] == "pharmacist_request_unanswered"] == [[1]]
+
+
 def test_pharmacist_request_recent_not_flagged(led):
     """Inside the response window the request is not yet a candidate."""
     _msg(led.db, 1, ts=NOW - 1 * DAY)

@@ -1074,3 +1074,63 @@ def test_initialize_never_reports_success_when_staging_cleanup_fails(monkeypatch
         rc = "raised"
     assert len(injected) == 1                        # the cleanup really failed once
     assert rc != 0                                   # a left-behind staging file is not a success
+
+
+def test_text_send_reaches_the_configured_summary_room_only(monkeypatch, tmp_path):
+    cfg = copy.deepcopy(CONFIG)
+    cfg["periodic_summary"] = {"enabled": True, "target": "lineworks:synthetic-summary-room"}
+    (tmp_path / "config.json").write_text(json.dumps(cfg))
+    client = FakeClient()
+    monkeypatch.setattr(cli, "load_credentials", lambda *_: (client, SECRET))
+    monkeypatch.setattr(cli.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(raw({"text": "合成まとめ"}))))
+    assert cli.send(tmp_path, "lineworks:synthetic-summary-room") == 0
+    assert client.calls == [("message", {"type": "text", "text": "合成まとめ"},
+                             {"channel_id": "synthetic-summary-room"})]
+    with pytest.raises(ClientError, match="destination_not_configured"):
+        config.destination("lineworks:synthetic-other-room", config.settings(tmp_path, require_interactive=False))
+    other_service = {**config.settings(tmp_path, require_interactive=False), "summary_target": "discord:2"}
+    with pytest.raises(ClientError, match="destination_not_configured"):
+        config.destination("discord:2", other_service)
+
+
+SUMMARY = "\n".join([
+    "## 🗒 MCS まとめ配信　10/1（木）12:00",
+    "新着 3件　｜　💊 薬局 2　その他 1",
+    "💊 **合成 太郎** 11:13　残薬の確認をお願いしたい",
+    "⏳ **合成 花子** 11:20",
+    "※ 添付のみ 1件（中身は未読）"])
+
+
+def _send_summary(monkeypatch, tmp_path, text):
+    cfg = copy.deepcopy(CONFIG)
+    cfg["periodic_summary"] = {"enabled": True, "target": "lineworks:synthetic-summary-room"}
+    (tmp_path / "config.json").write_text(json.dumps(cfg))
+    client = FakeClient()
+    monkeypatch.setattr(cli, "load_credentials", lambda *_: (client, SECRET))
+    monkeypatch.setattr(cli.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(raw({"text": text, "layout": "summary"}))))
+    assert cli.send(tmp_path, "lineworks:synthetic-summary-room") == 0
+    [(kind, content, where)] = client.calls
+    assert kind == "message" and where == {"channel_id": "synthetic-summary-room"}
+    return content
+
+
+def test_a_summary_is_drawn_as_flex_within_the_validated_vocabulary(monkeypatch, tmp_path):
+    from adapters.lineworks.client import _validate_content
+    content = _send_summary(monkeypatch, tmp_path, SUMMARY)
+    _validate_content(content)
+    assert content["type"] == "flex" and content["altText"].startswith("🗒 MCS まとめ配信")
+    assert "*" not in content["altText"]
+    assert content["contents"]["body"]["contents"] == [
+        {"type": "text", "text": "🗒 MCS まとめ配信　10/1（木）12:00", "wrap": True, "weight": "bold", "size": "lg"},
+        {"type": "text", "text": "新着 3件　｜　💊 薬局 2　その他 1", "wrap": True},
+        {"type": "text", "text": "💊 合成 太郎 11:13", "wrap": True, "weight": "bold"},
+        {"type": "text", "text": "残薬の確認をお願いしたい", "wrap": True},
+        {"type": "text", "text": "⏳ 合成 花子 11:20", "wrap": True, "weight": "bold"},
+        {"type": "text", "text": "※ 添付のみ 1件（中身は未読）", "wrap": True, "size": "xs", "color": "#888888"}]
+
+
+def test_a_summary_too_long_for_flex_is_sent_as_its_plain_lines(monkeypatch, tmp_path):
+    long = SUMMARY + "\n" + "\n".join(f"💊 **合成 太郎** 11:{n:02d}　" + "あ" * 40 for n in range(30))
+    content = _send_summary(monkeypatch, tmp_path, long)
+    assert content["type"] == "text" and "**" not in content["text"]
+    assert content["text"].startswith("🗒 MCS まとめ配信") and "💊 合成 太郎 11:29　" in content["text"]

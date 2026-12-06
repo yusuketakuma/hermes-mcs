@@ -347,6 +347,7 @@ def test_reply_stats_expire_with_the_rollup_that_proved_them(tmp_path, monkeypat
         # snapshot generation both stop being counts, and the read evaluates the posts again.
         monkeypatch.setattr(time, "time", lambda: future + 1)
         assert patient_list_stats.current_reply_rows(store.db, [1], digest) == {}
+        assert 1 in patient_list_stats.projects_missing_current_rows(store.db, digest)
         after = local_chat_view._replies(view, 1, ({}, "sig"))
         assert (after["requests"], after["not_found"], after["unknown"]) == (1, 0, 1)
     finally:
@@ -418,5 +419,106 @@ def test_reply_counts_of_a_snapshot_without_expiry_are_not_used(tmp_path, monkey
         out, _, _ = local_chat_view._build_replies(view, 1, {})
         assert out["requests"] == len(patient_context_view._replies_view(
             store.db, 1, rollup_builder._build_request_rollup(store.db, 1, cfg={}))["items"]) != 9
+    finally:
+        store.close()
+
+
+def test_patient_list_sorts_waiting_and_name_before_paging(tmp_path):
+    import ledger
+    import local_chat_view
+    import mcs_view
+
+    (tmp_path / "source").mkdir()
+    store = _seeded(tmp_path / "source")
+    try:
+        _patient(store, 2)
+        rollup.rebuild(store, 1, cfg={})
+        rollup.rebuild(store, 2, cfg={})
+        with store.db:
+            store.db.execute("UPDATE patients SET patient_name='zzz' WHERE project_id=1")
+            store.db.execute("UPDATE patients SET patient_name='aaa' WHERE project_id=2")
+            store.db.execute("UPDATE patient_list_stats SET not_found=5 WHERE project_id=2")
+        snapshot = ledger.publish_snapshot(store.db.execute("PRAGMA database_list").fetchone()[2],
+                                           str(tmp_path / "snapshots"))
+    finally:
+        store.close()
+    view = mcs_view.View(snapshot)
+    try:
+        waiting = local_chat_view.patients(view, None, sort="waiting")
+        assert [row["project_id"] for row in waiting["items"]][:2] == [2, 1]
+        named = local_chat_view.patients(view, None, sort="name")
+        assert [row["project_id"] for row in named["items"]][:2] == [2, 1]
+        if named["next_cursor"]:
+            following = local_chat_view.patients(view, None, sort="name", cursor=named["next_cursor"])
+            assert all(row["project_id"] not in {item["project_id"] for item in named["items"]}
+                       for row in following["items"])
+    finally:
+        view.close()
+
+
+def test_waiting_sort_puts_patients_without_both_counts_after_the_confirmed_ones(tmp_path, monkeypatch):
+    import sqlite3
+
+    import ledger
+    import local_chat_view
+    import mcs_signals
+    import mcs_view
+    import signal_list_stats
+
+    (tmp_path / "source").mkdir()
+    store = _seeded(tmp_path / "source")
+    try:
+        for pid in (2, 3, 4):
+            _patient(store, pid)
+        for pid in (1, 2, 3, 4):
+            rollup.rebuild(store, pid, cfg={})
+        digest = signal_list_stats.settings_digest(store.db, {})
+        with store.db:
+            store.db.execute("UPDATE patient_list_stats SET not_found=5 WHERE project_id=2")
+            store.db.execute("UPDATE patient_list_stats SET not_found=9 WHERE project_id=3")
+            # Patient 3 has no signal row and patient 4 no reply row: neither total is known.
+            store.db.executemany(
+                "INSERT INTO patient_signal_stats(project_id,schema_version,complete_eval_at,settings_digest,"
+                "open_count,built_at) VALUES(?,?,?,?,?,0)",
+                [(pid, signal_list_stats.SCHEMA_VERSION, 100.0, digest, count)
+                 for pid, count in ((1, 0), (2, 0), (4, 2))])
+            store.db.execute("DELETE FROM patient_list_stats WHERE project_id=4")
+        snapshot = ledger.publish_snapshot(store.db.execute("PRAGMA database_list").fetchone()[2],
+                                           str(tmp_path / "snapshots"))
+    finally:
+        store.close()
+    with closing(sqlite3.connect(snapshot)) as db, db:
+        db.execute("DELETE FROM patient_reply_counts WHERE project_id=4")
+    monkeypatch.setattr(local_chat_view, "_settings", lambda: ({}, "settings"))
+    monkeypatch.setattr(mcs_signals, "complete_eval_at", lambda db: 100.0)
+    local_chat_view._CACHE.clear()
+    view = mcs_view.View(snapshot)
+    try:
+        waiting = local_chat_view.patients(view, None, sort="waiting")
+        # A confirmed 0 comes before an unknown total, even one whose known part (9) is larger.
+        assert [row["project_id"] for row in waiting["items"]] == [2, 1, 3, 4]
+        by = {row["project_id"]: row for row in waiting["items"]}
+        assert by[4]["replies"] == local_chat_view.NOT_COMPUTED
+        assert by[2]["replies"]["not_found"] == 5
+    finally:
+        view.close()
+        local_chat_view._CACHE.clear()
+
+
+def test_missing_rows_are_rebuilt_latest_activity_first(tmp_path):
+    store = _seeded(tmp_path)
+    try:
+        for pid in (2, 3):
+            _patient(store, pid)
+        with store.db:
+            store.db.execute("UPDATE messages SET posted_at_ts=1000 WHERE project_id=1")
+        store.save_messages([_message(30, pid=3)], project_id=3)
+        with store.db:
+            store.db.execute("UPDATE messages SET posted_at_ts=2000 WHERE project_id=3")
+        for pid in (1, 2, 3):
+            rollup.rebuild(store, pid, cfg={})
+        # Under other settings every row is missing: the derive step's bounded rebuild
+        # reaches the patients the list shows first before the rest (no post: last).
+        assert patient_list_stats.projects_missing_current_rows(store.db, "other-settings") == [3, 1, 2]
     finally:
         store.close()

@@ -57,6 +57,13 @@ def connect(path, modules) -> sqlite3.Connection:
     return db
 
 
+def connect_readonly(path) -> sqlite3.Connection:
+    """A read-only connection for a job outside the resident server: it never migrates or writes, and waits about 1 s at most."""
+    db = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True, isolation_level=None, timeout=1)
+    db.row_factory = sqlite3.Row
+    return db
+
+
 def _require_homecare_file(path):
     """Look before writing: any other SQLite file (a snapshot, the ledger) is left byte-for-byte as it was."""
     probe = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
@@ -128,10 +135,26 @@ def _statements(sql):
 
 
 def audit(db, actor, kind, entity_id, before, after):
+    """Audit a write by a staff member; a row names exactly one staff actor, so a system code is never one."""
+    if type(actor) is not int:
+        raise ValueError("actor_required")
     db.execute("INSERT INTO audit_events(at,actor_staff_id,kind,entity_id,before_json,after_json) VALUES(?,?,?,?,?,?)",
                (time.time(), actor, kind, entity_id,
                 None if before is None else json.dumps(before, ensure_ascii=False, sort_keys=True),
                 None if after is None else json.dumps(after, ensure_ascii=False, sort_keys=True)))
+
+
+def system_audit(db, registry, system, kind, entity_id, before, after, source=None):
+    """Audit a write by a declared non-human actor allowed to write ``kind``, never by a synthetic staff member.
+
+    No production code writes through it yet: it is the groundwork the imports and suggestion jobs will use."""
+    registry.system_actor(system, kind)
+    db.execute("INSERT INTO audit_events(at,actor_staff_id,kind,entity_id,before_json,after_json,system_code,source_json) "
+               "VALUES(?,NULL,?,?,?,?,?,?)",
+               (time.time(), kind, entity_id,
+                None if before is None else json.dumps(before, ensure_ascii=False, sort_keys=True),
+                None if after is None else json.dumps(after, ensure_ascii=False, sort_keys=True),
+                system, None if source is None else json.dumps(source, ensure_ascii=False, sort_keys=True)))
 
 
 @contextmanager

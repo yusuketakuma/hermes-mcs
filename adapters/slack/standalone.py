@@ -414,11 +414,17 @@ async def send(root, target, payload):
             return {"result": "not_sent", "error_code": problem}
         try:
             # Slack parses explicit <!channel>/<@U…> even with parse=none.
+            text, extra = payload["text"], {}
+            if payload.get("layout") == "summary":
+                # まとめ配信: drawn as blocks; the plain lines stay as the notification text
+                import summary_markup
+                from .presentation import summary_blocks
+                text, extra = summary_markup.plain(text), {"blocks": summary_blocks(text)}
             response = _payload(await client.chat_postMessage(
                 channel=settings["channel_id"],
-                text=escape_mrkdwn(payload["text"]),
+                text=escape_mrkdwn(text),
                 unfurl_links=False, unfurl_media=False, link_names=False,
-                parse="none", mrkdwn=False))
+                parse="none", mrkdwn=False, **extra))
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -468,7 +474,8 @@ def setup_channels(root, binding):
                 problem = await asyncio.wait_for(_identity(client, binding), timeout=15)
                 if problem:
                     raise ValueError(problem)
-                return await asyncio.wait_for(consume(root, client, binding), timeout=45)
+                # the patient/system bootstrap, then the まとめ配信 channel, each bounded at 45 s
+                return await asyncio.wait_for(consume(root, client, binding), timeout=95)
             finally:
                 await session.close()
     return asyncio.run(run_setup())

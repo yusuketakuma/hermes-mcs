@@ -19,7 +19,7 @@ from snapshot_access import table_exists
 from stamp_contract import STAMP_EMOJI
 from stamp_format import self_stamps, stamp_counts, thread_stamp_line
 from stamp_read import reaction_actor_summaries
-from structured_view import URGENCY_REVIEW_LINE, URGENT_REQUEST_LINE, structured_summary
+from structured_view import URGENCY_REVIEW_LINE, URGENT_REQUEST_LINE, tiered_summary
 from patient_context_view import SECTION_LABELS, observed_revisions
 from patient_context import extract_context
 import notify_views
@@ -69,10 +69,12 @@ def _preload_reply_rows(view, project_ids, cfg):
         store[("reply-stats", pid, digest)] = rows.get(pid)
 
 
-def patients(view, allowed, *, query="", cursor=None):
-    """The launch scope's patients, the most recently active first (newest stored post, then ID)."""
+def patients(view, allowed, *, query="", cursor=None, sort="activity"):
+    """The launch scope's patients, sorted before paging by activity, waiting work, or name."""
     if not isinstance(query, str) or len(query) > 200:
         raise ValueError("bad_query")
+    if sort not in ("activity", "waiting", "name"):
+        raise ValueError("bad_arguments")
     settings = _settings()
     columns = {row[1] for row in view.db.execute("PRAGMA table_info(patients)")}
     optional = ", ".join(f"p.{name}" if name in columns else f"NULL AS {name}" for name in (
@@ -88,31 +90,57 @@ def patients(view, allowed, *, query="", cursor=None):
     store = _generation_store(view)
     if "reply-stats-table" not in store:
         store["reply-stats-table"] = table_exists(view.db, "patient_list_stats")
+    stats_joins = ""
+    # A count is known only from a row the patient's own heading counts would also read (``_replies``
+    # and ``_signal_counts``); anything else stays NULL, so it never sorts as a confirmed 0.
+    reply_sources = []
+    now = time.time()
     if settings[0] is not None and store["reply-stats-table"]:
         import patient_list_stats
-        import inference_version as inference
-        params = [patient_list_stats.SCHEMA_VERSION, patient_list_stats.settings_digest(settings[0])]
-        proof = inference.current_meta_pred("proof.meta")
+        params.extend([patient_list_stats.SCHEMA_VERSION, patient_list_stats.settings_digest(settings[0]), now])
+        proof = patient_list_stats.current_proof_sql("proof")
         count_sql = ("COALESCE(CASE WHEN proof.artifact_id IS NOT NULL THEN ls.message_count END,"
                      + count_sql + ")")
         latest_sql = ("COALESCE(CASE WHEN proof.artifact_id IS NOT NULL THEN ls.latest_at END,"
                       + latest_sql + ")")
-        sql = f"""SELECT p.project_id,p.patient_name,p.fetch_state,
-        p.history_floor,p.is_archived,{optional},
-        {count_sql} AS message_count,
-        {latest_sql} AS latest_at
-        FROM patients p{message_join}
+        stats_joins += f"""
         LEFT JOIN patient_list_stats ls ON ls.project_id=p.project_id
           AND ls.schema_version=? AND ls.settings_digest=?
         LEFT JOIN artifacts proof ON proof.artifact_id=ls.rollup_artifact_id
-          AND proof.project_id=p.project_id AND proof.kind='patient_rollup' AND {proof}
-        WHERE 1=1"""
-    else:
-        sql = f"""SELECT p.project_id,p.patient_name,p.fetch_state,
+          AND proof.project_id=p.project_id AND {proof}"""
+        reply_sources.append("WHEN proof.artifact_id IS NOT NULL THEN ls.not_found+ls.unknown")
+    if sort == "waiting" and _reply_counts_expire(view):
+        params.append(now)
+        stats_joins += """
+        LEFT JOIN patient_reply_counts rc ON rc.project_id=p.project_id AND rc.valid_until>?"""
+        reply_sources.append("WHEN rc.project_id IS NOT NULL THEN rc.not_found+rc.unknown")
+    reply_waiting = f"CASE {' '.join(reply_sources)} END" if reply_sources else "NULL"
+    signal_count = "NULL"
+    if sort == "waiting" and settings[0] is not None and table_exists(view.db, "patient_signal_stats"):
+        import signal_list_stats
+        import mcs_signals
+        try:
+            complete_eval_at = mcs_signals.complete_eval_at(view.db)
+            signal_digest = signal_list_stats.settings_digest(view.db, settings[0])
+        except (sqlite3.Error, ValueError, TypeError, KeyError):
+            complete_eval_at = None
+        if complete_eval_at is not None:
+            params.extend([signal_list_stats.SCHEMA_VERSION, complete_eval_at, signal_digest])
+            stats_joins += """
+        LEFT JOIN patient_signal_stats ss ON ss.project_id=p.project_id
+          AND ss.schema_version=? AND ss.complete_eval_at=? AND ss.settings_digest=?"""
+            signal_count = "ss.open_count"
+    # Patients with both counts known sort first by their total; the rest follow by what is known of it.
+    waiting_sql = (f"({reply_waiting}+{signal_count}) IS NOT NULL AS _waiting_known,"
+                   f"COALESCE({reply_waiting},0)+COALESCE({signal_count},0)")
+    sql = f"""SELECT p.project_id,p.patient_name,p.fetch_state,
         p.history_floor,p.is_archived,{optional},
         {count_sql} AS message_count,
-        {latest_sql} AS latest_at
-        FROM patients p{message_join} WHERE 1=1"""
+        {latest_sql} AS latest_at,
+        {waiting_sql} AS _waiting,
+        COALESCE(mcs_fold(p.patient_name),'') AS _name_key
+        FROM patients p{message_join}{stats_joins}
+        WHERE 1=1"""
     scope = None if allowed is None else sorted(allowed)
     if allowed is not None:
         sql += " AND p.project_id IN (" + ",".join("?" for _ in allowed) + ")"
@@ -124,8 +152,15 @@ def patients(view, allowed, *, query="", cursor=None):
     # A patient with no dated post sorts after every dated one.
     sql = (f"SELECT * FROM (SELECT *,COALESCE(latest_at,{UNKNOWN_TIME}) AS _activity,project_id AS _key "
            f"FROM ({sql})) WHERE 1=1")
-    page = view._page(sql, params, ["_activity", "_key"], ["local-chat-patients-by-activity", scope, query],
-                      60, cursor, key_fields=("_activity", "_key"))
+    if sort == "name":
+        columns, key_fields, ascending = ["_name_key", "_key"], ("_name_key", "_key"), True
+    elif sort == "waiting":
+        columns = ["_waiting_known", "_waiting", "_activity", "_key"]
+        key_fields, ascending = ("_waiting_known", "_waiting", "_activity", "_key"), False
+    else:
+        columns, key_fields, ascending = ["_activity", "_key"], ("_activity", "_key"), False
+    page = view._page(sql, params, columns, ["local-chat-patients", sort, scope, query],
+                      60, cursor, key_fields=key_fields, ascending=ascending)
     ids = [row["project_id"] for row in page["items"]]
     if not has_message_stats:
         counts = dict(view.db.execute(
@@ -133,25 +168,49 @@ def patients(view, allowed, *, query="", cursor=None):
             + ",".join("?" for _ in ids) + ") GROUP BY project_id", ids)) if ids else {}
         for row in page["items"]:
             row["message_count"] = counts.get(row["project_id"], 0)
-    signals, settings, budget = _signal_counts(view), _settings(), [LIST_REPLY_BUILDS]
+    signals, settings = _signal_counts(view), _settings()
     _preload_reply_rows(view, ids, settings[0])
-    page["items"] = [_patient(view, row, signals, settings, budget) for row in page["items"]]
+    page["items"] = [_patient(view, row, signals, settings) for row in page["items"]]
     return {"snapshot": view.meta, **page}
 
 
-# Reply checks built per patient-list request; rows past it read "not_computed" until built (by a later
-# list request or the patient's own heading counts), so a page never waits on sixty rollups at once.
-LIST_REPLY_BUILDS = 12
+def _reply_counts_expire(view):
+    """Whether this snapshot's publish-time reply counts carry their expiry (older ones are not used)."""
+    store = _generation_store(view)
+    if "reply-counts-expire" not in store:
+        store["reply-counts-expire"] = any(
+            row[1] == "valid_until" for row in view.db.execute("PRAGMA table_info(patient_reply_counts)"))
+    return store["reply-counts-expire"]
 
 
-def _patient(view, row, signals, settings, budget):
+def _fetch_reason(reason):
+    """``(code, label)`` of a stored fetch reason; a spelling this version does not know is shown as undetermined."""
+    code = None if reason is None else reason if isinstance(reason, str) and _REASON_CODE.fullmatch(reason) else "other"
+    return code, None if code is None else "理由を判別できません" if code == "other" else notify_views.fetch_reason_ja(code)
+
+
+def followups(view, allowed, *, cursor=None, kinds=None):
+    """One page of open machine-computed follow-up rows in the caller's scope, with the uncounted patients.
+
+    The first page also lists the in-scope patients whose fetch is not complete, labelled like the patient
+    list, because their follow-ups may simply not have been read yet."""
+    import followup_items
+    page = followup_items.page(view, allowed, cursor=cursor, kinds=kinds)
+    uncounted = []
+    if not cursor:
+        for row in followup_items.not_counted(view, allowed):
+            label = _fetch_reason(row.pop("fetch_reason"))[1]  # the stored spelling itself is not returned
+            uncounted.append({**row, "fetch_reason_label": label})
+    return {"snapshot": view.meta, **page, "not_counted": uncounted}
+
+
+def _patient(view, row, signals, settings):
     import initial_import_state
 
     db, pid = view.db, row["project_id"]
     result = {key: row[key] for key in _PATIENT_COLUMNS}
     heading, identity = _identity(view, pid)
-    reason = row["fetch_reason"]
-    code = None if reason is None else reason if isinstance(reason, str) and _REASON_CODE.fullmatch(reason) else "other"
+    code, label = _fetch_reason(row["fetch_reason"])
     try:
         capture = initial_import_state.load(db, pid) if row["initial_import"] is not None else None
         phase = None if capture is None else capture["capture_phase"]
@@ -163,11 +222,10 @@ def _patient(view, row, signals, settings, budget):
         station_name=_text(row["station_name"], 200), disease=_text(row["disease"], 500),
         # The medical-room page only: a group room's address is not derived from its ID.
         mcs_url=None if identity["group"] else project_url(pid),
-        fetch_reason=code, fetch_reason_label=None if code is None else "理由を判別できません"
-        if code == "other" else notify_views.fetch_reason_ja(code),
+        fetch_reason=code, fetch_reason_label=label,
         last_complete_fetch=row["last_complete_fetch"] if type(row["last_complete_fetch"]) in (int, float) else None,
         initial_import=phase,
-        open_signals=_open_signals(signals, pid), replies=_replies(view, pid, settings, budget))
+        open_signals=_open_signals(signals, pid), replies=_replies(view, pid, settings, build=False))
     return result
 
 
@@ -220,8 +278,29 @@ def _signal_counts(view):
     run and every stored state is readable, else "unreadable" or "pending"; ``(None, None)`` when unreadable."""
     import mcs_signals
     store = _generation_store(view)
-    cached = store.get("signals")
-    if cached is not None:
+    cfg = _settings()[0]
+    table = _snapshot_table_exists(view, "patient_signal_stats")
+    complete = None
+    digest = "unreadable"
+    if cfg is not None and table:
+        import signal_list_stats
+        try:
+            digest = signal_list_stats.settings_digest(view.db, cfg)
+            complete = mcs_signals.complete_eval_at(view.db)
+        except (sqlite3.Error, ValueError, TypeError, KeyError):
+            return None, None      # not kept: a later request may read it
+    key = ("signals", table, digest, complete)
+    if key in store:
+        return store[key]
+    stored = None
+    if cfg is not None and table:
+        try:
+            stored = signal_list_stats.current_open_counts(view.db, cfg, complete)
+        except (sqlite3.Error, ValueError, TypeError, KeyError):
+            return None, None      # not kept: a later request may read it
+    if stored is not None:
+        cached = (stored, None)
+        store[key] = cached
         return cached
     try:
         found = mcs_signals.current_open(view.db, limit=2**31)
@@ -230,9 +309,9 @@ def _signal_counts(view):
     counts = {}
     for signal in found["items"]:
         counts[signal["project_id"]] = counts.get(signal["project_id"], 0) + 1
-    cached = (counts, "unreadable" if found["errors"] else "pending" if found["pipeline_last_run_at"] is None
-              else None)
-    store["signals"] = cached
+    reason = "unreadable" if found["errors"] else "pending" if found["pipeline_last_run_at"] is None else None
+    cached = (counts, reason)
+    store[key] = cached
     return cached
 
 
@@ -374,6 +453,24 @@ class _PageReads:
         return self._cfg[0]
 
 
+def _summary_zones(zones, body):
+    """The tiered summary's zones for the screen. Each item lists where the shown body words it,
+    as UTF-16 offsets (the unit of a JavaScript string); a quote the body does not hold at that place is left out."""
+    def spans(item):
+        merged = []
+        for start, end in sorted({(ref.start, ref.end) for row in item.rows for ref in row.evidence_refs
+                                  if ref.start is not None and body[ref.start:ref.end] == ref.quote}):
+            if merged and start <= merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], end)
+            else:
+                merged.append([start, end])
+        return [[len(body[:start].encode("utf-16-le")) // 2, len(body[:end].encode("utf-16-le")) // 2]
+                for start, end in merged]
+    return [{"key": zone.key, "label": zone.label, "more": zone.more,
+             "items": [{"text": item.text, "inline": item.inline, "spans": spans(item)} for item in zone.items]}
+            for zone in zones]
+
+
 def _message(view, row, reads):
     keys = ("message_id", "project_id", "parent_id", "sender_name", "posted_at",
             "posted_at_ts", "body_state", "body_complete", "reply_count", "stored_replies",
@@ -385,9 +482,9 @@ def _message(view, row, reads):
                                  for item in row.get("patient_context") or []]
     result["parent_available"] = not row.get("parent_id") or row["parent_id"] in reads.parents
     result["body_text"] = None if deleted else row.get("body_text")
-    summary_lines, urgency = structured_summary(db, mid, drug_candidates=False,
-                                                plain=True, request_first=True, grouped=True)
+    summary_lines, urgency, zones = tiered_summary(db, mid, drug_candidates=False)
     result["summary_lines"] = [part for line in summary_lines for part in line.splitlines()]
+    result["summary_zones"] = _summary_zones(zones, result["body_text"] or "")
     sender = reads.senders[mid]
     result.update(profession=sender[0], organization=sender[1],
                   sender_self=row["is_self_sender"], sender_own_station=row["is_own_station_sender"])
@@ -408,7 +505,7 @@ def _message(view, row, reads):
     result["change_observed_at"] = revision[1] if revision and revision[0] == "full" else None
     result["deleted_observed_at"] = revision[1] if revision and revision[0] == "deleted" else None
     if deleted:
-        result.update(summary_lines=[], stamp_line="", patient_context=[], attachments=[],
+        result.update(summary_lines=[], summary_zones=[], stamp_line="", patient_context=[], attachments=[],
                       attachments_ocr=[], stamps=None, flags=None, summary_state=None, urgency=None)
     result["summary_state_label"] = (None if result["summary_state"] in (None, "done") else
                                      SUMMARY_UNKNOWN_LABEL if result["summary_state"] == "unknown"
@@ -465,7 +562,7 @@ def _stamps(metadata, actors):
 
 
 def _urgency(details):
-    """The urgency the post's summary words (structured_summary's reading), as fields."""
+    """The urgency the post's summary words (tiered_summary's reading), as fields."""
     if details is None:
         return None
     level = {"llm": "high", "rule": "flag"}.get(details["source"])
@@ -595,46 +692,47 @@ def _stored_reply_row(view, project, cfg):
     return row if row is not None and time.time() < row["valid_until"] else None
 
 
-def _replies(view, project, settings, budget=None):
-    """One patient's request-reply counts, built once per snapshot generation and reading of the settings
-    (they decide whether the analysis is complete); with a ``budget`` (a one-item list of builds left) an
-    unbuilt patient past it reads "not_computed" instead of building now."""
+# A patient-list row whose counts were not built ahead of the request: shown as not counted, never as 0.
+NOT_COMPUTED = {"requests": None, "not_found": None, "unknown": None, "state": "not_computed"}
+
+
+def _replies(view, project, settings, *, build=True):
+    """One patient's request-reply counts, read from the derived rows when current; otherwise built
+    once per snapshot generation and reading of the settings, or ``not_computed`` without ``build``."""
     store = _generation_store(view)
     key = ("replies", project, settings[1])
     # Reply matching depends on the clock, so a kept result lasts until its evaluation expires.
     if key in store and time.time() < store[key][1]:
         return store[key][0]
-    stored = _stored_reply_row(view, project, settings[0])
-    if budget is not None and stored is None:
-        if budget[0] <= 0:
-            return {"requests": None, "not_found": None, "unknown": None, "state": "not_computed"}
-        budget[0] -= 1
-    replies, kept, valid_until = _build_replies(view, project, settings[0])
+    replies, kept, valid_until = _build_replies(view, project, settings[0], build=build)
     if kept:
         store[key] = (replies, valid_until)
     return replies
 
 
-def _build_replies(view, project, cfg):
-    """``(counts, whether every read succeeded, when the evaluation expires)`` of the 連絡・返答の確認
-    card's requests; without readable settings (``cfg`` None) completeness cannot be judged and the
-    counts stay a lower bound."""
-    import patient_context_view as pcv
-
-    counts = None
+def _stored_reply_counts(view, project, cfg):
+    """``(requests, not_found, unknown, valid_until)`` built ahead of the request, or None: the derive
+    step's proof-bound row first, then the snapshot's publish-time row (unused when it has no expiry)."""
     stored = _stored_reply_row(view, project, cfg)
     if stored is not None:
-        counts = (stored["requests"], stored["not_found"], stored["unknown"], stored["valid_until"])
-    elif _snapshot_table_exists(view, "patient_reply_counts"):
-        try:
-            row = view.db.execute("SELECT requests,not_found,unknown,valid_until FROM patient_reply_counts "
-                                  "WHERE project_id=? AND valid_until>?", (project, time.time())).fetchone()
-        except sqlite3.OperationalError as error:
-            # A snapshot published before the rows carried their expiry: count from the posts.
-            if "no such column" not in str(error):
-                raise
-            row = None
-        counts = tuple(row) if row is not None else None
+        return stored["requests"], stored["not_found"], stored["unknown"], stored["valid_until"]
+    if not _reply_counts_expire(view):
+        return None
+    row = view.db.execute("SELECT requests,not_found,unknown,valid_until FROM patient_reply_counts "
+                          "WHERE project_id=? AND valid_until>?", (project, time.time())).fetchone()
+    return tuple(row) if row is not None else None
+
+
+def _build_replies(view, project, cfg, *, build=True):
+    """``(counts, whether every read succeeded, when the evaluation expires)`` of the 連絡・返答の確認
+    card's requests; without readable settings (``cfg`` None) completeness cannot be judged and the
+    counts stay a lower bound. Without ``build`` a patient with no stored counts is ``not_computed``."""
+    import patient_context_view as pcv
+
+    counts = _stored_reply_counts(view, project, cfg)
+    if counts is None and not build:
+        # Not kept: the patient's own heading counts build it within this generation.
+        return dict(NOT_COMPUTED), False, None
     if counts is not None:
         requests_total, not_found, unknown, valid_until = counts
     else:

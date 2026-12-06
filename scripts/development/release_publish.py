@@ -405,7 +405,7 @@ def publish(authorize_path, assets_dir, pins_path, output):
     _require(final.get('draft') is False
              and final.get('prerelease') is False, 'PUBLISH_INCOMPLETE')
     immutable = final.get('immutable')
-    _require(immutable is not False, 'RELEASE_NOT_IMMUTABLE')
+    _require(immutable is True, 'RELEASE_NOT_IMMUTABLE')
     obs = {'schema_version': 'mcs.release-publish-observation.local.v1',
            'dry_run': False, 'github_release_id': release['id'],
            'tag': tag, 'commit': commit,
@@ -489,12 +489,17 @@ def verify_register(authorize_path, observation_path, pins_path, output):
                    if type(a) is dict}
     obs_assets = {a.get('name'): a for a in obs.get('assets') or []
                   if type(a) is dict}
-    vassets = []
     for name in sorted(_REGISTER_ASSET_NAMES):
-        pa = plan_assets.get(name)
-        oa = obs_assets.get(name)
-        _require(pa is not None and oa is not None,
+        _require(plan_assets.get(name) is not None
+                 and obs_assets.get(name) is not None,
                  'ASSET_MISSING:' + name)
+    # registerのexact asset照合は説明画像を含む公開集合全体が対象。
+    # plan/observation双方で同一名・sha256・size・asset_idを要求する。
+    _require(set(plan_assets) == set(obs_assets), 'ASSET_SET_MISMATCH')
+    vassets = []
+    for name in sorted(plan_assets):
+        pa = plan_assets[name]
+        oa = obs_assets[name]
         _require(oa.get('sha256') == pa.get('sha256')
                  and oa.get('size') == pa.get('size'),
                  'ASSET_MISMATCH:' + name)
@@ -657,19 +662,24 @@ def authorize(build_request_path, assets_dir, release_core_path,
             request_id=str(uuid.uuid4()), publication_id=pub_id,
             expected_revision=revision, fencing_token=fencing,
             data=asset['data'], content_type=asset['media_type'])
-        _api.register_manifest(base, token, manifest_req)
-        msha = _api.object_manifest_sha256(manifest_req)
-        for chunk in chunks:
-            _api.put_chunk(base, token, publication_id=pub_id,
-                           object_sha256=asset['sha256'],
-                           index=chunk['index'], manifest_sha256=msha,
-                           fencing_token=fencing,
-                           request_id=str(uuid.uuid4()),
-                           data=chunk['data'])
-        receipt = _api.verify_object(
-            base, token, request_id=str(uuid.uuid4()),
-            publication_id=pub_id, expected_revision=revision,
-            fencing_token=fencing, manifest_sha256=msha)
+        manifest_receipt = _api.register_manifest(base, token, manifest_req)
+        # retryではrequest_idが変わるが、中央は同bytesの既存objectを返す。
+        # chunk PUT/verifyのmanifest hashは中央に保存された正本へ合わせ、
+        # ready済みobjectの再upload自体は省く(finalize後のrecoveryを通す)。
+        msha = manifest_receipt['manifest_sha256']
+        receipt = manifest_receipt
+        if receipt.get('state') != 'ready':
+            for chunk in chunks:
+                _api.put_chunk(base, token, publication_id=pub_id,
+                               object_sha256=asset['sha256'],
+                               index=chunk['index'], manifest_sha256=msha,
+                               fencing_token=fencing,
+                               request_id=str(uuid.uuid4()),
+                               data=chunk['data'])
+            receipt = _api.verify_object(
+                base, token, request_id=str(uuid.uuid4()),
+                publication_id=pub_id, expected_revision=revision,
+                fencing_token=fencing, manifest_sha256=msha)
         _require(receipt.get('state') == 'ready', 'OBJECT_NOT_READY')
         receipts.append({'name': asset['name'], 'sha256': asset['sha256'],
                          'size': asset['size'], 'state': receipt['state']})
@@ -681,6 +691,23 @@ def authorize(build_request_path, assets_dir, release_core_path,
     _verify_plan_envelope(envelope, pins_path, pub_id, request)
     plan = _api.decode_plan(envelope)
     _require(plan.get('publication_id') == pub_id, 'PLAN_MISMATCH')
+    # finalize応答は署名済みhash/sizeだけを運び、中央生成metadata bytesは
+    # 別途asset read APIから同じ束縛で取得してpublish job artifactへ引き継ぐ。
+    candidate_names = {a['name'] for a in assets}
+    for spec in plan.get('assets', []):
+        name = spec.get('name')
+        if name in candidate_names:
+            continue
+        _require(name in _RESERVED_ASSET_NAMES, 'ASSET_MISSING:' + str(name))
+        data = _api.read_publication_asset(
+            base, token, request_id=str(uuid.uuid4()), publication_id=pub_id,
+            expected_revision=plan.get('revision'),
+            fencing_token=plan.get('fencing_token'), asset_name=name,
+            sha256=spec.get('sha256'), size=spec.get('size'))
+        path = Path(assets_dir) / name
+        tmp = path.with_name(path.name + '.tmp')
+        tmp.write_bytes(data)
+        os.replace(tmp, path)
     result = {'schema_version': 'mcs.release-authorize-result.local.v1',
               'dry_run': False, 'reservation': reservation,
               'object_receipts': receipts, 'publish_plan': plan,

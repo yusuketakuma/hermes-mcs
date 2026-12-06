@@ -1,0 +1,25 @@
+{
+  "category": "added",
+  "title": "対応待ちの確認状態を人の操作として残せるようにしました",
+  "summary": "「今日」の対応待ちで「確認した」「自分が担当する」「まとめへ回す」「MCSの外で対応済み」を記録できるようになりました。この記録は人の確認状態で、機械が項目を開いたり閉じたりする状態とは別に保存されます。対応待ちの一覧は種類で絞り込め、続きをカーソルで読めます。",
+  "upgrade": "在宅台帳は初回アクセス時に自動で移行されます。操作は訪問ケアの職員として署名している画面で行えます。",
+  "details": [
+    "人の確認状態は在宅台帳の別表に保存し、機械が原因の消滅で項目を閉じる処理とは混ぜません。",
+    "同じ項目の同じ操作をもう一度行うと、その操作だけが新しい記録へ更新されます。",
+    "一覧の応答には患者名を表示時だけ結合し、投稿本文は保存しません。",
+    "確認の記録と読み取りは、スナップショットにある項目（解消して閉じ、まだ削除されていないものを含む）で、かつ起動時の範囲（--projects など）に入る患者の項目だけを受け付ける。それ以外は「見つからない」として扱い、記録を残さない。",
+    "確認の記録を読み込めなかったときは、その旨を画面に表示する（未確認として見せない）。"
+  ],
+  "refs": [
+    "#596",
+    "#524",
+    "mcs/homecare/core/migrations/0006_followup_marks.sql",
+    "mcs/homecare/core/homecare_followups.py",
+    "mcs/views/followup_items.py",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/homecare/core/homecare_api.py",
+    "tests/views/test_followup_items.py",
+    "tests/homecare/test_homecare.py",
+    "mcs/ops/local_chat/local_chat_homecare.py"
+  ]
+}

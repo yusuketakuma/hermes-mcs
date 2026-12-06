@@ -1,13 +1,15 @@
 "use strict";
 // Pharmacy module screens: prescription history in the patient register and on the visit sheet.
 // Uses the core's el, api, hcPost and hc from homecare.js; routes live under api/hc/pharmacy/.
-const RX_LINE = [["drug_name", "薬剤名（必須）"], ["dose", "用量"], ["usage", "用法"], ["days", "日数", "number"]];
+const RX_LINE = [["drug_name", "薬剤名（必須）"], ["dose", "用量"], ["usage", "用法"], ["days", "日数", "number"], ["started_on", "配薬開始", "date"], ["ended_on", "配薬終了", "date"]];
 function rxLineRow(line = {}) {
   const row = el("div", null, "rx-line"), inputs = el("div", null, "hc-inline"), picked = el("p", null, "hc-note"), choices = el("div", null, "rx-choices");
   for (const [key, label, type] of RX_LINE) {
     const input = el("input"); input.name = key; input.placeholder = label; input.setAttribute("aria-label", label); input.type = type || "text"; input.autocomplete = "off";
     input.value = line[key] ?? ""; if (type === "number") {input.min = "1"; input.max = "365";}
-    inputs.append(input);
+    // A date field shows no placeholder, so its name stays visible beside it.
+    if (type === "date") {const labelled = el("label", null, "rx-date"); labelled.append(el("span", label), input); inputs.append(labelled);}
+    else inputs.append(input);
   }
   const name = inputs.querySelector('[name="drug_name"]');
   // The master code stays with the line it was chosen for; typing a different name drops it.
@@ -42,7 +44,8 @@ function rxLineRow(line = {}) {
 function rxLines(form) {
   return [...form.querySelectorAll(".rx-line")].map(row => {
     const value = name => row.querySelector(`[name="${name}"]`).value.trim();
-    const line = {drug_name: value("drug_name"), dose: value("dose"), usage: value("usage"), days: value("days") ? Number(value("days")) : null};
+    const line = {drug_name: value("drug_name"), dose: value("dose"), usage: value("usage"), days: value("days") ? Number(value("days")) : null,
+                  started_on: value("started_on") || null, ended_on: value("ended_on") || null};
     if (row.dataset.code && row.dataset.name === line.drug_name) {line.code_system = row.dataset.system; line.drug_code = row.dataset.code;}
     return line;
   });
@@ -79,12 +82,14 @@ function rxForm(patientId, record, onSaved) {
   return form;
 }
 function rxTable(lines) {
-  const labels = RX_LINE.map(([, label]) => label.replace("（必須）", ""));
+  // One 配薬期間 column holds both dates, so the headings match the cells.
+  const labels = [...RX_LINE.slice(0, 4).map(([, label]) => label.replace("（必須）", "")), "配薬期間"];
   const {table, body} = rowTable(labels);
   for (const line of lines) {
     const row = el("tr");
     // Each cell names its field, which phones show in place of the hidden column headings.
-    [line.drug_name, line.dose, line.usage, line.days ? `${line.days}日分` : ""].forEach((value, index) => {
+    const period = line.started_on || line.ended_on ? `${line.started_on ? dayLabel(line.started_on) : ""}〜${line.ended_on ? dayLabel(line.ended_on) : ""}` : "";
+    [line.drug_name, line.dose, line.usage, line.days ? `${line.days}日分` : "", period].forEach((value, index) => {
       const cell = el("td", value || "—", value ? null : "hc-none"); cell.dataset.label = labels[index]; row.append(cell);
     });
     body.append(row);

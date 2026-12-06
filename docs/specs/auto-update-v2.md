@@ -275,6 +275,7 @@ publisher helperは`publisher_policy`が認めたworkflow/helper/toolchain closu
 `github.sha`はpublisher側のsource pinとして使えるが、targetには使わない。中央はOIDCのworkflow_shaに存在するworkflow/helperのdigestが承認closureと一致することを確認する。
 変更のない別main commitで実行されることは許せるが、helper/blobが違えば新しい方針承認まで拒否する。`.github`全体を無条件に信じない。
 Git、gh、Pythonの実バージョンと配布digestを`publisher-toolchain.lock`へ記録する。ghにverify/verify-assetの必要能力がなければfail closed。根拠のないSHA値を本書では作らない。
+GitHub hosted runnerの通常のimage更新でdigestだけが変わった場合に公開チェーンを永久停止させないため、固定release-publish workflowでは、同じ実行path・制限されたmajor/minor version・必要なgh能力を満たす実測へ限りrunner patch driftを受け入れる。この場合も実測したtoolchain lockをrun artifactへ残し、形状が合わない変更・能力不足・path変更はfail closedとする。手動計測や検証用の既定`check`は、従来どおりexact一致を要求する。
 
 ## 4. Candidateと検証受入の解決
 

@@ -136,7 +136,7 @@ def test_deleted_post_hides_retained_body_and_attachment(snapshot):
 
 
 def test_shared_summary_and_stamp_projection(snapshot, monkeypatch):
-    monkeypatch.setattr(local_chat_view, "structured_summary", lambda db, mid, **kwargs: ([f"合成要約 {mid}"], None))
+    monkeypatch.setattr(local_chat_view, "tiered_summary", lambda db, mid, **kwargs: ([f"合成要約 {mid}"], None, ()))
     result = chat.response(snapshot, {1}, "evidence", "project=1&message=1")["message"]
     assert result["summary_lines"] == ["合成要約 1"]
     assert result["stamp_line"] == "スタンプ 未取得"
@@ -144,20 +144,23 @@ def test_shared_summary_and_stamp_projection(snapshot, monkeypatch):
 
 
 def test_local_summary_flattens_embedded_group_lines(snapshot, monkeypatch):
-    monkeypatch.setattr(local_chat_view, "structured_summary",
-                        lambda db, mid, **kwargs: (["依頼・指示:\n　・確認\n　・連絡"], None))
+    monkeypatch.setattr(local_chat_view, "tiered_summary",
+                        lambda db, mid, **kwargs: (["依頼・指示:\n　・確認\n　・連絡"], None, ()))
     result = chat.response(snapshot, {1}, "evidence", "project=1&message=1")["message"]
     assert result["summary_lines"] == ["依頼・指示:", "　・確認", "　・連絡"]
 
 
 
 
-def test_local_chat_read_route_uses_grouped_summary_and_legacy_fallback(snapshot):
-    grouped = chat.response(snapshot, {1}, "evidence", "project=1&message=1")["message"]["summary_lines"]
-    assert grouped == ["依頼・指示: 看護師へ連絡", "自由文概要", "バイタル・測定: 体温 37.1℃"]
-    fallback = chat.response(snapshot, {1}, "evidence", "project=1&message=2")["message"]["summary_lines"]
-    assert any(line.startswith("閾値超過の測定値") for line in fallback)
-    assert not any(line.startswith("バイタル・測定:") for line in fallback)
+def test_local_chat_read_route_uses_the_tiered_summary_and_keeps_a_detail_line(snapshot):
+    tiered = chat.response(snapshot, {1}, "evidence", "project=1&message=1")["message"]["summary_lines"]
+    assert tiered == ["自由文概要", "📌 看護師へ連絡", "🌡 測定: 体温 37.1℃"]
+    zones = chat.response(snapshot, {1}, "evidence", "project=1&message=1")["message"]["summary_zones"]
+    assert [(zone["key"], [item["text"] for item in zone["items"]]) for zone in zones] == [
+        ("headline", ["自由文概要"]), ("action", ["看護師へ連絡"]), ("measurements", ["体温 37.1℃"])]
+    carried = chat.response(snapshot, {1}, "evidence", "project=1&message=2")["message"]["summary_lines"]
+    assert any("閾値超過の測定値" in line for line in carried)
+    assert not any(line.startswith("バイタル・測定:") for line in carried)
 
 
 def test_cursor_binds_query_patient_and_generation(snapshot):
@@ -322,7 +325,7 @@ def test_workspace_identifies_itself_and_explains_current_recommendation(capsys)
     assert "MCS訪問薬剤管理" in help_text and "現時点では利用を推奨していません。" in help_text
 
 
-_SCRIPT_ORDER = ("ui_kit.js", "app.js", "panels.js", "ops.js", "boot.js", "homecare.js", "pharmacy.js")
+_SCRIPT_ORDER = ("ui_kit.js", "app.js", "panels.js", "ops.js", "boot.js", "homecare.js", "pharmacy.js", "summary.js")
 
 
 def test_page_loads_scripts_in_dependency_order():
@@ -603,3 +606,58 @@ def test_a_view_that_does_not_exist_is_refused_before_the_room_is_checked(snapsh
         chat.response(snapshot, {1}, "synthetic_view", "project=2")
     with pytest.raises(ValueError, match="project_not_allowed"):
         chat.response(snapshot, {1}, "timeline", "project=2")
+
+
+def _summary_record(slot, entries, **counts):
+    return json.dumps({"slot": slot, "since": 1_000, "until": 4_600, "upcoming": None, "own": "みどり薬局",
+                       "total": len(entries) + counts.get("other", 0), "other": 0, "attachment_only": 0,
+                       "entries": entries, **counts}, ensure_ascii=False)
+
+
+def test_summary_screen_lists_records_newest_first_within_the_staff_scope(tmp_path):
+    path = tmp_path / "ledger.db"
+    store = ledger.Ledger(str(path))
+    try:
+        with store.db:
+            for pid, name in ((1, "合成 花子"), (2, "非対象 太郎")):
+                store.db.execute("INSERT INTO patients(project_id,patient_name,fetch_state) VALUES(?,?,'incomplete')",
+                                 (pid, name))
+            store.artifact_add_tx("periodic_summary", _summary_record("2026-12-05T08:00:00+09:00", []))
+            for hour in range(9, 21):
+                store.artifact_add_tx("periodic_summary", _summary_record(f"2026-12-05T{hour:02d}:00:00+09:00", [
+                    {"section": "pharmacy", "project_id": 1, "message_id": 10, "posted_at": 4_000,
+                     "summary": "合成薬Aの残薬を確認してほしい"},
+                    {"section": "admission", "project_id": 2, "message_id": 11, "posted_at": 4_100, "summary": "入院"},
+                    {"section": "unsummarized", "project_id": 1, "message_id": 12, "posted_at": 4_200, "summary": None},
+                ], other=3))
+        snapshot = ledger.publish_snapshot(str(path), str(tmp_path / "snapshots"))
+    finally:
+        store.close()
+    first = chat.response(snapshot, {1}, "summaries", "")
+    assert [item["slot"][11:16] for item in first["items"]] == [f"{h:02d}:00" for h in range(20, 10, -1)]
+    newest = first["items"][0]
+    assert [(s["key"], s["title"]) for s in newest["sections"]] == [
+        ("pharmacy", "薬局に関係する内容"), ("unsummarized", "要約がまだない投稿")]
+    assert newest["sections"][0]["entries"][0]["name"] == "合成 花子"
+    assert [(s["icon"], s["short"]) for s in newest["sections"]] == [("💊", "薬局"), ("⏳", "要約待ち")]
+    assert newest["outside_scope"] == 1 and newest["other"] == 3
+    assert "非対象" not in json.dumps(first, ensure_ascii=False)
+    assert chat.read_subject("summaries", "", first) == (None, [1], False)
+    rest = chat.response(snapshot, {1}, "summaries", "cursor=" + first["next_cursor"])
+    assert [item["slot"][11:16] for item in rest["items"]] == ["10:00", "09:00", "08:00"]
+    assert rest["next_cursor"] is None and rest["items"][-1]["sections"] == []
+    everyone = chat.response(snapshot, None, "summaries", "")["items"][0]
+    assert [s["key"] for s in everyone["sections"]] == ["pharmacy", "admission", "unsummarized"]
+    assert everyone["outside_scope"] == 0
+    for query in ("cursor=abc", "project=1", "q=合成", "message=10"):
+        with pytest.raises(ValueError, match="bad_arguments"):
+            chat.response(snapshot, {1}, "summaries", query)
+
+
+def test_summary_screen_follows_the_configured_switch(monkeypatch):
+    import mcs_util
+    import periodic_summary_view
+    monkeypatch.setattr(mcs_util, "config_read_state", lambda: ({"periodic_summary": {"enabled": True}}, "read"))
+    assert periodic_summary_view.enabled() is True
+    monkeypatch.setattr(mcs_util, "config_read_state", lambda: ({}, "missing"))
+    assert periodic_summary_view.enabled() is False

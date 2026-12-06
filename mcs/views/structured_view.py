@@ -236,11 +236,13 @@ _VFLAG_LABEL = {"spo2": "SpO2", "sbp": "収縮期BP", "bs": "BS"}
 
 
 def _head_ranked(llm: dict | None, v1: dict, urgency: str | None = None,
-                 urgency_suffix: str = "", *, context=(None, None, "patient")) -> list[tuple[int, str]]:
+                 urgency_suffix: str = "", *, context=(None, None, "patient"),
+                 unique_points: bool = False) -> list[tuple[int, str]]:
     """Head lines with their plain-surface rank, fixed where each line is built.
 
     The free-text summary and 要点 never go through prefix matching, so a
-    summary that begins with a label word (薬剤…, 依頼…) keeps its slot."""
+    summary that begins with a label word (薬剤…, 依頼…) keeps its slot.
+    ``unique_points`` lists a repeated 要点 once (the tiered summary)."""
     selected = llm is not None
     llm = llm or {}
     lines: list[tuple[int, str]] = []
@@ -251,6 +253,8 @@ def _head_ranked(llm: dict | None, v1: dict, urgency: str | None = None,
         lines.append((1, summary.strip()))
     pts = [p.strip() for p in _items(llm, "points")
            if isinstance(p, str) and p.strip()]
+    if unique_points:
+        pts = list(dict.fromkeys(pts))
     if pts:
         lines.append((1, "要点: " + " / ".join(pts)))
     # LLM omissions can encode negation, subject or temporal exclusions.
@@ -650,25 +654,39 @@ URGENCY_REVIEW_RAISED_LINE = "緊急度: 要確認（対象人物・時点の根
 
 def structured_lines(db, mid: int, *, drug_candidates: bool = True,
                      plain: bool = False, request_first: bool = False,
-                     grouped: bool = False) -> list[str]:
+                     grouped: bool = False, tiered: bool = False) -> list[str]:
     """Compact structured summary from extract_v1 + the current fact
     artifact (canonical_projection shadows extract_llm).  Returns []
     when nothing usable exists (caller falls back to raw only).
     ``request_first`` (plain only) is the layout-6 card order: 📌 依頼 and
     薬剤 read before the summary."""
     return structured_summary(db, mid, drug_candidates=drug_candidates, plain=plain,
-                              request_first=request_first, grouped=grouped)[0]
+                              request_first=request_first, grouped=grouped, tiered=tiered)[0]
 
 
 def structured_summary(db, mid: int, *, drug_candidates: bool = True, plain: bool = False,
-                       request_first: bool = False, grouped: bool = False) -> tuple[list[str], dict | None]:
+                       request_first: bool = False, grouped: bool = False,
+                       tiered: bool = False) -> tuple[list[str], dict | None]:
     """``(structured_lines, urgency)``: the summary lines and the urgency reading they word
     (clinical_urgency.message_urgency_details plus ``qc_note``), or None when nothing usable exists."""
+    return _summary(db, mid, drug_candidates=drug_candidates, plain=plain, request_first=request_first,
+                    grouped=grouped, tiered=tiered)[:2]
+
+
+def tiered_summary(db, mid: int, *, drug_candidates: bool = True) -> tuple[list[str], dict | None, tuple]:
+    """``(structured_lines, urgency, zones)`` of the tiered summary. ``zones`` are the
+    post_summary_tiers zones behind the lines, each item holding the rows and evidence it stands for;
+    empty when the post keeps its legacy lines."""
+    return _summary(db, mid, drug_candidates=drug_candidates, plain=True, request_first=True,
+                    grouped=False, tiered=True)
+
+
+def _summary(db, mid, *, drug_candidates, plain, request_first, grouped, tiered):
     v1 = mcs_queries.current_message_extract(db, "extract_v1", mid) or {}
     selected = mcs_queries.current_message_facts(db, mid)
     llm = selected or {}
     if not v1 and not llm:
-        return [], None
+        return [], None, ()
     source, joined = (None, False) if db is None else _source_row(db, mid)
     # without a patients table the urgency read keeps its own source query (and its error)
     details = clinical_urgency.message_urgency_details(
@@ -686,7 +704,7 @@ def structured_summary(db, mid: int, *, drug_candidates: bool = True, plain: boo
             suffix = f" — 根拠:「{details['reasons'][0]}」"  # uncut: the tail may negate or qualify
         suffix += details["qc_note"]
     context = (None, None, "patient") if db is None else _source_context_row(source)
-    head = _head_ranked(selected, v1, urgency, suffix, context=context)
+    head = _head_ranked(selected, v1, urgency, suffix, context=context, unique_points=tiered)
     lines: list[str] = [line for _, line in head]
     if details["held"]:
         lines.append(URGENT_REQUEST_LINE if details["kind"] == "request" else
@@ -734,7 +752,7 @@ def structured_summary(db, mid: int, *, drug_candidates: bool = True, plain: boo
             lines = [REQUEST_MARK + line if at >= len(head) and line.startswith("依頼:") else line
                      for at, line in enumerate(lines)]
         lines = [line for _, line in sorted(zip(ranks, lines), key=lambda pair: pair[0])]
-    if grouped:
+    if grouped or tiered:
         import post_summary
         # Urgency is outside the grouped clinical detail frame.  Detail lines
         # the IR cannot represent yet keep the whole post on the legacy path.
@@ -745,6 +763,24 @@ def structured_summary(db, mid: int, *, drug_candidates: bool = True, plain: boo
         frame = post_summary.post_summary_from_documents(
             v1, llm, body=body or "", patient_name=patient_name, default_subject=default,
             legacy_lines=lines, selected_facts=selected is not None)
+        if tiered:
+            import post_summary_tiers
+            # the summary sentence leads; 要点 restates the rows below it, so it only stands in for a missing summary
+            has_summary = isinstance(llm.get("summary"), str) and llm["summary"].strip()
+            # detail lines the frame cannot represent join the zone they belong to
+            carried = {zone: [line for line in lines if line.startswith(prefix)]
+                       for zone, prefix in (('medication', '服薬管理（'), ('measurements', '閾値超過の測定値'))}
+            if db is not None:
+                import measurement_trend
+                # readings of earlier posts, stored when this post's card was made (never read here)
+                carried['measurements'] += post_summary_tiers.trend_lines(measurement_trend.frozen(db, mid))
+            headline = free_text[:1] if has_summary else free_text
+            tiered_lines, zones = post_summary_tiers.render_tiered(frame, headline, carried=carried, max_chars=1000)
+            if not zones:
+                return lines, details, ()
+            lead = tuple(post_summary_tiers.TierZone(key, '', tuple(post_summary_tiers.TierItem(line, ()) for line in found))
+                         for key, found in (('urgent', urgent), ('headline', headline)) if found)
+            return urgent + tiered_lines, details, lead + zones
         unsupported = unsupported or any(
             group.key == 'requests' and any(row.state.get('verification') == 'candidate' for row in group.rows)
             for group in frame.groups)
@@ -765,7 +801,7 @@ def structured_summary(db, mid: int, *, drug_candidates: bool = True, plain: boo
             else:
                 detail_lines = free_text + grouped_lines
             lines = urgent + detail_lines
-    return lines, details
+    return lines, details, ()
 
 
 # 緊急度 → 概要・要点 → 依頼 → 薬剤 → 臨床所見（バイタル・検査・症状） → 予定 → 区分

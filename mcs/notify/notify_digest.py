@@ -179,11 +179,6 @@ def _listed(rows) -> list:
                               if len(rows) > MAX_LIST else [])
 
 
-def _recent_posts(db, until, ok, where, params=()) -> list:
-    """直近OWN_POST_DAYS日（投稿時刻）の未削除・非アーカイブ投稿。"""
-    return followup_queue.recent_posts(db, until, ok, where, params)
-
-
 def _own_unreacted(db, until, ok, room, self_id) -> list:
     """本人のroot投稿で他者の反応が観測されていないもの。未取得・不正は別に数える。"""
     found = followup_queue.own_unreacted_rows(db, until, ok, self_id)
@@ -209,12 +204,6 @@ def _response_state_text(state) -> str:
     return f"自分の返信{reply_text}・{stamp_text}"
 
 
-def _response_state(db, r, self_id, as_of) -> tuple:
-    """(本人の後続返信あり, 本人スタンプ表示) — 同スレッド・投稿後のみ数える。"""
-    replied, mine, state = followup_queue.response_state(db, r, self_id, as_of)
-    return replied, mine, _response_state_text(state)
-
-
 _UNREAD = followup_queue.UNREAD  # an omitted latest-signal read; {} is a real (empty) read
 
 
@@ -231,14 +220,21 @@ def _addressed_unanswered(db, until, ok, room, self_id, signals_on,
         if r["kind"] == "signal":
             text = f"・{room(r['project_id'])} 薬剤師宛の依頼に返信の記録なし・{state}"
         else:
-            text = (f"・{room(r['project_id'])} 自分宛・"
+            target = {"station": "自事業所宛", "staff": "自事業所の職員宛"}.get(
+                r.get("addressed_kind"), "自分宛")
+            text = (f"・{room(r['project_id'])} {target}・"
                     f"{_ago(until - r['posted_at_ts'])}・{state}")
         rows.append((r["project_id"], text))
     rows = [(t, {pid}) for pid, t in rows]
-    notes = [] if self_id is not None else [
-        "本人の送信者IDが不明のためメンションは判定していません。"]
-    if found["station"]:
-        notes.append(f"施設宛: {found['station']}投稿")
+    notes = []
+    if self_id is None:
+        notes.append("本人の送信者IDが不明のため本人宛と返信は判定していません。"
+                     if found.get("own_identity_known") else
+                     "本人の送信者IDが不明のためメンションは判定していません。")
+    if found.get("station_own"):
+        notes.append(f"自事業所宛: {found['station_own']}投稿")
+    if found.get("station_other"):
+        notes.append(f"他の施設宛: {found['station_other']}投稿")
     if found["unknown"]:
         notes.append(f"宛先不明: {found['unknown']}投稿")
     if not rows and not found["station"] and not found["unknown"] and not (

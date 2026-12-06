@@ -53,7 +53,9 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/development/publisher_toolchain.py check \
-            --lock deployment/release-publisher/publisher-toolchain.lock
+            --lock deployment/release-publisher/publisher-toolchain.lock \
+            --allow-runner-drift \
+            --measured-output publisher-toolchain-measured.json
       - name: fetch upstream hint and acceptance artifacts
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -63,6 +65,7 @@ jobs:
           INPUT_REQUEST_ID: ${{ inputs.request_id }}
           INPUT_ACCEPTANCE_ID: ${{ inputs.acceptance_id }}
           MCS_PUBLISH_API_BASE: ${{ vars.MCS_PUBLISH_API_BASE }}
+          MCS_PUBLISH_OIDC_AUDIENCE: ${{ vars.MCS_PUBLISH_OIDC_AUDIENCE }}
           MCS_RELEASE_POLICY_SHA256: ${{ vars.MCS_RELEASE_POLICY_SHA256 }}
           UPSTREAM_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           REPOSITORY_ID: ${{ github.repository_id }}
@@ -137,6 +140,7 @@ jobs:
             build-request.json
             acceptance/acceptance.json
             acceptance-register-receipt.json
+            publisher-toolchain-measured.json
           retention-days: 7
           if-no-files-found: error
 
@@ -203,7 +207,8 @@ jobs:
           set -euo pipefail
           # lock・policy等のdeployment資料はpublisher source側にある。
           python3 publisher-src/scripts/development/publisher_toolchain.py check \
-            --lock publisher-src/deployment/release-publisher/publisher-toolchain.lock
+            --lock publisher-src/deployment/release-publisher/publisher-toolchain.lock \
+            --allow-runner-drift
       - name: verify candidate source manifest (PUB20)
         run: |
           set -euo pipefail
@@ -269,7 +274,8 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/development/publisher_toolchain.py check \
-            --lock deployment/release-publisher/publisher-toolchain.lock
+            --lock deployment/release-publisher/publisher-toolchain.lock \
+            --allow-runner-drift
       - name: fetch artifacts
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -282,6 +288,7 @@ jobs:
         env:
           MCS_PUBLISH_EXECUTE: "1"
           MCS_PUBLISH_API_BASE: ${{ vars.MCS_PUBLISH_API_BASE }}
+          MCS_PUBLISH_OIDC_AUDIENCE: ${{ vars.MCS_PUBLISH_OIDC_AUDIENCE }}
           MCS_PUBLISH_GITHUB_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
@@ -323,7 +330,8 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/development/publisher_toolchain.py check \
-            --lock deployment/release-publisher/publisher-toolchain.lock
+            --lock deployment/release-publisher/publisher-toolchain.lock \
+            --allow-runner-drift
       - name: fetch authorize result
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -370,7 +378,8 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/development/publisher_toolchain.py check \
-            --lock deployment/release-publisher/publisher-toolchain.lock
+            --lock deployment/release-publisher/publisher-toolchain.lock \
+            --allow-runner-drift
       - name: fetch artifacts
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -410,6 +419,7 @@ jobs:
         env:
           MCS_PUBLISH_EXECUTE: "1"
           MCS_PUBLISH_API_BASE: ${{ vars.MCS_PUBLISH_API_BASE }}
+          MCS_PUBLISH_OIDC_AUDIENCE: ${{ vars.MCS_PUBLISH_OIDC_AUDIENCE }}
           MCS_PUBLISH_GITHUB_REPO: ${{ github.repository }}
           MCS_VERIFIER_CLOSURE_SHA256: ${{ vars.MCS_VERIFIER_CLOSURE_SHA256 }}
           MCS_PUBLISH_TOOLCHAIN_SHA256: ${{ vars.MCS_PUBLISH_TOOLCHAIN_SHA256 }}

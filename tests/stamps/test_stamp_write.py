@@ -1118,6 +1118,23 @@ def test_local_enqueue_accepts_a_valid_operation(scene):
     assert row is not None and json.loads(row[0])["request"]["actor"] == "homecare:7"
 
 
+def test_local_screen_reads_a_failed_latest_fetch_as_unknown_like_the_chat_card(scene):
+    ledger, cfg, root, _api, _token = scene
+    req = {"project_id": 1, "message_id": 100}
+    assert stamp_write.live_post_state(ledger.db, req)[0]["state"] == "observed"
+    # The failed fetch keeps the earlier reactions and their time; neither path may trust them.
+    ledger.db.execute("UPDATE message_metadata SET last_error='fetch_failed' "
+                      "WHERE message_id=100 AND source='capture'")
+    ledger.db.commit()
+    meta = message_observations.get_message_metadata(ledger.db, 100)
+    assert meta["reactions"] is not None and meta["reactions_observed_at"] is not None
+    own = {"type": None, "state": "unknown", "observed_at": None}
+    assert stamp_write.live_post_state(ledger.db, req) == (own, None)
+    assert stamp_write._own(meta) == own
+    assert stamp_write._enqueue_local_tx(
+        ledger.db, _local_req(), _local_cfg(cfg), root, NOW)[0] == "stamp_observation_required"
+
+
 def test_local_enqueue_refuses_unlisted_operators_archived_patients_and_bad_own(scene):
     ledger, cfg, root, api, _token = scene
     cfg = _local_cfg(cfg)

@@ -428,6 +428,7 @@ def test_station_roster_follows_profile_cadence(tmp_path, monkeypatch):
     assert seen == [prof["stations"]]
     assert result["station_staff"] == "updated" and result["errors"] == []
     assert self_identity.latest_station_staff(db.db) == roster
+    assert self_identity.own_station_ids(db.db) == frozenset({7})
     failing = Adapter()
     failing.fail = True
     result = {"errors": []}

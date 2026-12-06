@@ -209,7 +209,7 @@ def command(args, *, services) -> int:
     import config_edit
     import mcs_util
 
-    cfg = mcs_util.load_config_checked()
+    cfg = mcs_util.load_config_checked(missing_ok=True)
     if cfg is None:
         print("設定を読み取れないため変更していません。mcs_setup.py check で確認してください。")
         return 1
@@ -337,9 +337,18 @@ def enroll_command(args) -> int:
     if not ledger.exists():
         print("訪問記録の台帳がまだありません。先に mcs setup remote で常駐画面を設定してください。")
         return 1
+    cfg = mcs_util.load_config_checked(missing_ok=True)
+    if cfg is None:
+        print("config.json を読めないため、有効にするモジュールが分かりません。mcs_setup.py check で確認してください。")
+        return 1
+    try:
+        modules = homecare_catalog.configured(cfg)
+    except ValueError:
+        print(homecare_catalog.refusal(cfg))
+        return 1
     db = None
     try:
-        db = homecare_store.connect(ledger, homecare_catalog.registry(("pharmacy",)).modules)
+        db = homecare_store.connect(ledger, homecare_catalog.registry(modules).modules)
         try:
             if args.first_admin:
                 token = homecare_sessions.issue_enrollment(db, first_admin=True)
@@ -358,7 +367,6 @@ def enroll_command(args) -> int:
     finally:
         if db is not None:
             db.close()
-    cfg = mcs_util.load_config_checked() or {}
     host = (remote_access(cfg) or {}).get("tailnet_host")
     print("登録リンクを発行しました。30分以内・1回だけ使えます。トークンは再表示できません。")
     if host:

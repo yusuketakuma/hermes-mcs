@@ -11,15 +11,18 @@ import json
 import os
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from adapters.sdc import release_auto_contract as contract
 
 API_BASE_ENV = 'MCS_PUBLISH_API_BASE'
+OIDC_AUDIENCE_ENV = 'MCS_PUBLISH_OIDC_AUDIENCE'
+DEFAULT_OIDC_AUDIENCE = 'csdc-publisher'
 CHUNK_BYTES = 16 * 1024 * 1024
 MAX_CHUNKS = 16
 MAX_OBJECT_BYTES = 256 * 1024 * 1024
-MAX_RESPONSE_BYTES = 1024 * 1024
+MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 PLAN_PURPOSE = 'mcs-publication-plan-v3'
 
 
@@ -118,8 +121,13 @@ def oidc_token(env=None, *, opener=None):
     req_token = env.get('ACTIONS_ID_TOKEN_REQUEST_TOKEN')
     if not url or not req_token:
         raise PublishApiError('OIDC_UNAVAILABLE')
+    audience = env.get(OIDC_AUDIENCE_ENV) or DEFAULT_OIDC_AUDIENCE
+    if not isinstance(audience, str) or not audience or len(audience) > 256:
+        raise PublishApiError('OIDC_INVALID')
+    url += ('&' if '?' in url else '?') + 'audience=' + urllib.parse.quote(
+        audience, safe='')
     req = urllib.request.Request(
-        url, data=b'', method='POST',
+        url, method='GET',
         headers={'authorization': 'Bearer ' + req_token,
                  'accept': 'application/json'})
     open_fn = opener or _opener().open
@@ -258,6 +266,31 @@ def finalize_request(*, publication_id, expected_revision, fencing_token,
     return _parse('PublicationFinalizeRequest', doc)
 
 
+def read_publication_asset(base, token, *, request_id, publication_id,
+                           expected_revision, fencing_token, asset_name,
+                           sha256, size, opener=None):
+    """finalizeで中央生成されたmetadata asset bytesをplan hash/sizeへ束縛して読む。"""
+    body = {'schema_version': 'mcs.publication-asset-read-request.v3',
+            'request_id': request_id, 'publication_id': publication_id,
+            'expected_revision': expected_revision,
+            'fencing_token': fencing_token,
+            'asset_name': asset_name, 'sha256': sha256, 'size': size}
+    doc = _post(base, '/v3/mcs/publications/assets/read', token, body,
+                'PublicationAsset', opener=opener)
+    if (doc.get('request_id') != request_id
+            or doc.get('publication_id') != publication_id
+            or doc.get('asset_name') != asset_name
+            or doc.get('sha256') != sha256 or doc.get('size') != size):
+        raise PublishApiError('RESPONSE_INVALID')
+    try:
+        data = base64.b64decode(doc.get('content_base64', ''), validate=True)
+    except Exception:
+        raise PublishApiError('RESPONSE_INVALID') from None
+    if len(data) != size or sha256_bytes(data) != sha256:
+        raise PublishApiError('ASSET_MISMATCH')
+    return data
+
+
 def finalize(base, token, finalize_request_doc, *, opener=None):
     """SignedEnvelopeを返す。呼出側がpurpose/payload/署名を検証する。"""
     raw = api_request('POST', base + '/v3/mcs/publications/finalize',
@@ -389,11 +422,22 @@ def github_get_tag(repo, sha, token, *, opener=None):
 
 
 def github_find_release_by_tag(repo, tag, token, *, opener=None):
-    """GET /releases/tags/{tag}。404はNone、draftも返す。"""
-    status, doc = _github_call(
-        'GET', GITHUB_API + '/repos/' + repo + '/releases/tags/' + tag,
-        token, opener=opener, not_found_none=True)
-    return doc if isinstance(doc, dict) else None
+    """GET /releases 全pageからtag一致を返す。
+
+    `/releases/tags/{tag}` はpublished release専用でdraftを返さないため、
+    中断後のdraft復旧にはpush権限で見えるlist endpointを使う。"""
+    for page in range(1, MAX_GITHUB_PAGES + 1):
+        status, doc = _github_call(
+            'GET', GITHUB_API + '/repos/' + repo + '/releases?per_page=100&page='
+            + str(page), token, opener=opener)
+        if not isinstance(doc, list):
+            raise PublishApiError('GITHUB_RESPONSE_INVALID')
+        for release in doc:
+            if isinstance(release, dict) and release.get('tag_name') == tag:
+                return release
+        if len(doc) < 100:
+            return None
+    raise PublishApiError('GITHUB_PAGINATION_LIMIT')
 
 
 def github_create_draft(repo, *, tag_name, target_commitish, token,
@@ -434,17 +478,15 @@ def github_upload_asset(release, name, data, token, *, opener=None):
     template = release.get('upload_url') if isinstance(release, dict) else None
     if not isinstance(template, str):
         raise PublishApiError('GITHUB_RESPONSE_INVALID')
-    from urllib.parse import urlparse, parse_qsl, urlencode, urlunparse
-    parsed = urlparse(template)
+    from urllib.parse import urlparse, urlencode, urlunparse
+    parsed = urlparse(template.split('{?', 1)[0])
     if parsed.scheme != 'https' or parsed.hostname != 'uploads.github.com' \
-            or parsed.username or parsed.password or parsed.fragment:
+            or parsed.username or parsed.password or parsed.fragment or parsed.query:
         raise PublishApiError('GITHUB_UPLOAD_URL_INVALID')
-    if ('/releases/' + str(release.get('id')) + '/assets') not in parsed.path:
+    if parsed.path != ('/repos/' + github_repo_slug() + '/releases/'
+                       + str(release.get('id')) + '/assets'):
         raise PublishApiError('GITHUB_UPLOAD_URL_INVALID')
-    query = dict(parse_qsl(parsed.query))
-    url = urlunparse(parsed._replace(
-        query=urlencode({'name': name, **({'label': query['label']}
-                                          if 'label' in query else {})})))
+    url = urlunparse(parsed._replace(query=urlencode({'name': name})))
     status, doc = _github_call(
         'POST', url, token, raw=data,
         headers={'content-type': 'application/octet-stream',

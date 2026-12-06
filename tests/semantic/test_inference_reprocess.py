@@ -1001,7 +1001,8 @@ def test_continuous_arrivals_and_adoptions_do_not_starve_the_existing_keyset(sto
     monkeypatch.setattr(drain,'_process_job',lambda *a,**k: pytest.fail('planner dispatched an API worker'))
     monkeypatch.setattr(drain,'_reprocess_patient_state',lambda *a: 'pending')
     monkeypatch.setattr(semantic_reprocess, '_reprocess_patient_state', drain._reprocess_patient_state)
-    previous = _replay(store,limit=7)
+    uncapped = _cfg(loop_mode='off', reprocess_daily_job_limit=0, reprocess_patient_daily_limit=0)
+    previous = _replay(store,uncapped,limit=7)
     initial = dict(_job(store,1))
     assert previous['cursor']==7 and previous['upper']==120
     seed_highwaters = [previous['seed_cursor']]
@@ -1010,7 +1011,7 @@ def test_continuous_arrivals_and_adoptions_do_not_starve_the_existing_keyset(sto
         store.db.execute('BEGIN IMMEDIATE')
         with store.db:
             store.bump_inference_analysis_epoch_tx()
-        report = _replay(store,limit=7)
+        report = _replay(store,uncapped,limit=7)
         assert report['processed']<=7 and not report['complete']
         if report['phase']==previous['phase'] and report['upper']==previous['upper']:
             assert report['cursor']>=previous['cursor']
@@ -2108,3 +2109,128 @@ def test_reprocess_target_growth_keeps_attempts_backoff_and_fences_old_token(sto
     assert grown['state'] == 'pending' and grown['attempts'] == 2
     assert grown['next_try'] == pytest.approx(later)
     assert not runtime.job_matches(store, token)
+
+
+def test_reprocess_daily_cap_pauses_without_losing_the_keyset_cursor(store):
+    for mid in (1, 2, 3):
+        _save(store, mid)
+    cfg = _cfg(loop_mode='off', reprocess_daily_job_limit=2, reprocess_patient_daily_limit=0)
+    report = _replay(store, cfg, limit=10)
+    assert report['processed'] == 2 and report['cap_total'] == 2
+    assert report['cursor'] == 2 and report['cap_wait_until'] is not None
+    assert _job(store, 1) is not None and _job(store, 2) is not None and _job(store, 3) is None
+    waiting = _replay(store, cfg, limit=10)
+    assert waiting['status'] == 'cap_waiting' and waiting['processed'] == 0
+    assert waiting['cursor'] == 2 and _job(store, 3) is None
+
+
+def test_reprocess_patient_cap_defers_later_roots_until_the_next_window(store):
+    for mid in (1, 2, 3):
+        _save(store, mid)
+    cfg = _cfg(loop_mode='off', reprocess_daily_job_limit=0, reprocess_patient_daily_limit=1)
+    report = _replay(store, cfg, limit=10)
+    assert report['counts']['cap_deferred'] == 2
+    assert report['cursor'] == report['seed_cursor'] == 1
+    assert report['cap_wait_until'] is not None
+    assert _job(store, 1) is not None and _job(store, 2) is None and _job(store, 3) is None
+    waiting = _replay(store, cfg, limit=10)
+    assert waiting['status'] == 'cap_waiting' and waiting['processed'] == 0
+
+
+def _jst(day, hour):
+    from datetime import datetime
+    from site_time import JST
+    return datetime(2026, 12, day, hour, tzinfo=JST).timestamp()
+
+
+def test_reprocess_patient_deferrals_survive_a_daily_cap_stop_over_the_day_change(store, monkeypatch):
+    _patient(store, 2)
+    for mid, pid in ((1, 1), (2, 1), (3, 2), (4, 2)):
+        _save(store, mid, pid)
+    clock = [_jst(1, 12)]
+    monkeypatch.setattr(time, 'time', lambda: clock[0])
+    cfg = _cfg(loop_mode='off', reprocess_daily_job_limit=2, reprocess_patient_daily_limit=1)
+    first = _replay(store, cfg, limit=10)
+    # Post 2 waits for patient 1's window; the daily cap stops before post 4.
+    assert first['cap_deferred_ids'] == [2] and first['cursor'] == 3
+    assert _job(store, 2) is None and _job(store, 4, 2) is None
+    clock[0] = _jst(2, 9)
+    second = _replay(store, cfg, limit=10)
+    assert _job(store, 2) is not None and _job(store, 4, 2) is not None
+    assert second['cap_day'] == '2026-12-02' and second['cap_total'] == 2
+    assert second['cap_deferred_ids'] == [] and second['phase'] == 'verify'
+
+
+def test_reprocess_cap_day_follows_jst_midnight_not_the_host_zone(monkeypatch):
+    monkeypatch.setenv('TZ', 'America/Los_Angeles')
+    time.tzset()
+    try:
+        late = _jst(1, 23)
+        assert semantic_reprocess._reprocess_next_day(late) == _jst(2, 0)
+        progress = {'phase': 'seed', 'cursor': 0, 'seed_cursor': 0}
+        assert semantic_reprocess._reprocess_cap_state(progress, late)['cap_day'] == '2026-12-01'
+        assert semantic_reprocess._reprocess_cap_state(progress, _jst(2, 0))['cap_day'] == '2026-12-02'
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
+def test_concurrent_reprocess_ticks_never_count_one_cap_window_twice(store, monkeypatch):
+    for mid in (1, 2, 3):
+        _save(store, mid)
+    cfg = _cfg(loop_mode='off', reprocess_daily_job_limit=2, reprocess_patient_daily_limit=0)
+    target_state = semantic_store.reprocess_target_state
+    inner = []
+
+    def racing_state(*args, **kwargs):
+        if not inner:
+            inner.append(None)
+            inner[0] = _replay(store, cfg, limit=10)
+        return target_state(*args, **kwargs)
+
+    monkeypatch.setattr(semantic_store, 'reprocess_target_state', racing_state)
+    outer = _replay(store, cfg, limit=10)
+    assert outer['status'] == 'source_changed' and outer['processed'] == 0
+    assert inner[0]['cap_total'] == 2
+    progress = semantic_reprocess._sched_state(store)['inference_reprocess']
+    assert progress['cap_total'] == 2 and progress['cursor'] == 2
+    assert _job(store, 3) is None
+
+
+def test_status_shows_reprocess_waiting_for_the_cap_window(store):
+    import semantic
+    assert semantic.status_report(store, _cfg())['reprocess_cap']['status'] == 'unverified'
+    for mid in (1, 2, 3):
+        _save(store, mid)
+    cfg = _cfg(loop_mode='off', reprocess_daily_job_limit=2, reprocess_patient_daily_limit=0)
+    report = _replay(store, cfg, limit=10)
+    cap = semantic.status_report(store, cfg)['reprocess_cap']
+    assert cap['status'] == 'cap_waiting' and cap['wait_until'] == report['cap_wait_until']
+    assert cap['adopted'] == 2 and cap['deferred'] == 0
+
+
+def test_implementation_only_prompt_edit_gives_no_new_attempt_budget(store, monkeypatch):
+    import semantic_llm
+    _save(store)
+    _replay(store)
+    with store.db:
+        store.db.execute("UPDATE fetch_jobs SET state='failed',attempts=6 WHERE kind='semantic'")
+    _waiting(store)
+    before = dict(_job(store))
+    generation = runtime.execution_generation(semantic_policy.runtime_config(_cfg(loop_mode='off'))[0])
+    for name in ('_FACT_V2_PROMPT', '_FACT_V2_REQUEST_FOLLOWING_PROMPT', '_FACT_V2_REPAIR_SUFFIX'):
+        monkeypatch.setattr(semantic_llm, name, getattr(semantic_llm, name) + '\n')
+    assert runtime.execution_generation(semantic_policy.runtime_config(_cfg(loop_mode='off'))[0]) == generation
+    report = _waiting(store)
+    assert dict(_job(store)) == before
+    assert report['waiting_reasons']['messages'] == {'failed': 1}
+
+
+def test_reprocess_cap_config_is_validated():
+    scfg, errors = semantic_policy.runtime_config(_cfg(loop_mode='off'))
+    assert not errors and scfg['reprocess_daily_job_limit'] == 200
+    assert scfg['reprocess_patient_daily_limit'] == 20
+    for key, value in (('reprocess_daily_job_limit', -1), ('reprocess_patient_daily_limit', 1001),
+                       ('reprocess_daily_job_limit', 1.5)):
+        _scfg, errors = semantic_policy.runtime_config(_cfg(loop_mode='off', **{key: value}))
+        assert f'config: semantic_{key}_invalid' in errors

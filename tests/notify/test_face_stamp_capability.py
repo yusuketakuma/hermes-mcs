@@ -54,7 +54,7 @@ def test_layout7_lineworks_footer_has_no_stamp_aggregate(led, monkeypatch):
     _seed_thread(led, mids=(100,))
     _dispatch(led, _intent(led, payload={"message_ids": [100]}), LINEWORKS)
     card = _card(led)
-    assert card["layout"] == notify_card_identity.QUIET_STAMP_LAYOUT
+    assert notify_card_identity.quiet_stamp_layout(card["layout"])
     for on in (True, False):
         cfg = {**LINEWORKS, "notify": {**LINEWORKS["notify"], "card_thread": on}}
         footer = notify_render.card_content(led.db, card, cfg=cfg)["footer"]

@@ -112,6 +112,9 @@ a.tel { color: var(--accent-ink); font-weight: 550; white-space: nowrap; }
 
 /* Inline forms (care team, MCS link, route) */
 .hc-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+.hc-card-list { display: grid; gap: 8px; margin-top: 12px; }
+.hc-card-list .text-button { padding-left: 0; text-align: left; overflow-wrap: anywhere; }
+.hc-card-list .card-actions { margin-top: 6px; }
 .hc-inline input { width: 160px; }
 .hc-inline .hc-field { display: flex; align-items: center; gap: 8px; }
 .hc-inline .hc-field select { width: auto; min-width: 10em; }
@@ -234,4 +237,80 @@ a.tel { color: var(--accent-ink); font-weight: 550; white-space: nowrap; }
   .visit-card { grid-template-columns: 58px minmax(0, 1fr); gap: 10px; padding: 10px 12px; }
   .visit-time:not(.visit-time-none) { font-size: var(--fs-xl); }
   .day-nav input { flex: 1; width: auto; font-size: var(--fs-lg); }
+}
+/* まとめ配信: the slots by day in a rail, the picked slot beside it. On phones the rail is a strip above. */
+.summary-layout { display: grid; grid-template-columns: 216px minmax(0, 1fr); gap: 24px; align-items: start; }
+.summary-rail { position: sticky; top: 0; display: grid; gap: 2px; max-height: calc(100dvh - var(--head-h) - 56px); overflow-y: auto; padding: 2px 4px 2px 2px; }
+.summary-rail .load-more { margin: 10px 0 0; justify-self: start; }
+.summary-slots { display: contents; }
+.summary-day { margin: 12px 0 2px; padding: 0 10px; font-size: var(--fs-xs); font-weight: 550; color: var(--muted); }
+.summary-day:first-child { margin-top: 0; }
+.summary-slot { display: grid; grid-template-columns: 3.3em auto minmax(0, 1fr); align-items: baseline; gap: 6px; padding: 6px 10px; border-radius: 8px; text-align: left; font-size: var(--fs-sm); color: var(--ink-2); }
+.summary-slot:hover { background: var(--bg-hover); }
+.summary-slot b { font-size: var(--fs); font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ink); }
+.summary-slot[aria-current="true"] { background: var(--accent-soft); color: var(--accent-ink); }
+.summary-slot[aria-current="true"] b { color: var(--accent-ink); }
+.summary-slot-empty, .summary-slot-empty b { color: var(--muted); font-weight: 400; }
+.summary-pane { min-width: 0; max-width: 920px; }
+.summary-slot-marks { justify-self: end; max-width: 100%; overflow: hidden; font-size: 11px; white-space: nowrap; }
+.summary-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; margin-bottom: 6px; }
+.summary-head h2 { font-size: var(--fs-xl); font-variant-numeric: tabular-nums; }
+.summary-period { font-size: var(--fs-sm); color: var(--muted); }
+.summary-head .tabs { margin-left: auto; }
+.summary-head .tab { padding: 2px 8px; font-size: var(--fs-xs); }
+/* One line of count badges: the legend of the icons, and the filter. */
+.summary-counts { display: flex; flex-wrap: wrap; gap: 4px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+.summary-count { gap: 3px; padding: 0 7px; line-height: 1.9; border: 1px solid transparent; }
+.summary-count b { font-weight: 700; font-variant-numeric: tabular-nums; }
+.summary-count-label { max-width: 8em; overflow: hidden; text-overflow: ellipsis; }
+button.summary-count { cursor: pointer; }
+button.summary-count:hover { border-color: var(--line-strong); }
+button.summary-count[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.summary-rows { margin: 0; padding: 0; list-style: none; }
+.summary-row { display: grid; grid-template-columns: 1.9em 3.3em minmax(5em, 8.5em) minmax(0, 1fr); gap: 8px; align-items: baseline; padding: 3px 0; border-top: 1px solid var(--line); line-height: 1.5; }
+.summary-row:first-child { border-top: 0; }
+.summary-row-break { border-top-color: var(--line-strong); }
+.summary-badge { justify-content: center; width: 1.9em; padding: 0; line-height: 1.6; }
+.summary-time { font-size: var(--fs-sm); color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.summary-who { justify-self: start; max-width: 100%; padding: 0; overflow: hidden; font-size: var(--fs); font-weight: 600; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+.summary-text { overflow-wrap: anywhere; }
+.summary-none { color: var(--muted); }
+.summary-notes { margin: 6px 0 0; font-size: var(--fs-xs); }
+/* Beside the sidebar the pane is too narrow for the rail: below 1000px the slots are a strip above it. */
+@media (max-width: 999px) {
+  .summary-layout { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .summary-rail { position: static; display: flex; gap: 6px; max-height: none; overflow-x: auto; padding: 2px 2px 6px; scrollbar-width: thin; }
+  .summary-rail .load-more { flex-shrink: 0; align-self: center; margin: 0 0 0 4px; }
+  .summary-day { flex-shrink: 0; align-self: center; margin: 0; padding: 0 2px 0 6px; white-space: nowrap; }
+  .summary-slot { flex-shrink: 0; grid-template-columns: auto; gap: 0; min-width: 68px; padding: 6px 10px; border: 1px solid var(--line); text-align: center; }
+  .summary-slot[aria-current="true"] { border-color: var(--accent); }
+  .summary-slot-marks:empty { display: none; }
+  .summary-slot-marks { justify-self: center; }
+}
+@media (max-width: 699px) {
+  .summary-head h2 { font-size: var(--fs-lg); }
+  .summary-count-icon + .summary-count-label { display: none; }
+  .summary-count[aria-pressed="true"] .summary-count-label { display: inline; }
+  .summary-row { grid-template-columns: 1.9em auto minmax(0, 1fr); gap: 0 8px; }
+  .summary-text { grid-column: 2 / -1; }
+}
+
+.output-box { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.output-box h4 { margin: 0 0 8px; font-size: var(--fs); }
+.output-form { margin-bottom: 4px; }
+.output-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.output-table th, .output-table td { padding: 5px 6px; border: 1px solid #999; text-align: left; vertical-align: top; }
+.output-table th { background: #eee; }
+/* The print list opens over the app as an in-page sheet; printing shows only that sheet. */
+.print-sheet { position: fixed; inset: 0; z-index: 50; overflow: auto; padding: 24px; background: var(--bg); color: #17202a; }
+.print-sheet h1 { margin: 8px 0 4px; font-size: var(--fs-lg); }
+.print-tools { justify-content: flex-end; }
+.hc-notice { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; }
+@media print {
+  body.printing { display: block; height: auto; overflow: visible; }
+  body.printing > :not(.print-sheet) { display: none !important; }
+  .print-sheet { position: static; overflow: visible; padding: 0; }
+  .print-tools { display: none; }
+  .output-table { font-size: 10px; }
+  .output-table th, .output-table td { padding: 3px 4px; }
 }

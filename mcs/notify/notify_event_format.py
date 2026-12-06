@@ -285,7 +285,25 @@ def format_event(ledger, ev, config) -> tuple[str, list[tuple[str, str]]]:
             raise semantic_send_gate.DeferredSend(stale)
         if stale:
             raise semantic_send_gate.StaleSend(stale)
-    if ev["kind"] in ("task_reminder", "daily_digest"):
+    if ev["kind"] == "periodic_summary":
+        # frozen at issue; turning the summary off drops a still-queued one
+        import summary_schedule
+        current = config()
+        if summary_schedule.turned_off(current):
+            raise semantic_send_gate.StaleSend("periodic_summary_disabled")
+        import notify_flush
+        if summary_schedule.settings(current) is None and not notify_flush._has_sent_progress(ev):
+            # a mistyped schedule stops new summaries; a queued one not yet started waits until it is
+            # fixed (a partly sent one finishes: its remaining chunks do not depend on the schedule)
+            raise semantic_send_gate.DeferredSend("periodic_summary_config_invalid")
+        # like a patient's own notification (notify_flush._archive_dispatch), nothing more is sent once
+        # a patient the text names is archived — not even the rest of a partly sent summary
+        listed = payload.get("project_ids")
+        if not isinstance(listed, list) or any(type(pid) is not int for pid in listed):
+            raise ValueError("payload_invalid")
+        if any(ledger.is_archived(pid) for pid in listed):
+            raise semantic_send_gate.StaleSend("periodic_summary_archived")
+    if ev["kind"] in ("task_reminder", "daily_digest", "periodic_summary"):
         # Frozen text like semantic_notice — sanitized at enqueue time
         # (mentions defused), the sender just relays it.
         text = payload.get("text")

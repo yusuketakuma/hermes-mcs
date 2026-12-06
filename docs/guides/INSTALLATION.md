@@ -299,7 +299,7 @@ checkout はそのまま残る。`:8080` を占有する自前サーバがある
 `~/.hermes/hermes-agent/venv/bin/python`。`mcs_setup` の実行は Python ≥3.14 が必要で、
 macOS 標準の `/usr/bin/python3` は3.9系で古い）
 
-対話ウィザードで推奨コースと詳細コースを選びます。推奨コースは必須情報・通知先・権限範囲を確認します。通知スレッドと通知のまとめ方も、必要な場合に質問します。質問しない設定は既存値を保持し、未設定ならその版の既定値を使います。詳細コースは全設定を順に案内します。各項目は説明と選択肢を表示し、Enterで表示された値を使います。関連機能がオフの項目は自動スキップします。`init` が行うこと:
+対話ウィザードで推奨コースと詳細コースを選びます。推奨コースは必須情報・通知先・権限範囲を確認します。通知スレッドと通知のまとめ方も、必要な場合に質問します。質問しない設定は既存値を保持し、未設定ならその版の既定値を使います。詳細コースは全設定を順に案内します。各項目は説明と選択肢を表示し、Enterで表示された値を使います。関連機能がオフの項目は自動スキップします。オン・オフを選ぶ機能は、通知のまとめ方・朝のまとめ通知・通知カードからのMCS操作・取り込む投稿と履歴・添付資料と患者のまとめ・確認が必要な内容の通知・更新と保守のジャンルに分け、各質問の前に機能の説明を出します。値を設定済みの項目にも推奨の値を並べて表示します。推奨コースでも朝のまとめ通知・確認が必要な候補の表示・MCSへのスタンプ送信・返信ごとのカード（Discord）・新しい版の扱いを質問します。新しく質問に加えた機能（下の表の「版の既定に従う」）は、未設定のまま推奨を選ぶと設定に書き込まず、その版の既定に従います。保存前の確認では、機能のオン・オフをジャンル別に推奨の値と並べて表示します。`init` が行うこと:
 
 - `~/.mcs/config.json` の既存値を保持し、必要な設定を保存（0600）。ファイルがなければ作成
 - Keychain `mcs-adapter` へ MCS パスワードを登録
@@ -571,17 +571,23 @@ Hermes cron、手動crontab、旧抽出LaunchAgentを同時に登録しないで
 | `notify.lineworks` | object | — | 独自アダプターの Bot・ドメイン・部屋・許可ユーザー・プロジェクト範囲。[設定手順](LINEWORKS.md) |
 | `notify.operator` | str | なし | 運用者の Discord ユーザーID |
 | `notify.card_thread` | bool | `true`（ウィザード既定。キー未設定のconfigではオフ） | 患者スレッドごとにカードのコンパニオンスレッドを立て本文・添付を配送。Slackの投稿カードはこの設定にかかわらず元投稿のスレッドを使用 |
+| `notify.reply_cards` | bool | `true`（版の既定に従う） | Discordで後から届いた返信を1件ずつ別のカードにする。`notify.card_thread=true` のときだけ働く。Slackは設定にかかわらず返信カード、LINE WORKSは対象外 |
 | `notify.card_thread_archive_min` | int | `10080` | 設定キーのみ（自動アーカイブは未実装） |
-| `notify.preview_privacy` | `full` / `initial` / `minimal` | `full` | ロック画面などの通知プレビューに出す患者情報。`initial` は氏名を伏せ字にして発信者を省き、`minimal` は「MCS: 新しい投稿」だけ。Discordのスレッド名・LINE WORKSの通知文も同じ扱い（`minimal` のスレッド名は見分けのため `💬 project <番号> — 月-日` を残す）。カード本文は変わらない |
+| `notify.preview_privacy` | `full` / `initial` / `minimal` | `full` | ロック画面などの通知プレビューに出す患者情報。`initial` は氏名を伏せ字にして発信者を省き、`minimal` は「MCS: 新しい投稿」だけ。Discordのスレッド名・LINE WORKSの通知文も同じ扱い（`minimal` のスレッド名は見分けのため `💬 project <番号> — 月-日` を残す）。患者ごとのカード本文は変わらない。まとめ配信の文面はこの設定に従い、`initial` は氏名を1文字目だけにして居室番号を省き、`minimal` は氏名・施設の情報・要約を出さない |
 | `notify.route_epoch` | int | `1` | 配送先を変えたとき +1 する番号 |
 | `notify_bot_profile` | str | なし | 通知投稿に使う hermes プロファイル（`[a-z0-9_-]+`）。自動作成したMCSLOGだけは、現在の送り先・接続設定と一致する作成記録のprofileを使う。患者情報と既存の明示した運用先のprofileは変更しない |
 | `notify_system_target` | str | なし | 稼働状況・エラー・復旧などの送り先。患者情報の本文・カードにSlackを使う場合は、各送り先と分離を確認できる明示先が必要。それ以外は空欄で`notify_target`と同じ。[分離の条件](STANDALONE.md#患者情報と運用通知の送り先) |
 | `notify_max_age_h` | num | なし | この時間より古い投稿は通知しない。設定時は期間内の新規取込みを既読でも通知（既読投稿は投稿時刻が必要） |
 | `notify_all_replies` | bool | false | 新しく取得した返信を既読でも通知。通知期間（`notify_max_age_h`）は返信にも適用する。初回認識前の投稿、初回認識したグループで投稿時刻が不明のもの、履歴の一括取込みは対象外 |
 | `hermes_bin` | str | 自動検出 | `hermes` コマンドのパス |
-| `daily_digest.enabled` | bool | `false` | 朝の日次ダイジェスト（件数と ID のみ）を `notify_target` に送る |
+| `daily_digest.enabled` | bool | `false`（版の既定に従う） | 朝の日次ダイジェスト（件数と ID のみ）を `notify_target` に送る |
 | `daily_digest.hour_jst` | int(0-23) | `8` | 日次ダイジェストを送る時刻（JST。この時刻以降の最初の実行で1日1回） |
 | `daily_digest.include_names` | bool | `false` | 一覧の project ID に患者名を添える（送信先は `notify_target`） |
+| `periodic_summary.enabled` | bool | `false`（版の既定に従う） | まとめ配信（前回のまとめ以降に届いた投稿の要約。患者名を含む）を使う |
+| `periodic_summary.target` | str | なし | まとめ配信の専用の送り先（`slack:<チャンネルID>`・`discord:<チャンネルID>`・`lineworks:<トークルームID>`）。Slack は `slack:new` で非公開チャンネル `mcs-matome` を自動作成して、そのIDに置き換える。Discord・LINE WORKS はチャンネル「MCSまとめ配信」を作って指定する。未設定ならチャットへは送らず、記録だけ残す。患者ごとの通知先へは送らない |
+| `periodic_summary.schedule` | list | 毎日 8:00〜20:00 に60分おき | まとめを出す時刻のルール。各ルールは `days`（`all`・`weekday`＝月〜金で `holidays` 以外・`holiday`＝土日と `holidays`、既定 `all`）と、`times`（例 `["07:30"]`）か `start`・`end`・`interval_min`（10〜720分）のどちらか。JST。書き方は [USER_GUIDE](USER_GUIDE.md) の「まとめ配信」 |
+| `periodic_summary.holidays` | list | `[]` | 土日と同じ扱いにする日付（例 `["2027-01-01"]`）。祝日は自動では判定しない |
+| `followup_items.retention_days` | int | 180 | 「今日」の対応待ちで、対象が解消して閉じた項目を残す日数（1以上の整数）。過ぎた項目は次の派生処理で削除する。開いている項目は消さない |
 | `self_posts` | bool | `false` | 自分の投稿も取り込んで通知（latest probe 経由） |
 | `metadata_shadow` | bool | `false` | 監視対象のスタンプを保存のみ再取得。未読保持の実証と監視集合・予算の運用合意後に限り有効化する。shadowの反応値はカード・digest・CLIの反応表示に出さず、CLIでは取得状態・日時・理由のみ参照できる |
 | `metadata_refresh_publish` | bool | `false` | `metadata_shadow`の再取得が成功した値をカード・digest・CLIの反応表示へ反映する。失敗時と保存済みのshadow値は反映しない。未読保持の実証と`mcs/views/metadata_report.py`での照合後に限り有効化する |
@@ -590,15 +596,21 @@ Hermes cron、手動crontab、旧抽出LaunchAgentを同時に登録しないで
 | `discover_archived` | bool | `false` | アーカイブ済み患者も収集対象にする |
 | `trickle_pages` | int(1-40) | `3` | 1回の実行で履歴を遡るページ数 |
 | `job_budget_seconds` | num | 既定 | 内部処理の時間予算・秒 |
-| `signals.notify` | bool | `false` | アラートを通知に出す |
+| `signals.notify` | bool | `false`（版の既定に従う） | アラートを通知に出す |
 | `signals.digest` | bool | `true`（キー未設定時。ウィザード既定は `false`） | 複数候補をダイジェストにまとめる |
 | `signals.digest_interval_h` | num | 既定 | ダイジェスト間隔・時間 |
-| `signals.self_reaction_response` | bool | `false` | 依頼投稿そのものに本人の承知・完了スタンプが観測されたら、薬剤師宛依頼の未応答候補から外す。見ました・他者のスタンプ・未取得は数えない。切替え時に既存候補のresolve・再openが起き得る（#22-D5） |
+| `signals.self_reaction_response` | bool | `false`（版の既定に従う） | 依頼投稿そのものに本人の承知・完了スタンプが観測されたら、薬剤師宛依頼の未応答候補から外す。見ました・他者のスタンプ・未取得は数えない。切替え時に既存候補のresolve・再openが起き得る（#22-D5） |
+| `stamps.enabled` | bool | `true`（版の既定に従う） | 通知カードからMCSへスタンプを送る。カード通知・操作者（`stamps.operators`）・MCSアカウント（`mcs_account_user_id`）がそろったときだけ働く。ウィザードはカード通知と操作者があれば質問し、MCSアカウントが未設定の間はオンを明示できない（オフと既定のままは選べる）。[スタンプの仕様](../specs/stamp-management.md) |
+| `attachment_ocr.enabled` | bool | `false`（版の既定に従う） | 添付の画像・PDFの文字をこのMacで読み取る。`attachment_ocr.executable`（絶対パス）が必要で、ウィザードはオンにしたときに質問する。[添付の文字起こし](ATTACHMENT_OCR.md) |
+| `extract.patient_context.enabled` / `publication` | bool | `true` / `true`（版の既定に従う） | 患者コンテキストの作成 / 作成結果の限定閲覧。以前の名前 `extract.patient_context_nightly` だけがある設定では、ウィザードもその名前のまま読み書きする |
+| `extract.patient_state_context` | bool | `false`（版の既定に従う） | 同じ患者の以前の報告を新着の抽出の参考に渡す（効果は確認中） |
+| `drug_info_watch` | bool | `true`（版の既定に従う） | 公開されている薬情報の定期的な更新確認。`false` で止める。真偽値以外は設定の誤りになる |
+| `auto_recovery.enabled` | bool | `true`（版の既定に従う） | 止まった常駐処理の再起動と通知の修復を、安全を確認できた場合に限り自動で行う |
 | `signals.self_organizations` | list[str] | 自動検出 | 自施設名（MCS プロフィールから自動検出を上書き） |
 | `signals.self_professions` | list[str] | 自動検出 | 自職種（同上） |
 | `signals.request_targets` | list[str] | なし | 依頼先として数える宛名 |
 | `signals.med_exclude_names` | list[str] | なし | 薬剤判定から除外する語 |
-| `urgency_escalation.mode` | choice | `off` | `off`/`shadow`/`on`。現在のLLM抽出で緊急度highの投稿の再確認候補（E1/E2）。`shadow`は送信せず監査のみ、`on`は`notify_target`へ通知。有効化は確認者・通知先の運用合意後 |
+| `urgency_escalation.mode` | choice | `off`（版の既定に従う） | `off`/`shadow`/`on`。現在のLLM抽出で緊急度highの投稿の再確認候補（E1/E2）。`shadow`は送信せず監査のみ、`on`は`notify_target`へ通知。有効化は確認者・通知先の運用合意後 |
 | `urgency_escalation.room_cooldown_min` | num(>0) | — （mode が off 以外では必須） | 同じ部屋への再確認通知の冷却時間・分。未指定・不正値では機能が無効のままとなり、`check` がエラーを出す |
 | `urgency_escalation.after_min` / `repeat_min` | num(>0) | `30` / `60` | 初回表示から再確認までの分 / 再通知の間隔・分 |
 | `urgency_escalation.max_repeats` / `max_per_day` | int(>=0) | `2` / `10` | 1投稿あたりの再通知回数 / 1日の上限 |
@@ -612,7 +624,9 @@ Hermes cron、手動crontab、旧抽出LaunchAgentを同時に登録しないで
 | `semantic.extract_qc` | choice | `off` | `annotate`=抽出結果への Jev 監査注記 |
 | `semantic.daily_request_budget` | int | 自動modeは10000、明示modeは0 | 日本時間の1日あたりHTTP要求数。再試行も加算。0は停止、10000超でも実効上限10000 |
 | `semantic.job_budget_seconds` | num | 既定 | 意味解析の1ジョブの時間予算・秒（5〜1260）。バックログでは1220以上で、通信後に実行ロックを取り直す余裕540秒を全量確保 |
-| `update.mode` | choice | `off` | `off`/`notify`/`auto` — 自己更新ポリシー |
+| `semantic.reprocess_daily_job_limit` | int | 200 | 過去投稿の再処理が日本時間の1日に再採用する投稿の上限（0〜10000）。再採用の理由がある投稿1件を1と数える。新着投稿と1件の明示的な再実行は対象外。上限後は翌日0時（日本時間）まで待ち、同じ位置から再開。0は上限なし |
+| `semantic.reprocess_patient_daily_limit` | int | 20 | 同じ再処理が日本時間の1日に1患者で再採用する投稿の上限（0〜1000）。超えた投稿は飛ばしたことにせず、翌日にその投稿から再開。0は上限なし |
+| `update.mode` | choice | `off`（版の既定に従う） | `off`/`notify`/`auto` — 自己更新ポリシー。更新の所有者状態があるMac（`mcs update` の自動更新で管理している場合）では自動の適用はその状態に従い、ウィザードでは `auto` を選べない（止めるときは `mcs update auto-disable`） |
 | `update.auto_delay_h` | num | — | auto 時の適用遅延（0=検出次第即適用） |
 | `update.include_prerelease` | bool | `false` | プレリリースを更新対象に含める |
 | `health.max_missed_runs` | int | `2` | 欠測許容回数。10分間隔の予定実行と完了猶予から判定 |
@@ -840,6 +854,7 @@ Slackカードを使う導入・更新（`notify.interactive=slack`）では、�
 新規導入で患者情報先がなければ`mcs`と`mcslog`を作り、操作を許可したユーザーだけを招待します。
 既存の患者情報先と、別に明示された運用先は保持します。`interactive=off`のテキスト専用設定でも、
 `notify_target=slack:new`の明示指定では不足している患者情報用・運用情報用のチャンネルを作成し、確定した分離済みIDを保存します。
+まとめ配信（`periodic_summary.enabled=true`）の送り先を`periodic_summary.target=slack:new`にすると、患者情報用・運用情報用の準備のあとに非公開チャンネル`mcs-matome`を作り、操作を許可したユーザーを招待して、確定したIDを`periodic_summary.target`に保存します。Slack の API ではチャンネル名に英小文字・数字・`-`・`_`しか使えないため、表示名を「MCSまとめ配信」にしたいときは作成後に Slack で名前を変えてください（IDは変わらないので送り先はそのままです）。この準備の記録は`data/slack-summary-channel.json`に別に残り、止まっても患者情報用・運用情報用の通知には影響しません。同名のチャンネルがすでにあって止まったときは、そのチャンネルのIDを`periodic_summary.target`に指定してください。作成や招待の結果が分からずに止まったときは、作り直しません。Slack でチャンネルと招待を確かめてから、そのIDを`periodic_summary.target`に指定してください。チャンネルを作成できたあと、チャンネルやメンバーの確認の読み取りだけが失敗して止まったときは、`periodic_summary.target=slack:new`のまま setup をやり直すと、同じチャンネルを作り直さずに確認し直します（接続と操作を許可したユーザーが作成時と同じ場合だけ）。作成の応答が届いてIDが記録済み（`data/slack-summary-channel.json`の`record.id`）なら、作成したBotから送ります。作成の応答が届かずIDが記録されていないときは、通常の送信用プロファイル（`notify_bot_profile`、未設定ならHermesの既定）のBotで送るので、そのBotが非公開チャンネルに参加していることも確かめてください。運用情報の送り先が Slack 以外でも、Slack の接続（`notify.slack`）があれば作成できます。カード操作を許可するユーザーの一覧は変えません。
 権限不足・名前の競合・作成結果の不明などで止まった場合は、案内された条件を確認してから
 `mcs setup slack-channels`で準備を再開してください。結果が不明な作成・招待は自動で繰り返しません。
 担当者がSlackで同名のチャンネルの有無を確かめた後は、`mcs setup slack-channels --discard-hold --request-id <記録のrequest_id> --confirm-human --reason <理由>`で記録を退避できます。記録は`data/slack-channel-setup.discarded-<request_id>.json`として残り、承認記録も作られます。作られていたチャンネルを使う場合は、そのIDを通知先に設定してから準備を再開してください。

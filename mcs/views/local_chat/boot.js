@@ -10,6 +10,7 @@ $("clear-search").onclick = () => {state.query = ""; $("message-search").value =
 $("older").onclick = () => loadTimeline(true);
 $("close-detail").onclick = closeDetail;
 $("refresh").onclick = () => location.reload();
+$("patient-sort").onchange = () => loadPatients();
 viewTabs();
 loadSections();
 loadPatients();

@@ -96,9 +96,9 @@ def delivery():
     s.panel(568, "② 同じトークルームの続き", "新しい表示形式 / 要約は抜粋")
     s.bot(44, 245)
     sender, bullets = POSTS[0]
-    summary = [("📋 要約", GREEN, True), *(("・" + b, INK, False) for b in bullets)]
-    # Layout 7 (cards.HEADING_STYLE / META_STYLE): a bold heading, small grey
-    # post time and sender, and no footer stamp aggregate.
+    summary = [("📋 要約", GREEN, True), *((b, INK, False) for b in bullets)]
+    # Layout 9 (cards.HEADING_STYLE / META_STYLE): a bold heading, small grey
+    # post time and sender, summary lines without bullets, and no footer stamp aggregate.
     y = s.block(66, 286, [(HEADING.format(icon="💬"), INK, True, 19), (META.format(n=1), MUTED, False),
                           (RULE, MUTED, False), (sender, MUTED, False, 13), *summary[1:],
                           (RULE, MUTED, False), ("👤 担当: 田中 · ✅ 確認: 田中", INK, False),
@@ -110,7 +110,7 @@ def delivery():
     s.bot(588, 245)
     # Layout 3 separates the header and original; later header updates reuse the original.
     y = s.block(610, 286, [(f"↳ 山田 花子 · 10-01 09:40 {SENDER}", INK, True),
-                          ("・次回訪問時に残薬を確認してほしいとの連絡", INK, False),
+                          ("📌 次回訪問時に残薬を確認(期限:次回訪問時)", INK, False),
                           ("スタンプ 👀2 🙆1 · 投稿時点", MUTED, False),
                           (RULE, MUTED, False)])
     y = s.block(610, y + 14, [(BODY, INK, False)])

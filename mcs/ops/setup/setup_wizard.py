@@ -5,14 +5,17 @@ import copy
 import re
 
 from mcs_config import positive_number_problem, transport_enabled
+from summary_schedule import configured_target as _summary_target
 
 # Item = (dotted key, kind, default, description, gate).
-#   kind: req | opt | bool | int | num | csv | intlist | choice:a,b,...
+#   kind: req | opt | bool | int | num | reqnum | csv | intlist | choice:a,b,...
 #   req* kinds loop until a value is given; everything else accepts an
 #   empty answer meaning "keep current, else the shown default".
 #   gate(cfg) hides keys whose feature is off — discord.* only exists
 #   when interactive delivery is on, digest knobs only when signals
 #   notify, semantic details only when a mode is enabled.
+# Every on/off item also has a FEATURE_NOTES entry: the one-line explanation
+# shown above its question.
 UNSET = object()
 BACK = object()
 
@@ -28,16 +31,16 @@ def _slack_connect_on(cfg):
     """Slack connection identity is also needed for text-only targets:
     channel provisioning binds team/application/profile even when cards
     stay off. Card-only fields keep the narrower _slack_on gate."""
-    target = cfg.get("notify_target")
-    return _slack_on(cfg) or isinstance(target, str) and target.startswith("slack:")
+    targets = (cfg.get("notify_target"), _summary_target(cfg))
+    return _slack_on(cfg) or any(isinstance(t, str) and t.startswith("slack:") for t in targets)
 
 
 def _lineworks_on(cfg):
     # LINE WORKS text delivery uses the independent adapter in both runtimes,
     # so a text-only target needs the same connection scope as cards.
     return transport_enabled(cfg, "lineworks") or any(
-        isinstance(cfg.get(key), str) and cfg[key].strip().startswith("lineworks:")
-        for key in ("notify_target", "notify_system_target"))
+        isinstance(t, str) and t.strip().startswith("lineworks:")
+        for t in (cfg.get("notify_target"), cfg.get("notify_system_target"), _summary_target(cfg)))
 
 
 def _cards_on(cfg):
@@ -53,9 +56,54 @@ def _digest_on(cfg):
     return (cfg.get("daily_digest") or {}).get("enabled") is True
 
 
+def _summary_on(cfg):
+    return (cfg.get("periodic_summary") or {}).get("enabled") is True
+
+
 def _semantic_on(cfg):
     m = (cfg.get("semantic") or {}).get("mode", "auto")
     return m != "off"
+
+
+def _reply_cards_apply(cfg):
+    # Slack always uses reply cards and LINE WORKS has no thread to hold one.
+    return _discord_on(cfg) and get_key(cfg, "notify.card_thread") is True
+
+
+def _stamp_operators_set(cfg):
+    """Sending needs cards and an operator; without them the choice could not take effect."""
+    from stamp_contract import operator_set
+    return _cards_on(cfg) and bool(operator_set(cfg.get("stamps")))
+
+
+def _ocr_on(cfg):
+    return get_key(cfg, "attachment_ocr.enabled") is True
+
+
+def _patient_context_on(cfg):
+    return get_key(cfg, stored_key(cfg, "extract.patient_context.enabled")) is not False
+
+
+def _update_consent_managed():
+    """The release owner state governs automatic apply here, the same check the update command makes."""
+    import release_auto_status
+    from runtime_entry import control_root
+    return release_auto_status.legacy_auto_blocked_at(str(control_root()))
+
+
+def _installed_ocr():
+    """The OCR command the installer's --with-yomitoku puts in the MCS folder, when it is there."""
+    import os
+    from mcs_util import HOME
+    path = os.path.join(HOME, "ocr-venv", "bin", "yomitoku")
+    return path if os.path.isfile(path) else None
+
+
+OCR_EXECUTABLE = _installed_ocr()
+
+
+def _urgency_on(cfg):
+    return get_key(cfg, "urgency_escalation.mode") in ("on", "shadow")
 
 
 WIZARD = [
@@ -75,6 +123,17 @@ WIZARD = [
          "例: slack:<チャンネルID>、discord:<チャンネルID>、lineworks:<トークルームID>）", None),
         ("notify_system_target", "opt", None,
          "エラーや動作状況の通知先（Slackカード利用時は空欄で専用チャンネルを作成）", None),
+    ]),
+    ("まとめ配信（決めた時刻ごとの新着まとめ）", [
+        ("periodic_summary.enabled", "bool", False,
+         "新着を決めた時刻ごとに1通にまとめる「まとめ配信」を使いますか？"
+         "（患者ごとの通知とは別に、薬局に関係する内容・入院・ご逝去の連絡を患者名と要約つきで並べ、"
+         "それ以外は件数だけ伝えます。時刻は毎日8〜20時に60分おきで、設定の periodic_summary.schedule で変えられます）", None),
+        ("periodic_summary.target", "opt", None,
+         "まとめ配信の専用の送り先（Slack は slack:new で専用チャンネル #mcs-matome を自動で作成。"
+         "Discord・LINE WORKS はチャンネル「MCSまとめ配信」を作り、"
+         "discord:<チャンネルID>・lineworks:<トークルームID> の形で指定。作成済みなら slack:<チャンネルID>。"
+         "空欄=チャットへは送らず記録だけ残す）", _summary_on),
     ]),
     ("LINE WORKSの接続先と操作できる人", [
         ("notify.lineworks.profile", "req", "default",
@@ -100,7 +159,8 @@ WIZARD = [
         ("notify.slack.team_id", "req", None,
          "Slack ワークスペース（team）ID", _slack_connect_on),
         ("notify.slack.channel_id", "opt", None,
-         "カードの投稿先チャンネルID（新規作成は空欄）", _slack_on),
+         "カードの投稿先チャンネルID（カードを使わないときは、患者情報かまとめ配信の送り先のチャンネルID。"
+         "新規作成は空欄）", _slack_connect_on),
         ("notify.slack.allowed_user_ids", "reqcsv", None,
          "操作を許可するSlackユーザーID・カンマ区切り（作成したチャンネルへ招待）", _slack_connect_on),
         ("notify.slack.project_ids_auto", "bool", False,
@@ -131,6 +191,8 @@ WIZARD = [
     ("通知のまとめ方と対象期間", [
         ("notify.card_thread", "bool", True,
          "同じ患者の通知を1つのスレッドにまとめますか？", lambda cfg: _slack_on(cfg) or _discord_on(cfg)),
+        ("notify.reply_cards", "bool", True,
+         "後から届いた返信を1件ずつ別のカードで表示しますか？", _reply_cards_apply),
         ("notify.card_thread_archive_min", "int", 10080,
          "スレッドをアーカイブするまでの時間（分。10080分=7日）", lambda cfg: _slack_on(cfg) or _discord_on(cfg)),
         ("notify.preview_privacy", "choice:full,initial,minimal", "full",
@@ -157,6 +219,11 @@ WIZARD = [
         ("daily_digest.scope", "opt", None,
          "日次ダイジェストの対象患者（例: station:○○ / project:1,2 / days:3。空欄=全患者）",
          _digest_on),
+    ]),
+    ("通知カードからのMCS操作", [
+        ("stamps.enabled", "bool", True,
+         "通知カードからMCSへスタンプを送れるようにしますか？",
+         _stamp_operators_set),
     ]),
     ("取り込む投稿と履歴", [
         ("self_posts", "bool", False,
@@ -190,13 +257,32 @@ WIZARD = [
         ("local_llm.model", "opt", None,
          "AIモデル名（通常は空欄。導入時はMacの性能に合わせたQwenが選ばれます。別のモデルを導入した場合のみ指定）", None),
     ]),
+    ("添付資料と患者のまとめ", [
+        ("attachment_ocr.enabled", "bool", False,
+         "添付の画像・PDFから文字を読み取りますか？（追加OCRの導入が必要）", None),
+        ("attachment_ocr.executable", "req", OCR_EXECUTABLE,
+         "OCRの実行ファイルの絶対パス（標準の導入先は MCS のフォルダーの ocr-venv/bin/yomitoku）", _ocr_on),
+        ("extract.patient_context.enabled", "bool", True,
+         "患者ごとのまとめ（患者コンテキスト）を作りますか？", None),
+        ("extract.patient_context.publication", "bool", True,
+         "作成した患者コンテキストを閲覧できるようにしますか？", _patient_context_on),
+        ("extract.patient_state_context", "bool", False,
+         "以前の報告を新しい投稿の読み取りの参考に使いますか？（効果は確認中）", None),
+    ]),
     ("確認が必要な内容の通知", [
         ("signals.notify", "bool", False,
-         "確認が必要な内容の候補を通知カードに表示しますか？", None),
+         "確認が必要な内容の候補を通知カードに表示しますか？",
+         lambda cfg: _cards_on(cfg) or _signals_on(cfg)),
         ("signals.digest", "bool", False,
          "複数候補をダイジェストにまとめて送る", _signals_on),
         ("signals.digest_interval_h", "num", None,
          "ダイジェストの間隔・時間（空欄=既定）", _signals_on),
+        ("signals.self_reaction_response", "bool", False,
+         "自分の承知・完了スタンプが付いた依頼を未応答の候補から外しますか？", None),
+        ("urgency_escalation.mode", "choice:off,shadow,on", "off",
+         "緊急度が高い投稿の再確認通知を使いますか？", None),
+        ("urgency_escalation.room_cooldown_min", "reqnum", None,
+         "同じ送り先へ再確認通知を続けて送らない時間（分）", _urgency_on),
         ("signals.self_organizations", "csv", None,
          "自施設名・カンマ区切り（空欄=MCSプロフィールから自動検出）",
          None),
@@ -206,6 +292,14 @@ WIZARD = [
          "依頼先として数える宛名（空欄可）", None),
         ("signals.med_exclude_names", "csv", None,
          "薬剤判定から除外する語・カンマ区切り（空欄可）", None),
+    ]),
+    ("更新と保守", [
+        ("update.mode", "choice:off,notify,auto", "off",
+         "新しい版が出たときの扱いを選んでください", None),
+        ("auto_recovery.enabled", "bool", True,
+         "止まった処理や通知の自動復旧を使いますか？", None),
+        ("drug_info_watch", "bool", True,
+         "公開されている薬情報の更新を定期的に確認しますか？", None),
     ]),
     ("外部サービスによる追加解析", [
         ("semantic.mode", "choice:auto,off,shadow,assist,enforce", "auto",
@@ -220,6 +314,102 @@ WIZARD = [
          "Jev要求の1日上限（再試行込み、空欄=auto時10000・手動mode時0、最大10000、0=送信停止）", _semantic_on),
     ]),
 ]
+
+
+# on/off item -> (short name, what the feature does): the explanation is shown above
+# the question, and the name in the per-section list before saving.
+FEATURES = {
+    "notify.lineworks.project_ids_auto": ("LINE WORKSの対象の自動解決",
+        "配信・操作を許可する患者グループを、公開済みの対象範囲の記録から自動で決めます。オフでは上で入力したIDだけを使います。"),
+    "notify.slack.project_ids_auto": ("Slackの対象の自動解決",
+        "閲覧・操作を許可する患者グループを、公開済みの対象範囲の記録から自動で決めます。オフでは次の項目でIDを指定します。"),
+    "notify.discord.project_ids_auto": ("Discordの対象の自動解決",
+        "閲覧・操作を許可する患者グループを、公開済みの対象範囲の記録から自動で決めます。オフでは次の項目でIDを指定します。"),
+    "notify.card_thread": ("患者ごとのスレッド",
+        "患者ごとにスレッドを作り、投稿の本文と添付をその中にまとめます。オフでは通知がチャンネルに直接並びます。"),
+    "notify.reply_cards": ("返信ごとのカード（Discord）",
+        "Discordで、後から届いた返信を1件ずつ別のカードにして元の投稿のスレッドに表示します。オフでは1枚のカードにまとめます。"),
+    "notify_all_replies": ("既読の返信も通知",
+        "MCSですでに既読の返信も、新しく取り込んだときに通知します。"
+        "オフでも、通知する期間（何時間前まで）を設定している場合は、期間内に新しく取り込んだ投稿を既読でも通知します。"),
+    "periodic_summary.enabled": ("まとめ配信",
+        "決めた時刻ごとに新着を1通にまとめ、専用の送り先へ配信します。薬局に関係する内容・入院・ご逝去の連絡は患者名と要約を含みます。"),
+    "daily_digest.enabled": ("朝のまとめ通知",
+        "毎朝1回、1日分の動きを件数とIDの一覧にして通知先へ送ります。"),
+    "daily_digest.include_names": ("朝のまとめに患者名",
+        "朝のまとめの一覧に患者名を添えます。オフではIDだけを載せます。"),
+    "self_posts": ("自分の投稿の取込み",
+        "自分がMCSに投稿した内容も保存と通知の対象にします。"),
+    "metadata_shadow": ("スタンプの再取得",
+        "投稿に付いたスタンプを定期的に取り直して保存します。保存するだけで、画面や通知には出しません。"
+        "未読のまま取得できることを確かめた環境でだけオンにします。"),
+    "metadata_refresh_publish": ("再取得したスタンプの表示",
+        "取り直したスタンプの結果を、カードや朝のまとめの表示に反映します。スタンプの再取得がオンのときに働きます。"),
+    "metadata_actors": ("スタンプを押した人の表示",
+        "スタンプを押した人の氏名・所属・職種を取得してスレッドに表示します。氏名は期限を設けずに保存します。"
+        "スタンプの再取得がオンのときに働きます。"),
+    "clinical_metadata": ("登録薬剤・検査値の取得",
+        "MCSに登録されている薬剤・検査項目・観測値を取得して保存します。既読にする操作は行いません。"),
+    "deep_history": ("初回の過去投稿の取込み",
+        "初回に過去の投稿をさかのぼって保存し、検索や患者ごとのまとめに使えるようにします。"),
+    "discover_archived": ("アーカイブ済み患者の取込み",
+        "MCSでアーカイブ済みの患者グループも収集の対象にします。"),
+    "signals.notify": ("確認が必要な候補の表示",
+        "返信のない依頼など、確認が必要そうな内容の候補を通知カードに表示します。カード通知を使う場合に選べます。"),
+    "signals.digest": ("候補のまとめ通知",
+        "候補が複数あるとき、1件ずつではなく1つの通知にまとめて送ります。"),
+    "signals.self_reaction_response": ("自分のスタンプで依頼を対応済みに",
+        "依頼の投稿に自分の「承知」「完了」スタンプが付いていたら、返信がなくても未応答の候補から外します。"
+        "スタンプを取得できた投稿だけが対象です。"),
+    "update.mode": ("新しい版の扱い",
+        "新しい版が公開されたときに、何もしないか、知らせるだけか、自動で適用するかを選びます。"
+        "自動更新の同意を登録済みのMacでは、自動の適用はその同意に従い、ここでは変わりません"
+        "（止めるときは mcs update auto-disable）。"),
+    "stamps.enabled": ("MCSへのスタンプ送信",
+        "通知カードの操作でMCSの投稿へスタンプを送れるようにします。送信のたびに操作者本人の操作と承認の記録が必要です。"),
+    "attachment_ocr.enabled": ("添付の文字読取り（OCR）",
+        "添付された画像やPDFの文字をこのMacの中で読み取り、原資料として保存します。"),
+    "extract.patient_context.enabled": ("患者コンテキストの作成",
+        "患者ごとに、これまでの投稿と添付をまとめた「患者コンテキスト」を作ります。外部AIの利用を設定している場合に作成が進みます。"),
+    "extract.patient_context.publication": ("患者コンテキストの表示",
+        "作成した患者コンテキストを、その患者を閲覧できる人に表示します。オフでは作成だけ行い、表示しません。"),
+    "extract.patient_state_context": ("以前の報告を読取りの参考に",
+        "同じ患者の以前の報告を、新しい投稿を読み取るときの参考情報として渡します。読み取りは通常このMacのAIで行います。"
+        "保存済み投稿の再抽出に外部AIを使う期間を設定している場合は、参考情報も本文と一緒にその外部AIへ送ります。"),
+    "urgency_escalation.mode": ("緊急投稿の再確認通知",
+        "緊急度が高いと判定された投稿に反応がないとき、時間をおいて再確認の通知を送ります。"
+        "「記録だけ」では通知を送らずに判定の記録だけを残します。"
+        "通知するには LINE WORKS のカード通知か、Slack・Discord のカード通知とスレッドが必要です。"),
+    "drug_info_watch": ("薬情報の更新確認",
+        "添付文書など、公開されている薬情報が更新されていないかを定期的に確認します。患者の投稿本文は送りません。"),
+    "auto_recovery.enabled": ("自動復旧",
+        "常駐処理の再起動や通知の修復を、安全を確認できた場合に限り自動で行います。"),
+}
+
+# The on/off features the recommended course also asks about; the detailed course asks every item.
+RECOMMENDED_FEATURES = frozenset({
+    "notify.reply_cards", "daily_digest.enabled", "signals.notify", "stamps.enabled",
+    "update.mode"})
+# Features whose recommended value is the runtime default: keeping it on an unset
+# item stores nothing, so a later release that changes the default still applies.
+FOLLOWS_RELEASE_DEFAULT = frozenset({
+    "notify.reply_cards", "daily_digest.enabled", "signals.notify",
+    "signals.self_reaction_response", "stamps.enabled", "attachment_ocr.enabled",
+    "periodic_summary.enabled",
+    "extract.patient_context.enabled", "extract.patient_context.publication",
+    "extract.patient_state_context", "urgency_escalation.mode", "update.mode",
+    "auto_recovery.enabled", "drug_info_watch"})
+
+# A block a config still keeps under its earlier name is read and written under that name, as the runtime does.
+_LEGACY_BLOCKS = {"extract.patient_context": "extract.patient_context_nightly"}
+
+
+def stored_key(cfg: dict, key: str) -> str:
+    """The key this config keeps the item under: the earlier block name while only that block exists, else the key."""
+    for block, legacy in _LEGACY_BLOCKS.items():
+        if key.startswith(block + ".") and not has_key(cfg, block) and has_key(cfg, legacy):
+            return legacy + key[len(block):]
+    return key
 
 
 def get_key(cfg: dict, dotted: str):
@@ -273,10 +463,15 @@ def set_key(cfg: dict, dotted: str, val):
 # Items whose validator rule compares them with an item answered earlier: the
 # later answer is judged together with those earlier ones, and the mismatch the
 # validator reports under their key is shown for the later answer.
+# Items whose validator reports a bad value under the block name rather than the item key.
+_REPORTED_UNDER_BLOCK = {"attachment_ocr.executable", "urgency_escalation.room_cooldown_min"}
 _CHECKED_WITH_EARLIER = {
     "notify.lineworks.channel_id": ("notify_target", "notify_system_target"),
     # The @everyone role id equals the server id, so a role is judged against it.
     "notify.discord.allowed_role_ids": ("notify.discord.guild_id",),
+    # The re-check notice needs a place to go: card threads or LINE WORKS.
+    "urgency_escalation.mode": ("notify.card_thread",),
+    "urgency_escalation.room_cooldown_min": ("urgency_escalation.mode",),
 }
 
 
@@ -290,6 +485,15 @@ def item_problem(cfg: dict, key: str, value) -> str | None:
     here. The full validation before saving still covers the other combinations."""
     from mcs_config import validate_config
     unanswered = value is UNSET or value is None
+    if key == "stamps.enabled" and value is True and has_key(cfg, key):
+        # Only an explicit true needs the account id; the unset default and false are always accepted.
+        import mcs_account
+        if mcs_account.account_user_id(cfg) is None:
+            return ("MCSアカウントのユーザーIDが未設定のため、オンを保存できません。"
+                    "いいえを選ぶか、MCSへのログイン設定でユーザーIDを登録してから設定してください。")
+    if key == "update.mode" and value == "auto" and value != get_key(cfg, key) and _update_consent_managed():
+        return ("このMacの自動更新は、登録した同意で管理しています。ここでは自動の適用を選べません。"
+                "知らせるだけにするか、mcs update の自動更新の手順で同意を確認してください。")
     if key == "notify_target" and (
             value == "slack:new"
             or unanswered and get_key(cfg, "notify.interactive") == "slack"):
@@ -318,8 +522,12 @@ def item_problem(cfg: dict, key: str, value) -> str | None:
             return "必須項目です。値を入力してください。"
         if error.startswith(key + ":"):
             return error[len(key) + 1:].strip()
+        if error.startswith(key + " "):   # a rule on one value, such as urgency_escalation.mode "on"
+            return error
         if any(error.startswith(earlier + ":") for earlier in related):
             return error
+        if key in _REPORTED_UNDER_BLOCK and error.startswith(group + ":"):
+            return error[len(group) + 1:].strip()
         # The semantic validator reports every item as "semantic: ...（詳細: config: semantic_<item>_invalid）".
         if group == "semantic" and error.startswith("semantic:") and f"semantic_{leaf}_invalid" in error:
             return error[len("semantic:"):].strip()
@@ -350,7 +558,7 @@ def parse_answer(kind: str, raw: str):
             return True, int(raw)
         except ValueError:
             return False, "整数で入力してください"
-    if kind == "num":
+    if kind in ("num", "reqnum"):
         try:
             v = float(raw)
         except ValueError:
@@ -382,6 +590,12 @@ _CHOICE_LABELS = {
     "detailed": "すべての設定を一つずつ確認する",
     "hermes": "Hermes と連携する（Hermes を導入済みの方）",
     "standalone": "MCS だけで動かす（Hermes が不要）",
+    "notify.interactive=off": "カードを使わない（文字だけの通知）",
+    "update.mode=off": "新しい版を確認しない",
+    "update.mode=notify": "新しい版が出たら知らせる（適用は手動）",
+    "update.mode=auto": "新しい版を自動で適用する（提供元を信頼できる場合だけ）",
+    "urgency_escalation.mode=shadow": "記録だけ（通知は送らない）",
+    "urgency_escalation.mode=on": "再確認の通知を送る",
     "off": "使わない", "slack": "Slack のカード通知（通知を使う場合の推奨）",
     "discord": "Discord のカード通知", "lineworks": "LINE WORKS のカード通知",
     "auto": "キーがあれば自動で追加解析を使用する",
@@ -393,6 +607,13 @@ _CHOICE_LABELS = {
     "show": "案内を表示する",
     "omit": "案内を省略する（今後の既定変更でも表示しません）",
 }
+
+
+def _choice_label(key: str, option: str) -> str:
+    """The label for this item's option, else the label shared by every item."""
+    return _CHOICE_LABELS.get(f"{key}={option}") or _CHOICE_LABELS.get(option, option)
+
+
 # optional feature -> (what the guidance is about, where it is explained)
 OPTIONAL_FEATURES = {
     "csdc": ("CSDC（状態監視・遠隔支援）のセットアップ案内", "docs/guides/SDC_SELF_MONITORING.md"),
@@ -408,13 +629,15 @@ def ask(key: str, kind: str, default, desc: str, cur, present=False, *, allow_ba
     keep_null = present and cur is None and key == "semantic.project_ids"
     marks = []
     default_label = "初期値" if key == "notify.interactive" else "推奨"
-    value_label = _fmt(eff)
-    if kind == "bool" and isinstance(eff, bool):
-        value_label = "はい" if eff else "いいえ"
+    def label(value):
+        return ("はい" if value else "いいえ") if kind == "bool" and isinstance(value, bool) else _fmt(value)
+    value_label = label(eff)
     if keep_null:
         marks.append("現在: null（全対象）")
     if cur is not None:
         marks.append(f"現在: {value_label}")
+        if default is not None and not kind.startswith(("req", "choice:")):
+            marks.append(f"{default_label}: {label(default)}")
     elif eff is not None:
         marks.append(f"{default_label}: {value_label}（Enter で選択）")
     if kind == "bool":
@@ -422,11 +645,12 @@ def ask(key: str, kind: str, default, desc: str, cur, present=False, *, allow_ba
     elif kind.startswith("choice:"):
         print(f"\n  {desc}")
         for number, option in enumerate(kind.split(":", 1)[1].split(","), 1):
-            label = ("カードを使わない（文字だけの通知）"
-                     if key == "notify.interactive" and option == "off"
-                     else _CHOICE_LABELS.get(option, option))
+            label = _choice_label(key, option)
             suffix = "（現在の設定・Enter で保持）" if option == cur else (
-                f"（{default_label}・Enter で選択）" if cur is None and option == default else "")
+                f"（{default_label}・Enter で選択）" if cur is None and option == default
+                else f"（{default_label}）" if option == default else "")
+            if option == cur == default:
+                suffix = f"（現在の設定・{default_label}・Enter で保持）"
             print(f"    {number}. {label}{suffix}")
         marks.append("番号または設定名")
     if cur is not None and kind in ("opt", "num", "csv", "intlist"):
@@ -478,7 +702,7 @@ def wizard(cfg: dict):
     current/default value, so a beginner can step through safely.
     Recommended setup skips advanced items while retaining existing values.
     Items whose feature is off are skipped via their gate. ``b`` backs up
-    one answered item and restores that item's prior value before asking again."""
+    one answered item and restores the config as it was before that answer."""
     print("\nMCS の設定を順番にご案内します。番号を入力して Enter を押してください。"
           "\n空欄で Enter を押すと、現在の設定を保持します。未設定なら推奨設定を使います。"
           "\n1つ前の項目へ戻るときは b、説明は ?、中止は q または Ctrl+C です。"
@@ -489,7 +713,7 @@ def wizard(cfg: dict):
                     "設定の進め方", None) == "detailed"
     basic = {"mcs_login_id", "notify_target", "notify_system_target",
              "notify.interactive", "self_posts", "deep_history",
-             "notify.card_thread", "signals.digest"}
+             "notify.card_thread", "signals.digest"} | RECOMMENDED_FEATURES
     # A standalone secondary transport also needs a channel for system notices.
     # Enabling patient cards later gives that same setting a different purpose.
     previous_system_key = None
@@ -526,7 +750,7 @@ def wizard(cfg: dict):
             index += 1
             continue
         if title != last_title:
-            visited = {entries[pos][0] for pos, _, _ in history}
+            visited = {entries[pos][0] for pos, *_ in history}
             step = len(visited | {title})
             total = len(visited | {section for section, item in entries[index:] if visible(item)})
             print(f"\n【手順 {step}】{title}（現在の選択では全{total}段階）")
@@ -535,8 +759,9 @@ def wizard(cfg: dict):
             last_title = title
         if key == "semantic.project_ids" and get_key(cfg, "semantic.mode") in ("shadow", "assist", "enforce"):
             kind = "reqintlist"
-        old_present = has_key(cfg, key)
-        old_value = copy.deepcopy(get_key(cfg, key))
+        stored = stored_key(cfg, key)
+        old_present = has_key(cfg, stored)
+        old_value = copy.deepcopy(get_key(cfg, stored))
         current, present = old_value, old_present
         if key == previous_system_key and key == f"notify.{get_key(cfg, 'notify.interactive')}.channel_id":
             current, present = None, False
@@ -554,14 +779,20 @@ def wizard(cfg: dict):
                                 and any(c != "0" for c in channel))):
                         default = channel
                         break
+        if key in FEATURES:
+            print(f"\n  ［{FEATURES[key][0]}］{FEATURES[key][1]}")
         while True:
-            answer = ask(key, kind, default, desc, current, present, allow_back=True)
+            answer = ask(stored, kind, default, desc, current, present, allow_back=True)
             if answer is BACK:
                 if not history:
                     print("    これ以上前の項目はありません。")
                     continue
-                index, was_present, value = history.pop()
-                set_key(cfg, entries[index][1][0], value if was_present else UNSET)
+                # Restore the whole earlier structure in place: undoing only the
+                # answered key would also drop a block that was already empty
+                # before it, which changes which block the runtime reads.
+                index, before = history.pop()
+                cfg.clear()
+                cfg.update(before)
                 break
             if key in ("notify.slack.project_ids", "notify.discord.project_ids") \
                     and cfg.get("runtime_mode") == "standalone":
@@ -570,15 +801,17 @@ def wizard(cfg: dict):
                 if not automatic and (answer is UNSET or answer == []):
                     print("    自動解決がオフのため、1件以上のプロジェクトIDを入力してください。")
                     continue
-            problem = item_problem(cfg, key, answer)
+            problem = item_problem(cfg, stored, answer)
             if problem:
                 print(f"    {problem}")
                 continue
-            history.append((index, old_present, old_value))
-            set_key(cfg, key, answer)
+            history.append((index, copy.deepcopy(cfg)))
+            if key in FOLLOWS_RELEASE_DEFAULT and not old_present and answer == default:
+                answer = UNSET
+            set_key(cfg, stored, answer)
             index += 1
             break
-    return len({entries[pos][0] for pos, _, _ in history}) + 1
+    return len({entries[pos][0] for pos, *_ in history}) + 1
 
 def wizard_optional_features(cfg: dict, *, interactive: bool | None = None) -> None:
     """Choose per optional feature whether its setup guidance follows the release default.
@@ -675,6 +908,49 @@ def offer_sdc_enrollment(cfg: dict) -> None:
         print('状態監視の登録は未完了です。同意記録と本体設定は保持します。mcs connect で再開できます。')
 
 
+def _stamps_waiting(cfg):
+    """Why stamp sending, switched on, still sends nothing; None once stamp_write would send."""
+    import mcs_account
+    import stamp_write
+    if stamp_write.enabled(cfg):
+        return None
+    if mcs_account.account_user_id(cfg) is None:
+        return "MCSアカウントのユーザーIDを設定するまで送信しません"
+    return "今の通知先の操作者を設定するまで送信しません"
+
+
+# A feature that is on in the settings but waits for another condition: what it still waits for, or None.
+_TAKES_EFFECT_WHEN = {"stamps.enabled": _stamps_waiting}
+
+
+def feature_summary(cfg: dict) -> list[str]:
+    """One line per wizard section: each on/off feature that applies, its value and the recommended one."""
+    def shown(key, kind, value):
+        if value is None:
+            return "未設定（その版の既定）"
+        if kind.startswith("choice:"):
+            return _choice_label(key, value)
+        return "オン" if value is True else "オフ" if value is False else _fmt(value)
+
+    lines = []
+    for title, items in WIZARD:
+        parts = []
+        for key, kind, default, _desc, when in items:
+            if key not in FEATURES or when is not None and not when(cfg):
+                continue
+            stored = stored_key(cfg, key)
+            value = get_key(cfg, stored) if has_key(cfg, stored) else (
+                default if key in FOLLOWS_RELEASE_DEFAULT else None)
+            waiting = (_TAKES_EFFECT_WHEN[key](cfg)
+                       if key in _TAKES_EFFECT_WHEN and value is True else None)
+            parts.append(f"{FEATURES[key][0]}: {shown(key, kind, value)}"
+                         + (f"（{waiting}）" if waiting else "")
+                         + f"（推奨: {shown(key, kind, default)}）")
+        if parts:
+            lines.append(f"  ［{title}］" + " / ".join(parts))
+    return lines
+
+
 def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installation=False) -> bool:
     """Show the selected destinations and writes; require an explicit answer before saving.
 
@@ -736,6 +1012,16 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
               + ("表示する" if digest.get("include_names") is True else "表示しない"))
     else:
         print("  朝のまとめ通知: 無効")
+    print("  機能のオン・オフ（ジャンル別。かっこ内は推奨）:")
+    for line in feature_summary(cfg):
+        print("  " + line)
+    summary = cfg.get("periodic_summary") or {}
+    if summary.get("enabled") is True:
+        print("  まとめ配信: 有効（患者名と要約を含みます） / 専用の送り先: "
+              + ("Slackに専用チャンネル #mcs-matome を作成" if summary.get("target") == "slack:new"
+                 else shown(summary.get("target") or "なし（記録だけ残す）")))
+    else:
+        print("  まとめ配信: 無効")
     endpoint, _model = local_llm.resolve(cfg)
     print("  通常の要約・抽出: このMacのAIで処理します。接続先: "
           + shown(endpoint))

@@ -8,9 +8,10 @@ from datetime import date, datetime, timedelta
 from homecare_records import (InvalidFields, calendar_date, get, qualifications, require_actor, text_field,
                               unknown_fields)
 from site_time import JST
+import homecare_absences
 from homecare_store import Conflict, audit, transaction
 
-FIELDS = ("patient_id", "staff_id", "kind", "visit_date", "start_time", "status", "note")
+FIELDS = ("patient_id", "staff_id", "kind", "visit_date", "start_time", "status", "note", "round_id")
 STATUSES = ("planned", "done", "cancelled")
 # Visit dates and times are wall-clock times at the site, which is in Japan.
 SITE_TIME = JST
@@ -24,9 +25,11 @@ def _clean(db, registry, values, held_kind=None, held_staff=None):
     from being refused when they are left unchanged; a new choice must be enabled and active."""
     bad = unknown_fields(values, FIELDS)
     row = {"note": text_field(values, bad, "note", 500)}
-    for field in ("patient_id", "staff_id"):
+    for field in ("patient_id", "staff_id", "round_id"):
         row[field] = values.get(field)
-        if not (row[field] is None and field == "staff_id") and (type(row[field]) is not int or row[field] <= 0):
+        if row[field] in (None, "") and field in ("staff_id", "round_id"):
+            row[field] = None
+        elif type(row[field]) is not int or row[field] <= 0:
             bad.append(field)
     row["kind"] = values.get("kind")
     if not isinstance(row["kind"], str) or row["kind"] not in registry.visit_kinds and row["kind"] != held_kind:
@@ -52,6 +55,9 @@ def _clean(db, registry, values, held_kind=None, held_staff=None):
             "SELECT 1 FROM staff WHERE staff_id=? AND (active=1 OR staff_id=?)",
             (row["staff_id"], held_staff)).fetchone() is None:
         bad.append("staff_id")
+    if row["round_id"] is not None and db.execute(
+            "SELECT 1 FROM visit_rounds WHERE round_id=?", (row["round_id"],)).fetchone() is None:
+        bad.append("round_id")
     if bad:
         raise InvalidFields(bad)
     return row
@@ -77,38 +83,56 @@ def visit(db, visit_id):
     return dict(row)
 
 
+def create_tx(db, registry, values, *, actor):
+    """The checked visit write inside a caller's transaction."""
+    if not db.in_transaction:
+        raise RuntimeError("visit write outside transaction")
+    require_actor(db, actor)
+    row = _clean(db, registry, values)
+    _require_clinical(db, registry, row, actor)
+    now = time.time()
+    visit_id = db.execute(f"INSERT INTO visits({','.join(row)},created_at,updated_at) VALUES"
+                          f"({','.join('?' * len(row))},?,?)", (*row.values(), now, now)).lastrowid
+    created = visit(db, visit_id)
+    audit(db, actor, "visit.create", visit_id, None, created)
+    return created
+
+
 def create(db, registry, values, *, actor):
-    if not isinstance(values, dict):
+    if not isinstance(values, dict) or "round_id" in values:
         raise InvalidFields(["values"])
     with transaction(db):
-        require_actor(db, actor)
-        row = _clean(db, registry, values)
-        _require_clinical(db, registry, row, actor)
-        now = time.time()
-        visit_id = db.execute(f"INSERT INTO visits({','.join(row)},created_at,updated_at) VALUES"
-                              f"({','.join('?' * len(row))},?,?)", (*row.values(), now, now)).lastrowid
-        created = visit(db, visit_id)
-        audit(db, actor, "visit.create", visit_id, None, created)
-    return created
+        return create_tx(db, registry, values, actor=actor)
+
+
+def update_tx(db, registry, visit_id, values, *, expected_version, actor, in_round=False):
+    """The checked visit edit inside a caller's transaction."""
+    if not db.in_transaction:
+        raise RuntimeError("visit write outside transaction")
+    require_actor(db, actor)
+    before = visit(db, visit_id)
+    if before["version"] != expected_version:
+        raise Conflict("version_conflict")
+    row = _clean(db, registry, {field: before[field] for field in FIELDS} | values, before["kind"],
+                 before["staff_id"])
+    _require_clinical(db, registry, row, actor, before)
+    if before["round_id"] is not None and not in_round and any(row[field] != before[field] for field in ("visit_date", "staff_id", "start_time")):
+        # A visit whose day, staff, or time no longer matches leaves its round; the round version refuses stale cards.
+        row["round_id"] = None
+        db.execute("UPDATE visit_rounds SET version=version+1,updated_at=? WHERE round_id=?", (time.time(), before["round_id"]))
+    db.execute(f"UPDATE visits SET {','.join(f'{field}=?' for field in row)},version=version+1,updated_at=? "
+               "WHERE visit_id=? AND version=?", (*row.values(), time.time(), visit_id, expected_version))
+    after = visit(db, visit_id)
+    audit(db, actor, "visit.update", visit_id, before, after)
+    return after
 
 
 def update(db, registry, visit_id, values, *, expected_version, actor):
     """Edit a visit; the patient stays fixed, so a visit never moves to another patient's history."""
-    if not isinstance(values, dict) or type(expected_version) is not int or "patient_id" in values:
+    if not isinstance(values, dict) or type(expected_version) is not int or "patient_id" in values or "round_id" in values:
         raise InvalidFields(["values"])
     with transaction(db):
-        require_actor(db, actor)
-        before = visit(db, visit_id)
-        if before["version"] != expected_version:
-            raise Conflict("version_conflict")
-        row = _clean(db, registry, {field: before[field] for field in FIELDS} | values, before["kind"],
-                     before["staff_id"])
-        _require_clinical(db, registry, row, actor, before)
-        db.execute(f"UPDATE visits SET {','.join(f'{field}=?' for field in row)},version=version+1,updated_at=? "
-                   "WHERE visit_id=? AND version=?", (*row.values(), time.time(), visit_id, expected_version))
-        after = visit(db, visit_id)
-        audit(db, actor, "visit.update", visit_id, before, after)
-    return after
+        return update_tx(db, registry, visit_id, values, expected_version=expected_version, actor=actor)
 
 
 def for_patient(db, patient_id, *, limit=50, offset=0):
@@ -162,11 +186,17 @@ def _day(value):
 
 
 def for_day(db, visit_date):
-    """Every visit on one date, in time order, with the patient's name, address and caution note for the day."""
-    return [dict(row) for row in db.execute(
+    """Every visit on one date, in time order, with the patient's name, place, caution note and absence."""
+    day = _day(visit_date)
+    rows = [dict(row) for row in db.execute(
         "SELECT v.*, s.name AS staff_name, p.name AS patient_name, p.address, p.residence, p.caution_note "
         "FROM visits v JOIN patients p USING(patient_id) LEFT JOIN staff s USING(staff_id) WHERE v.visit_date=? "
-        f"ORDER BY {_IN_DAY}", (_day(visit_date),))]
+        f"ORDER BY {_IN_DAY}", (day,))]
+    absences = homecare_absences.active_on(db, day, [row["patient_id"] for row in rows])
+    for row in rows:
+        absence = absences.get(row["patient_id"])
+        row["absence_kind"] = None if absence is None else absence["kind"]
+    return rows
 
 
 def week(db, first_day, *, days=7):

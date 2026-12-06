@@ -458,14 +458,14 @@ async function checkMcsData() {
   assert.equal(texts(box.children), "未解消シグナル 取得失敗|依頼 取得失敗");
   // Reply checks on the list row: not_computed is pending, never 0; partial is 判定中.
   const reply = replies => (run("replyBadge")(replies) || []).map(node => node.textContent).join("|") || null;
+  assert.equal(reply({state: "not_computed", requests: null, not_found: null, unknown: null}), "依頼 判定中");
   assert.equal(reply({state: "observed", requests: 3, not_found: 0, unknown: 0}), null);
   assert.equal(reply({state: "observed", requests: 3, not_found: 1, unknown: 1}), "返信の記録なし 1|確認できない 1");
   assert.equal(reply({state: "observed", requests: 3, not_found: 0, unknown: 1}), "確認できない 1");
   assert.equal(reply({state: "partial", requests: 1, not_found: 0, unknown: 0}), "依頼 判定中");
   assert.equal(reply({state: "partial", requests: 2, not_found: 1, unknown: 0}), "返信の記録なし 1+");
-  assert.equal(reply({state: "not_computed", requests: null, not_found: null, unknown: null}), "依頼 判定中");
   assert.equal(reply({state: "failed", requests: null}), "依頼 取得失敗"); assert.equal(reply({state: "synthetic_new", requests: 0}), "依頼 取得失敗");
-  run("state.patients = [{project_id: 3, heading: '合成 三', message_count: 1, replies: {state: 'not_computed', requests: null}, open_signals: {state: 'confirmed', count: 0}}]; state.openPatient = null; patientList()");
+  run("state.patients = [{project_id: 3, heading: '合成 三', message_count: 1, replies: {state: 'partial', requests: 0}, open_signals: {state: 'confirmed', count: 0}}]; state.openPatient = null; patientList()");
   assert.match(content(byId("patients")), /依頼 判定中/);
   // Summary states: attention and unknown are warnings next to pending/failed, on the row and in the detail.
   const summary = (value, label, detailed) => {const node = find(run("post")({message_id: 20, body_state: "full", body_complete: true, body_text: "合成", summary_state: value, summary_state_label: label}, detailed), node => node.textContent === label); return node && node.className;};
@@ -807,16 +807,16 @@ async function checkScreenRegistryAndHash() {
   assert.equal(params().get("screen"), "visits");
   assert.equal(params().get("date"), "2026-12-01");
   assert.equal(document.body.dataset.view, "");
-  const expectedModes = Array.from(run('hcScreens.items["pharmacy.episode"] ? ["患者", "訪問", "訪問記録", "事業所"] : ["患者", "訪問", "事業所"]'));
+  const expectedModes = Array.from(run('hcScreens.items["pharmacy.episode"] ? ["今日", "患者", "施設", "訪問", "訪問記録", "事業所"] : ["今日", "患者", "施設", "訪問", "事業所"]'));
   assert.deepEqual(byId("hc-modes").children.map(node => node.textContent), expectedModes);
   assert.equal(byId("hc-patient-view").hidden, true);
 
   sandbox.location.hash = "#screen=missing";
   await run("restoreScreenFromHash()");
-  assert.equal(run("hc.mode"), "patients");
-  assert.equal(params().get("screen"), "patients");
-  assert.equal(params().get("view"), "mcs");
-  assert.deepEqual(byId("hc-patient-view").children.map(node => node.textContent), ["MCS", "患者台帳"]);
+  assert.equal(run("hc.mode"), "today");
+  assert.equal(params().get("screen"), "today");
+  assert.equal(params().get("view"), null);
+  assert.deepEqual(byId("hc-patient-view").children.map(node => node.textContent), []);
 
   sandbox.location.hash = "#screen=visits&date=2026-12-02";
   await run("restoreScreenFromHash()");
@@ -920,6 +920,92 @@ async function checkBulkLinkReview() {
   assert.match(content(panel), /対応付けました/);
 }
 
+// ---------- Absences: bulk cancel preview and result, undo of a batch, and the same-address candidate card ----------
+async function checkAbsenceCancelAndUndo() {
+  const run = code => vm.runInContext(code, sandbox), errors = document.getElementById("error");
+  run('hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"; hc.meta = {qualifications: {}, roles: {}, visit_kinds: {}}; hc.staff = []');
+  const absence = {absence_id: 3, kind: "hospital", started_on: "2026-12-10", ended_on: null, version: 4, note: ""};
+  let preview = {count: 2, first_date: "2026-12-11", last_date: "2026-12-20", open_ended: true}, batches = {items: [{batch_id: 9, at: 1793491200, item_count: 2, status: "confirmed"}]};
+  const plan = {items: [{visit_id: 1, revertible: true, visit_date: "2026-12-11"}, {visit_id: 2, revertible: false, skip_reason: "round_not_planned", visit_date: "2026-12-12"}]};
+  const asked = [];
+  sandbox.api = async (kind, params) => {
+    asked.push([kind, params]);
+    if (kind === "hc/patient") return {absences: [absence]};
+    if (kind === "hc/visit-batches") {if (!batches) throw new Error("x"); return batches;}
+    if (kind === "hc/absence-visits") return preview;
+    if (kind === "hc/visit-batch") return plan;
+    throw new Error(`unexpected ${kind}`);
+  };
+  const body = vm.runInContext('el("div")', sandbox);
+  const reload = () => run("patientAbsences")(body, 7, reload, () => true);
+  await reload();
+  assert.equal(JSON.stringify(asked.find(([kind]) => kind === "hc/visit-batches")[1]), JSON.stringify({absence: 3, kind: "core.absence"}));
+  // The confirmation names how many visits and which days, and says an open period takes every later visit.
+  let question = null, posted = [];
+  sandbox.confirm = text => {question = text; return true;};
+  sandbox.fetch = async (route, options) => {posted.push([route, JSON.parse(options.body)]); return reply(route.endsWith("absence.cancel-visits") ? {record: {count: 2}} : {record: {reverted: [{}], skipped: [{}]}});};
+  await button(body, "期間内の予定を取り消す").onclick();
+  assert.match(question, /2件（.*〜.*）の訪問予定を取り消します/);
+  assert.match(question, /以降のすべての予定済みの訪問が対象/);
+  assert.deepEqual(posted[0], ["api/hc/absence.cancel-visits", {id: 3, actor: 1}]);
+  assert.match(content(body), /2件取り消しました。/, "the result survives the section reload");
+  // Nothing to cancel: no question and no write, and the screen says so.
+  preview = {count: 0, first_date: null, last_date: null, open_ended: true}; question = null; posted = [];
+  await button(body, "期間内の予定を取り消す").onclick();
+  assert.equal(question, null); assert.deepEqual(posted, []);
+  assert.match(content(body), /対象の訪問予定はありません/);
+  // Undo shows its plan with each skipped visit's reason first, then reverts and reports what it did.
+  await button(body, "元に戻す").onclick();
+  assert.match(content(body), /1件の訪問予定を元に戻します/);
+  assert.match(content(body), /戻さない: .*巡回が実施済みか取り消し済みです/);
+  assert.deepEqual(posted, [], "the plan alone writes nothing");
+  await button(body, "この内容で元に戻す").onclick();
+  assert.deepEqual(posted[0], ["api/hc/visit-batch.revert", {id: 9, actor: 1}]);
+  assert.match(content(body), /1件を元に戻しました。1件は戻していません。/);
+  // A plan with nothing left offers no write.
+  plan.items = plan.items.map(row => ({...row, revertible: false, skip_reason: "changed_after_batch"}));
+  await button(body, "元に戻す").onclick();
+  assert.match(content(body), /元に戻せる訪問予定はありません/);
+  assert.equal(button(body, "この内容で元に戻す"), null);
+  // The end and the correction carry the version they edit.
+  posted = [];
+  await body.querySelector("form").onsubmit({preventDefault() {}});
+  assert.equal(posted[0][0], "api/hc/absence.end"); assert.equal(posted[0][1].expected_version, 4);
+  button(body, "訂正").onclick();
+  const edit = body.querySelectorAll("form").find(form => !form.hidden && button(form, "訂正を保存"));
+  edit.querySelector('[name="ended_on"]').value = "2026-12-24";
+  await edit.onsubmit({preventDefault() {}});
+  assert.equal(posted[1][0], "api/hc/absence.update");
+  assert.deepEqual(posted[1][1], {id: 3, expected_version: 4, values: {kind: "hospital", started_on: "2026-12-10", ended_on: "2026-12-24", note: ""}, actor: 1});
+  // A batch list that cannot be read is said so, never shown as no batches.
+  batches = null;
+  await reload();
+  assert.match(content(body), /まとめて取り消した記録を読み込めませんでした/);
+  sandbox.confirm = () => false; errors.textContent = "";
+}
+async function checkFacilityCandidateCard() {
+  const run = code => vm.runInContext(code, sandbox), errors = document.getElementById("error");
+  run('hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"');
+  const group = {address: "合成県見本市1-2-3", residence_prefix: "見本ホーム", patients: [
+    {patient_id: 7, name: "合成 花子", residence: "見本ホーム 101", room_label: "101"},
+    {patient_id: 8, name: "合成 太郎", residence: "見本ホーム 102", room_label: "102"},
+    {patient_id: 9, name: "合成 次郎", residence: "合成マンション", room_label: ""}]};
+  const card = run("facilityCandidateCard")(group), form = card.querySelector("form");
+  const checks = form.querySelectorAll("input").filter(node => node.type === "checkbox");
+  checks[2].checked = false;
+  let posted = null;
+  sandbox.fetch = async (_route, options) => {posted = JSON.parse(options.body); return reply({error: "already_resident", fields: ["residents.8"]}, false, 409);};
+  await form.onsubmit({preventDefault() {}});
+  assert.deepEqual(posted.values.residents, [{patient_id: 7, room_label: "101"}, {patient_id: 8, room_label: "102"}]);
+  assert.equal(posted.values.facility.name, "見本ホーム");
+  assert.match(errors.textContent, /^合成 太郎: この患者はその日にほかの入居が続いています/);
+  // A failed candidate read is said so on the facility screen, never shown as no candidates.
+  sandbox.api = async kind => {if (kind === "hc/facility-candidates") throw new Error("x"); return {items: []};};
+  await run("showFacilities()");
+  assert.match(content(document.getElementById("panel-view")), /同じ住所の患者の候補を読み込めませんでした/);
+  errors.textContent = "";
+}
+
 async function checkRouteStaffRace() {
   const run = code => vm.runInContext(code, sandbox);
   run('hc.enabled = true; hc.routes = true; hc.actor = 1; hc.csrf = "synthetic"; hc.staff = [{staff_id:1,name:"合成 一",active:true},{staff_id:2,name:"合成 二",active:true}]; hc.meta = {qualifications:{},roles:{},visit_kinds:{}}', sandbox);
@@ -947,6 +1033,169 @@ async function checkRouteStaffRace() {
   assert.doesNotMatch(content(result), /合成一の患者/);
 }
 
+// ---------- Day screen: staff events, failed rounds, saved warnings and the print list (homecare.js) ----------
+async function checkDayScheduleAndOutput() {
+  const run = code => vm.runInContext(code, sandbox), page = () => document.getElementById("panel-view");
+  run('hc.enabled = true; hc.routes = false; hc.actor = 1; hc.csrf = "synthetic"; hc.notice = null; hc.mode = "visits"; hc.staff = [{staff_id:1,name:"合成 一",active:true},{staff_id:2,name:"合成 二",active:true}]; hc.meta = {qualifications:{},roles:{},visit_kinds:{},event_kinds:{"core.meeting":"会議","core.leave":"休み"}}');
+  const visit = (id, time, round) => ({visit_id: id, patient_id: id, patient_name: `合成 患者${id}`, kind: "pharmacy.home_visit", status: "planned", staff_id: 1, staff_name: "合成 一", start_time: time, round_id: round});
+  const events = [{event_id: 9, staff_id: 2, staff_name: "合成 二", kind: "core.leave", all_day: 1, start_time: null, end_time: null, title: "合成の休み", note: "", version: 1}];
+  sandbox.api = async kind => {
+    if (kind === "hc/schedule") return {visits: [visit(1, "10:00", 5), visit(2, null, null)], events};
+    if (kind === "hc/rounds") throw new Error("rounds unavailable");
+    return {days: []};
+  };
+  await run('showDay("2026-06-16")');
+  const text = content(page());
+  // Rounds that could not be read are said so, and their visits stay listed one by one.
+  assert.match(text, /巡回を読み込めませんでした/);
+  assert.match(text, /合成 患者1/);
+  assert.doesNotMatch(text, /この日の訪問は登録されていません/);
+  // The all-day event sorts first, an untimed visit last; staff with only events can be picked.
+  assert.match(text, /合成の休み[\s\S]*合成 患者1[\s\S]*合成 患者2/);
+  const pick = page().querySelectorAll("button").find(node => node.className === "chip chip-filter" && node.textContent === "合成 二");
+  assert.ok(pick, "a staff member with only events is in the filter");
+  pick.onclick();
+  assert.match(content(page()), /対象: 合成 二/);
+  assert.doesNotMatch(content(page().querySelector(".day-visits")), /合成 患者1/);
+  // The event form: date editable, 終日 clears and locks the times, a switched-off kind stays selectable as held.
+  const form = run('staffEventForm("2026-06-16", {event_id: 3, version: 1, staff_id: 1, kind: "pharmacy.counter_shift", event_date: "2026-06-16", all_day: 0, start_time: "09:00", end_time: "10:00", title: "合成", note: ""}, () => {})');
+  const kind = form.querySelector('[name="kind"]'), held = kind.options.find(option => option.value === "pharmacy.counter_shift");
+  assert.ok(held && held.disabled && /今は使えない種類/.test(held.textContent));
+  assert.equal(kind.value, "pharmacy.counter_shift");
+  assert.equal(form.querySelector('[name="event_date"]').value, "2026-06-16");
+  const allDay = form.querySelector('[name="all_day"]'), start = form.querySelector('[name="start_time"]');
+  assert.equal(start.value, "09:00"); assert.equal(start.disabled, false);
+  allDay.checked = true; allDay.onchange();
+  assert.equal(start.value, ""); assert.equal(start.disabled, true);
+  assert.equal(run('staffEventForm("2026-06-17", null, () => {})').querySelector('[name="event_date"]').value, "2026-06-17");
+  // A saved write's warnings stay at the top of the screen through the rebuild, until closed.
+  let posted = [];
+  sandbox.fetch = async (route, options) => {
+    posted.push([route, JSON.parse(options.body)]);
+    return reply({record: {event_id: 10, version: 1, event_date: "2026-06-16"}, warnings: [{code: "visit_overlap", visit_id: 1, start_time: "10:00", label: "訪問", title: "合成 患者1"}]});
+  };
+  const create = run('staffEventForm("2026-06-16", null, () => showDay("2026-06-16"))');
+  await create.onsubmit({preventDefault() {}}); await settle();
+  assert.equal(posted[0][0], "api/hc/staff-event.create");
+  assert.equal(posted[0][1].values.event_date, "2026-06-16");
+  const notice = page().querySelector(".hc-page").children[0];
+  assert.match(notice.className, /hc-notice/);
+  assert.match(content(notice), /保存しました。10:00の訪問（合成 患者1・訪問）と重なります。時間を確かめてください。/);
+  notice.querySelectorAll("button").find(node => node.textContent === "閉じる").onclick();
+  await run('showDay("2026-06-16")');
+  assert.equal(page().querySelector(".hc-notice"), null);
+  // eventCard deletes at the version it shows, after confirmation.
+  sandbox.window = {confirm: () => true, print: () => printed++};
+  let printed = 0;
+  posted = [];
+  sandbox.fetch = async (route, options) => {posted.push([route, JSON.parse(options.body)]); return reply({deleted: events[0]});};
+  const card = run("eventCard")(events[0], "2026-06-16");
+  await card.querySelectorAll("button").find(node => node.textContent === "予定を削除").onclick();
+  assert.deepEqual(posted[0], ["api/hc/staff-event.delete", {id: 9, expected_version: 1, actor: 1}]);
+  // The print list is built on the page from rows, follows the staff filter, and opens the browser's print.
+  const output = run('dayOutputForm("2026-06-16")');
+  output.pick(2, "合成 二");
+  assert.match(content(output.box), /個人情報/);
+  posted = [];
+  sandbox.fetch = async (route, options) => {posted.push([route, JSON.parse(options.body)]); return reply({title: "その日の訪問の一覧", date: "2026-06-16", columns: ["時刻", "患者"], rows: [["10:00", "<b>合成 患者1</b>"]], count: 1});};
+  await output.box.querySelectorAll("button").find(node => node.textContent === "印刷する").onclick(); await settle();
+  assert.equal(posted[0][0], "api/hc/output");
+  assert.deepEqual(posted[0][1].scope, {date: "2026-06-16", staff_id: 2});
+  assert.equal(printed, 1);
+  const sheet = document.body.children.find(node => node.className === "print-sheet");
+  assert.ok(sheet, "the print list is a section of the page");
+  assert.match(content(sheet), /その日の訪問の一覧[\s\S]*合成 二[\s\S]*1件/);
+  assert.equal(sheet.querySelector("td").textContent, "10:00");
+  assert.ok(sheet.querySelectorAll("td").some(cell => cell.textContent === "<b>合成 患者1</b>"), "row text stays text");
+  sheet.querySelectorAll("button").find(node => node.textContent === "閉じる").onclick();
+  assert.ok(!document.body.children.includes(sheet));
+  output.pick("none", "未定");
+  posted = [];
+  await output.box.querySelectorAll("button").find(node => node.textContent === "CSVを出力").onclick();
+  assert.equal(posted.length, 0);
+  assert.match(content(output.box), /担当未定の訪問だけを出力することはできません/);
+  delete sandbox.window;
+  sandbox.api = realApi;
+}
+
+// ---------- Facility rounds and the facility card (homecare.js roundCard, roundForm, facilityCard) ----------
+async function checkFacilityRounds() {
+  const run = code => vm.runInContext(code, sandbox), tick = async () => {for (let i = 0; i < 30; i++) await Promise.resolve();};
+  run('hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"; hc.staff = [{staff_id:1,name:"合成 薬剤師",active:true}]; hc.meta = {qualifications:{},roles:{},visit_kinds:{"pharmacy.home_visit":"訪問"}}');
+  const sent = [];
+  sandbox.api = realApi;
+  const answer = data => async (url, options) => {sent.push({url, body: options?.body ? JSON.parse(options.body) : null}); return typeof data === "function" ? data(url) : data;};
+  // The round card shows a child's absence and sends the version it shows; a refusal names the resident.
+  sandbox.round = {round_id: 7, version: 3, status: "planned", facility_id: 2, unit_id: 5, round_date: "2026-11-24", staff_id: null, start_time: "10:00",
+    facility_name: "見本ホーム", unit_name: "北棟", note: "", visits: [
+      {visit_id: 1, patient_id: 11, patient_name: "合成 花子", kind: "pharmacy.home_visit", status: "planned", room_label: "201", absence_kind: "hospital"},
+      {visit_id: 2, patient_id: 12, patient_name: "合成 太郎", kind: "pharmacy.home_visit", status: "planned", room_label: "202", absence_kind: null}]};
+  const roundBox = run("roundCard(round)");
+  assert.match(content(roundBox), /合成 花子[\s\S]*入院中/);
+  const buttons = roundBox.querySelectorAll("button").map(node => node.textContent);
+  assert.ok(buttons.includes("巡回を実施済みにする") && buttons.includes("巡回を取り消す") && buttons.includes("巡回を保存"));
+  sandbox.confirm = () => true;
+  sandbox.fetch = answer({ok: false, status: 400, json: async () => ({error: "visit_not_qualified", fields: ["patient:12"]})});
+  roundBox.querySelectorAll("button").find(node => node.textContent === "巡回を実施済みにする").onclick();
+  await tick();
+  assert.deepEqual([sent.at(-1).url, sent.at(-1).body.id, sent.at(-1).body.expected_version], ["api/hc/round.complete", 7, 3]);
+  assert.match(content(roundBox), /必要な資格[\s\S]*（合成 太郎）/);
+  sandbox.fetch = answer({ok: false, status: 400, json: async () => ({error: "invalid_fields", fields: ["staff_id"]})});
+  roundBox.querySelectorAll("button").find(node => node.textContent === "巡回を実施済みにする").onclick();
+  await tick();
+  assert.match(content(roundBox), /担当を決めてから実施済みに/);
+  sandbox.fetch = answer({ok: true, status: 200, json: async () => ({record: {}, warnings: [{code: "staff_unavailable", title: "合成会議", label: "会議"}]})});
+  await roundBox.querySelector("form").onsubmit({preventDefault() {}});
+  await tick();
+  assert.deepEqual([sent.at(-1).url, sent.at(-1).body.expected_version, sent.at(-1).body.values.start_time], ["api/hc/round.update", 3, "10:00"]);
+  assert.match(content(roundBox), /保存しました。担当には「合成会議」（会議）があるため/);
+  // A round write shows its warnings on the card only, not a second time as the screen's note.
+  assert.equal(run("hc.notice"), null);
+  // Every warning the server can return has its own wording; an unknown code adds nothing.
+  assert.equal(run('warningText({round_date: "2026-12-07"}, [{code: "patient_has_visit", patient_name: "合成 花子"}, {code: "unknown"}])'),
+    `${run('dayLabel("2026-12-07")')}の予定を保存しました。合成 花子には、この日にほかの訪問も登録されています。時間を確かめてください。`);
+  assert.equal(run('warningText({}, [{code: "unknown"}])'), null);
+  sandbox.confirm = () => false;
+  // The round form lists the chosen unit's residents on the chosen day and re-reads them when the unit changes.
+  sandbox.facility = {facility_id: 2, name: "見本ホーム", active: 1, version: 1, residents: 3, absent: 1, units: [
+    {unit_id: 5, name: "北棟", active: 1}, {unit_id: 6, name: "南棟", active: 1}, {unit_id: 9, name: "旧棟", active: 0}],
+    contacts: [], residencies: [
+      {residency_id: 1, version: 2, patient_id: 11, name: "合成 花子", birth_date: "1940-01-02", unit_id: 5, started_on: "2026-01-01", ended_on: null, room_label: "201", absence_kind: "hospital"},
+      {residency_id: 2, version: 1, patient_id: 13, name: "合成 花子", birth_date: "1942-03-04", unit_id: 6, started_on: "2026-01-01", ended_on: null, room_label: "301", absence_kind: null},
+      {residency_id: 3, version: 1, patient_id: 12, name: "合成 太郎", birth_date: null, unit_id: 5, started_on: "2026-01-01", ended_on: null, room_label: "202", absence_kind: null}]};
+  const residents = {5: [{patient_id: 11, name: "合成 花子", birth_date: "1940-01-02", room_label: "201", absence_kind: "hospital"}, {patient_id: 12, name: "合成 太郎", room_label: "202", absence_kind: null}],
+                     6: [{patient_id: 13, name: "合成 花子", birth_date: "1942-03-04", room_label: "301", absence_kind: null}]};
+  sandbox.fetch = answer(url => {const unit = new URLSearchParams(url.split("?")[1]).get("unit"); return {ok: true, status: 200, json: async () => ({items: residents[unit]})};});
+  const form = run("roundForm(facility)");
+  await tick();
+  const unitPick = form.querySelector("select");
+  assert.deepEqual(unitPick.options.map(node => node.textContent), ["北棟", "南棟"], "an ended unit is not offered");
+  const checks = () => form.querySelectorAll("input").filter(node => node.type === "checkbox").map(node => [node.value, node.checked]);
+  assert.deepEqual(checks(), [["11", false], ["12", true]]);
+  assert.match(content(form), /合成 花子・201[\s\S]*入院中/);
+  unitPick.value = "6"; unitPick.listeners.change(); await tick();
+  assert.deepEqual(checks(), [["13", true]]);
+  sandbox.fetch = answer({ok: false, status: 503, json: async () => ({error: "storage_unavailable"})});
+  unitPick.listeners.change(); await tick();
+  assert.match(content(form), /入居者を読み込めませんでした/);
+  assert.equal(form.querySelectorAll("button").find(node => node.textContent === "この単位の巡回を登録").disabled, true);
+  // The facility card counts absent residents, names who is away today, and tells same-name residents apart.
+  sandbox.fetch = answer({ok: true, status: 200, json: async () => ({items: []})});
+  const box = run("facilityCard(facility, [])");
+  await tick();
+  const text = content(box);
+  assert.match(text, /現在の入居者 3 件（うち入院・外泊・休止中 1 件）/);
+  assert.match(text, /今日不在: 合成 花子（1940\/01\/02）（入院中）/);
+  assert.match(text, /合成 花子（1942\/03\/04）/);
+  assert.match(text, /施設の情報を編集/);
+  assert.ok(box.querySelectorAll("button").some(node => node.textContent === "単位を終える"));
+  const leave = box.querySelectorAll("form").find(node => node.querySelectorAll("button").some(button => button.textContent === "退去を記録"));
+  sandbox.fetch = answer({ok: false, status: 409, json: async () => ({error: "version_conflict"})});
+  await leave.onsubmit({preventDefault() {}});
+  assert.deepEqual([sent.at(-1).url, sent.at(-1).body.expected_version], ["api/hc/residency.end", 2]);
+  sandbox.fetch = () => new Promise(() => {});
+}
+
 function checkPostSummaryFrame() {
   // The summary is a collapsible block between body and footer; the fixed
   // surrounding frame carries sender, original text, stamps, and state chips.
@@ -964,6 +1213,33 @@ function checkPostSummaryFrame() {
   assert.ok(contentBox.children.indexOf(summary) < contentBox.children.indexOf(footer));
   assert.match(content(footer), /要約済/);
   assert.match(content(footer), /スタンプ 👍1/);
+}
+function checkPostSummaryZones() {
+  // With zones the closed heading counts each zone, and an item that quotes the post marks those words in the body.
+  const text = "🙂合成本文。咳がある。体温は37.1℃。";
+  const at = quote => [text.indexOf(quote), text.indexOf(quote) + quote.length];
+  const row = {message_id: 11, sender_name: "合成 看護師", posted_at_ts: 1759270800, body_text: text, body_state: "full", body_complete: true,
+    summary_lines: ["合成の概要", "🌡 測定: 体温 37.1℃", "🩺 状態: 咳"], summary_state: "done",
+    summary_zones: [{key: "headline", label: "", more: 0, items: [{text: "合成の概要", inline: false, spans: []}]},
+      {key: "measurements", label: "🌡 測定", more: 0, items: [{text: "体温 37.1℃", inline: true, spans: [at("37.1℃")]}]},
+      {key: "others", label: "👪 ご家族・ほかの方", more: 2, items: [{text: "咳", inline: true, spans: [at("咳がある")]}]}]};
+  const node = vm.runInContext("post", sandbox)(row, true);
+  const contentBox = find(node, child => child.className === "post-content");
+  const summary = find(contentBox, child => child.className === "post-summary"), body = contentBox.children[1];
+  assert.equal(summary.open, true);                       // the detail opens the summary; the timeline keeps it closed
+  assert.equal(vm.runInContext("post", sandbox)(row, false).querySelector(".post-summary").open, false);
+  assert.deepEqual(summary.querySelectorAll(".zone-count").map(child => [child.textContent, child.className]),
+    [["🌡 1", "zone-count zone-change"], ["👪 3", "zone-count zone-aside"]]);
+  assert.deepEqual(summary.querySelectorAll(".zone").map(child => child.className), ["zone zone-head", "zone zone-change", "zone zone-aside"]);
+  assert.match(content(summary), /ほか2件/);
+  assert.equal(summary.querySelectorAll(".zone-source").length, 2);   // the headline quotes nothing, so it is not a button
+  const [reading, cough] = summary.querySelectorAll(".zone-source");
+  reading.onclick();
+  assert.deepEqual(body.children.map(child => [child.tagName, child.textContent]), [["#text", "🙂合成本文。咳がある。体温は"], ["mark", "37.1℃"], ["#text", "。"]]);
+  cough.onclick();
+  assert.deepEqual(body.querySelectorAll("mark").map(child => child.textContent), ["咳がある"]);
+  cough.onclick();                                       // pressing the marked item again clears the marks
+  assert.deepEqual(body.children.map(child => [child.tagName, child.textContent]), [["#text", text]]);
 }
 
 // ---------- Resident-screen write paths (ops.js): stamps, requests and their receipts ----------
@@ -1253,6 +1529,46 @@ async function checkOpenMcsMissingKeepsTarget() {
   await run("openMcs(22)");
   assert.equal(new URLSearchParams(sandbox.location.hash.slice(1)).get("project"), "22");
 }
+// ---------- MCS links to a facility group room (homecare.js: chip, sheet card, link form) ----------
+async function checkGroupLinkScreens() {
+  const run = code => vm.runInContext(code, sandbox), chips = document.getElementById("patient-chips");
+  run('hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"; state.project = 13');
+  // A group room gets one chip with its resident count, never one chip per resident.
+  const residents = [1, 2, 3].map(id => ({patient_id: id, name: `合成 入居者${id}`}));
+  sandbox.api = async () => ({kind: "facility_group", patient: null, patients: residents});
+  await run("showLinkedPharmacyPatient(13)");
+  assert.deepEqual(chips.querySelectorAll(".hc-linked").map(node => node.textContent), ["施設グループ（入居者3名）"]);
+  sandbox.api = async () => ({kind: "patient_room", patient: residents[0], patients: [residents[0]]});
+  await run("showLinkedPharmacyPatient(13)");
+  assert.deepEqual(chips.querySelectorAll(".hc-linked").map(node => node.textContent), ["台帳: 合成 入居者1"]);
+  // A resident's sheet shows a shared room's brief under a notice that other residents' posts are in it.
+  sandbox.api = async () => ({sections: []});
+  const shared = content(run('mcsCard({project_id: 13, patient_name: "見本ホーム", kind: "facility_group", residents: 3}, () => true)'));
+  assert.match(shared, /見本ホーム（施設グループ（入居者3名））/);
+  assert.match(shared, /施設グループ（入居者3名）で共有しています。ほかの入居者についての投稿も含まれます。/);
+  assert.doesNotMatch(content(run('mcsCard({project_id: 11, patient_name: "合成 花子", kind: "patient_room"}, () => true)')), /共有/);
+  // Linking a group room by its ID asks first; a refusal sends nothing.
+  let posted = [], dialog = "";
+  sandbox.fetch = async (route, init) => {posted.push([route, JSON.parse(init.body)]); return reply({ok: true});};
+  sandbox.api = async kind => kind === "hc/linked" ? {kind: "facility_group", patient: null, patients: []}
+    : kind === "hc/patients" ? {items: []} : {mcs: {project_id: null}, candidates: []};
+  const linkBox = run('el("div")');
+  run("mcsLink")(linkBox, 7, {mcs: {project_id: null}, candidates: []}, async () => {}, () => true);
+  const form = linkBox.querySelector("form");
+  form.querySelector("input").value = "13";
+  sandbox.confirm = text => {dialog = text; return false;};
+  await form.onsubmit({preventDefault() {}}); await settle();
+  assert.match(dialog, /施設グループです。複数の入居者で同じ部屋を共有/);
+  assert.deepEqual(posted, [], "a refused confirmation links nothing");
+  sandbox.confirm = () => true;
+  await form.onsubmit({preventDefault() {}}); await settle();
+  assert.deepEqual(posted.map(([route, body]) => [route, body.patient, body.project]), [["api/hc/link", 7, 13]]);
+  // The linked state names the shared room as a group.
+  run("mcsLink")(linkBox, 7, {mcs: {project_id: 13, patient_name: "見本ホーム", kind: "facility_group", residents: 3}, candidates: []}, async () => {}, () => true);
+  assert.match(content(linkBox), /見本ホーム（MCS ID 13）を施設グループ（入居者3名）として対応付けています。/);
+  sandbox.confirm = () => false; sandbox.fetch = () => new Promise(() => {});
+  run("hc.enabled = false; state.project = null");
+}
 
 function checkVocabularyFallbacks() {
   // A pre-restart server sends no vocabulary; the fallback labels must be the Python table.
@@ -1269,9 +1585,106 @@ function checkVocabularyFallbacks() {
 }
 
 
-async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace();
+async function checkSummaryScreen() {
+  // まとめ配信: a rail of slots, count badges that filter the picked slot, and one list of posts ordered by section or by patient.
+  const run = code => vm.runInContext(code, sandbox), panel = document.getElementById("panel-view");
+  const all = (node, test, out = []) => {if (test(node)) out.push(node); for (const child of node.children || []) all(child, test, out); return out;};
+  const cls = name => node => node.className.split(" ").includes(name);
+  const entry = (pid, mid, name, summary) => ({project_id: pid, message_id: mid, posted_at: 1764910800 + mid, name, summary});
+  const record = {id: 2, slot: "2026-12-05T14:00:00+09:00", since: 1764907200, until: 1764910800, upcoming: null, total: 7, other: 2, attachment_only: 0,
+    unfetched: 1, skipped: 0, outside_scope: 0, sections: [
+      {key: "med_change", title: "処方の変更", short: "処方変更", icon: "🔄", entries: [entry(2, 13, "見本 太郎", "合成薬Bを増量")]},
+      {key: "pharmacy", title: "薬局に関係する内容", short: "薬局", icon: "💊", entries: [entry(1, 10, "合成 <b>花子</b>", "合成薬Aの残薬確認"), entry(2, 11, "見本 太郎", null)]},
+      {key: "admission", title: "入院の連絡", short: "入院", icon: "🏥", entries: [entry(1, 12, "合成 <b>花子</b>", "合成病院へ入院")]}]};
+  const quiet = {...record, id: 1, slot: "2026-12-05T13:00:00+09:00", total: 0, other: 0, unfetched: 0, sections: []};
+  const asked = [], opened = [], realOpen = sandbox.openMcs;
+  sandbox.api = async (kind, values) => {asked.push([kind, values.cursor]); return values.cursor ? {items: [quiet], next_cursor: null} : {items: [record], next_cursor: "2"};};
+  sandbox.openMcs = async id => {opened.push(id);};
+  try {
+    await run("showSummaries()");
+    const slots = () => all(panel, cls("summary-slot")), rows = () => all(panel, cls("summary-row"));
+    const count = label => all(panel, cls("summary-count")).find(node => content(node).includes(label));
+    const placed = () => rows().map(node => [node.dataset.section, find(node, cls("summary-who")).textContent]);
+    assert.deepEqual(slots().map(node => node.children.map(child => child.textContent)), [["14:00", "7件", "🔄💊🏥"]]);
+    // By section: the posts in the sections' order, each led by its section's icon; a rule marks where the section changes.
+    assert.deepEqual(placed(), [["med_change", "見本 太郎"], ["pharmacy", "合成 <b>花子</b>"], ["pharmacy", "見本 太郎"], ["admission", "合成 <b>花子</b>"]]);
+    assert.deepEqual(rows().map(node => cls("summary-row-break")(node)), [false, true, false, true]);
+    // The icon alone is drawn, and its section's full name is the tooltip; the count badge pairs the icon with its short name.
+    const badge = find(rows()[0], cls("summary-badge"));
+    assert.equal(badge.textContent, "🔄"); assert.equal(badge.title, "処方の変更");
+    assert.deepEqual(count("処方変更").children.map(child => child.textContent), ["🔄", "処方変更", "1"]); assert.equal(count("処方変更").title, "処方の変更");
+    // Staff text is drawn as text; a missing summary says so and never reads as "nothing happened". What was not read is said.
+    assert.match(content(rows()[2]), /要約なし（本文を確認してください）/);
+    assert.match(content(find(panel, cls("summary-notes"))), /本文未取得 1件（内容は未確認）/);
+    find(rows()[2], cls("summary-who")).onclick(); assert.deepEqual(opened, [2]);
+    // Counts that list nothing are plain badges; the others narrow the list and release it again.
+    assert.equal(count("その他").tagName, "span"); assert.equal(count("本文未取得").tagName, "span");
+    count("入院").onclick(); assert.deepEqual(placed(), [["admission", "合成 <b>花子</b>"]]);
+    count("入院").onclick(); assert.equal(rows().length, 4);
+    // By patient: the same rows gathered patient by patient, in the order the sections first name each one.
+    find(panel, node => node.className === "tab" && node.textContent === "患者ごと").onclick();
+    assert.deepEqual(placed(), [["pharmacy", "見本 太郎"], ["med_change", "見本 太郎"], ["pharmacy", "合成 <b>花子</b>"], ["admission", "合成 <b>花子</b>"]]);
+    assert.deepEqual(rows().map(node => cls("summary-row-break")(node)), [false, false, true, false]);
+    // Older slots join the rail; the arrow keys move the pick, and an empty slot says nothing arrived.
+    await find(panel, cls("load-more")).onclick();
+    assert.deepEqual(asked, [["summaries", null], ["summaries", "2"]]);
+    assert.deepEqual(slots().map(node => node.children[1].textContent), ["7件", "新着なし"]);
+    assert.equal(rows().length, 4, "loading more keeps the picked slot");
+    // The arrows start from the slot that holds the focus, which Tab can move away from the picked one.
+    find(panel, cls("summary-slots")).onkeydown({key: "ArrowUp", target: slots()[1], preventDefault() {}});
+    assert.equal(document.activeElement, slots()[0]); assert.equal(rows().length, 4);
+    find(panel, cls("summary-slots")).onkeydown({key: "ArrowDown", preventDefault() {}});
+    assert.equal(document.activeElement, slots()[1]);
+    assert.match(content(panel), /13:00 のまとめ[\s\S]*この時間帯に新しい投稿はありませんでした。/);
+    assert.equal(count("新着").tagName, "span"); assert.equal(rows().length, 0);
+  } finally {sandbox.openMcs = realOpen;}
+}
+async function checkTodayScreen() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const asked = [];
+  run('hc.enabled = false; hc.todayKind = ""');
+  const item = {item_id: "a".repeat(32), kind: "task", project_id: 1, patient_name: "合成 花子", reason: "依頼の期限が近いか過ぎています", first_seen_at: 1793491200};
+  sandbox.api = async (kind, params) => {
+    asked.push([kind, params.cursor || null]);
+    if (!params.cursor) return {items: [item], next_cursor: "next", not_counted: [{project_id: 2, patient_name: "合成 太郎", fetch_state: "incomplete", fetch_reason_label: "合成の理由", history_floor: -1, last_complete_fetch: null}]};
+    return {items: [{...item, item_id: "b".repeat(32), patient_name: "合成 次郎"}], next_cursor: null, not_counted: []};
+  };
+  await run("showToday()");
+  const page = byId("panel-view");
+  assert.match(content(page), /期限のある作業 — 合成 花子/);
+  // Patients whose fetch is incomplete are listed apart with the patient list's fetch label, never as zero.
+  assert.match(content(page), /流入を数えられていない患者 1人[\s\S]*合成 太郎[\s\S]*一部未取得（合成の理由）/);
+  const more = page.querySelectorAll("button").find(node => node.textContent === "さらに表示");
+  await more.onclick();
+  assert.deepEqual(asked, [["followups", null], ["followups", "next"]]);
+  assert.match(content(page), /合成 次郎/);
+  assert.equal((content(page).match(/流入を数えられていない患者/g) || []).length, 1, "a later page keeps the first page's uncounted list");
+  sandbox.api = async () => ({items: [], next_cursor: null, not_counted: []});
+  await run("showToday()");
+  assert.match(content(byId("panel-view")), /対応待ちの記録は見つかりませんでした。/);
+  assert.doesNotMatch(content(byId("panel-view")), /流入を数えられていない|ありません/);
+  // With the ledger on, marks that cannot be read are said so; marks that were read disable their button.
+  run("hc.enabled = true");
+  let marksFail = true;
+  sandbox.api = async kind => {
+    if (kind === "followups") return {items: [item], next_cursor: null, not_counted: []};
+    if (marksFail) throw new Error("x");
+    return {items: [{item_id: item.item_id, action: "confirmed"}]};
+  };
+  await run("showToday()");
+  assert.match(content(byId("panel-view")), /確認操作の記録を取得できませんでした。/);
+  marksFail = false;
+  await run("showToday()");
+  const buttons = byId("panel-view").querySelectorAll("button").filter(node => /確認した/.test(node.textContent));
+  assert.deepEqual(buttons.map(node => [node.textContent, node.disabled]), [["確認した済み", true]]);
+  assert.doesNotMatch(content(byId("panel-view")), /取得できませんでした/);
+  run("hc.enabled = false");
+}
+async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkFacilityRounds();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
-  await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkOpenMcsMissingKeepsTarget();
+  await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkOpenMcsMissingKeepsTarget(); await checkSummaryScreen(); await checkTodayScreen();
+  await checkGroupLinkScreens();
+  await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard();
   assert.deepEqual(storageUses, [], "browser storage used");
   console.log("local chat DOM contracts passed");}
 main().catch(error => {console.error(error); process.exitCode = 1;});

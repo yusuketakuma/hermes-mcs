@@ -7,8 +7,16 @@ from __future__ import annotations
 import homecare_links as links
 import homecare_records as records
 import homecare_store
+import homecare_visit_batches
 import homecare_route as route
 import homecare_team as team
+import homecare_followups
+import homecare_absences
+import homecare_facilities
+import homecare_rounds
+import homecare_schedule
+import homecare_outputs
+import homecare_scope
 import homecare_visits as visits
 from homecare_records import record_id as _id
 from homecare_store import read_snapshot
@@ -17,16 +25,25 @@ from homecare_store import read_snapshot
 ERRORS = frozenset({"version_conflict", "already_linked", "not_linked", "already_assigned", "actor_required",
                     "admin_required", "not_qualified", "role_not_allowed", "still_assigned", "team_changed", "visit_not_qualified", "invalid_fields", "not_found",
                     "project_not_allowed", "route_unavailable", "route_failed",
-                    "too_many_stops", "bad_request"})
+                    "too_many_stops", "bad_request", "bad_scope", "already_resident", "already_absent", "round_not_planned", "round_has_done_visits",
+                    "round_already_planned", "round_has_no_visits", "unit_in_use", "facility_in_use",
+                    "output_unknown", "output_unencodable", "batch_stale", "batch_already_reverted", "batch_revert_not_allowed",
+                    "batch_nothing_to_revert"})
 
 
-def read(db, route, params, *, registry, mcs_patients):
-    """GET api/hc/<route> from one ledger snapshot; ``mcs_patients`` lists the MCS rooms inside the launch scope."""
+def _no_items(_ids):
+    """Without an MCS snapshot no follow-up item is known, so marks are neither written nor returned."""
+    return ()
+
+
+def read(db, route, params, *, registry, mcs_patients, followup_items=_no_items):
+    """GET api/hc/<route> from one ledger snapshot; ``mcs_patients`` lists the MCS rooms inside the launch scope
+    and ``followup_items(ids)`` the follow-up item ids inside it."""
     with read_snapshot(db):
-        return _read(db, route, params, registry=registry, mcs_patients=mcs_patients)
+        return _read(db, route, params, registry=registry, mcs_patients=mcs_patients, followup_items=followup_items)
 
 
-def _read(db, route, params, *, registry, mcs_patients):
+def _read(db, route, params, *, registry, mcs_patients, followup_items):
     module, _, sub_route = route.partition("/")
     if sub_route:
         return registry.module(module).api.read(db, sub_route, params)
@@ -44,6 +61,43 @@ def _read(db, route, params, *, registry, mcs_patients):
         return registry.describe()
     if route == "staff":
         return {"items": records.staff_list(db)}
+    if route == "facilities":
+        return {"items": homecare_facilities.list_facilities(db)}
+    if route == "facility-candidates":
+        return {"items": homecare_facilities.candidates(db)}
+    if route == "schedule":
+        return homecare_schedule.for_day(db, params.get("date") or visits.site_today())
+    if route == "rounds":
+        facility = params.get("facility")
+        return {"items": homecare_rounds.for_day(db, params.get("date") or visits.site_today(),
+                                                 facility_id=None if facility in (None, "") else _id(facility))}
+    if route == "round-candidates":
+        unit = params.get("unit")
+        return {"items": homecare_rounds.candidates(db, params.get("date"), facility_id=_id(params.get("facility")),
+                                                    unit_id=None if unit in (None, "") else _id(unit))}
+    if route == "visit-batches":
+        visit, absence = params.get("visit"), params.get("absence")
+        return {"items": homecare_visit_batches.list_batches(db, visit_id=None if visit in (None, "") else _id(visit),
+                                                             day=params.get("date"), kind=params.get("kind"),
+                                                             absence_id=None if absence in (None, "") else _id(absence))}
+    if route == "absence-visits":
+        return homecare_absences.planned_visits(db, _id(params.get("absence")))
+    if route == "visit-batch":
+        batch_id = _id(params.get("id"))
+        if params.get("plan"):
+            return homecare_visit_batches.revert_plan(db, batch_id)
+        return {"record": homecare_visit_batches.batch(db, batch_id)}
+    if route == "scope":
+        # ``mine`` needs the member it belongs to; the resident server puts its session's staff id in ``actor``.
+        scope, actor = params.get("scope", "all"), params.get("actor")
+        projects = {row["project_id"] for row in mcs_patients() if row.get("project_id") is not None}
+        resolved = homecare_scope.scope_projects(db, scope, mcs_projects=projects,
+                                                 actor=None if actor in (None, "") else _id(actor))
+        return {"scope": scope, "projects": sorted(resolved["projects"]), "patients": sorted(resolved["patients"]),
+                "unlinked": resolved["unlinked"], "unlinked_mcs": resolved["unlinked_mcs"], "as_of": resolved["as_of"]}
+    if route == "followup-marks":
+        raw = params.get("items", "")
+        return {"items": homecare_followups.marks(db, raw.split(",") if raw else [], known_items=followup_items)}
     if route == "patients":
         linked, upcoming = links.current(db), visits.next_planned(db, visits.site_today())
         return {"items": [{**row, "project_id": linked.get(row["patient_id"]), "next_visit": upcoming.get(row["patient_id"])}
@@ -52,19 +106,22 @@ def _read(db, route, params, *, registry, mcs_patients):
         patient_id = _id(params.get("patient"))
         row = records.get(db, "patient", patient_id)
         scope = {row["project_id"]: row for row in mcs_patients()}
-        project = links.project_of(db, patient_id)
+        link = links.link_of(db, patient_id)
+        project = link and link["project_id"]
         return {"patient": row,
-                "mcs": {"project_id": project, "patient_name": scope[project]["patient_name"]}
-                if project in scope else {"project_id": project, "patient_name": None},
+                "mcs": {"project_id": project, "patient_name": scope[project]["patient_name"] if project in scope else None,
+                        **_link_shape(db, link)},
                 "history": links.history(db, patient_id),
                 "team": team.current(db, patient_id),
+                "absences": homecare_absences.for_patient(db, patient_id),
                 "candidates": [] if project else links.candidates(db, patient_id, scope.values())}
     if route == "linked":
+        # The room's kind comes from MCS, so a page can ask before linking; a group room never names one person.
         project = _id(params.get("project"))
-        if project not in {row["project_id"] for row in mcs_patients()}:
-            raise ValueError("project_not_allowed")
-        patient = links.patient_of(db, project)
-        return {"patient": None if patient is None else records.get(db, "patient", patient)}
+        kind = _link_kind(project, None, {row["project_id"]: row for row in mcs_patients()})
+        person = links.patient_of(db, project)
+        return {"kind": kind, "patient": None if person is None else records.get(db, "patient", person),
+                "patients": [records.get(db, "patient", patient) for patient in links.patients_of(db, project)]}
     if route == "link-candidates":
         rows = list(mcs_patients())
         linked = links.current(db)
@@ -81,14 +138,48 @@ def _read(db, route, params, *, registry, mcs_patients):
     raise ValueError("bad_request")
 
 
-def _require_linkable(project, allowed, scope):
-    """A new link names an allowed, in-scope MCS room for one patient, never a group room."""
-    if allowed is not None and project not in allowed \
-            or project not in scope or scope[project].get("project_type") == "group":
+def _link_kind(project, allowed, scope):
+    """The link kind for an allowed, in-scope MCS room."""
+    if allowed is not None and project not in allowed or project not in scope:
         raise ValueError("project_not_allowed")
+    return "facility_group" if scope[project].get("project_type") == "group" else "patient_room"
 
 
-def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None):
+def _link_shape(db, link):
+    """The kind of a patient's active link and, for a facility group room, how many residents share it."""
+    if link is None:
+        return {"kind": None}
+    if link["kind"] != "facility_group":
+        return {"kind": link["kind"]}
+    return {"kind": link["kind"], "residents": len(links.residents_of(db, link["project_id"]))}
+
+
+def _event_warnings(db, registry, visit):
+    """Blocking staff events that a saved planned visit overlaps, as warnings that never refuse the write."""
+    if visit["status"] != "planned":
+        return []
+    return [{"code": "staff_unavailable", "event_id": row["event_id"], "kind": row["kind"],
+             "label": registry.event_kinds.get(row["kind"], row["kind"]), "title": row["title"]}
+            for row in homecare_schedule.visit_conflicts(db, registry, visit["staff_id"],
+                                                         visit["visit_date"], visit["start_time"])]
+
+
+def _visit_warnings(db, registry, event):
+    """Planned visits of the same staff member that a saved blocking event overlaps, as warnings."""
+    return [{"code": "visit_overlap", "visit_id": row["visit_id"], "start_time": row["start_time"],
+             "label": registry.visit_kinds.get(row["kind"], row["kind"]), "title": row["patient_name"]}
+            for row in homecare_schedule.event_conflicts(db, registry, event)]
+
+
+def _round_answer(db, registry, record):
+    """A round write's answer: the record and, like visit writes, warnings about the staff and the residents' day."""
+    as_visit = {"status": record["status"], "staff_id": record["staff_id"], "visit_date": record["round_date"],
+                "start_time": record["start_time"]}
+    return {"record": record,
+            "warnings": _event_warnings(db, registry, as_visit) + homecare_rounds.other_visits(db, record)}
+
+
+def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None, followup_items=_no_items):
     """POST api/hc/<op>; the body names its actor, and updates carry the version they edit.
 
     A new link must name an MCS room in the current snapshot and scope; an unlink only needs the scope, so a
@@ -105,11 +196,78 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None)
         staff = body.get("staff")
         return route.plan(db, route_settings, body.get("date"), actor=actor,
                           staff_id=None if staff in (None, "") else _id(staff))
+    if op == "facility.create":
+        return {"record": homecare_facilities.create_facility(db, body.get("values"), actor=actor)}
+    if op == "facility.update":
+        return {"record": homecare_facilities.update_facility(db, _id(body.get("id")), body.get("values"),
+                                                              expected_version=body.get("expected_version"), actor=actor)}
+    if op == "facility.import":
+        return {"record": homecare_facilities.import_candidates(db, body.get("values"), actor=actor)}
+    if op == "facility-unit.create":
+        return {"record": homecare_facilities.create_unit(db, body.get("values"), actor=actor)}
+    if op == "unit.update":
+        return {"record": homecare_facilities.update_unit(db, _id(body.get("id")), body.get("values"), actor=actor)}
+    if op == "facility-contact.create":
+        return {"record": homecare_facilities.create_contact(db, body.get("values"), actor=actor)}
+    if op == "facility-contact.update":
+        return {"record": homecare_facilities.update_contact(db, _id(body.get("id")), body.get("values"),
+                                                             expected_version=body.get("expected_version"), actor=actor)}
+    if op == "round.create":
+        return _round_answer(db, registry, homecare_rounds.create(db, registry, body.get("values"), actor=actor))
+    if op == "round.update":
+        return _round_answer(db, registry, homecare_rounds.update(
+            db, registry, _id(body.get("id")), body.get("values"), expected_version=body.get("expected_version"),
+            actor=actor))
+    if op == "round.add":
+        return _round_answer(db, registry, homecare_rounds.add(
+            db, registry, _id(body.get("id")), body.get("values"), expected_version=body.get("expected_version"),
+            actor=actor))
+    if op in ("round.complete", "round.cancel"):
+        return {"record": homecare_rounds.set_status(db, registry, _id(body.get("id")),
+                                                     "done" if op == "round.complete" else "cancelled",
+                                                     expected_version=body.get("expected_version"), actor=actor)}
+    if op == "absence.start":
+        return {"record": homecare_absences.create(db, body.get("values"), actor=actor)}
+    if op == "absence.update":
+        return {"record": homecare_absences.update(db, _id(body.get("id")), body.get("values"),
+                                                   expected_version=body.get("expected_version"), actor=actor)}
+    if op == "absence.end":
+        return {"record": homecare_absences.end(db, _id(body.get("id")), body.get("ended_on"),
+                                                expected_version=body.get("expected_version"), actor=actor)}
+    if op == "absence.cancel-visits":
+        return {"record": homecare_absences.cancel_visits(db, registry, _id(body.get("id")), actor=actor)}
+    if op == "visit-batch.revert":
+        return {"record": homecare_visit_batches.revert(db, registry, _id(body.get("id")), actor=actor)}
+    if op == "residency.start":
+        return {"record": homecare_facilities.start_residency(db, body.get("values"), actor=actor)}
+    if op == "residency.update":
+        return {"record": homecare_facilities.update_residency(db, _id(body.get("id")), body.get("values"),
+                                                               expected_version=body.get("expected_version"), actor=actor)}
+    if op == "residency.end":
+        return {"record": homecare_facilities.end_residency(db, _id(body.get("id")), body.get("ended_on"),
+                                                            expected_version=body.get("expected_version"), actor=actor)}
+    if op == "followup.mark":
+        return {"mark": homecare_followups.mark(db, body.get("item"), body.get("action"), actor=actor,
+                                                 known_items=followup_items, note=body.get("note", ""))}
     if op == "visit.create":
-        return {"record": visits.create(db, registry, body.get("values"), actor=actor)}
+        created = visits.create(db, registry, body.get("values"), actor=actor)
+        return {"record": created, "warnings": _event_warnings(db, registry, created)}
     if op == "visit.update":
-        return {"record": visits.update(db, registry, _id(body.get("id")), body.get("values"),
-                                        expected_version=body.get("expected_version"), actor=actor)}
+        updated = visits.update(db, registry, _id(body.get("id")), body.get("values"),
+                                expected_version=body.get("expected_version"), actor=actor)
+        return {"record": updated, "warnings": _event_warnings(db, registry, updated)}
+    if op == "output":
+        return homecare_outputs.output(db, registry, body, actor=actor)
+    if op == "staff-event.create":
+        created = homecare_schedule.create(db, registry, body.get("values"), actor=actor)
+        return {"record": created, "warnings": _visit_warnings(db, registry, created)}
+    if op == "staff-event.update":
+        updated = homecare_schedule.update(db, registry, _id(body.get("id")), body.get("values"),
+                                           expected_version=body.get("expected_version"), actor=actor)
+        return {"record": updated, "warnings": _visit_warnings(db, registry, updated)}
+    if op == "staff-event.delete":
+        return {"deleted": homecare_schedule.delete(db, _id(body.get("id")), expected_version=body.get("expected_version"),
+                                                    actor=actor)}
     if op in ("staff.create", "patient.create"):
         return {"record": records.create(db, op.split(".")[0], body.get("values"), actor=actor, registry=registry)}
     if op in ("staff.update", "patient.update"):
@@ -150,10 +308,14 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None)
     if op in ("link", "unlink"):
         project = _id(body.get("project"))
         if op == "link":
-            _require_linkable(project, allowed, {row["project_id"]: row for row in mcs_patients()})
+            kind = _link_kind(project, allowed, {row["project_id"]: row for row in mcs_patients()})
         elif allowed is not None and project not in allowed:
             raise ValueError("project_not_allowed")
-        getattr(links, op)(db, _id(body.get("patient")), project, actor=actor, reason=body.get("reason", ""))
+        patient = _id(body.get("patient"))
+        if op == "link":
+            links.link(db, patient, project, actor=actor, reason=body.get("reason", ""), kind=kind)
+        else:
+            links.unlink(db, patient, project, actor=actor, reason=body.get("reason", ""))
         return {"ok": True}
     if op == "link.bulk":
         rows = body.get("rows")
@@ -170,8 +332,8 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None)
                 if not isinstance(item, dict):
                     raise ValueError("bad_request")
                 patient, project = _id(item.get("patient")), _id(item.get("project"))
-                _require_linkable(project, allowed, scope)
-                links.link(db, patient, project, actor=actor, reason=reason)
+                kind = _link_kind(project, allowed, scope)
+                links.link(db, patient, project, actor=actor, reason=reason, kind=kind)
                 results.append({"patient": patient, "project": project, "ok": True})
             except homecare_store.Conflict as error:
                 results.append({"patient": patient, "project": project, "ok": False, "error": str(error)})
@@ -186,7 +348,8 @@ def sheet(db, patient_id, *, registry, mcs_patients, today=None):
     """What to have in hand on a visit: the record, care team, recent and next visits, each module's part and
     the linked MCS room when it is inside the launch scope."""
     patient = records.get(db, "patient", patient_id)
-    project = links.project_of(db, patient_id)
+    link = links.link_of(db, patient_id)
+    project = link and link["project_id"]
     scope = {row["project_id"]: row for row in mcs_patients()}
     recent = visits.done(db, patient_id)
     # 前回から変わったこと on the sheet means since the last visit that took place.
@@ -195,15 +358,24 @@ def sheet(db, patient_id, *, registry, mcs_patients, today=None):
             "next_visits": visits.upcoming(db, patient_id, today or visits.site_today()),
             "recent_visits": recent,
             "modules": {module.name: module.api.sheet(db, patient_id)
-                        for module in registry.modules if module.api is not None},
-            "mcs": {"project_id": project, "patient_name": scope[project]["patient_name"], "since": since}
-            if project in scope else {"project_id": None, "patient_name": None, "since": None}}
+                        for module in registry.modules if getattr(module.api, "sheet", None) is not None},
+            "mcs": {"project_id": project, "patient_name": scope[project]["patient_name"], "since": since,
+                    **_link_shape(db, link)}
+            if project in scope else {"project_id": None, "patient_name": None, "since": None, "kind": None}}
 
 
 def error_body(exc):
     """The browser-safe error for an exception a route raised."""
     if isinstance(exc, records.InvalidFields):
-        return {"error": "invalid_fields", "fields": exc.fields}
+        body = {"error": "invalid_fields", "fields": exc.fields}
+        if getattr(exc, "batch_index", None) is not None:
+            body["batch_index"] = exc.batch_index
+        return body
     code = str(exc)
-    return {"error": code if code in ERRORS else "bad_request"}
+    body = {"error": code if code in ERRORS else "bad_request"}
+    if code in ERRORS and getattr(exc, "fields", None):
+        body["fields"] = exc.fields
+    if getattr(exc, "batch_index", None) is not None:
+        body["batch_index"] = exc.batch_index
+    return body
 

@@ -243,23 +243,30 @@ def test_counts_are_built_once_per_patient_and_generation(snapshot, monkeypatch,
     assert builds[-2:] == ["y", "y"]
 
 
-def test_patient_list_carries_reply_checks_within_a_build_budget(snapshot, monkeypatch, tmp_path):
+def test_patient_list_reads_reply_checks_built_ahead_without_building_in_the_request(snapshot, monkeypatch, tmp_path):
     import patient_context_view
-    snapshot = _live_read_snapshot(snapshot, tmp_path)
     builds = []
     real = patient_context_view.replies
     monkeypatch.setattr(patient_context_view, "replies", lambda db, pid: builds.append(pid) or real(db, pid))
-    monkeypatch.setattr(local_chat_view, "LIST_REPLY_BUILDS", 2)
+    # The published snapshot carries every patient's counts: the first list after it builds nothing.
     items = chat.response(snapshot, None, "patients", "")["items"]
     by = {item["project_id"]: item["replies"] for item in items}
-    assert [item["project_id"] for item in items] == [2, 1, 4, 3] and builds == [2, 1]
-    assert by[1] == chat.response(snapshot, None, "counts", "project=1")["replies"]     # the same reading
-    assert by[1]["state"] == "partial" and by[1]["requests"] == 0
-    unbuilt = {"requests": None, "not_found": None, "unknown": None, "state": "not_computed"}
-    assert by[4] == by[3] == unbuilt
-    chat.response(snapshot, None, "counts", "project=3")       # a selected patient's heading fills its row
-    again = {item["project_id"]: item["replies"] for item in chat.response(snapshot, None, "patients", "")["items"]}
-    assert builds == [2, 1, 3, 4] and again[3]["state"] != "not_computed" and again[4]["state"] != "not_computed"
+    assert [item["project_id"] for item in items] == [2, 1, 4, 3] and builds == []
+    assert all(row["state"] != "not_computed" for row in by.values())
+    for pid in by:
+        assert by[pid] == chat.response(snapshot, None, "counts", f"project={pid}")["replies"]   # the same reading
+    assert by[1]["state"] == "partial" and by[1]["requests"] == 0 and builds == []
+
+    # Without counts built ahead the list still builds nothing and says so instead of showing 0.
+    local_chat_view._CACHE.clear()
+    live = _live_read_snapshot(snapshot, tmp_path)
+    items = chat.response(live, None, "patients", "")["items"]
+    assert builds == [] and all(item["replies"] == local_chat_view.NOT_COMPUTED for item in items)
+    # Opening the patient builds its counts once; the list then shows the same reading.
+    opened = chat.response(live, None, "counts", "project=1")["replies"]
+    assert builds == [1] and opened["requests"] == 0
+    again = {item["project_id"]: item["replies"] for item in chat.response(live, None, "patients", "")["items"]}
+    assert again[1] == opened and again[2] == local_chat_view.NOT_COMPUTED and builds == [1]
 
 
 def test_reply_counts_and_their_failed_state(snapshot, monkeypatch, tmp_path):
@@ -383,10 +390,10 @@ def test_summary_lines_and_urgency_come_from_one_reading(snapshot, monkeypatch):
     import structured_view
     calls = []
     details = {"source": "rule", "kind": "clinical", "held": False, "reasons": ["合成の搬送"], "qc_note": ""}
-    monkeypatch.setattr(local_chat_view, "structured_summary",
-                        lambda db, mid, **k: calls.append((mid, k)) or (["合成要約"], details))
+    monkeypatch.setattr(local_chat_view, "tiered_summary",
+                        lambda db, mid, **k: calls.append((mid, k)) or (["合成要約"], details, ()))
     message = _message(snapshot, 30, project=2)
-    assert calls == [(30, {"drug_candidates": False, "plain": True, "request_first": True, "grouped": True})]
+    assert calls == [(30, {"drug_candidates": False})]
     assert message["summary_lines"] == ["合成要約"] and message["urgency"] == local_chat_view._urgency(details)
     assert not hasattr(local_chat_view, "message_urgency_details")
     # the chat card's wording, one definition

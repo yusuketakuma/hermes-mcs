@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 import inference_version as inference
+from addressee import addressed_to_us
 import ledger
 import mcs_view
 import notify_digest
@@ -173,7 +174,7 @@ def test_addressed_to_me_requires_same_thread_reply_or_self_stamp(led):
     _post(led, 130, OTHER, ts=NOW - 5000)          # others' stamp only
     _post(led, 140, OTHER, ts=NOW - 5000)          # my stamp
     _post(led, 150, OTHER, ts=NOW - 5000)          # mention to someone else
-    _post(led, 160, OTHER, ts=NOW - 5000)          # station mention
+    _post(led, 160, OTHER, ts=NOW - 5000)          # station mention, own stations unknown
     _post(led, 170, OTHER, ts=NOW - 5000)          # invalid mentions
     _post(led, 180, OTHER, ts=NOW - 5000)          # my reply BEFORE the mention
     _post(led, 181, SELF, ts=NOW - 6000, parent=180)
@@ -186,16 +187,52 @@ def test_addressed_to_me_requires_same_thread_reply_or_self_stamp(led):
     _meta(led, 170, mentions=[{"type": "user", "id": "7"}], reactions=[])
     _meta(led, 180, mentions=me)
     sec = _section(_digest(led), "自分宛で返信の記録なし")
-    # 110, 130 and 180 only — rows name the room, never internal ids
+    # 110, 130, 150 (自局の職員宛) and 180 only — rows name the room, never internal ids
     assert sec.count("・project 1 自分宛・") == 3 and "message " not in sec
+    assert sec.count("・project 1 自事業所の職員宛・") == 1
     assert "自分の返信観測なし・本人スタンプ観測なし" in sec
     assert "自分宛・1時間経過・自分の返信観測なし・本人スタンプ未取得" in sec
-    assert "施設宛: 1投稿" in sec
-    assert "宛先不明: 1投稿" in sec
+    # Without own station IDs nothing was compared: undetermined, not another facility's.
+    assert "他の施設宛" not in sec
+    assert "宛先不明: 2投稿" in sec
     assert "記録が見つからない≠対応がなかった" not in sec
     assert "合成同名" not in sec and "本文" not in sec
     # 同じ表示は publish 設定に依らない（capture の値を読むだけ）
     assert _section(_digest(led, CFG), "自分宛で返信の記録なし") == sec
+
+
+def test_own_station_and_staff_mentions_are_split_from_other_stations(led):
+    _patient(led)
+    _self_known(led)
+    with led.db:
+        self_identity.record_self_profile(led.db, {
+            "sender_id": SELF, "name": "synthetic", "professions": ["薬剤師"],
+            "organizations": ["みどり薬局"],
+            "stations": [{"id": 5, "name": "みどり薬局"},
+                          {"id": 6, "name": "みどり薬局 別館"}]})
+    assert self_identity.own_station_ids(led.db) == frozenset({5, 6})
+    fixtures = [
+        (100, [{"type": "user", "id": SELF}], "自分宛"),
+        (110, [{"type": "user", "id": OTHER}], "自事業所の職員宛"),
+        (120, [{"type": "station", "id": 6}], "自事業所宛"),
+        (130, [{"type": "station", "id": 99}], None),
+        (140, [{"type": "user", "id": 99}], None),
+    ]
+    for mid, mentions, _ in fixtures:
+        _post(led, mid, 99, ts=NOW - 5000)
+        _meta(led, mid, mentions=mentions, reactions=[])
+    _post(led, 150, 99, ts=NOW - 5000)  # mentions never fetched
+    sec = _section(_digest(led), "自分宛で返信の記録なし")
+    for _mid, _mentions, label in fixtures[:3]:
+        assert f"・project 1 {label}・" in sec
+    assert "自事業所宛: 1投稿" in sec
+    assert "他の施設宛: 1投稿" in sec
+    assert "宛先不明: 1投稿" in sec
+    assert sec.count("・project 1 ") == 3
+    assert addressed_to_us(led.db, 120) is True
+    assert addressed_to_us(led.db, 130) is False
+    assert addressed_to_us(led.db, 140) is False
+    assert addressed_to_us(led.db, 150) is None
 
 
 def test_addressed_section_without_self_id_lists_no_mentions(led):
@@ -221,9 +258,13 @@ def test_addressed_section_keeps_unfetched_and_undetermined(led):
     _self_known(led)
     sec = _section(_digest(led), "自分宛で返信の記録なし")
     assert sec is not None and "0件" in sec and "宛先不明: 1投稿" in sec
-    # 観測済みの0件（本人宛なし）は従来どおり省略する
-    _meta(led, 110, mentions=[{"type": "user", "id": OTHER}], reactions=[])
+    # 観測済みでも自局の職員以外への宛てなら従来どおり省略する
+    _meta(led, 110, mentions=[{"type": "user", "id": 99}], reactions=[])
     assert _section(_digest(led), "自分宛で返信の記録なし") is None
+    # 自局の名簿にいる職員宛は自事業所宛てとして残す
+    _meta(led, 110, mentions=[{"type": "user", "id": OTHER}], reactions=[])
+    sec = _section(_digest(led), "自分宛で返信の記録なし")
+    assert sec is not None and "自事業所の職員宛" in sec
 
 
 def test_addressed_signal_rows_stay_in_window_and_count_a_post_once(led):

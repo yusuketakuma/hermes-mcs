@@ -4,6 +4,7 @@
 PATHを差し替え、version/digest/capabilityの各分岐を確認する。
 pythonは実行中のinterpreterを実測対象とする(ローカル・外部通信なし)。
 """
+import importlib.util
 import json
 import os
 import stat
@@ -15,6 +16,9 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 CLI = ROOT / "scripts" / "development" / "publisher_toolchain.py"
+_spec = importlib.util.spec_from_file_location('publisher_toolchain', CLI)
+MODULE = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(MODULE)
 
 
 def _run(*args):
@@ -118,3 +122,95 @@ def test_check_rejects_bad_lock(fake_bin, tmp_path):
     proc = _run('check', '--lock', str(bad))
     assert proc.returncode == 2
     assert json.loads(proc.stdout)['code'] == 'LOCK_SCHEMA'
+
+
+def _shape_docs():
+    recorded = {'tools': {
+        'git': {'path': '/usr/bin/git'},
+        'gh': {'path': '/usr/bin/gh'},
+        'python': {'path': '/opt/hostedtoolcache/Python/3.14.10/x64/bin/python3'},
+    }}
+    current = {'tools': {
+        'git': {'path': '/usr/bin/git', 'version': 'git version 2.56.1'},
+        'gh': {'path': '/usr/bin/gh', 'version': 'gh version 2.106.0 (2026-12-01)'},
+        'python': {'path': '/opt/hostedtoolcache/Python/3.14.11/x64/bin/python3',
+                   'version': 'Python 3.14.11'},
+    }, 'gh_capabilities': {'release_verify': True, 'release_verify_asset': True}}
+    return current, recorded
+
+
+def test_hosted_runner_shape_accepts_only_constrained_patch_drift():
+    current, recorded = _shape_docs()
+    assert MODULE._hosted_runner_shape(current, recorded)
+    for name, path in (('git', '/opt/git'), ('gh', '/opt/gh')):
+        drift = json.loads(json.dumps(current))
+        drift['tools'][name]['path'] = path
+        assert not MODULE._hosted_runner_shape(drift, recorded)
+    drift = json.loads(json.dumps(current))
+    drift['tools']['python']['path'] = '/usr/bin/python3'
+    assert not MODULE._hosted_runner_shape(drift, recorded)
+    drift = json.loads(json.dumps(current))
+    drift['tools']['python']['version'] = 'Python 3.15.0'
+    assert not MODULE._hosted_runner_shape(drift, recorded)
+    drift = json.loads(json.dumps(current))
+    drift['gh_capabilities']['release_verify_asset'] = False
+    assert not MODULE._hosted_runner_shape(drift, recorded)
+
+
+def test_release_publish_uses_bounded_runner_drift_mode():
+    workflow = (ROOT / '.github/workflows/release-publish.yml').read_text()
+    checks = workflow.split('python3 ')[1:]
+    toolchain = [part.split('\n', 1)[0] for part in checks
+                 if 'publisher_toolchain.py check' in part.split('\n', 1)[0]]
+    assert len(toolchain) == 5
+    assert workflow.count('--allow-runner-drift') == 5
+    assert '--measured-output publisher-toolchain-measured.json' in workflow
+    assert 'publisher-toolchain-measured.json' in workflow.split('name: build-request', 1)[1]
+
+
+def test_check_with_drift_mode_still_refuses_a_toolchain_outside_the_hosted_shape(fake_bin, tmp_path):
+    """drift許容は GitHub hosted runner の形に限る。合成gitのversionは 2.x ではないので、
+    flagがあってもdigestの違いは通らず、実測fileも書かない。"""
+    lock_path, measured = tmp_path / 'lock.json', tmp_path / 'measured.json'
+    assert _run('measure', '--output', str(lock_path)).returncode == 0
+    _fake_tool(fake_bin, 'git', version='1.0.0-drift')
+    proc = _run('check', '--lock', str(lock_path), '--allow-runner-drift', '--measured-output', str(measured))
+    assert proc.returncode == 2
+    assert json.loads(proc.stdout) == {'ok': False, 'code': 'TOOLCHAIN_MISMATCH', 'detail': 'shape:tools'}
+    assert not measured.exists()
+
+
+def test_check_writes_the_measurement_and_reports_no_drift_on_an_exact_match(fake_bin, tmp_path):
+    lock_path, measured = tmp_path / 'lock.json', tmp_path / 'measured.json'
+    assert _run('measure', '--output', str(lock_path)).returncode == 0
+    proc = _run('check', '--lock', str(lock_path), '--allow-runner-drift', '--measured-output', str(measured))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert json.loads(proc.stdout) == {'ok': True, 'lock': str(lock_path), 'drift': False,
+                                       'measured_output': str(measured)}
+    lock, seen = json.loads(lock_path.read_text()), json.loads(measured.read_text())
+    assert seen['tools'] == lock['tools'] and seen['gh_capabilities'] == lock['gh_capabilities']
+
+
+def test_accepted_runner_drift_is_reported_and_the_measurement_kept(tmp_path, monkeypatch, capsys):
+    """形の条件を満たすdigest差は drift=true として通り、lockではなく実測値が残る。"""
+    current, recorded = _shape_docs()
+    for doc, digest in ((current, 'b' * 64), (recorded, 'a' * 64)):
+        doc['schema_version'] = MODULE.LOCK_SCHEMA
+        for tool in doc['tools'].values():
+            tool['sha256'] = digest
+    recorded['gh_capabilities'] = dict(current['gh_capabilities'])
+    for name, tool in recorded['tools'].items():
+        tool['version'] = current['tools'][name]['version']
+    lock_path, measured = tmp_path / 'lock.json', tmp_path / 'measured.json'
+    lock_path.write_text(json.dumps(recorded))
+    monkeypatch.setattr(MODULE, 'measure', lambda: json.loads(json.dumps(current)))
+    assert MODULE.main(['check', '--lock', str(lock_path)]) == 2
+    assert json.loads(capsys.readouterr().out)['code'] == 'TOOLCHAIN_MISMATCH'
+    assert MODULE.main(['check', '--lock', str(lock_path), '--allow-runner-drift',
+                        '--measured-output', str(measured)]) == 0
+    assert json.loads(capsys.readouterr().out)['drift'] is True
+    assert json.loads(measured.read_text())['tools']['git']['sha256'] == 'b' * 64
+    # 実測fileを書けないときは通さない。
+    assert MODULE.main(['check', '--lock', str(lock_path), '--allow-runner-drift',
+                        '--measured-output', str(tmp_path / 'missing' / 'measured.json')]) == 2
+    assert json.loads(capsys.readouterr().out)['code'] == 'WRITE_FAILED'

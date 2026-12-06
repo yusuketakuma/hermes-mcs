@@ -18,6 +18,7 @@ from medication_queries import (CHANGE_ACTIONS, CHANGE_ACTIONS_SQL, ITEM_CONFIRM
 from clinical_medication_text import MED_FORMS
 from clinical_values import patient_item_scope
 
+from addressee import own_target_words, target_sql
 from self_identity import self_sets
 from signal_evidence_queries import (
     _member_sql,
@@ -315,14 +316,9 @@ def _transition_reconciliation(db, now, th, sig_cfg):
                         "処方内容の照合が必要か原記録で確認してください"}
 
 
-# requests.to spellings meaning 'addressed to a pharmacist/pharmacy' —
-# a bare 薬 match would sweep in task-like free-text targets (「薬の
-# 確認」), so it is restricted to role/facility words. Config
-# request_targets adds exact spellings on top; _rx_request_visibility
-# must mirror this negatively.
-PHARM_TARGET_SQL = (f"json_extract({JSON_OBJECT_SQL},'$.to') LIKE '%薬剤師%' "
-                    f"OR json_extract({JSON_OBJECT_SQL},'$.to') LIKE '%薬局%' "
-                    f"OR json_extract({JSON_OBJECT_SQL},'$.to') LIKE '%調剤%'")
+# A bare 薬 match would sweep in task-like free-text targets (「薬の
+# 確認」), so own-office matching is restricted to the centralized
+# profession/facility words and exact request_targets in addressee.py.
 # a poster's own plan is not a request somebody must answer — neither
 # detector fires on it (#20 order 3); a question addressed to the
 # pharmacy is still a consultation that needs a reply, so it counts
@@ -338,13 +334,12 @@ def _pharmacist_request(db, now, th, sig_cfg):
     self_professions/self_organizations or a registered request, plus —
     only with signals.self_reaction_response === true — the user's own
     承知/完了 stamp on the request post."""
-    orgs, profs, targets = self_sets(sig_cfg, db)
+    orgs, profs, _targets = self_sets(sig_cfg, db)
     self_reaction = (isinstance(sig_cfg, dict)
                      and sig_cfg.get("self_reaction_response") is True)
-    # request_targets adds exact spellings like 「〇〇薬局さま」.
-    # Empty/不明 targets never count as pharmacist-addressed.
-    tgt_pred = (f" OR json_extract({JSON_OBJECT_SQL},'$.to') IN "
-                f"({','.join('?' * len(targets))})") if targets else ""
+    target = target_sql(f"json_extract({JSON_OBJECT_SQL},'$.to')",
+                        own_target_words(sig_cfg, db))
+    # Empty/不明 targets never count as own-office-addressed.
     # streamed: one statement consumed before any other read, so the
     # snapshot is the same as fetchall without holding every Row
     rows = db.execute(
@@ -362,12 +357,11 @@ def _pharmacist_request(db, now, th, sig_cfg):
               AND COALESCE(p.is_archived,0)=0
               AND {ITEM_CONFIRMED_SQL}
               AND {REQ_ACTIONABLE_SQL}
-              AND ({PHARM_TARGET_SQL}
-                   {tgt_pred})
+              AND {target.sql}
             ORDER BY m.project_id, m.message_id""",
         (now - th["fyi_max_age_d"] * DAY_S,
          now - th["request_response_days"] * DAY_S,
-         *targets))
+         *target.params))
     groups = {}
     for pid, mid, ts, act in rows:
         groups.setdefault((pid, mid, ts), []).append(act)
@@ -395,8 +389,9 @@ def _rx_request_visibility(db, now, th, sig_cfg):
     visibility into the prescription pipeline (a nurse asking the
     doctor for a drug is tomorrow's dispense). FYI only; pharmacist-
     addressed requests belong to pharmacist_request_unanswered."""
-    orgs, profs, targets = self_sets(sig_cfg, db)
-    extra = "".join(",?" for _ in targets)
+    orgs, profs, _targets = self_sets(sig_cfg, db)
+    target = target_sql(f"json_extract({JSON_OBJECT_SQL},'$.to')",
+                        own_target_words(sig_cfg, db))
     # the pharmacy's own inquiries belong to pharmacist_inquiry_unanswered
     own_pred, own_params = _self_author_pred(orgs, "m")
     # streamed: one statement consumed before any other read, so the
@@ -416,9 +411,9 @@ def _rx_request_visibility(db, now, th, sig_cfg):
               AND COALESCE(p.is_archived,0)=0
               AND {ITEM_CONFIRMED_SQL}
               AND {REQ_ACTIONABLE_SQL}
-              AND NOT ({PHARM_TARGET_SQL})
+              AND NOT {target.sql}
               AND COALESCE(json_extract({JSON_OBJECT_SQL},'$.to'),'')
-                  NOT IN ('','不明'{extra})
+                  NOT IN ('','不明')
               AND (json_extract({JSON_OBJECT_SQL},'$.action') LIKE '%処方%'
                    OR json_extract({JSON_OBJECT_SQL},'$.action') LIKE '%薬%'
                    OR json_extract({JSON_OBJECT_SQL},'$.action') LIKE '%内服%'
@@ -426,7 +421,7 @@ def _rx_request_visibility(db, now, th, sig_cfg):
                    OR json_extract({JSON_OBJECT_SQL},'$.action') LIKE '%一包化%')
               {own_pred}
             ORDER BY m.project_id, m.message_id""",
-        (now - th["fyi_max_age_d"] * DAY_S, *targets, *own_params))
+        (now - th["fyi_max_age_d"] * DAY_S, *target.params, *own_params))
     groups = {}
     for pid, mid, ts, rto, act in rows:
         groups.setdefault((pid, mid, ts), []).append((rto, act))
@@ -532,6 +527,8 @@ def _pharmacist_inquiry(db, now, th, sig_cfg):
     orgs, _, _ = self_sets(sig_cfg, db)
     if not orgs:
         return
+    # The exact PHYSICIAN_TARGETS check below is the whole target filter;
+    # own-office words are not consulted for outgoing inquiries.
     own = " OR ".join(f"{_member_sql('m.organization')}>0" for _ in orgs)
     # streamed: one statement consumed before any other read
     rows = db.execute(
@@ -553,7 +550,6 @@ def _pharmacist_inquiry(db, now, th, sig_cfg):
               AND ({own})
               AND {ITEM_CONFIRMED_SQL}
               AND {REQ_ACTIONABLE_SQL}
-              AND NOT ({PHARM_TARGET_SQL})
             ORDER BY m.project_id, m.message_id""",
         (now - th["fyi_max_age_d"] * DAY_S,
          now - th["request_response_days"] * DAY_S, *orgs))

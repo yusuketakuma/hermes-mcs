@@ -29,17 +29,21 @@ import mcs_util
 import notify_sender
 import signal_notices
 import signal_store
+import summary_markup
+import summary_schedule
 import semantic_send_gate
 import semantic_render
 from mcs_queries import HOLD_PROGRESS_SET
-from mcs_util import CONF_PATH, load_config
+from mcs_util import CONF_PATH
 from mcs_util import positive
 from notify_event_format import _RENDER_CONFIG, format_event
 TEXT_CHUNK_WIDTH = 1900
+SUMMARY_FLEX_WIDTH = 900
 
 
 def _config() -> dict:
-    return load_config(CONF_PATH)
+    """config.json, or ``UnreadableConfig`` (empty) when it exists but cannot be read."""
+    return mcs_util.load_config_marked(CONF_PATH)
 
 
 def _format_event(ledger, ev) -> tuple[str, list[tuple[str, str]]]:
@@ -62,6 +66,16 @@ def _has_sent_progress(ev) -> bool:
         return count > 0 or progress.get("sending") is not None
     except (TypeError, ValueError, UnicodeError, RecursionError, OverflowError):
         return True
+
+
+def _drop_turned_off_summary(ledger, ev, cfg, res) -> bool:
+    """Suppress a まとめ配信 turned off before any of it was sent, in either runtime and whether or
+    not the Hermes command exists — dropped like the formatter's StaleSend, never sent late."""
+    if ev["kind"] != "periodic_summary" or _has_sent_progress(ev) or not summary_schedule.turned_off(cfg):
+        return False
+    ledger.outbox_suppress(ev["event_id"])
+    res["suppressed"] += 1
+    return True
 
 
 def _send_never_began(ev) -> bool:
@@ -240,6 +254,8 @@ def _send_marked(ledger, ev, i: int, sent_ids: list[str],
     _owned_progress(ev, i, sent_ids, fingerprint, i + 1)
     try:
         kwargs = {"attachment_pins": attachment_pins} if attachment_pins is not None else {}
+        if baseline["kind"] == "periodic_summary":
+            kwargs["layout"] = "summary"       # the direct senders draw summary_markup's lines
         notify_sender.send(argv, chunk, files, deadline=deadline, **kwargs)
     except (notify_sender.SendFailed, notify_sender.SendUsage) as error:
         # Refund only our own still-current in-flight marker. Another
@@ -509,6 +525,9 @@ def _send_text_owned(ledger, ev, cfg, argv, target, res, deadline) -> None:
             attachment_pins[path] = next(iter(hashes))
     chunks = (semantic_render.semantic_chunks(content, TEXT_CHUNK_WIDTH)
               if ev["kind"] == "semantic_notice" else
+              # cut between lines; a LINE WORKS Flex body holds 1,000 characters
+              summary_markup.chunks(content, SUMMARY_FLEX_WIDTH if target.startswith("lineworks:") else TEXT_CHUNK_WIDTH)
+              if ev["kind"] == "periodic_summary" else
               [content[i:i + TEXT_CHUNK_WIDTH]
                for i in range(0, len(content), TEXT_CHUNK_WIDTH)])
     # resume at the first unacknowledged chunk — a crash after a
@@ -865,6 +884,8 @@ def flush(ledger, limit: int = 10, deadline: float | None = None, *, arrivals_af
             else:
                 _record_dispatch_outcome(ledger, event, res, outcome)
 
+    # a summary turned off before it was sent is dropped here too, even while nothing else can send
+    due = [e for e in due if not _drop_turned_off_summary(ledger, e, cfg, res)]
     if not exe_ok and not any(
             card_route(e)
             or notify_sender.hermes_free(cfg, notify_sender.target(cfg, e["kind"])) for e in due):

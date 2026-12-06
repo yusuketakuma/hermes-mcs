@@ -38,6 +38,17 @@ CREATE TABLE IF NOT EXISTS patient_list_stats(
 """
 
 
+PATIENT_SIGNAL_STATS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS patient_signal_stats(
+  project_id INTEGER PRIMARY KEY,
+  schema_version INTEGER NOT NULL,
+  complete_eval_at REAL NOT NULL,
+  settings_digest TEXT NOT NULL,
+  open_count INTEGER NOT NULL,
+  built_at REAL NOT NULL);
+"""
+
+
 _STATS_ARTIFACT_KINDS = ("'extract_v1','extract_llm','canonical_projection','semantic_facts_v4',"
                          "'loop_candidate','loop_event','loop_relation_rejected','semantic_policy'")
 # Post columns the rollup and its list counts read (reply_count reaches them
@@ -142,6 +153,54 @@ PATIENT_LIST_STATS_TRIGGERS = dict((
 
 # The same text with whitespace collapsed, for readers that audit stored triggers.
 PATIENT_LIST_STATS_TRIGGER_SQL = {name: " ".join(ddl.split()) for name, ddl in PATIENT_LIST_STATS_TRIGGERS.items()}
+
+
+def _signal_stats_artifact_trigger(timing):
+    if timing == "insert":
+        condition = "NEW.kind='signal_v1'"
+        project_ids = "NEW.project_id"
+    elif timing == "update":
+        condition = "(NEW.kind='signal_v1' OR OLD.kind='signal_v1')"
+        project_ids = "NEW.project_id,OLD.project_id"
+    else:
+        condition = "OLD.kind='signal_v1'"
+        project_ids = "OLD.project_id"
+    event = timing.upper()
+    if timing == "update":
+        columns = ("kind", "project_id", "content", "meta")
+        event = "UPDATE OF " + ",".join(columns)
+        condition += " AND (" + " OR ".join(f"NEW.{column} IS NOT OLD.{column}" for column in columns) + ")"
+    return _trigger(f"patient_signal_stats_artifacts_{timing}",
+                    f"AFTER {event} ON artifacts WHEN {condition}",
+                    f"  DELETE FROM patient_signal_stats WHERE project_id IN ({project_ids});")
+
+
+# Signal lifecycle writes invalidate the derived count until the evaluator rewrites it in the same transaction.
+PATIENT_SIGNAL_STATS_TRIGGERS = dict((
+    _signal_stats_artifact_trigger("insert"),
+    _signal_stats_artifact_trigger("update"),
+    _signal_stats_artifact_trigger("delete"),
+))
+PATIENT_SIGNAL_STATS_TRIGGER_SQL = {name: " ".join(ddl.split()) for name, ddl in PATIENT_SIGNAL_STATS_TRIGGERS.items()}
+
+
+FOLLOWUP_ITEMS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS followup_items(
+  item_id TEXT PRIMARY KEY CHECK(length(item_id)=32),
+  source_key TEXT NOT NULL UNIQUE,
+  kind TEXT NOT NULL CHECK(kind IN ('mention','signal','urgent','task','rx_period','own_unreacted')),
+  project_id INTEGER NOT NULL,
+  message_id INTEGER,
+  signal_key TEXT,
+  priority INTEGER NOT NULL,
+  first_seen_at REAL NOT NULL,
+  last_seen_at REAL NOT NULL,
+  closed_at REAL);
+CREATE INDEX IF NOT EXISTS idx_followup_items_open
+  ON followup_items(closed_at,priority,last_seen_at,project_id);
+CREATE INDEX IF NOT EXISTS idx_followup_items_project
+  ON followup_items(project_id,closed_at,priority);
+"""
 
 
 NOTIFICATION_SCHEMA = """

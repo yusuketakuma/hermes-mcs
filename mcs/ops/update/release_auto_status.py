@@ -105,6 +105,18 @@ def status_dto_at(state_root):
         return base
 
 
+def legacy_auto_blocked_at(state_root) -> bool:
+    """legacy_auto_blocked for a control root path: an absent root is unmigrated, an unopenable one blocks."""
+    if state_root is None or not os.path.isdir(state_root):
+        return False
+    try:
+        from adapters.sdc.storage import Store
+        with Store(state_root) as store:
+            return legacy_auto_blocked(store)
+    except Exception:
+        return True
+
+
 def legacy_auto_blocked(store):
     """legacy auto更新を抑止すべきか。v3 owner stateの存在=抑止。
 

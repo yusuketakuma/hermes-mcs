@@ -351,9 +351,10 @@ def _apply_plugin_integration(cfg: dict, args) -> bool:
     ntf = cfg.get("notify")
     if mcs_runtime.standalone(cfg):
         interactive = ntf.get("interactive") if isinstance(ntf, dict) else None
+        import summary_schedule
         used = {interactive} | {
-            str(cfg.get(k) or "").partition(":")[0]
-            for k in ("notify_target", "notify_system_target")}
+            str(target or "").partition(":")[0] for target in (
+                cfg.get("notify_target"), cfg.get("notify_system_target"), summary_schedule.configured_target(cfg))}
         wanted = [(key, label) for transport in ("discord", "slack") if transport in used
                   for key, label, _ in hermes_credential_setup.TOKENS[transport]]
         return _apply_standalone_credentials(args, used, wanted)

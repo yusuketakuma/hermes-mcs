@@ -158,21 +158,22 @@ def notification_preview(db, card, content, *, limit=600, _urgencies=None, cfg=N
     return (prefix + " / ".join(items[:3]))[:600]
 
 
-def structured_block(db, mid, plain=False, request_first=False, grouped=False) -> dict | None:
+def structured_block(db, mid, plain=False, request_first=False, grouped=False, tiered=False) -> dict | None:
     """Per-message 📋 要約 block with dictionary details kept on demand.
 
     Raw medication facts use the shared extractor view. Artifact freshness and the
     deleted-message gate live in structured_view's SQL; a build failure
     must never sink the card."""
     try:
-        lines = structured_view.structured_lines(db, mid, drug_candidates=False,
-                                                 plain=plain, request_first=request_first, grouped=grouped)
+        lines = structured_view.structured_lines(db, mid, drug_candidates=False, plain=plain,
+                                                 request_first=request_first, grouped=grouped, tiered=tiered)
     except Exception:
         return None
     if not lines:
         return None
+    # tiered lines lead with their own zone mark, so they take no bullet
     return {"type": "text",
-            "text": "📋 要約\n" + "\n".join("・" + ln for ln in lines)}
+            "text": "📋 要約\n" + "\n".join(lines if tiered else ("・" + ln for ln in lines))}
 
 
 def extraction_failed(db, mid) -> bool:

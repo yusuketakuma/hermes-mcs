@@ -1,12 +1,15 @@
 """ローカルチャットの在宅記録 API（api/hc/）と職員セッションを扱い、MCS 患者に触れる応答を閲覧記録へ残す。"""
+import functools
 import json
 import sqlite3
 from urllib.parse import parse_qs
 
 from mcs_view import View
 import homecare_api
+import homecare_outputs
 import homecare_sessions
 import homecare_store
+import followup_items
 import local_chat_view
 
 # The __Host- prefix makes browsers refuse this name from any other host of the tailnet (ts.net names are
@@ -28,6 +31,15 @@ def mcs_patients(snapshot, allowed):
     view = View(snapshot)
     try:
         return local_chat_view.patient_names(view, allowed)
+    finally:
+        view.close()
+
+
+def followup_item_ids(snapshot, allowed, item_ids):
+    """The listed follow-up item ids that the snapshot holds inside the launch scope."""
+    view = View(snapshot)
+    try:
+        return followup_items.item_projects(view, allowed, item_ids)
     finally:
         view.close()
 
@@ -71,6 +83,10 @@ def mcs_subject(method, route, query, body, result):
             ids += _ids(result.get("history"))
         ids = list(dict.fromkeys(ids))
         return ((ids[0] if len(ids) == 1 else None), ids) if ids else None
+    if method == "GET" and route == "scope":
+        # The resolved MCS rooms of a scope are named in the answer, like a patient list.
+        ids = [project for project in result.get("projects") or () if _homecare_id(project) is not None]
+        return (None, ids) if ids else None
     if method == "GET" and route == "linked":
         values = parse_qs(query or "", max_num_fields=5).get("project") or []
         project = _homecare_id(values[0]) if len(values) == 1 else None
@@ -92,21 +108,27 @@ def mcs_subject(method, route, query, body, result):
     return None
 
 
-def answer(server, method, route, query=None, body=None):
-    """The pharmacy records under api/hc/; a fresh connection per request keeps threads apart."""
+def answer(server, method, route, query=None, body=None, *, actor=None):
+    """The pharmacy records under api/hc/; a fresh connection per request keeps threads apart.
+
+    ``actor`` is the authenticated staff member of a resident-mode read: it replaces whatever the page sent."""
     if server.homecare is None:
         raise ValueError("bad_request")
     registry = server.homecare_registry
     db = homecare_store.connect(server.homecare, registry.modules)
+    items = functools.partial(followup_item_ids, server.snapshot, server.allowed)
     try:
         if method == "GET":
             params = parse_qs(query, keep_blank_values=True, max_num_fields=5)
             params = {key: one_param(params, key) for key in list(params)}
+            if actor is not None:
+                params["actor"] = str(actor)
             return homecare_api.read(db, route, params, registry=registry,
-                                     mcs_patients=lambda: mcs_patients(server.snapshot, server.allowed))
+                                     mcs_patients=lambda: mcs_patients(server.snapshot, server.allowed),
+                                     followup_items=items)
         return homecare_api.write(db, route, body, registry=registry, allowed=server.allowed,
                                   mcs_patients=lambda: mcs_patients(server.snapshot, server.allowed),
-                                  route_settings=server.route_settings)
+                                  route_settings=server.route_settings, followup_items=items)
     finally:
         db.close()
 
@@ -195,7 +217,9 @@ def handle(handler, method, route, query=None, body=None):
                 return
     pre_recorded = subject is not None
     try:
-        result = answer(handler.server, method, route, query, body)
+        # Who reads is the authenticated staff member, never what the page says (POST bodies are set by the caller).
+        reader = handler.user["staff_id"] if method == "GET" and handler.server.tailnet_host and handler.user else None
+        result = answer(handler.server, method, route, query, body, actor=reader)
     except homecare_store.Conflict as exc:
         _failed(handler, method, route, subject, "conflict")
         handler._json(409, homecare_api.error_body(exc))
@@ -211,6 +235,9 @@ def handle(handler, method, route, query=None, body=None):
         handler._error(503, "storage_unavailable")
     else:
         if pre_recorded or _record(handler, method, route, mcs_subject(method, route, query, body, result), "ok"):
-            handler._json(200, result)
+            if isinstance(result, homecare_outputs.OutputPayload):
+                handler._send(200, result.data, result.mime, result.headers)
+            else:
+                handler._json(200, result)
         else:
             handler._error(503, "access_log_unavailable")

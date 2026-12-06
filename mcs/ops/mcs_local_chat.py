@@ -31,6 +31,7 @@ import local_chat_requests
 import local_chat_stamps
 import local_chat_view
 import local_chat_vocabulary
+import periodic_summary_view
 import homecare_catalog
 import homecare_route
 import homecare_store
@@ -69,6 +70,7 @@ FILES = {"": ("index.html", "text/html; charset=utf-8"),
          "boot.js": ("boot.js", "text/javascript; charset=utf-8"),
          "homecare.js": ("homecare.js", "text/javascript; charset=utf-8"),
          "pharmacy.js": ("pharmacy.js", "text/javascript; charset=utf-8"),
+         "summary.js": ("summary.js", "text/javascript; charset=utf-8"),
          "style.css": ("style.css", "text/css; charset=utf-8"),
          "mcs.css": ("mcs.css", "text/css; charset=utf-8"),
          "homecare.css": ("homecare.css", "text/css; charset=utf-8")}
@@ -134,15 +136,22 @@ def response(snapshot, allowed, route, query):
     page = int(hc.one_param(params, "page", "0"))
     role = hc.one_param(params, "role", "")
     since = hc.one_param(params, "since")
+    sort = hc.one_param(params, "sort", "activity")
+    kinds = hc.one_param(params, "kinds")
     if params or route != "panel" and (section is not None or page or role) \
             or since is not None and (route not in ("brief", "panel") or not (since.isascii() and since.isdigit())):
         raise ValueError("bad_arguments")
     since = None if since is None else int(since)
+    if route != "patients" and sort != "activity" or kinds is not None and route != "followups":
+        raise ValueError("bad_arguments")
     if route in ("sections", "drugs"):
         if project is not None or message is not None or cursor:
             raise ValueError("bad_arguments")
         return local_chat_view.sections() if route == "sections" else local_chat_view.drugs(text)
-    if route != "patients":
+    if route in ("summaries", "followups"):
+        if project is not None or message is not None or text:
+            raise ValueError("bad_arguments")
+    elif route != "patients":
         if route not in ROOM_ROUTES:
             raise ValueError("unknown_view")    # before the room check, so a refusal is recorded under a real view
         # Plain ASCII digits only, so the room that is read is always the room read_subject records.
@@ -153,7 +162,12 @@ def response(snapshot, allowed, route, query):
     view = View(snapshot)
     try:
         if route == "patients":
-            return local_chat_view.patients(view, allowed, query=text, cursor=cursor)
+            return local_chat_view.patients(view, allowed, query=text, cursor=cursor, sort=sort)
+        if route == "followups":
+            return local_chat_view.followups(view, allowed, cursor=cursor,
+                                             kinds=None if kinds is None else kinds.split(","))
+        if route == "summaries":
+            return periodic_summary_view.summaries(view, allowed, cursor=cursor)
         if route in ("counts", "registered"):
             if text or cursor or message:
                 raise ValueError("bad_arguments")
@@ -184,6 +198,12 @@ def read_subject(route, query, result=None):
     searched = bool(params.get("q"))
     if route == "patients":
         return None, [row["project_id"] for row in (result or {}).get("items", ())], searched
+    if route == "summaries":
+        return None, periodic_summary_view.listed_projects(result), searched
+    if route == "followups":
+        result = result or {}
+        rows = [*result.get("items", ()), *result.get("not_counted", ())]
+        return None, list(dict.fromkeys(row["project_id"] for row in rows)), searched
     asked = params.get("project", [])
     project = int(asked[0]) if len(asked) == 1 and asked[0].isascii() and asked[0].isdigit() else None
     return project, [] if project is None else [project], searched
@@ -221,7 +241,7 @@ class ChatServer(ThreadingHTTPServer):
     ``tailscale serve`` (``tailnet_host``), where each request is a registered staff member's Tailscale login
     and every MCS read is first written to the access log under ``access_log_dir`` (the site's data directory)."""
 
-    def __init__(self, snapshot, allowed, port=0, homecare=None, modules=("pharmacy",), route_settings=None,
+    def __init__(self, snapshot, allowed, port=0, homecare=None, modules=None, route_settings=None,
                  tailnet_host=None, access_log_dir=None, socket_path=None, cmd_int=None,
                  command_inbox=None, live_ledger=None):
         resident = tailnet_host is not None
@@ -242,7 +262,8 @@ class ChatServer(ThreadingHTTPServer):
         self.csrf = secrets.token_urlsafe(32)
         self.denials = DenialRecords()
         self.homecare = None if homecare is None else Path(homecare)
-        self.homecare_registry = homecare_catalog.registry(modules)
+        # None is the catalog's default list; main() passes the configured list or the --homecare-module override.
+        self.homecare_registry = homecare_catalog.registry(homecare_catalog.configured(None) if modules is None else modules)
         self.route_settings = route_settings
         self.cmd_int = None if cmd_int is None else Path(cmd_int)
         self.command_inbox = None if command_inbox is None else Path(command_inbox)
@@ -417,6 +438,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                 "vocabulary": local_chat_vocabulary.payload(),
                 "stamps": local_chat_stamps.available(self),
                 "routes": self.server.route_settings is not None,
+                "summary": periodic_summary_view.enabled(),
                 "resident": bool(self.server.tailnet_host), "login": self.login,
                 "user": self.user and {"staff_id": self.user["staff_id"], "name": self.user["name"]}}
 
@@ -549,7 +571,21 @@ def resident_argv(cfg, root):
             "--cmd-int", str(Path(root) / "data" / "cmd_int"),
             "--command-inbox", str(Path(root) / "data" / "cmd"),
             "--live-ledger", str(Path(root) / "data" / "ledger.db")]
+    for module in homecare_catalog.configured(cfg):
+        argv += ["--homecare-module", module]
     return argv + (["--route-settings", remote["route_settings"]] if "route_settings" in remote else [])
+
+
+def configured_modules():
+    """The modules ``config.json`` enables, for a start without ``--homecare-module``; exits when it cannot be used."""
+    import mcs_util
+    cfg = mcs_util.load_config_checked(missing_ok=True)
+    if cfg is None:
+        sys.exit("config.json を読めないため、有効にするモジュールが分かりません。サーバーは起動していません。")
+    try:
+        return homecare_catalog.configured(cfg)
+    except ValueError:
+        sys.exit(homecare_catalog.refusal(cfg) + "サーバーは起動していません。")
 
 
 def main(argv=None):
@@ -560,8 +596,10 @@ def main(argv=None):
         cfg = mcs_util.load_config_checked()
         try:
             argv = resident_argv(cfg or {}, mcs_util.HOME)
-        except ValueError:
-            sys.exit("remote_access is not configured; run `mcs setup remote` first. No server started.")
+        except ValueError as exc:
+            if str(exc) == "remote_access_not_configured":
+                sys.exit("remote_access is not configured; run `mcs setup remote` first. No server started.")
+            sys.exit(homecare_catalog.refusal(cfg) + "サーバーは起動していません。")
     parser = argparse.ArgumentParser(description=__doc__ + "現時点では利用を推奨していません。",
                                      epilog="--resident は `mcs setup remote` に保存した設定で常駐起動します。")
     parser.add_argument("--snapshot", type=Path, required=True,
@@ -573,7 +611,8 @@ def main(argv=None):
     parser.add_argument("--homecare-db", type=Path,
                         help="訪問記録を読み書きする専用の台帳（初回利用時に作成）")
     parser.add_argument("--homecare-module", action="append", choices=sorted(homecare_catalog.AVAILABLE),
-                        help="Occupation module to enable with --homecare-db; repeatable (default: pharmacy)")
+                        help="Occupation module to enable with --homecare-db; repeatable. Overrides "
+                             "homecare.modules in config.json (default: that list)")
     parser.add_argument("--route-settings", type=Path,
                         help="Private JSON (chmod 600) enabling visit routes; sends addresses only, when asked")
     parser.add_argument("--socket", type=Path,
@@ -618,9 +657,11 @@ def main(argv=None):
         routes = None if args.route_settings is None else homecare_route.RouteSettings(args.route_settings)
     except (OSError, ValueError) as exc:
         parser.exit(2, f"Route settings unavailable ({type(exc).__name__}); no server started.\n")
+    # Without a home-care ledger no module is used, so an unusable config.json does not stop the chat viewer.
+    modules = args.homecare_module or (configured_modules() if args.homecare_db else None)
     try:
         server = ChatServer(args.snapshot, args.project, args.port, homecare=args.homecare_db,
-                            modules=args.homecare_module or ("pharmacy",), route_settings=routes,
+                            modules=modules, route_settings=routes,
                             tailnet_host=args.tailnet_host, access_log_dir=args.access_log_dir,
                             socket_path=args.socket, cmd_int=args.cmd_int,
                             command_inbox=args.command_inbox, live_ledger=args.live_ledger)

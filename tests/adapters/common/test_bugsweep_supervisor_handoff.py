@@ -267,3 +267,26 @@ def test_startup_retry_runs_the_step_again_after_a_failure(monkeypatch):
                                               lambda event, **kw: logged.append((event, kw))))
     assert ok is True and len(calls) == 3
     assert logged == [("startup_retry", {"error": "OSError"})] * 2
+
+
+@pytest.mark.parametrize("summary_binding,expected", [("same", 1), ("other", 0), (None, 0)])
+def test_hermes_slack_setup_consumes_a_pending_summary_channel_after_the_main_setup(
+        tmp_path, monkeypatch, summary_binding, expected):
+    import slack_channel_setup
+    import slack_summary_channel
+    second = SimpleNamespace(name="second-workspace")
+    ctx, native, adapter, consumed, binding = _setup_world(tmp_path, monkeypatch, {"T_SECOND": second})
+    monkeypatch.setattr(slack_channel_setup, "read", lambda root: {
+        "state": "applied", "plan": {"binding": binding, "runtime_mode": "hermes"}})
+    summary = None if summary_binding is None else {
+        "state": "pending", "runtime_mode": "hermes",
+        "binding": binding if summary_binding == "same" else {**binding, "profile": "other"}}
+    monkeypatch.setattr(slack_summary_channel, "read", lambda root: summary)
+
+    async def run():
+        task = card_workers._start_slack_setup(ctx, native, adapter)
+        if task is not None:
+            await asyncio.wait_for(task, 3)
+
+    asyncio.run(run())
+    assert len(consumed) == expected

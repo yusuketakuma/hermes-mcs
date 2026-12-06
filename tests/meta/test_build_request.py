@@ -12,6 +12,7 @@ sys.path.insert(0, str(ROOT / 'mcs'))
 
 import build_request as br  # noqa: E402
 import release_publish_api as api  # noqa: E402
+from adapters.sdc import release_auto_contract as contract  # noqa: E402
 
 EXAMPLES = ROOT / 'adapters/sdc/contracts/mcs-auto/v3/examples'
 COMMIT = 'a' * 40
@@ -130,6 +131,25 @@ def test_request_id_deterministic(env, monkeypatch):
     _resolve(env, monkeypatch, _lightweight_routes())
     second = json.loads(Path(env['out']).read_text())['request_id']
     assert first == second
+
+
+def test_request_id_uses_contract_preimage_without_runner_metadata(env, monkeypatch):
+    req, _ = _resolve(env, monkeypatch, _lightweight_routes())
+    expected = contract.hash_v3('publication-request', {
+        'repository_id': REPO_ID,
+        'tag': 'v1.2.3',
+        'tag_oid': COMMIT,
+        'commit': COMMIT,
+        'acceptance_sha256': req['acceptance_sha256'],
+        'publisher_policy_sha256': req['publisher_policy_sha256'],
+    })
+    assert req['request_id'] == expected
+    doc = json.loads(Path(env['event']).read_text())
+    doc['publisher_source_commit'] = 'e' * 40
+    Path(env['event']).write_text(json.dumps(doc))
+    rerun, _ = _resolve(env, monkeypatch, _lightweight_routes())
+    assert rerun['publisher_source_commit'] == 'e' * 40
+    assert rerun['request_id'] == expected
 
 
 def test_automatic_path_verifies_run(env, monkeypatch):

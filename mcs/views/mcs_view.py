@@ -90,9 +90,9 @@ class View:
                FROM patients p WHERE 1=1""",
             [], ("p.project_id",), ["link-hints"], limit, cursor)
 
-    def _page(self, sql, params, columns, scope, limit, cursor, *, key_fields=None):
-        """One keyset page in descending ``columns`` order; ``key_fields`` names the row fields that hold
-        those column values (dropped from the rows) when they are not the message or ``_key`` columns."""
+    def _page(self, sql, params, columns, scope, limit, cursor, *, key_fields=None, ascending=False):
+        """One keyset page in ``columns`` order (descending unless ``ascending``); ``key_fields``
+        names the row fields that hold those column values when they are not the message or ``_key`` columns."""
         if type(limit) is not int or not 1 <= limit <= 200:
             raise ValueError("bad_limit")
         binding = payload_hash([self.meta["generation_id"], scope])
@@ -104,15 +104,17 @@ class View:
                 key = decoded["key"]
                 if decoded["binding"] != binding or not isinstance(key, list) \
                         or len(key) != len(columns) \
-                        or any(type(k) is not int or not -(2**63) <= k < 2**63 for k in key):
+                        or any((type(k) is not int or not -(2**63) <= k < 2**63)
+                               and not (type(k) is str and len(k) <= 200) for k in key):
                     raise ValueError
             except (ValueError, TypeError, KeyError, RecursionError):
                 raise ValueError("cursor_scope_or_generation_changed") from None
             left = "(" + ",".join(columns) + ")" if len(columns) > 1 else columns[0]
             right = "(" + ",".join("?" for _ in columns) + ")" if len(columns) > 1 else "?"
-            sql += f" AND {left} < {right}"
+            sql += f" AND {left} {'>' if ascending else '<'} {right}"
             params += key
-        sql += " ORDER BY " + ",".join(c + " DESC" for c in columns) + " LIMIT ?"
+        direction = "ASC" if ascending else "DESC"
+        sql += " ORDER BY " + ",".join(c + " " + direction for c in columns) + " LIMIT ?"
         rows = [dict(r) for r in self.db.execute(sql, (*params, limit + 1))]
         more = len(rows) > limit
         rows = rows[:limit]

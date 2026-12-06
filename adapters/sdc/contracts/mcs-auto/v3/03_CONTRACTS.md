@@ -138,6 +138,7 @@ errorは`{schema_version:"mcs.release-error.v3",code:<固定enum>,retry_after_ms
 |`/v3/mcs/publications/objects/{sha256}/chunks/{index}`|PUT exact chunk、publication/fencing token|ObjectReceipt|1request最大16MiB、既存同bytesだけ冪等、異bytesは拒否|
 |`/v3/mcs/publications/objects/verify`|POST ObjectVerifyRequest|ObjectReceipt|全体stream hash再計算後、READYへCAS|
 |`/v3/mcs/publications/finalize`|POST PublicationFinalizeRequest|SignedEnvelope(PublishPlan)|既存core validatorとreservation seq/source、target lock/profile、acceptanceを検証して限定release署名とmetadata asset生成|
+|`/v3/mcs/publications/assets/read`|POST PublicationAssetReadRequest|PublicationAsset|finalizeで中央生成したmetadata asset bytesをplanのrevision/fencing/hash/sizeへ束縛して返す|
 |`/v3/mcs/publications/register`|POST PublicationRegisterRequest|PublicationRecord|公開済みのexact GitHub ID/assetとtrusted verifier証拠を照合して登録|
 
 reserve/finalizeのmetadataは128KiB以下、payload内のrelease coreは8KiB以下。これはサーバーのpublisher専用面の上限であり、既存device transportを広げない。

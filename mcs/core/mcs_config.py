@@ -10,6 +10,7 @@ import bounded_http
 import install_options_contract
 from mcs_util import REPO
 from stats_math import finite_number
+import summary_schedule
 
 # ---- typesafe config rules ------------------------------------------
 # name -> (required, check) — check(v) -> error string | None
@@ -159,6 +160,27 @@ def remote_access_problem(v):
     return None
 
 
+_homecare_module_validator = None
+
+
+def register_homecare_module_validator(validator):
+    """Register the feature layer's module-list validator without the core importing that layer."""
+    global _homecare_module_validator
+    _homecare_module_validator = validator
+
+
+def _homecare_config(v):
+    """The enabled home-care module list; available names are checked by the catalog when it is loaded."""
+    if not isinstance(v, dict) or set(v) - {"modules"}:
+        return "modulesだけを持つJSONオブジェクトを指定してください"
+    names = v.get("modules", ["pharmacy"])
+    if not isinstance(names, list) or not names or any(not isinstance(name, str) or not name for name in names):
+        return "modules: 有効にするモジュール名の文字列の並びを指定してください"
+    if len(set(names)) != len(names):
+        return "modules: 同じモジュールを重ねて指定しないでください"
+    return _homecare_module_validator(names) if _homecare_module_validator else None
+
+
 def _urgency_escalation(v):
     """Reuse notify_urgent.settings(): on/shadow with a policy it would
     silently drop (no explicit room_cooldown_min, bad type) is an error."""
@@ -203,6 +225,7 @@ CONFIG_RULES = {
     "optional_features":     (False, _optional_features),
     "sdc":                   (False, _dict),
     "clinical_metadata":     (False, _bool),
+    "drug_info_watch":       (False, _bool),
     "notify":                (False, _dict),
     "signals":               (False, _dict),
     "semantic":              (False, _dict),
@@ -212,6 +235,10 @@ CONFIG_RULES = {
     "local_llm":             (False, _dict),
     "health":                (False, _dict),
     "daily_digest":          (False, _dict),
+    "periodic_summary":      (False, _dict),
+    "followup_items":        (False, lambda v: None if isinstance(v, dict) and set(v) <= {"retention_days"}
+                             and (type(v.get("retention_days", 1)) is int and v.get("retention_days", 1) > 0)
+                             else "retention_days に1以上の整数だけを指定してください"),
     "drug_map":              (False, _drug_map_config),
     "backup":                (False, _backup_config),
     "urgency_escalation":    (False, _urgency_escalation),
@@ -219,6 +246,7 @@ CONFIG_RULES = {
                              else "0から3600までの整数を指定してください"),
     "auto_recovery":         (False, _auto_recovery),
     "remote_access":         (False, remote_access_problem),
+    "homecare":              (False, _homecare_config),
 }
 
 
@@ -531,6 +559,13 @@ def validate_config(cfg: dict) -> tuple[list[str], list[str]]:
                 errors.append("daily_digest.scope: 通知する範囲の指定を確認してください。" + (
                     flt if isinstance(flt, str) else
                     "mineは操作したユーザーの指定が必要です。station:/project:/days:を使ってください"))
+    if isinstance(cfg.get("periodic_summary"), dict):
+        errors.extend(summary_schedule.config_problems(cfg["periodic_summary"]))
+        # "slack:new" asks for a channel of its own, so only a real ID can collide
+        summary_target = cfg["periodic_summary"].get("target")
+        if (isinstance(summary_target, str) and summary_target != "slack:new"
+                and summary_target in summary_schedule.patient_and_ops_targets(cfg)):
+            errors.append("periodic_summary.target: 患者ごとの通知先・カードのチャンネル・運用通知先とは別の専用チャンネルを指定してください")
     if isinstance(cfg.get("notify"), dict):
         errors.extend(validate_notify(cfg["notify"]))
         # a scope block for the transport that is NOT active is stale —
@@ -632,7 +667,9 @@ def validate_standalone_scope(cfg: dict) -> list[str]:
 
 
 def transport_enabled(cfg, transport):
+    """Whether this transport needs its own connection settings: its cards are on, or a standalone
+    text destination (patient, system or まとめ配信) uses it."""
+    targets = (cfg.get("notify_target"), cfg.get("notify_system_target"), summary_schedule.configured_target(cfg))
     return (cfg.get("notify") or {}).get("interactive") == transport or (
         cfg.get("runtime_mode") == "standalone" and any(
-            isinstance(cfg.get(key), str) and cfg[key].startswith(transport + ":")
-            for key in ("notify_target", "notify_system_target")))
+            isinstance(target, str) and target.startswith(transport + ":") for target in targets))

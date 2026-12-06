@@ -234,6 +234,11 @@ def load_config_checked(path: str = CONF_PATH, *, missing_ok: bool = False,
         return None
 
 
+class UnreadableConfig(dict):
+    """The empty defaults standing for a config.json that exists but cannot be read, so a caller can
+    tell "nothing is configured" from "the settings are unknown" in the same single read."""
+
+
 def config_read_state(path: str = CONF_PATH) -> tuple[dict, str]:
     """The settings ``load_config`` reads, with whether they were "read", or are defaults
     because the file is "missing" or "unreadable" (malformed, unreadable provider settings)."""
@@ -266,11 +271,20 @@ def coverage_cfg_fingerprint(cfg) -> str | None:
 
 def load_config(path: str = CONF_PATH) -> dict:
     """config.json -> dict; missing/malformed files fall back to defaults."""
+    config = load_config_marked(path)
+    return {} if isinstance(config, UnreadableConfig) else config
+
+
+def load_config_marked(path: str = CONF_PATH) -> dict:
+    """``load_config``, with a malformed or unreadable file returned as ``UnreadableConfig`` (empty)
+    so the caller can tell it from a missing one; unverifiable provider settings still raise."""
     try:
         config = _load_config(path, allow_provider_unavailable=True)
-        return config if config is not None else {}
-    except (OSError, ValueError, TypeError, RecursionError):
+    except FileNotFoundError:
         return {}
+    except (OSError, ValueError, TypeError, RecursionError):
+        return UnreadableConfig()
+    return config if config is not None else UnreadableConfig()
 
 
 def env_value(key: str, paths=None, check_env: bool = True) -> str | None:

@@ -5,6 +5,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from adapters.sdc import release_auto_contract as contract
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -521,7 +523,8 @@ def test_authorize_execute_calls_central_phases(tmp_path, monkeypatch):
 
     def fake_manifest(base, token, body, **kw):
         calls.append(('manifest', body['sha256'][:8]))
-        return {'state': 'manifest_fixed'}
+        return {'state': 'manifest_fixed',
+                'manifest_sha256': module._api.object_manifest_sha256(body)}
 
     def fake_put(base, token, **kw):
         calls.append(('put', kw['object_sha256'][:8], kw['index']))
@@ -567,6 +570,54 @@ def test_authorize_execute_calls_central_phases(tmp_path, monkeypatch):
     assert verified['expected']['publication_id'] == pub_id
     assert result['publish_plan']['publication_id'] == pub_id
     assert len(result['object_receipts']) == 2
+
+
+def test_authorize_execute_reuses_ready_objects(tmp_path, monkeypatch):
+    """finalize後retry: 中央のready receiptを使いchunk PUT/verifyを省略する。"""
+    module = _load_cli()
+    monkeypatch.setenv('MCS_PUBLISH_EXECUTE', '1')
+    monkeypatch.setenv('MCS_PUBLISH_OIDC_TOKEN', 'tok')
+    monkeypatch.setenv('MCS_PUBLISH_API_BASE', 'https://pub.example')
+    calls = []
+    pub_id = '12345678-1234-4234-8234-123456789abc'
+    reservation = {'schema_version': 'mcs.publication-reservation.v3',
+                   'publication_id': pub_id,
+                   'request_id': 'r' * 64, 'code_seq': 1,
+                   'revision': 1, 'fencing_token': 7,
+                   'issued_at': 1700000000, 'expires_at': 1700086400}
+    request_doc = json.loads(_build_request(tmp_path).read_text())
+    envelope, plan_doc = _publish_plan(pub_id, request_doc)
+    original_hash = 'e' * 64
+
+    monkeypatch.setattr(module._api, 'reserve',
+                        lambda base, token, body, **kw: reservation)
+
+    def fake_manifest(base, token, body, **kw):
+        calls.append('manifest')
+        return {'state': 'ready', 'manifest_sha256': original_hash}
+
+    monkeypatch.setattr(module._api, 'register_manifest', fake_manifest)
+    monkeypatch.setattr(module._api, 'put_chunk',
+                        lambda *a, **kw: (_ for _ in ()).throw(
+                            AssertionError('ready object must not upload')))
+    monkeypatch.setattr(module._api, 'verify_object',
+                        lambda *a, **kw: (_ for _ in ()).throw(
+                            AssertionError('ready object must not verify')))
+    monkeypatch.setattr(module._api, 'finalize',
+                        lambda base, token, body, **kw: envelope)
+    monkeypatch.setattr(module._api, 'decode_plan', lambda env: plan_doc)
+    monkeypatch.setattr(module._sig, 'verify_v3_envelope',
+                        lambda raw, **kw: {'ok': True})
+    pins = tmp_path / 'pins.json'
+    pins.write_text('{}')
+    out = tmp_path / 'result.json'
+    args = _authorize_args(tmp_path)
+    args[args.index('--output') + 1] = str(out)
+    args += ['--pins', str(pins)]
+    module.main(args)
+    result = json.loads(out.read_text())
+    assert len(calls) == 2
+    assert [r['state'] for r in result['object_receipts']] == ['ready', 'ready']
 
 
 def test_authorize_execute_requires_pins(tmp_path, monkeypatch):
@@ -659,7 +710,8 @@ def test_publish_rejects_asset_mismatch(tmp_path):
     assert result.returncode == 0
 
 
-def test_publish_execute_happy_path(tmp_path, monkeypatch):
+def _publish_execute(tmp_path, monkeypatch, final):
+    """実行modeのpublishを合成GitHub応答で走らせる。``final``は公開後に読み直したrelease。"""
     module = _load_cli()
     monkeypatch.setenv('MCS_PUBLISH_EXECUTE', '1')
     monkeypatch.setenv('MCS_PUBLISH_OIDC_TOKEN', 'tok')
@@ -703,8 +755,7 @@ def test_publish_execute_happy_path(tmp_path, monkeypatch):
         return release
 
     def fake_get(repo, rid, token, **kw):
-        return {'id': rid, 'draft': False, 'prerelease': False,
-                'immutable': True, 'tag_name': 'v1.2.3'}
+        return {'id': rid, **final}
 
     monkeypatch.setattr(module._api, 'github_get_tag_ref', fake_tag_ref)
     monkeypatch.setattr(module._api, 'github_find_release_by_tag', fake_find)
@@ -719,6 +770,12 @@ def test_publish_execute_happy_path(tmp_path, monkeypatch):
     module.main(['publish', '--authorize', str(auth),
                  '--assets-dir', str(assets_dir), '--pins', str(pins),
                  '--output', str(out)])
+    return out, calls
+
+
+def test_publish_execute_happy_path(tmp_path, monkeypatch):
+    out, calls = _publish_execute(tmp_path, monkeypatch, {
+        'draft': False, 'prerelease': False, 'immutable': True, 'tag_name': 'v1.2.3'})
     obs = json.loads(out.read_text())
     assert obs['dry_run'] is False
     assert obs['github_release_id'] == 42
@@ -726,6 +783,16 @@ def test_publish_execute_happy_path(tmp_path, monkeypatch):
     assert len(obs['assets']) == 6
     assert 'create' in calls and 'publish' in calls
     assert ('upload', 'hermes-mcs.bundle') in calls
+
+
+@pytest.mark.parametrize('immutable', [{'immutable': False}, {'immutable': None}, {}, {'immutable': 'true'}])
+def test_publish_requires_an_observed_immutable_release(tmp_path, monkeypatch, immutable):
+    """registerのimmutableはconst true。公開後の読み直しでtrueを観測できなければ、
+    項目の欠落も含めてobservationを書かずに止める(falseとみなさず、trueともみなさない)。"""
+    with pytest.raises(SystemExit, match='RELEASE_NOT_IMMUTABLE'):
+        _publish_execute(tmp_path, monkeypatch, {
+            'draft': False, 'prerelease': False, 'tag_name': 'v1.2.3', **immutable})
+    assert not (tmp_path / 'obs.json').exists()
 
 
 def _observation(tmp_path, auth_path):
@@ -804,7 +871,8 @@ def test_verify_register_execute_builds_verification(tmp_path, monkeypatch):
     assert v['verifier_closure_sha256'] == 'a' * 64
     assert v['toolchain_sha256'] == 'b' * 64
     names = [a['name'] for a in v['assets']]
-    assert names == sorted(names) and len(names) == 5
+    assert names == sorted(names) and len(names) == 6
+    assert 'notes.png' in names
     assert all(a['verified'] is True for a in v['assets'])
     assert body['expected_revision'] == 2
     assert body['fencing_token'] == 7
@@ -935,7 +1003,8 @@ def test_authorize_uses_fresh_oidc_token_per_request(tmp_path, monkeypatch):
 
     def fake_manifest(base, token, body, **kw):
         calls.append(('manifest', resolve(token)))
-        return {'state': 'manifest_fixed'}
+        return {'state': 'manifest_fixed',
+                'manifest_sha256': module._api.object_manifest_sha256(body)}
 
     def fake_put(base, token, **kw):
         calls.append(('put', resolve(token)))
@@ -1014,7 +1083,8 @@ def test_authorize_oidc_failure_blocks_before_first_send(tmp_path, monkeypatch):
 
 
 def _authorize_fake_opener(module, monkeypatch, seen, *, envelope, plan_doc,
-                           pub_id, reservation, used_bearers=None):
+                           pub_id, reservation, used_bearers=None,
+                           asset_bodies=None):
     """reserve/manifest/chunk/verify/finalizeを実API wrapper経由で通す
     schema-valid応答を返すfake opener。各requestのBearerを記録し、
     used_bearers指定時は同一JWT再利用を中央recordJti同様に拒否する。"""
@@ -1062,6 +1132,20 @@ def _authorize_fake_opener(module, monkeypatch, seen, *, envelope, plan_doc,
             payload = receipt('ready')
         elif url.endswith('/finalize'):
             payload = json.dumps(envelope).encode()
+        elif url.endswith('/assets/read'):
+            import base64
+            body = json.loads(req.data.decode())
+            blob = (asset_bodies or {})[body['asset_name']]
+            assert __import__('hashlib').sha256(blob).hexdigest() == body['sha256']
+            assert len(blob) == body['size']
+            payload = json.dumps({
+                'schema_version': 'mcs.publication-asset.v3',
+                'request_id': body['request_id'],
+                'publication_id': pub_id,
+                'asset_name': body['asset_name'],
+                'sha256': body['sha256'], 'size': body['size'],
+                'content_base64': base64.b64encode(blob).decode(),
+                'served_at': 1700000000}).encode()
         else:
             raise AssertionError('unexpected url ' + url)
         return FakeResponse(payload)
@@ -1105,11 +1189,17 @@ def test_authorize_real_api_path_fresh_token_per_chunk(tmp_path, monkeypatch):
     pub_id = '12345678-1234-4234-8234-123456789abc'
     request_doc = json.loads(_build_request(tmp_path).read_text())
     envelope, plan_doc = _publish_plan(pub_id, request_doc)
+    metadata = b'{"synthetic-core":true}'
+    plan_doc['assets'].append({
+        'name': 'release-core.json',
+        'sha256': __import__('hashlib').sha256(metadata).hexdigest(),
+        'size': len(metadata), 'media_type': 'application/json'})
     seen = []
     used = set()
     _authorize_fake_opener(
         module, monkeypatch, seen, envelope=envelope, plan_doc=plan_doc,
-        pub_id=pub_id, reservation=_reservation(pub_id), used_bearers=used)
+        pub_id=pub_id, reservation=_reservation(pub_id), used_bearers=used,
+        asset_bodies={'release-core.json': metadata})
     pins = tmp_path / 'pins.json'
     pins.write_text('{}')
     out = tmp_path / 'out.json'
@@ -1120,14 +1210,15 @@ def test_authorize_real_api_path_fresh_token_per_chunk(tmp_path, monkeypatch):
     result = json.loads(out.read_text())
     assert result['dry_run'] is False
     # bundle 12B→3chunk, png 9B→3chunk: reserve1+2*(manifest1+put3+verify1)
-    # +finalize1 = 12 requests、全て実api_request経由
-    assert len(seen) == 12
+    # +finalize1+asset-read1 = 13 requests、全て実api_request経由
+    assert len(seen) == 13
     assert sum(1 for url, _ in seen if '/chunks/' in url) == 6
     wire_bearers = [bearer.removeprefix('Bearer ') for _, bearer in seen]
-    assert len(set(wire_bearers)) == 12
+    assert len(set(wire_bearers)) == 13
     assert issued == wire_bearers
     assert all(bearer.startswith('Bearer ') for _, bearer in seen)
     assert 'static-must-not-be-used' not in wire_bearers
+    assert (tmp_path / 'assets' / 'release-core.json').read_bytes() == metadata
 
 
 def test_authorize_oidc_failure_mid_flow_stops_sends(tmp_path, monkeypatch):
@@ -1333,6 +1424,123 @@ def test_verify_register_uses_fresh_oidc_without_static(tmp_path, monkeypatch):
     assert doc['dry_run'] is False
     assert captured['token'] == 'fresh-jwt'
     assert calls == ['oidc']
+
+
+def test_oidc_token_uses_github_actions_get_contract():
+    """GitHub Actions OIDC endpointはGETで読み、中央が期待するaudienceを
+    queryへ付ける。POSTやaudience欠落では実workflowの中央publish認証が成立しない。"""
+    module = _load_cli()
+    api = module._api
+    seen = []
+
+    class FakeResponse:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self, limit=-1):
+            return b'{"value":"jwt"}'
+
+    def open_fn(req, timeout=None):
+        seen.append((req.get_method(), req.data, req.full_url,
+                     req.get_header('Authorization')))
+        return FakeResponse()
+
+    token = api.oidc_token({'ACTIONS_ID_TOKEN_REQUEST_URL': 'https://oidc.example/token?api-version=1',
+                            'ACTIONS_ID_TOKEN_REQUEST_TOKEN': 'request-token',
+                            'MCS_PUBLISH_OIDC_AUDIENCE': 'csdc:publisher/test'},
+                           opener=open_fn)
+    assert token == 'jwt'
+    assert seen == [('GET', None,
+                     'https://oidc.example/token?api-version=1&audience=csdc%3Apublisher%2Ftest',
+                     'Bearer request-token')]
+
+    seen.clear()
+    token = api.oidc_token({'ACTIONS_ID_TOKEN_REQUEST_URL': 'https://oidc.example/token?api-version=1',
+                            'ACTIONS_ID_TOKEN_REQUEST_TOKEN': 'request-token'},
+                           opener=open_fn)
+    assert token == 'jwt'
+    assert seen[0][2].endswith('&audience=csdc-publisher')
+
+
+def test_github_upload_asset_expands_upload_url_template(monkeypatch):
+    """GitHubのupload_urlテンプレート `{?name,label}` を除去してPOSTする。
+    テンプレート文字を残すと/assets{へuploadされrelease公開が失敗する。"""
+    module = _load_cli()
+    api = module._api
+    monkeypatch.setenv('MCS_PUBLISH_GITHUB_REPO', 'owner/repo')
+    seen = []
+
+    class FakeResponse:
+        status = 201
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self, limit=-1):
+            return b'{"state":"uploaded","name":"hermes-mcs.bundle"}'
+
+    def open_fn(req, timeout=None):
+        seen.append((req.get_method(), req.full_url, req.data))
+        return FakeResponse()
+
+    release = {'id': 42,
+               'upload_url': 'https://uploads.github.com/repos/owner/repo/releases/42/assets{?name,label}'}
+    doc = api.github_upload_asset(release, 'hermes-mcs.bundle', b'bundle', 'token', opener=open_fn)
+    assert doc['state'] == 'uploaded'
+    assert seen == [('POST', 'https://uploads.github.com/repos/owner/repo/releases/42/assets?name=hermes-mcs.bundle', b'bundle')]
+
+
+def test_github_find_release_by_tag_recovers_draft_from_paginated_list():
+    """draftは `/releases/tags/{tag}` へ出ないためlist endpointをpage走査する。"""
+    module = _load_cli()
+    api = module._api
+    seen = []
+
+    class FakeResponse:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self, limit=-1):
+            if seen[-1].endswith('page=1'):
+                return json.dumps([{'tag_name': 'v9.9.9', 'draft': False}] * 100).encode()
+            return json.dumps([{'id': 42, 'tag_name': 'v1.2.3', 'draft': True}]).encode()
+
+    def open_fn(req, timeout=None):
+        seen.append(req.full_url)
+        return FakeResponse()
+
+    release = api.github_find_release_by_tag('owner/repo', 'v1.2.3', 'token', opener=open_fn)
+    assert release['id'] == 42 and release['draft'] is True
+    assert len(seen) == 2 and '/releases/tags/' not in seen[0]
+
+
+def test_github_upload_asset_rejects_foreign_or_template_paths(monkeypatch):
+    module = _load_cli()
+    api = module._api
+    monkeypatch.setenv('MCS_PUBLISH_GITHUB_REPO', 'owner/repo')
+    for upload_url in (
+            'https://uploads.github.com/repos/owner/repo/releases/42/assets/extra{?name,label}',
+            'https://uploads.github.com/repos/other/repo/releases/42/assets{?name,label}'):
+        try:
+            api.github_upload_asset({'id': 42, 'upload_url': upload_url}, 'a', b'x', 'token',
+                                    opener=_fake_http_open([]))
+        except api.PublishApiError as error:
+            assert error.code == 'GITHUB_UPLOAD_URL_INVALID'
+        else:
+            raise AssertionError('expected GITHUB_UPLOAD_URL_INVALID')
 
 
 def test_opener_disables_env_proxy_and_redirect(tmp_path, monkeypatch):

@@ -41,6 +41,19 @@ def latest_self_profile(db):
     return profile
 
 
+def _station_records(prof) -> list:
+    """Own station IDs/names from one fetched profile, deterministic and deduplicated."""
+    rows = {}
+    for station in prof.get("stations") or []:
+        if not isinstance(station, dict):
+            continue
+        sid = normalize_sender_id(station.get("id"))
+        name = station.get("name")
+        if sid is not None and isinstance(name, str) and name:
+            rows[sid] = {"id": sid, "name": name}
+    return [rows[sid] for sid in sorted(rows)]
+
+
 def record_self_profile(db, prof) -> bool:
     """Persist a fetched MCS self profile as an append-only artifact —
     skipped when byte-identical to the latest row so repeated ticks
@@ -52,9 +65,10 @@ def record_self_profile(db, prof) -> bool:
                            if isinstance(x, str) and x],
            "organizations": [x for x in (prof.get("organizations") or [])
                              if isinstance(x, str) and x],
+           "stations": _station_records(prof),
            "fetched_at": int(time.time())}
     base = {k: doc[k] for k in
-            ("sender_id", "sender_id_source", "name", "professions", "organizations")}
+            ("sender_id", "sender_id_source", "name", "professions", "organizations", "stations")}
     cur = _stored_profile(db)
     if cur and all(cur.get(k) == v for k, v in base.items()):
         return False
@@ -103,6 +117,23 @@ def own_sender_ids(db) -> frozenset[int]:
     return frozenset(sid for s in latest_station_staff(db)
                      if (sid := normalize_sender_id(s.get("staff_id")))
                      is not None)
+
+
+def own_station_ids(db) -> frozenset[int]:
+    """Every station ID the logged-in profile belongs to.
+
+    Multiple memberships are all own stations: excluding one would silently
+    drop clearly addressed posts, while the digest can still separate mention
+    kinds. An absent or ID-less profile yields an empty set, which callers
+    treat as unknown rather than negative evidence.
+    """
+    profile = latest_self_profile(db)
+    stations = profile.get("stations")
+    if not isinstance(stations, list):
+        return frozenset()
+    return frozenset(sid for station in stations
+                     if isinstance(station, dict)
+                     and (sid := normalize_sender_id(station.get("id"))) is not None)
 
 
 class _Unset:

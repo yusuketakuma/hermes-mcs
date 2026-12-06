@@ -177,7 +177,7 @@ async function rememberedPatient() {
 }
 async function loadPatients(more = false, {deferSelection = false} = {}) {
   if (!more) {
-    state.patientPage = {q: $("patient-search").value.trim(), cursor: null};
+    state.patientPage = {q: $("patient-search").value.trim(), sort: $("patient-sort")?.value || "activity", cursor: null};
     $("more-patients").hidden = true;
   } else if (!state.patientPage.cursor) return;
   const request = ++state.patientRequest;
@@ -366,9 +366,10 @@ function post(row, detailed = false) {
   // Urgency stays on the first line of the post; its reasons are in the detail.
   const marks = [...(row.sender_own_station && !row.sender_self ? [chip("自事業所", "muted")] : []), ...urgencyChips(row.urgency)];
   if (marks.length) {const box = el("span", null, "post-marks"); box.append(...marks); heading.append(box);}
-  content.append(heading, postBody(row));
+  const body = postBody(row);
+  content.append(heading, body);
   if (detailed && row.urgency) content.append(...urgencyDetail(row.urgency));
-  if (row.summary_lines?.length) {const summary = el("details", null, "post-summary"); summary.append(el("summary", "記録の要約")); for (const line of row.summary_lines) summary.append(el("p", line)); content.append(summary);}
+  if (row.summary_lines?.length) content.append(postSummary(row, body, detailed));
   // One footer row: the actions on the post, then its record states as chips (shown in the detail too).
   const footer = el("div", null, "post-footer");
   if (!detailed) {
@@ -464,6 +465,55 @@ function stampDetail(stamps) {
 }
 // Every non-complete wording of stamp_format.thread_stamp_line / actor_line (not actor names such as 氏名不明).
 const stampIncomplete = {test: line => new RegExp(`^スタンプ ${acquisitionLabel("not_fetched")}|再${acquisitionLabel("fetch_failed")}|押した人 (?:${acquisitionLabel("not_fetched")}|${acquisitionLabel("fetch_failed")}|古い情報)|取得状態不明`).test(line)};
+// The summary's zones, in three tones: what to do, what changed, and what is not a confirmed statement about the patient.
+const ZONE_TONE = {urgent: "urgent", headline: "head", action: "act", conditional: "act", hearsay: "aside", others: "aside", unverified: "aside"};
+// The two request zones are a bare mark in the chat card's lines; the screen has room to name them.
+const ZONE_NAME = {action: "依頼", conditional: "条件つき"};
+// The collapsible summary of one post. With zones, its heading counts each zone's items (so a closed summary still says
+// what the post holds) and an item that quotes the post is a button that marks those words in the post's own text.
+function postSummary(row, body, open) {
+  const box = el("details", null, "post-summary"), head = el("summary", "記録の要約");
+  box.open = open;
+  box.append(head);
+  const zones = row.summary_zones || [];
+  if (!zones.length) {for (const line of row.summary_lines) box.append(el("p", line)); return box;}
+  const legend = el("span", null, "zone-legend");
+  let picked = null;
+  for (const zone of zones) {
+    const tone = ZONE_TONE[zone.key] || "change", line = el("div", null, `zone zone-${tone}`), items = el("span", null, "zone-items");
+    if (zone.label) {
+      legend.append(el("span", `${Array.from(zone.label)[0]} ${zone.items.length + zone.more}`, `zone-count zone-${tone}`));
+      line.append(el("span", ZONE_NAME[zone.key] ? `${zone.label} ${ZONE_NAME[zone.key]}` : zone.label, "zone-label"));
+    }
+    for (const item of zone.items) {
+      if (!item.spans.length) {items.append(el("span", item.text, "zone-item")); continue;}
+      const button = el("button", item.text, "zone-item zone-source");
+      button.type = "button";
+      button.setAttribute("aria-pressed", "false");
+      button.onclick = () => {
+        // one item at a time; pressing the marked item again clears the marks
+        if (picked) picked.setAttribute("aria-pressed", "false");
+        picked = picked === button ? null : button;
+        if (picked) picked.setAttribute("aria-pressed", "true");
+        markBody(body, row.body_text, picked ? item.spans : []);
+      };
+      items.append(button);
+    }
+    if (zone.more) items.append(el("span", `ほか${zone.more}件`, "zone-item zone-more"));
+    line.append(items);
+    box.append(line);
+  }
+  head.append(legend);
+  return box;
+}
+// Redraws the post's text with the given [start, end) ranges marked; the text itself never changes.
+function markBody(node, text, spans) {
+  const parts = [];
+  let at = 0;
+  for (const [start, end] of spans) {parts.push(text.slice(at, start), el("mark", text.slice(start, end), "source-mark")); at = end;}
+  node.replaceChildren(...parts, text.slice(at));
+  node.querySelector("mark")?.scrollIntoView({block: "nearest"});
+}
 function postBody(row) {
   // A complete post with no text (a file-only post) has no body; only an incomplete one is 未取得.
   if (row.body_state === "deleted") return el("p", "削除された投稿", "post-body post-body-missing");

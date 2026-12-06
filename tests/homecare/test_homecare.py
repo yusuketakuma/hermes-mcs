@@ -1,5 +1,6 @@
 """Synthetic-only home-care core: modules, migrations, validation, versions, care team, links, audit and writes."""
 import ast
+from datetime import date, timedelta
 from email.message import Message
 from io import BytesIO
 import json
@@ -14,8 +15,12 @@ import pytest
 
 import homecare_api
 import homecare_catalog
+import homecare_facilities as facilities
 import homecare_links as links
+import homecare_rounds as rounds
+import homecare_schedule as schedule
 import homecare_modules
+import homecare_outputs
 import homecare_records as records
 import homecare_route as route
 import homecare_store
@@ -59,6 +64,60 @@ def test_modules_declare_only_their_own_namespace_and_unknown_modules_are_refuse
     assert REGISTRY.describe()["roles"]["pharmacy.primary_pharmacist"]["requires"] == ["pharmacy.pharmacist"]
 
 
+def test_module_contract_carries_feature_declaration_slots_without_core_changes():
+    nursing = homecare_modules.Module(
+        "nursing", "訪問看護",
+        notices={"nursing.order_expiry": "指示書の期限"},
+        schedule_checks={"nursing.visit_frequency": "訪問回数"},
+        importers={"nursing.claims": "請求データ"},
+        suggesters={"nursing.schedule": "予定の候補"},
+        drafters={"nursing.report": "報告の下書き"},
+        outputs={"nursing.daily": "日の一覧"},
+        event_kinds={"nursing.office_work": "所内業務"},
+        system_actors={"nursing.import": homecare_modules.SystemActor("取込", ("visit.",))})
+    registry = homecare_modules.Registry([nursing])
+    described = registry.describe()
+    assert described["notices"] == {"nursing.order_expiry": "指示書の期限"}
+    assert described["event_kinds"] == {"nursing.office_work": "所内業務", **{code: label for code, label in homecare_modules.CORE.event_kinds.items()}}
+    assert registry.system_actor("nursing.import", "visit.create") == "取込"
+    with pytest.raises(ValueError, match="namespace"):
+        homecare_modules.Module("nursing", "訪問看護", notices={"core.notice": "coreの符号"})
+
+
+def test_system_audit_names_a_declared_actor_and_never_a_staff_member(db):
+    with homecare_store.transaction(db):
+        homecare_store.system_audit(db, REGISTRY, "core.import", "import.batch", 1, None,
+                                    {"state": "held"}, source={"file": "合成.csv"})
+    row = db.execute("SELECT actor_staff_id,system_code,source_json,after_json FROM audit_events").fetchone()
+    assert row["actor_staff_id"] is None and row["system_code"] == "core.import"
+    assert json.loads(row["source_json"]) == {"file": "合成.csv"}
+    assert json.loads(row["after_json"]) == {"state": "held"}
+    with pytest.raises(ValueError, match="unknown_system_actor"):
+        homecare_store.system_audit(db, REGISTRY, "core.unknown", "import.batch", 1, None, {})
+
+
+def test_enabled_modules_have_one_configured_source():
+    import mcs_config
+    cfg = {"mcs_login_id": "u", "notify_target": "local",
+           "remote_access": {"tailnet_host": "mac.example.ts.net"},
+           "homecare": {"modules": ["pharmacy"]}}
+    assert not [error for error in mcs_config.validate_config(cfg)[0] if error.startswith("homecare")]
+    assert homecare_catalog.configured(cfg) == ("pharmacy",)
+    argv = chat.resident_argv(cfg, "/合成/root")
+    assert argv.count("--homecare-module") == 1 and "pharmacy" in argv
+    # A config that names no modules (every install before this setting existed) is pharmacy only, not an error.
+    for unset in ({}, {"homecare": {}}, {"homecare": None}, None):
+        assert homecare_catalog.configured(unset) == ("pharmacy",)
+    plain = {key: value for key, value in cfg.items() if key != "homecare"}
+    assert chat.resident_argv(plain, "/合成/root").count("--homecare-module") == 1
+    for modules in ([], ["pharmacy", "pharmacy"], ["unknown"], "pharmacy"):
+        bad = {**cfg, "homecare": {"modules": modules}}
+        assert any(error.startswith("homecare") for error in mcs_config.validate_config(bad)[0])
+        if modules == ["unknown"]:
+            with pytest.raises(ValueError, match="unknown_module"):
+                homecare_catalog.configured(bad)
+
+
 def test_modules_import_only_the_core():
     """The catalog is the one place that meets the modules; the core never imports one."""
     base = Path(homecare_catalog.__file__).parent
@@ -80,7 +139,8 @@ def test_database_is_private_migrated_per_module_and_reopenable(tmp_path):
     assert path.stat().st_mode & 0o777 == 0o600 and path.parent.stat().st_mode & 0o777 == 0o700
     again = homecare_store.connect(path, REGISTRY.modules)
     assert [tuple(row) for row in again.execute("SELECT module, number FROM schema_migrations")] == [
-        ("core", 1), ("core", 2), ("core", 3), ("core", 4), ("pharmacy", 1)]
+        ("core", 1), ("core", 2), ("core", 3), ("core", 4), ("core", 5), ("core", 6), ("core", 7), ("core", 8), ("core", 9), ("core", 10), ("core", 11), ("core", 12),
+        ("pharmacy", 1), ("pharmacy", 2)]
     again.close()
 
 
@@ -115,6 +175,81 @@ def test_migrations_must_be_numbered_without_gaps(tmp_path):
         (tmp_path / name).write_text("SELECT 1;\n")
     with pytest.raises(RuntimeError, match="gaps"):
         homecare_store.migrations(tmp_path)
+
+
+def test_scope_api_intersects_homecare_resolution_with_the_launch_scope(db):
+    actor = first_staff(db)["staff_id"]
+    row = patient(db, actor)
+    links.link(db, row["patient_id"], 11, actor=actor, reason="合成")
+    def available():
+        return [{"project_id": 11}, {"project_id": 12}]
+    answer = homecare_api.read(db, "scope", {"scope": "all"}, registry=REGISTRY, mcs_patients=available)
+    assert answer["projects"] == [11, 12] and answer["patients"] == [row["patient_id"]]
+    assert answer["unlinked"] == 0 and answer["unlinked_mcs"] == 1
+    one = homecare_api.read(db, "scope", {"scope": f"person:{row['patient_id']}"}, registry=REGISTRY,
+                            mcs_patients=available)
+    assert one["projects"] == [11] and one["patients"] == [row["patient_id"]]
+
+
+def test_facilities_and_units_are_recorded(db):
+    actor = first_staff(db)["staff_id"]
+    facility = homecare_api.write(db, "facility.create", {"values": {"name": "合成施設"}, "actor": actor},
+                                  registry=REGISTRY, allowed=None, mcs_patients=list)["record"]
+    unit = homecare_api.write(db, "facility-unit.create", {"values": {"facility_id": facility["facility_id"], "name": "北棟"}, "actor": actor},
+                              registry=REGISTRY, allowed=None, mcs_patients=list)["record"]
+    rows = homecare_api.read(db, "facilities", {}, registry=REGISTRY, mcs_patients=list)["items"]
+    assert rows[0]["name"] == "合成施設" and rows[0]["units"][0]["unit_id"] == unit["unit_id"]
+    with pytest.raises(ValueError, match="invalid_fields"):
+        homecare_api.write(db, "facility.create", {"values": {"name": ""}, "actor": actor},
+                           registry=REGISTRY, allowed=None, mcs_patients=list)
+
+
+def test_followup_item_marks_are_separate_human_state(db):
+    import homecare_followups
+    actor = first_staff(db)["staff_id"]
+    item_id, hidden = "0123456789abcdef0123456789abcdef", "f" * 32
+    asked = []
+
+    def in_scope(ids):
+        asked.append(list(ids))
+        return {item: 11 for item in ids if item == item_id}
+
+    marked = homecare_api.write(db, "followup.mark", {"item": item_id, "action": "confirmed", "actor": actor}, registry=REGISTRY,
+                                allowed=None, mcs_patients=list, followup_items=in_scope)["mark"]
+    assert marked["item_id"] == item_id and marked["actor_staff_id"] == actor
+    rows = homecare_api.read(db, "followup-marks", {"items": f"{hidden},{item_id}"}, registry=REGISTRY,
+                             mcs_patients=list, followup_items=in_scope)["items"]
+    assert [(row["item_id"], row["action"], row["actor_staff_id"], row["actor_name"]) for row in rows] == [
+        (item_id, "confirmed", actor, "合成 薬剤師")]
+    assert asked == [[item_id], [hidden, item_id]]
+    assert db.execute("SELECT kind,entity_id,after_json FROM audit_events WHERE kind='followup_item.mark'").fetchone()[0] == \
+        "followup_item.mark"
+    with pytest.raises(ValueError, match="bad_request"):
+        homecare_followups.mark(db, item_id, "closed", actor=actor, known_items=in_scope)
+
+
+def test_followup_marks_stay_inside_the_callers_mcs_scope(db):
+    actor = first_staff(db)["staff_id"]
+    item_id = "0123456789abcdef0123456789abcdef"
+
+    def mark(**scope):
+        return homecare_api.write(db, "followup.mark", {"item": item_id, "action": "confirmed", "actor": actor},
+                                  registry=REGISTRY, allowed=None, mcs_patients=list, **scope)
+
+    # An item that does not exist, or whose patient is outside the scope, is refused the same way and leaves no row.
+    for scope in ({}, {"followup_items": lambda ids: {}}):
+        with pytest.raises(ValueError, match="not_found") as raised:
+            mark(**scope)
+        assert homecare_api.error_body(raised.value) == {"error": "not_found"}
+    assert db.execute("SELECT count(*) FROM followup_item_marks").fetchone()[0] == 0
+    assert db.execute("SELECT count(*) FROM audit_events WHERE kind='followup_item.mark'").fetchone()[0] == 0
+    mark(followup_items=lambda ids: {item: 11 for item in ids})
+    # A mark written while the patient was in scope is not returned once the scope no longer holds the item.
+    for scope in ({}, {"followup_items": lambda ids: {}}):
+        assert homecare_api.read(db, "followup-marks", {"items": item_id}, registry=REGISTRY, mcs_patients=list,
+                                 **scope) == {"items": []}
+    assert len(homecare_api.read(db, "followup-marks", {"items": item_id}, registry=REGISTRY, mcs_patients=list,
+                                 followup_items=lambda ids: {item: 11 for item in ids})["items"]) == 1
 
 
 def test_only_the_first_staff_member_needs_no_actor_and_becomes_administrator(db):
@@ -307,9 +442,10 @@ def test_an_existing_file_that_is_not_a_homecare_database_is_left_untouched(tmp_
         other.close()
 
 
-def test_links_are_one_to_one_append_only_and_suggested_only_on_exact_name(db):
+def test_patient_rooms_are_one_to_one_and_facility_groups_hold_many_residents(db):
     me = first_staff(db)
     one, two = patient(db, me["staff_id"]), patient(db, me["staff_id"], name="合成 太郎")
+    three = patient(db, me["staff_id"], name="合成 次郎")
     mcs = [{"project_id": 11, "patient_name": "合成　花子"}, {"project_id": 12, "patient_name": "合成 花"}]
     assert [row["project_id"] for row in links.candidates(db, one["patient_id"], mcs)] == [11]
     links.link(db, one["patient_id"], 11, actor=me["staff_id"])
@@ -317,13 +453,22 @@ def test_links_are_one_to_one_append_only_and_suggested_only_on_exact_name(db):
     with pytest.raises(homecare_store.Conflict, match="already_linked"):
         links.link(db, two["patient_id"], 11, actor=me["staff_id"])
     with pytest.raises(homecare_store.Conflict, match="already_linked"):
+        links.link(db, two["patient_id"], 11, actor=me["staff_id"], kind="facility_group")
+    with pytest.raises(homecare_store.Conflict, match="already_linked"):
         links.link(db, one["patient_id"], 12, actor=me["staff_id"])
+    links.link(db, two["patient_id"], 13, actor=me["staff_id"], kind="facility_group")
+    links.link(db, three["patient_id"], 13, actor=me["staff_id"], kind="facility_group")
+    assert links.residents_of(db, 13) == [two["patient_id"], three["patient_id"]]
+    assert links.patient_of(db, 13) is None
+    with pytest.raises(homecare_store.Conflict, match="already_linked"):
+        links.link(db, patient(db, me["staff_id"], name="合成 花子2")["patient_id"], 13,
+                   actor=me["staff_id"], kind="patient_room")
     with pytest.raises(homecare_store.Conflict, match="not_linked"):
         links.unlink(db, two["patient_id"], 11, actor=me["staff_id"])
     links.unlink(db, one["patient_id"], 11, actor=me["staff_id"], reason="合成の取り違え")
     assert links.project_of(db, one["patient_id"]) is None
-    links.link(db, two["patient_id"], 11, actor=me["staff_id"])
-    assert [row["action"] for row in links.history(db, one["patient_id"])] == ["unlink", "link"]  # newest first
+    links.link(db, one["patient_id"], 11, actor=me["staff_id"])
+    assert [row["action"] for row in links.history(db, one["patient_id"])] == ["link", "unlink", "link"]  # newest first
     for statement in ("UPDATE patient_mcs_links SET project_id=99", "DELETE FROM patient_mcs_links",
                       "UPDATE audit_events SET kind='x'", "DELETE FROM audit_events"):
         with pytest.raises(sqlite3.IntegrityError, match="append_only"):
@@ -358,7 +503,7 @@ def test_bulk_link_audit_records_every_row_room_not_the_top_level_project(server
         ("homecare.link.bulk", [11, 12], "submit")]
 
 
-def test_bulk_link_candidates_exclude_groups_and_partial_failures_keep_success(db):
+def test_bulk_link_candidates_exclude_group_suggestions_but_explicit_group_links_succeed(db):
     me = first_staff(db)
     one = patient(db, me["staff_id"])
     two = patient(db, me["staff_id"], name="合成 太郎", kana="ゴウセイ タロウ")
@@ -378,16 +523,19 @@ def test_bulk_link_candidates_exclude_groups_and_partial_failures_keep_success(d
             {"patient": two["patient_id"], "project": 11},
             {"patient": two["patient_id"], "project": 13}]},
         registry=REGISTRY, allowed=None, mcs_patients=scope)
-    assert result["linked"] == 1
+    assert result["linked"] == 2
     assert [(row["ok"], row["error"] if not row["ok"] else None) for row in result["results"]] == [
-        (True, None), (False, "already_linked"), (False, "project_not_allowed")]
+        (True, None), (False, "already_linked"), (True, None)]
     assert links.project_of(db, one["patient_id"]) == 11
-    assert links.project_of(db, two["patient_id"]) is None
+    assert links.residents_of(db, 13) == [two["patient_id"]]
     assert links.history(db, one["patient_id"])[0]["reason"] == "導入時の確認"
-    with pytest.raises(ValueError, match="project_not_allowed"):  # the single link refuses a group room too
-        homecare_api.write(db, "link", {"patient": two["patient_id"], "project": 13, "actor": me["staff_id"]},
-                           registry=REGISTRY, allowed=None, mcs_patients=scope)
-    assert links.project_of(db, two["patient_id"]) is None
+    three = patient(db, me["staff_id"], name="合成 次郎")
+    homecare_api.write(db, "link", {"patient": three["patient_id"], "project": 13, "actor": me["staff_id"]},
+                       registry=REGISTRY, allowed=None, mcs_patients=scope)
+    assert links.residents_of(db, 13) == [two["patient_id"], three["patient_id"]]
+    linked = homecare_api.read(db, "linked", {"project": 13}, registry=REGISTRY, mcs_patients=scope)
+    assert linked["patient"] is None and [row["patient_id"] for row in linked["patients"]] == [
+        two["patient_id"], three["patient_id"]]
     read = homecare_api.read(db, "link-candidates", {}, registry=REGISTRY, mcs_patients=scope)
     assert [row["project_id"] for row in read["rooms"]] == [12, 14]
     assert all(row["patient_id"] != one["patient_id"] for row in read["patients"])
@@ -412,11 +560,11 @@ def test_api_scopes_links_and_returns_browser_safe_errors(db):
     with pytest.raises(ValueError, match="project_not_allowed"):
         homecare_api.read(db, "linked", {"project": "11"}, registry=REGISTRY, mcs_patients=lambda: [])
     read = homecare_api.read(db, "patient", {"patient": str(row["patient_id"])}, registry=REGISTRY, mcs_patients=scope)
-    assert read["mcs"] == {"project_id": 11, "patient_name": "合成 花子"} and read["candidates"] == []
+    assert read["mcs"] == {"project_id": 11, "patient_name": "合成 花子", "kind": "patient_room"} and read["candidates"] == []
     assert [member["role"] for member in read["team"]] == ["pharmacy.primary_pharmacist"]
     outside = homecare_api.read(db, "patient", {"patient": str(row["patient_id"])}, registry=REGISTRY,
                                 mcs_patients=lambda: [])
-    assert outside["mcs"] == {"project_id": 11, "patient_name": None}
+    assert outside["mcs"] == {"project_id": 11, "patient_name": None, "kind": "patient_room"}
     assert homecare_api.read(db, "patients", {"q": "ハナコ"}, registry=REGISTRY,
                              mcs_patients=scope)["items"][0]["project_id"] == 11
     assert homecare_api.read(db, "meta", {}, registry=REGISTRY, mcs_patients=scope) == REGISTRY.describe()
@@ -734,6 +882,36 @@ def test_resident_homecare_mcs_references_are_recorded_before_answers(server, tm
     assert status == 503 and json.loads(data)["error"] == "access_log_unavailable"
 
 
+def test_resident_scope_reads_are_recorded_and_belong_to_the_signed_in_member(server, tmp_path, monkeypatch):
+    import access_log
+
+    server.tailnet_host = TAILNET
+    server.access_log_dir = tmp_path
+    cookie, me = enroll_session(server)
+    db = homecare_store.connect(server.homecare, REGISTRY.modules)
+    other = staff(db, me["staff_id"], name="合成 別の薬剤師", codes=("pharmacy.pharmacist",))
+    mine, theirs = patient(db, me["staff_id"]), patient(db, me["staff_id"], name="合成 太郎", kana="ゴウセイ タロウ")
+    for row, member, project in ((mine, me, 11), (theirs, other, 12)):
+        links.link(db, row["patient_id"], project, actor=me["staff_id"], reason="合成確認")
+        db.execute("INSERT INTO care_team(patient_id,staff_id,role,started_at,started_by) VALUES(?,?,?,0,?)",
+                   (row["patient_id"], member["staff_id"], "pharmacy.primary_pharmacist", me["staff_id"]))
+    db.commit()
+    db.close()
+    monkeypatch.setattr(hc, "mcs_patients", lambda snapshot, allowed: [{"project_id": 11}, {"project_id": 12}])
+
+    # The page cannot read another member's patients by naming them: the session decides whose "mine" it is.
+    for query in ("scope=mine", f"scope=mine&actor={other['staff_id']}"):
+        status, data = resident_request(server, "GET", "/api/hc/scope?" + query, cookie=cookie)
+        assert status == 200 and json.loads(data)["projects"] == [11], data
+    seen = [(entry["op"], entry["kind"], entry["project_id"], entry["patients"], entry["outcome"])
+            for entry in access_log.read(tmp_path)]
+    assert seen == [("view", "homecare.scope", None, [11], "ok")] * 2
+
+    (tmp_path / "access_log").chmod(0o755)
+    status, data = resident_request(server, "GET", "/api/hc/scope?scope=mine", cookie=cookie)
+    assert status == 503 and json.loads(data)["error"] == "access_log_unavailable"
+
+
 def test_homecare_access_audit_uses_the_ledger_id_parser_and_covers_out_of_scope_links(server, tmp_path, monkeypatch):
     import access_log
 
@@ -749,7 +927,7 @@ def test_homecare_access_audit_uses_the_ledger_id_parser_and_covers_out_of_scope
     # The linked room has left the current snapshot scope: no name is returned, but its id is.
     monkeypatch.setattr(hc, "mcs_patients", lambda snapshot, allowed: [])
     status, data = resident_request(server, "GET", f"/api/hc/patient?patient={target['patient_id']}", cookie=cookie)
-    assert status == 200 and json.loads(data)["mcs"] == {"project_id": 2, "patient_name": None}
+    assert status == 200 and json.loads(data)["mcs"] == {"project_id": 2, "patient_name": None, "kind": "patient_room"}
     entries = list(access_log.read(tmp_path))
     assert [(entry["kind"], entry["project_id"], entry["patients"]) for entry in entries] == [
         ("homecare.patient", None, [1, 2])]
@@ -770,7 +948,7 @@ def test_homecare_access_audit_uses_the_ledger_id_parser_and_covers_out_of_scope
     links.unlink(db, target["patient_id"], 2, actor=me["staff_id"], reason="合成修正")
     db.close()
     status, data = resident_request(server, "GET", f"/api/hc/patient?patient={target['patient_id']}", cookie=cookie)
-    assert status == 200 and json.loads(data)["mcs"] == {"project_id": None, "patient_name": None}
+    assert status == 200 and json.loads(data)["mcs"] == {"project_id": None, "patient_name": None, "kind": None}
     entries = list(access_log.read(tmp_path))
     assert [(entry["kind"], entry["project_id"], entry["patients"]) for entry in entries[-2:]] == [
         ("homecare.patients", None, [2]), ("homecare.patient", None, [1, 2])]
@@ -983,7 +1161,8 @@ def test_prescriptions_keep_lines_in_order_with_an_optional_master_code(db):
               "lines": [{"drug_name": "合成錠A", "code_system": "mhlw_medicine", "drug_code": "1234567F1020",
                          "dose": "1錠", "usage": "朝食後", "days": 14}, {"drug_name": "合成散B"}]}
     for line, field in (({"drug_name": ""}, "lines.1.drug_name"), ({"drug_name": "x", "drug_code": "1"},
-                        "lines.1.drug_code"), ({"drug_name": "x", "days": 0}, "lines.1.days")):
+                        "lines.1.drug_code"), ({"drug_name": "x", "days": 0}, "lines.1.days"),
+                        ({"drug_name": "x", "started_on": "2026-02-31"}, "lines.1.started_on")):
         with pytest.raises(records.InvalidFields) as error:
             prescriptions.create(db, values | {"lines": [line]}, actor=me["staff_id"])
         assert error.value.fields == [field]
@@ -992,11 +1171,19 @@ def test_prescriptions_keep_lines_in_order_with_an_optional_master_code(db):
     assert error.value.fields == ["lines"]
     created = prescriptions.create(db, values, actor=me["staff_id"])
     assert [line["drug_name"] for line in created["lines"]] == ["合成錠A", "合成散B"]
+    assert created["lines"][0]["started_on"] is None and created["lines"][0]["ended_on"] is None
+    period = prescriptions.create(db, values | {"issued_on": "2026-11-21", "lines": [
+        {"drug_name": "合成錠A", "started_on": "2026-11-21", "ended_on": "2026-12-04"}]}, actor=me["staff_id"])
+    assert period["lines"][0]["started_on"] == "2026-11-21" and period["lines"][0]["ended_on"] == "2026-12-04"
+    with pytest.raises(records.InvalidFields) as error:
+        prescriptions.create(db, values | {"lines": [{"drug_name": "x", "started_on": "2026-12-04",
+                                                      "ended_on": "2026-11-21"}]}, actor=me["staff_id"])
+    assert error.value.fields == ["lines.1.ended_on", "lines.1.started_on"]
     updated = prescriptions.update(db, created["prescription_id"], {"lines": [{"drug_name": "合成散B"}]},
                                    expected_version=1, actor=me["staff_id"])
     assert updated["version"] == 2 and [line["drug_name"] for line in updated["lines"]] == ["合成散B"]
     assert [item["prescription_id"] for item in prescriptions.for_patient(db, row["patient_id"])] == [
-        created["prescription_id"]]
+        period["prescription_id"], created["prescription_id"]]
 
 
 def test_visit_sheet_and_module_routes_go_through_the_core_api(db):
@@ -1022,10 +1209,10 @@ def test_visit_sheet_and_module_routes_go_through_the_core_api(db):
     assert sheet["recent_visits"][0]["visit_id"] == done["record"]["visit_id"]
     assert sheet["modules"]["pharmacy"]["prescriptions"][0]["lines"][0]["drug_name"] == "合成錠A"
     # 2026-11-01 with no start time: from the start of that day in Japan.
-    assert sheet["mcs"] == {"project_id": 11, "patient_name": "合成 花子", "since": 1793458800}
+    assert sheet["mcs"] == {"project_id": 11, "patient_name": "合成 花子", "since": 1793458800, "kind": "patient_room"}
     outside = homecare_api.read(db, "sheet", {"patient": str(row["patient_id"])}, registry=REGISTRY,
                                 mcs_patients=lambda: [])
-    assert outside["mcs"] == {"project_id": None, "patient_name": None, "since": None}
+    assert outside["mcs"] == {"project_id": None, "patient_name": None, "since": None, "kind": None}
     listed = homecare_api.read(db, "pharmacy/prescriptions", {"patient": str(row["patient_id"])},
                                registry=REGISTRY, mcs_patients=scope)
     assert len(listed["items"]) == 1 and listed["more"] is False
@@ -1130,6 +1317,34 @@ def test_route_sends_addresses_only_caches_locations_and_lists_unlocated_visits(
     failing = lambda request: (_ for _ in ()).throw(OSError("offline"))  # noqa: E731
     with pytest.raises(ValueError, match="route_failed"):
         route.plan(db, settings, "2026-11-24", actor=me["staff_id"], fetch=failing)
+
+
+def test_route_groups_one_facility_round_into_one_stop_and_looks_up_the_building_once(db, tmp_path):
+    me = first_staff(db)
+    settings_path = tmp_path / "route.json"
+    settings_path.write_text(json.dumps({"openrouteservice_key": "synthetic-key-0000", "origin_address": "合成市1-1",
+                                         "depart_time": "09:00"}))
+    settings_path.chmod(0o600)
+    facility = facilities.create_facility(db, {"name": "合成施設", "address": "合成市9-9"}, actor=me["staff_id"])
+    unit = facilities.create_unit(db, {"facility_id": facility["facility_id"], "name": "北棟"}, actor=me["staff_id"])
+    residents = [patient(db, me["staff_id"], name="合成 一郎"), patient(db, me["staff_id"], name="合成 二郎")]
+    for row in residents:
+        facilities.start_residency(db, {"patient_id": row["patient_id"], "facility_id": facility["facility_id"],
+                                        "unit_id": unit["unit_id"], "started_on": "2026-01-01"}, actor=me["staff_id"])
+    made = rounds.create(db, REGISTRY, {"facility_id": facility["facility_id"], "unit_id": unit["unit_id"],
+                                        "staff_id": me["staff_id"], "round_date": "2026-11-24",
+                                        "start_time": "10:00", "kind": "pharmacy.home_visit"}, actor=me["staff_id"])
+    fake = FakeServices({"合成市1-1": [[139.7, 35.6]], "合成市9-9": [[139.79, 35.69]]})
+    result = route.plan(db, route.RouteSettings(settings_path), "2026-11-24", actor=me["staff_id"], fetch=fake)
+    assert len(result["stops"]) == 1 and result["stops"][0]["visits"] == 2
+    assert result["stops"][0]["patient_name"] == "合成施設"
+    assert result["stops"][0]["visit_ids"] == [row["visit_id"] for row in made["visits"]]
+    optimised = json.loads([r for r in fake.sent if r.full_url == route.OPTIMIZE_URL][0].data)
+    assert len(optimised["jobs"]) == 1 and optimised["jobs"][0]["service"] == route.SERVICE_SECONDS * 2
+    searches = [r.full_url for r in fake.sent if r.full_url.startswith(route.GEOCODE_URL)]
+    assert sum("q=" in url and parse_qs(urlsplit(url).query)["q"] == ["合成市9-9"] for url in searches) == 1
+    assert db.execute("SELECT count(*) FROM facility_locations WHERE facility_id=?",
+                      (facility["facility_id"],)).fetchone()[0] == 1
 
 
 def test_route_rejects_null_duplicate_and_malformed_route_replies(db, tmp_path):
@@ -1446,3 +1661,159 @@ def test_unpublished_snapshot_reads_fail_closed_as_unavailable(tmp_path):
     assert sent[0][0] == 503
     assert sent[0][1] == b'{"error": "snapshot_unavailable"}'
 
+
+
+def test_scope_resolver_maps_people_facilities_units_and_home(db):
+    import homecare_scope
+    me = first_staff(db)
+    clerk = staff(db, me["staff_id"])
+    mine = patient(db, clerk["staff_id"], name="合成 受持")
+    home = patient(db, clerk["staff_id"], name="合成 個人宅")
+    resident = patient(db, clerk["staff_id"], name="合成 入居")
+    ending = patient(db, clerk["staff_id"], name="合成 入居終了予定")
+    future = patient(db, clerk["staff_id"], name="合成 入居予定")
+    today = date.today()
+    yesterday = (today - timedelta(days=1)).isoformat()
+    tomorrow = (today + timedelta(days=1)).isoformat()
+    now = time.time()
+    with db:
+        db.execute("INSERT INTO facilities(facility_id,name,created_at,updated_at) VALUES(1,'合成施設',?,?)", (now, now))
+        db.execute("INSERT INTO facility_units(unit_id,facility_id,name,created_at,updated_at) VALUES(2,1,'合成ユニット',?,?)", (now, now))
+        db.execute("INSERT INTO patient_residencies(patient_id,facility_id,unit_id,started_on) VALUES(?,1,2,'2026-01-01')",
+                   (resident["patient_id"],))
+        db.execute("INSERT INTO patient_residencies(patient_id,facility_id,unit_id,started_on,ended_on) VALUES(?,1,2,?,?)",
+                   (ending["patient_id"], yesterday, tomorrow))
+        db.execute("INSERT INTO patient_residencies(patient_id,facility_id,unit_id,started_on) VALUES(?,1,2,?)",
+                   (future["patient_id"], tomorrow))
+        db.execute("INSERT INTO care_team(patient_id,staff_id,role,started_at,started_by) VALUES(?,?,?,?,?)",
+                   (mine["patient_id"], clerk["staff_id"], "core.clerk", now, clerk["staff_id"]))
+        db.execute("INSERT INTO patient_mcs_links(patient_id,project_id,action,actor_staff_id,at) VALUES(?,?,?,?,?)",
+                   (mine["patient_id"], 101, "link", clerk["staff_id"], now))
+        db.execute("INSERT INTO patient_mcs_links(patient_id,project_id,action,actor_staff_id,at) VALUES(?,?,?,?,?)",
+                   (resident["patient_id"], 103, "link", clerk["staff_id"], now))
+    mine_scope = homecare_scope.scope_projects(db, "mine", actor=clerk["staff_id"], mcs_projects={101, 102, 103})
+    assert mine_scope["projects"] == frozenset({101}) and mine_scope["patients"] == frozenset({mine["patient_id"]})
+    unit = homecare_scope.scope_projects(db, "unit:2", mcs_projects={101, 103})
+    assert unit["projects"] == frozenset({103}) and unit["unlinked"] == 1
+    facility = homecare_scope.scope_projects(db, "facility:1", mcs_projects={103})
+    assert facility["patients"] == frozenset({resident["patient_id"], ending["patient_id"]})
+    import homecare_facilities
+    assert homecare_facilities.list_facilities(db)[0]["residents"] == 2
+    home_scope = homecare_scope.scope_projects(db, "home", mcs_projects={101, 102, 103})
+    assert home_scope["patients"] == frozenset({mine["patient_id"], home["patient_id"], future["patient_id"]})
+    assert home_scope["projects"] == frozenset({101, 102})
+    assert home_scope["unlinked"] == 2 and home_scope["unlinked_mcs"] == 1
+    with pytest.raises(ValueError, match="actor_required"):
+        homecare_scope.scope_projects(db, "mine")
+    with pytest.raises(ValueError, match="bad_scope"):
+        homecare_scope.scope_projects(db, "ward:1")
+
+
+def test_scope_resolver_handles_six_hundred_patients_without_in_expansion(db):
+    import homecare_scope
+    me = first_staff(db)
+    clerk = staff(db, me["staff_id"])
+    now = time.time()
+    with db:
+        for number in range(600):
+            pid = patient(db, clerk["staff_id"], name=f"合成 {number}")["patient_id"]
+            db.execute("INSERT INTO patient_mcs_links(patient_id,project_id,action,actor_staff_id,at) VALUES(?,?,?,?,?)",
+                       (pid, 1000 + number, "link", clerk["staff_id"], now))
+    resolved = homecare_scope.scope_projects(db, "all", mcs_projects=range(1000, 1600))
+    assert len(resolved["projects"]) == 600 and len(resolved["patients"]) == 600
+
+
+def test_staff_events_share_the_day_and_block_visit_times_as_warnings(db):
+    me = first_staff(db)
+    actor = me["staff_id"]
+    leave = schedule.create(db, REGISTRY, {"staff_id": actor, "kind": "core.leave", "event_date": "2026-06-15",
+                                           "all_day": True, "title": "合成の休み"}, actor=actor)
+    meeting = schedule.create(db, REGISTRY, {"staff_id": actor, "kind": "core.meeting", "event_date": "2026-06-16",
+                                             "start_time": "10:00", "end_time": "11:00", "title": "合成会議"}, actor=actor)
+    day = schedule.for_day(db, "2026-06-16")
+    assert [row["title"] for row in day["events"]] == [meeting["title"]]
+    target = patient(db, actor)
+    answer = homecare_api.write(db, "visit.create", {"actor": actor, "values": {
+        "patient_id": target["patient_id"], "staff_id": actor, "kind": "pharmacy.home_visit",
+        "visit_date": "2026-06-16", "start_time": "10:30"}}, registry=REGISTRY, allowed=None, mcs_patients=list)
+    assert answer["warnings"] == [{"code": "staff_unavailable", "event_id": meeting["event_id"],
+                                   "kind": "core.meeting", "label": "会議", "title": "合成会議"}]
+    answer = homecare_api.write(db, "visit.create", {"actor": actor, "values": {
+        "patient_id": target["patient_id"], "staff_id": actor, "kind": "pharmacy.home_visit",
+        "visit_date": "2026-06-15", "start_time": "10:30"}}, registry=REGISTRY, allowed=None, mcs_patients=list)
+    assert answer["warnings"][0]["event_id"] == leave["event_id"]
+    changed = schedule.update(db, REGISTRY, meeting["event_id"], {"title": "合成の定期会議"},
+                              expected_version=meeting["version"], actor=actor)
+    assert changed["title"] == "合成の定期会議" and changed["version"] == meeting["version"] + 1
+    with pytest.raises(homecare_store.Conflict):
+        schedule.update(db, REGISTRY, meeting["event_id"], {"title": "古い画面"}, expected_version=meeting["version"], actor=actor)
+
+
+def test_core_event_kinds_work_without_an_occupation_module(tmp_path):
+    registry = homecare_modules.Registry([])
+    connection = homecare_store.connect(tmp_path / "homecare.db", registry.modules)
+    me = records.create(connection, "staff", {"name": "合成 事務", "qualifications": ["core.clerk"]},
+                        actor=None, registry=registry)
+    made = schedule.create(connection, registry, {"staff_id": me["staff_id"], "kind": "core.training",
+                                                  "event_date": "2026-06-15", "start_time": "13:00", "end_time": "14:00",
+                                                  "title": "合成研修"}, actor=me["staff_id"])
+    assert made["kind"] == "core.training" and "pharmacy.counter_shift" not in registry.event_kinds
+    connection.close()
+
+
+def test_daily_visit_output_is_audited_csv_safe_and_print_returns_rows_for_the_page(db):
+    me = first_staff(db)
+    actor = me["staff_id"]
+    row = patient(db, actor, name="=合成 花子", address="東京都合成区1-2-3")
+    visits.create(db, REGISTRY, {"patient_id": row["patient_id"], "staff_id": actor, "kind": "pharmacy.home_visit",
+                                 "visit_date": "2026-06-15", "start_time": "10:00"}, actor=actor)
+    answer = homecare_api.write(db, "output", {"actor": actor, "report": "daily-visits", "format": "csv",
+                                               "fieldset": "address", "scope": {"date": "2026-06-15"}},
+                                registry=REGISTRY, allowed=None, mcs_patients=list)
+    assert answer.mime == "text/csv; charset=utf-8" and answer.headers[0][0] == "Content-Disposition"
+    text = answer.data.decode("utf-8-sig")
+    assert "'=合成 花子" in text and "東京都合成区1-2-3" in text
+    facility = facilities.create_facility(db, {"name": "合成施設"}, actor=actor)
+    unit = facilities.create_unit(db, {"facility_id": facility["facility_id"], "name": "北棟"}, actor=actor)
+    facilities.start_residency(db, {"patient_id": row["patient_id"], "facility_id": facility["facility_id"],
+                                    "unit_id": unit["unit_id"], "started_on": "2026-06-01", "room_label": "101"}, actor=actor)
+    answer = homecare_api.write(db, "output", {"actor": actor, "report": "daily-visits", "format": "csv",
+                                               "scope": {"date": "2026-06-15"}}, registry=REGISTRY, allowed=None,
+                                mcs_patients=list)
+    assert "合成施設 / 北棟 / 101" in answer.data.decode("utf-8-sig")
+    logged = db.execute("SELECT report,format,fieldset,row_count,scope_json FROM output_events").fetchone()
+    assert tuple(logged[:4]) == ("daily-visits", "csv", "address", 1)
+    assert json.loads(logged[4]) == {"date": "2026-06-15", "staff_id": None}
+
+    printed = homecare_api.write(db, "output", {"actor": actor, "report": "daily-visits", "format": "print",
+                                                "fieldset": "standard", "scope": {"date": "2026-06-15"}},
+                                 registry=REGISTRY, allowed=None, mcs_patients=list)
+    assert printed == {"title": "その日の訪問の一覧", "date": "2026-06-15", "columns": list(homecare_outputs.FIELDSETS["standard"]),
+                       "rows": [["10:00", "=合成 花子", "訪問薬剤管理", "予定", "合成 薬剤師", "合成施設 / 北棟 / 101"]], "count": 1}
+    assert db.execute("SELECT count(*) FROM output_events").fetchone()[0] == 3
+
+
+def test_output_rendering_failure_leaves_no_output_record(db):
+    me = first_staff(db)
+    actor = me["staff_id"]
+    row = patient(db, actor, name="合成😀花子")
+    visits.create(db, REGISTRY, {"patient_id": row["patient_id"], "kind": "pharmacy.home_visit",
+                                 "visit_date": "2026-06-15"}, actor=actor)
+    with pytest.raises(ValueError, match="output_unencodable"):
+        homecare_api.write(db, "output", {"actor": actor, "report": "daily-visits", "format": "csv",
+                                          "encoding": "cp932", "scope": {"date": "2026-06-15"}},
+                           registry=REGISTRY, allowed=None, mcs_patients=list)
+    assert db.execute("SELECT count(*) FROM output_events").fetchone()[0] == 0
+
+
+def test_output_route_returns_csv_bytes_with_a_download_header(server):
+    db = homecare_store.connect(server.homecare, REGISTRY.modules)
+    me = first_staff(db)
+    row = patient(db, me["staff_id"])
+    visits.create(db, REGISTRY, {"patient_id": row["patient_id"], "kind": "pharmacy.home_visit",
+                                 "visit_date": "2026-06-15"}, actor=me["staff_id"])
+    db.close()
+    status, data, mime, headers = post(server, {"actor": me["staff_id"], "report": "daily-visits", "format": "csv",
+                                                "scope": {"date": "2026-06-15"}}, op="output")
+    assert status == 200 and mime.startswith("text/csv") and data.startswith(b"\xef\xbb\xbf")
+    assert any(name == "Content-Disposition" and "daily-visits-2026-06-15.csv" in value for name, value in headers)
