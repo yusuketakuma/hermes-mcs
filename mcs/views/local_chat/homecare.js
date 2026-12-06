@@ -35,6 +35,10 @@ const HC_ERRORS = {version_conflict: "ほかの人が先に更新しました。
   already_absent: "この期間に重なる入院・外泊・休止が、すでに登録されています。",
   round_not_planned: "この巡回はすでに実施か取り消しになっています。読み直してください。",
   round_has_done_visits: "実施済みの訪問がある巡回は取り消せません。",
+  round_already_planned: "同じ施設・単位・日付・開始時刻の巡回がすでに登録されています。画面を読み直して確かめてください。",
+  round_has_no_visits: "この巡回の訪問はすべて中止になっているため、実施済みにできません。取り消すか、入居者を追加してください。",
+  unit_in_use: "この単位にはまだ入居者がいます。先に単位を移すか退去を記録してください。",
+  facility_in_use: "この施設にはまだ入居者がいます。先に退去を記録してください。",
   batch_stale: "確認のあとで予定が変わりました。読み直してから、もう一度確かめてください。",
   batch_already_reverted: "このまとめ操作は、すでに元に戻されています。",
   batch_revert_not_allowed: "このまとめ操作は元に戻せません。",
@@ -737,28 +741,101 @@ function dayOutputForm(date) {
   return box;
 }
 
+// ---------- Facility rounds: the day card and its writes ----------
+const absentLabel = kind => `${ABSENCE_KINDS[kind] || "不在"}中`;
+// Same-name residents carry their birth date, so two people with one name are told apart.
+function residentNamer(rows) {
+  const count = new Map();
+  for (const row of rows) count.set(row.name, (count.get(row.name) || 0) + 1);
+  return row => count.get(row.name) > 1 ? `${row.name}（${row.birth_date ? row.birth_date.replaceAll("-", "/") : "生年月日未登録"}）` : row.name;
+}
+// A refusal names the residents it is about as "patient:<id>" fields; the screen shows who.
+function roundFailure(error, names) {
+  if (error.code === "invalid_fields" && error.fields.includes("staff_id")) return "担当を決めてから実施済みにしてください。「巡回を編集」で担当を選べます。";
+  const who = (error.fields || []).filter(name => name.startsWith("patient:")).map(name => names.get(Number(name.slice(8))) || "台帳にない患者");
+  return who.length ? `${error.message}（${who.join("、")}）` : error.message;
+}
+// What a round write left for a person to check: absent residents left out or included, other visits that day, staff events.
+function roundNotes(data) {
+  const record = data.record || {}, warnings = data.warnings || [], notes = [];
+  const list = rows => rows.map(row => `${row.name}・${ABSENCE_KINDS[row.absence_kind] || "不在"}`).join("、");
+  if (record.skipped?.length) notes.push(`入院・外泊・休止中の${record.skipped.length}名は含めていません（${list(record.skipped)}）。`);
+  if (record.absent?.length) notes.push(`入院・外泊・休止中の入居者を含めています（${list(record.absent)}）。訪問できるか確かめてください。`);
+  const busy = [...new Set(warnings.filter(row => row.code === "patient_has_visit").map(row => row.patient_name))];
+  if (busy.length) notes.push(`${busy.join("、")}には、この日にほかの訪問も登録されています。`);
+  const events = warnings.filter(row => row.code === "staff_unavailable");
+  if (events.length) notes.push(`担当には${events.map(row => `「${row.title}」（${row.label}）`).join("・")}があるため、時間を確かめてください。`);
+  return notes.join("");
+}
 function roundCard(round) {
-  const box = el("article", null, "visit-card visit-planned round-card");
+  const box = el("article", null, `visit-card visit-${round.status} round-card`);
   const head = el("div", null, "visit-body"), title = el("span", null, "visit-top");
   title.append(el("b", [round.facility_name, round.unit_name].filter(Boolean).join(" / "), "visit-name"), el("span", "巡回", "visit-kind"));
+  if (round.status !== "planned") title.append(visitChip(round));
   head.append(title, el("span", `担当 ${round.staff_name || "未定"}${round.start_time ? `・${round.start_time}` : "・時刻未定"}`, "visit-line"));
-  const rows = el("ol", null, "round-visits");
+  if (round.note) head.append(el("span", round.note.split("\n")[0], "visit-note"));
+  const rows = el("ol", null, "round-visits"), names = new Map(round.visits.map(visit => [visit.patient_id, visit.patient_name]));
   for (const visit of round.visits) {
     const item = el("li"), link = el("button", null, "text-button round-patient"); link.type = "button";
-    link.append(el("b", visit.patient_name), el("span", [visit.room_label, kindLabel(visit.kind), visit.status === "done" ? "実施" : visit.status === "cancelled" ? "中止" : "予定"].filter(Boolean).join("・"), "hc-quiet"));
+    link.append(el("b", visit.patient_name), el("span", [visit.room_label, kindLabel(visit.kind), VISIT_STATUS[visit.status] || visit.status].filter(Boolean).join("・"), "hc-quiet"));
+    if (visit.absence_kind) link.append(el("span", absentLabel(visit.absence_kind), "visit-caution"));
     link.onclick = () => openPatient(visit.patient_id);
     item.append(link); rows.append(item);
   }
-  if (round.status === "planned") {
-    const complete = el("button", "巡回を実施済みにする", "button"); complete.type = "button";
-    complete.onclick = async () => {
-      if (!window.confirm("取り消されていない入居者の訪問をまとめて実施済みにします。")) return;
-      try {await hcPost("round.complete", {id: round.round_id}); await showDay(round.round_date);}
-      catch (error) {fail(error);}
-    };
-    box.append(head, rows, complete);
-  } else box.append(head, rows);
+  box.append(head, rows);
+  if (round.status !== "planned") return box;
+  const message = el("p", null, "state-note"), reload = () => showDay(round.round_date);
+  // Every round write carries the version this card shows; a write that leaves something to check keeps the card until 読み直す.
+  const send = async (op, extra = {}) => {
+    message.replaceChildren();
+    let data;
+    try {data = await hcPost(op, {id: round.round_id, expected_version: round.version, ...extra});}
+    catch (error) {message.textContent = roundFailure(error, names); return;}
+    const notes = roundNotes(data);
+    if (!notes) return refreshAfterWrite(reload);
+    const again = el("button", "画面を読み直す", "text-button"); again.type = "button"; again.onclick = () => refreshAfterWrite(reload);
+    message.append(el("span", `保存しました。${notes}`), again);
+  };
+  const complete = el("button", "巡回を実施済みにする", "button"); complete.type = "button";
+  complete.onclick = () => {if (globalThis.confirm("取り消されていない入居者の訪問をまとめて実施済みにします。")) send("round.complete");};
+  const cancel = el("button", "巡回を取り消す", "text-button"); cancel.type = "button";
+  cancel.onclick = () => {if (globalThis.confirm("この巡回と、まだ予定の入居者の訪問をまとめて中止にします。")) send("round.cancel");};
+  const edit = el("details", null, "round-edit"), form = el("form", null, "hc-inline");
+  const time = el("input"); time.type = "time"; time.value = round.start_time || ""; time.setAttribute("aria-label", "開始時刻");
+  const staff = field(["staff_id", "担当", "staff"], round.staff_id, `round-edit-${round.round_id}`);
+  const note = el("input"); note.value = round.note || ""; note.maxLength = 500; note.placeholder = "巡回メモ"; note.setAttribute("aria-label", "巡回メモ");
+  const save = el("button", "巡回を保存", "button"); save.type = "submit";
+  form.append(staff, time, note, save);
+  form.onsubmit = event => {
+    event.preventDefault();
+    const picked = staff.querySelector("select").value;
+    send("round.update", {values: {staff_id: picked ? Number(picked) : null, start_time: time.value || null, note: note.value}});
+  };
+  edit.append(el("summary", "巡回を編集（担当・時刻・メモ）"), form, el("p", "予定のままの入居者の訪問も、同じ担当と時刻に変わります。", "hc-quiet"));
+  box.append(complete, cancel, edit, roundAdder(round, send), message);
   return box;
+}
+// A late resident joins a planned round as one more visit; the list is that day's residents not yet in it.
+function roundAdder(round, send) {
+  const area = el("details", null, "round-add"), form = el("form", null, "hc-inline"), who = el("select"), status = el("p", null, "hc-quiet");
+  who.setAttribute("aria-label", "追加する入居者");
+  const add = el("button", "巡回に追加", "button"); add.type = "submit"; add.disabled = true;
+  form.append(who, add);
+  area.append(el("summary", "入居者を巡回に追加"), status, form);
+  area.addEventListener("toggle", async () => {
+    if (!area.open || add.dataset.loaded) return;
+    status.textContent = "入居者を読込中…";
+    let data;
+    try {data = await api("hc/round-candidates", {facility: round.facility_id, unit: round.unit_id ?? "", date: round.round_date});}
+    catch {status.textContent = "この日の入居者を読み込めませんでした。"; return;}
+    const inRound = new Set(round.visits.filter(visit => visit.status !== "cancelled").map(visit => visit.patient_id));
+    const left = data.items.filter(row => !inRound.has(row.patient_id)), name = residentNamer(data.items);
+    who.replaceChildren(...left.map(row => {const option = el("option", `${name(row)}${row.absence_kind ? `（${absentLabel(row.absence_kind)}）` : ""}`); option.value = String(row.patient_id); return option;}));
+    status.textContent = left.length ? "" : "この巡回に入っていない入居者はいません。";
+    add.dataset.loaded = "1"; add.disabled = !left.length;
+  });
+  form.onsubmit = event => {event.preventDefault(); if (who.value) send("round.add", {values: {patient_id: Number(who.value)}});};
+  return area;
 }
 
 function staffEventForm(date, record, saved) {
@@ -1054,74 +1131,81 @@ function facilityCandidateCard(group) {
   return box;
 }
 
+const FACILITY_FORM = [["name", "施設名（必須）"], ["kind", "種別"], ["postal_code", "郵便番号"], ["address", "住所"],
+  ["visit_cycle", "訪問周期"], ["note", "メモ", "textarea"]];
+const CONTACT_FORM = [["role", "役割（必須）"], ["name", "連絡先名"], ["phone", "電話番号（必須）", "tel"], ["time_band", "時間帯"],
+  ["note", "メモ"], ["active", "この連絡先を使う（外すと一覧から消えます）", "checkbox", true]];
+// One write from the facility screen: success redraws the screen, a refusal shows its message.
+async function facilityWrite(op, body) {
+  try {await hcPost(op, body);} catch (error) {fail(error); return;}
+  await refreshAfterWrite(showFacilities);
+}
 // A facility with its units, contacts, dated room placements and the round form that uses them.
 function facilityCard(facility, patients) {
-  const box = el("article", null, "card");
-  const unitName = new Map(facility.units.map(unit => [unit.unit_id, unit.name]));
-  box.append(el("h3", facility.name), el("p", `現在の入居者 ${facility.residents} 件`, "hc-quiet"));
+  const box = el("article", null, "card facility-card");
+  const unitName = new Map(facility.units.map(unit => [unit.unit_id, unit.name])), activeUnits = facility.units.filter(unit => unit.active);
+  const today = siteToday(), name = residentNamer(facility.residencies);
+  box.append(el("h3", facility.active ? facility.name : `${facility.name}（利用終了）`),
+             el("p", `現在の入居者 ${facility.residents} 件${facility.absent ? `（うち入院・外泊・休止中 ${facility.absent} 件）` : ""}`, "hc-quiet"));
+  const away = facility.residencies.filter(stay => stay.absence_kind && stay.started_on <= today);
+  if (away.length) box.append(el("p", `今日不在: ${away.map(stay => `${name(stay)}（${absentLabel(stay.absence_kind)}）`).join("、")}`, "visit-caution"));
   const details = [facility.kind, facility.postal_code, facility.address, facility.visit_cycle].filter(Boolean).join("・");
   if (details) box.append(el("p", details, "hc-quiet"));
-  if (facility.units.length) box.append(el("p", `単位: ${facility.units.map(unit => unit.name).join(" / ")}`));
   if (facility.note) box.append(el("p", facility.note, "hc-note"));
+  const edit = el("details", null, "facility-edit"), ending = el("button", facility.active ? "施設の利用を終える" : "施設の利用を再開する", "text-button");
+  ending.type = "button";
+  ending.onclick = () => {
+    if (facility.active && !globalThis.confirm("この施設を利用終了にします。入居者がいる間は終了できません。")) return;
+    facilityWrite("facility.update", {id: facility.facility_id, values: {active: facility.active ? 0 : 1}, expected_version: facility.version});
+  };
+  edit.append(el("summary", "施設の情報を編集"), recordForm("facility", FACILITY_FORM, facility, () => showFacilities()), ending);
+  box.append(edit);
+  if (!facility.active) return box;
+  box.append(unitList(facility));
   for (const contact of facility.contacts || []) {
-    box.append(el("p", `連絡先: ${[contact.role, contact.name, contact.phone, contact.time_band].filter(Boolean).join("・")}`, "hc-quiet"));
+    const item = el("details", null, "facility-contact");
+    item.append(el("summary", `連絡先: ${[contact.role, contact.name, contact.phone, contact.time_band].filter(Boolean).join("・")}`),
+                recordForm("facility-contact", CONTACT_FORM, contact, () => showFacilities(), {idField: "contact_id"}));
+    box.append(item);
   }
-  const today = siteToday();
   for (const stay of facility.residencies) {
     const row = el("form", null, "hc-inline");
     const when = `${dayLabel(stay.started_on)}${stay.started_on > today ? " から入居予定" : " から"}`
       + (stay.ended_on ? `・${dayLabel(stay.ended_on)} まで` : "");
-    row.append(el("span", stay.name), el("span", [unitName.get(stay.unit_id), stay.room_label, when].filter(Boolean).join("・"), "hc-quiet"));
+    row.append(el("span", name(stay)), el("span", [unitName.get(stay.unit_id), stay.room_label, when].filter(Boolean).join("・"), "hc-quiet"));
+    if (stay.absence_kind) row.append(el("span", absentLabel(stay.absence_kind), "visit-caution"));
     if (!stay.ended_on) {
-      const unitEdit = pickList([["", "単位なし"], ...facility.units.map(unit => [unit.unit_id, unit.name])]);
+      const unitEdit = pickList([["", "単位なし"], ...facility.units.filter(unit => unit.active || unit.unit_id === stay.unit_id).map(unit => [unit.unit_id, unit.name])]);
       unitEdit.value = stay.unit_id == null ? "" : String(stay.unit_id); unitEdit.setAttribute("aria-label", "単位");
       const roomEdit = el("input"); roomEdit.value = stay.room_label || ""; roomEdit.placeholder = "居室"; roomEdit.maxLength = 30; roomEdit.setAttribute("aria-label", "居室");
       const orderEdit = el("input"); orderEdit.type = "number"; orderEdit.min = "1"; orderEdit.max = "9999"; orderEdit.value = stay.round_order || ""; orderEdit.placeholder = "巡回順"; orderEdit.setAttribute("aria-label", "巡回順");
       const save = el("button", "入居を保存", "text-button"); save.type = "button";
-      save.onclick = async () => {
-        const values = {unit_id: unitEdit.value ? Number(unitEdit.value) : null, room_label: roomEdit.value,
-                        round_order: orderEdit.value ? Number(orderEdit.value) : null};
-        try {await hcPost("residency.update", {id: stay.residency_id, values, expected_version: stay.version}); await showFacilities();}
-        catch (error) {fail(error);}
-      };
+      save.onclick = () => facilityWrite("residency.update", {id: stay.residency_id, expected_version: stay.version, values: {
+        unit_id: unitEdit.value ? Number(unitEdit.value) : null, room_label: roomEdit.value, round_order: orderEdit.value ? Number(orderEdit.value) : null}});
       const last = el("input"); last.type = "date"; last.value = today; last.required = true; last.setAttribute("aria-label", "入居の最終日");
       const leave = el("button", "退去を記録"); leave.type = "submit";
       row.append(unitEdit, roomEdit, orderEdit, save, last, leave);
-      row.onsubmit = async event => {
+      row.onsubmit = event => {
         event.preventDefault();
-        try {await hcPost("residency.end", {id: stay.residency_id, ended_on: last.value}); await showFacilities();}
-        catch (error) {fail(error);}
+        facilityWrite("residency.end", {id: stay.residency_id, ended_on: last.value, expected_version: stay.version});
       };
     }
     box.append(row);
   }
   const moveIn = el("form", null, "hc-inline");
   const who = pickList([["", "入居する患者"], ...patients.map(row => [row.patient_id, row.name])]); who.required = true;
-  const unit = pickList([["", "単位なし"], ...facility.units.map(row => [row.unit_id, row.name])]);
+  const unit = pickList([["", "単位なし"], ...activeUnits.map(row => [row.unit_id, row.name])]);
   const first = el("input"); first.type = "date"; first.value = today; first.required = true; first.setAttribute("aria-label", "入居の開始日");
   const room = el("input"); room.placeholder = "居室"; room.maxLength = 30; room.setAttribute("aria-label", "居室");
   const order = el("input"); order.type = "number"; order.min = "1"; order.max = "9999"; order.placeholder = "巡回順"; order.setAttribute("aria-label", "巡回順");
   const moveInSubmit = el("button", "入居を登録"); moveInSubmit.type = "submit";
   moveIn.append(who, unit, first, room, order, moveInSubmit);
-  moveIn.onsubmit = async event => {
+  moveIn.onsubmit = event => {
     event.preventDefault();
     const values = {patient_id: Number(who.value), facility_id: facility.facility_id, started_on: first.value,
                     room_label: room.value, round_order: order.value ? Number(order.value) : null};
     if (unit.value) values.unit_id = Number(unit.value);
-    try {await hcPost("residency.start", {values}); await showFacilities();}
-    catch (error) {fail(error);}
-  };
-  const unitForm = el("form", null, "hc-inline");
-  const newUnit = el("input"); newUnit.placeholder = "単位・棟・フロア名"; newUnit.maxLength = 100;
-  const unitOrder = el("input"); unitOrder.type = "number"; unitOrder.min = "1"; unitOrder.max = "9999"; unitOrder.placeholder = "表示順"; unitOrder.setAttribute("aria-label", "単位の表示順");
-  const unitSubmit = el("button", "単位を登録"); unitSubmit.type = "submit";
-  unitForm.append(newUnit, unitOrder, unitSubmit);
-  unitForm.onsubmit = async event => {
-    event.preventDefault();
-    try {await hcPost("facility-unit.create", {values: {facility_id: facility.facility_id, name: newUnit.value,
-                                                         sort_order: unitOrder.value ? Number(unitOrder.value) : null}});
-         await showFacilities();}
-    catch (error) {fail(error);}
+    facilityWrite("residency.start", {values});
   };
   const contactForm = el("form", null, "hc-inline");
   const contactFields = Object.fromEntries([["name", "連絡先名"], ["role", "役割"], ["phone", "電話番号"], ["time_band", "時間帯"]].map(([key, label]) => {
@@ -1131,47 +1215,103 @@ function facilityCard(facility, patients) {
   contactFields.role.required = true; contactFields.phone.required = true;
   const contactSubmit = el("button", "連絡先を登録"); contactSubmit.type = "submit";
   contactForm.append(contactFields.role, contactFields.name, contactFields.phone, contactFields.time_band, contactSubmit);
-  contactForm.onsubmit = async event => {
+  contactForm.onsubmit = event => {
     event.preventDefault();
     const values = {facility_id: facility.facility_id};
     for (const input of Object.values(contactFields)) values[input.name] = input.value;
-    try {await hcPost("facility-contact.create", {values}); await showFacilities();}
-    catch (error) {fail(error);}
+    facilityWrite("facility-contact.create", {values});
   };
-  box.append(moveIn, unitForm, contactForm, roundForm(facility));
+  box.append(moveIn, contactForm, roundForm(facility));
+  return box;
+}
+// The facility's units in display order: rename, reorder, end or reopen each; a new one is added below.
+function unitList(facility) {
+  const box = el("div", null, "facility-units");
+  box.append(el("h4", "単位・棟・フロア"));
+  for (const row of facility.units) {
+    const form = el("form", null, "hc-inline");
+    const name = el("input"); name.value = row.name; name.maxLength = 100; name.required = true; name.setAttribute("aria-label", "単位名");
+    const order = el("input"); order.type = "number"; order.min = "1"; order.max = "9999"; order.value = row.sort_order || ""; order.placeholder = "表示順"; order.setAttribute("aria-label", "単位の表示順");
+    const save = el("button", "単位を保存", "text-button"); save.type = "submit";
+    const toggle = el("button", row.active ? "単位を終える" : "単位を再開する", "text-button"); toggle.type = "button";
+    toggle.onclick = () => facilityWrite("unit.update", {id: row.unit_id, values: {active: row.active ? 0 : 1}});
+    form.append(name, order, save, toggle);
+    if (!row.active) form.append(el("span", "利用終了", "hc-quiet"));
+    form.onsubmit = event => {
+      event.preventDefault();
+      facilityWrite("unit.update", {id: row.unit_id, values: {name: name.value, sort_order: order.value ? Number(order.value) : null}});
+    };
+    box.append(form);
+  }
+  const unitForm = el("form", null, "hc-inline");
+  const newUnit = el("input"); newUnit.placeholder = "単位・棟・フロア名"; newUnit.maxLength = 100; newUnit.setAttribute("aria-label", "新しい単位名");
+  const unitOrder = el("input"); unitOrder.type = "number"; unitOrder.min = "1"; unitOrder.max = "9999"; unitOrder.placeholder = "表示順"; unitOrder.setAttribute("aria-label", "単位の表示順");
+  const unitSubmit = el("button", "単位を登録"); unitSubmit.type = "submit";
+  unitForm.append(newUnit, unitOrder, unitSubmit);
+  unitForm.onsubmit = event => {
+    event.preventDefault();
+    facilityWrite("facility-unit.create", {values: {facility_id: facility.facility_id, name: newUnit.value,
+                                                    sort_order: unitOrder.value ? Number(unitOrder.value) : null}});
+  };
+  box.append(unitForm);
   return box;
 }
 
+// The residents shown are those of the chosen unit on the chosen date, re-read whenever either changes;
+// residents absent that day start unchecked and carry the absence kind.
 function roundForm(facility) {
-  if (!facility.units.length) return el("p", "単位を登録すると、その日に訪問診療する単位ごとの巡回を作れます。", "hc-quiet");
-  const form = el("form", null, "hc-form round-form"), grid = el("div", null, "hc-inline");
+  const units = facility.units.filter(row => row.active);
+  if (!units.length) return el("p", "単位を登録すると、その日に訪問診療する単位ごとの巡回を作れます。", "hc-quiet");
+  const form = el("form", null, "hc-form round-form"), grid = el("div", null, "hc-inline"), message = el("p", null, "state-note");
   const date = el("input"); date.type = "date"; date.value = siteToday(); date.required = true; date.setAttribute("aria-label", "巡回日");
   const time = el("input"); time.type = "time"; time.setAttribute("aria-label", "開始時刻");
-  const unit = pickList(facility.units.map(row => [row.unit_id, row.name])); unit.required = true; unit.setAttribute("aria-label", "巡回する単位");
+  const unit = pickList(units.map(row => [row.unit_id, row.name])); unit.value = String(units[0].unit_id); unit.required = true; unit.setAttribute("aria-label", "巡回する単位");
   const staff = field(["staff", "担当", "staff"], null, `round-${facility.facility_id}`).querySelector("select"); staff.setAttribute("aria-label", "担当");
   const kindChoices = Object.fromEntries(Object.entries(hc.meta.visit_kinds || {}).map(([key, label]) => [key, label]));
   const kind = field(["kind", "訪問種別", "select", kindChoices], Object.keys(kindChoices)[0], `round-${facility.facility_id}`).querySelector("select"); kind.setAttribute("aria-label", "訪問種別");
   const note = el("input"); note.placeholder = "巡回メモ"; note.maxLength = 500; note.setAttribute("aria-label", "巡回メモ");
   grid.append(unit, date, time, staff, kind, note);
   const choices = el("div", null, "hc-checks round-residents");
-  const today = siteToday();
-  for (const stay of facility.residencies) {
-    const item = el("label"), check = el("input"); check.type = "checkbox"; check.value = String(stay.patient_id);
-    check.checked = stay.started_on <= today && (!stay.ended_on || stay.ended_on >= today) && !stay.absence_kind;
-    item.append(check, el("span", `${stay.name}${stay.absence_kind ? `（${ABSENCE_KINDS[stay.absence_kind] || "不在"}）` : ""}`));
-    choices.append(item);
-  }
   const submit = el("button", "この単位の巡回を登録", "button button-primary"); submit.type = "submit";
-  form.append(el("h4", "単位ごとの訪問診療"), grid, choices, submit);
+  let request = 0, names = new Map();
+  const residents = async () => {
+    const turn = ++request; submit.disabled = true; names = new Map();
+    if (!date.value) {choices.replaceChildren(el("p", "巡回日を選んでください。", "hc-quiet")); return;}
+    choices.replaceChildren(el("p", "入居者を読込中…", "hc-quiet"));
+    let data;
+    try {data = await api("hc/round-candidates", {facility: facility.facility_id, unit: unit.value, date: date.value});}
+    catch {if (turn === request) choices.replaceChildren(el("p", "この日の入居者を読み込めませんでした。単位か日付を選び直してください。", "state-note")); return;}
+    if (turn !== request) return;
+    const label = residentNamer(data.items);
+    names = new Map(data.items.map(row => [row.patient_id, row.name]));
+    choices.replaceChildren(...(data.items.length ? data.items.map(row => {
+      const item = el("label"), check = el("input"); check.type = "checkbox"; check.value = String(row.patient_id); check.checked = !row.absence_kind;
+      item.append(check, el("span", [label(row), row.room_label].filter(Boolean).join("・")));
+      if (row.absence_kind) item.append(el("span", absentLabel(row.absence_kind), "visit-caution"));
+      return item;
+    }) : [el("p", "この日にこの単位に入居している人はいません。", "hc-quiet")]));
+    submit.disabled = !data.items.length;
+  };
+  unit.addEventListener("change", residents); date.addEventListener("change", residents);
+  form.append(el("h4", "単位ごとの訪問診療"), grid, choices, submit, message);
   form.onsubmit = async event => {
-    event.preventDefault();
-    const patientIds = [...choices.querySelectorAll("input:checked")].map(input => Number(input.value));
+    event.preventDefault(); message.replaceChildren();
+    const patientIds = [...choices.querySelectorAll("input")].filter(input => input.checked).map(input => Number(input.value));
+    if (!patientIds.length) {message.textContent = "巡回に含める入居者を選んでください。"; return;}
     const values = {facility_id: facility.facility_id, unit_id: Number(unit.value), round_date: date.value,
                     start_time: time.value || null, staff_id: staff.value ? Number(staff.value) : null,
                     kind: kind.value, note: note.value, patient_ids: patientIds};
-    try {await hcPost("round.create", {values}); await showDay(date.value);}
-    catch (error) {fail(error);}
+    let data;
+    try {data = await hcPost("round.create", {values});}
+    catch (error) {
+      if (error.code === "outcome_unknown") saveFailed(error, submit, message, true);
+      else message.textContent = roundFailure(error, names);
+      return;
+    }
+    const open = el("button", "この日の訪問を見る", "text-button"); open.type = "button"; open.onclick = () => showDay(values.round_date);
+    message.append(el("span", `巡回を登録しました。${roundNotes(data)}`), open);
   };
+  residents();
   return form;
 }
 

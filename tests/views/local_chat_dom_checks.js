@@ -947,6 +947,78 @@ async function checkRouteStaffRace() {
   assert.doesNotMatch(content(result), /合成一の患者/);
 }
 
+// ---------- Facility rounds and the facility card (homecare.js roundCard, roundForm, facilityCard) ----------
+async function checkFacilityRounds() {
+  const run = code => vm.runInContext(code, sandbox), tick = async () => {for (let i = 0; i < 30; i++) await Promise.resolve();};
+  run('hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"; hc.staff = [{staff_id:1,name:"合成 薬剤師",active:true}]; hc.meta = {qualifications:{},roles:{},visit_kinds:{"pharmacy.home_visit":"訪問"}}');
+  const sent = [];
+  sandbox.api = realApi;
+  const answer = data => async (url, options) => {sent.push({url, body: options?.body ? JSON.parse(options.body) : null}); return typeof data === "function" ? data(url) : data;};
+  // The round card shows a child's absence and sends the version it shows; a refusal names the resident.
+  sandbox.round = {round_id: 7, version: 3, status: "planned", facility_id: 2, unit_id: 5, round_date: "2026-11-24", staff_id: null, start_time: "10:00",
+    facility_name: "見本ホーム", unit_name: "北棟", note: "", visits: [
+      {visit_id: 1, patient_id: 11, patient_name: "合成 花子", kind: "pharmacy.home_visit", status: "planned", room_label: "201", absence_kind: "hospital"},
+      {visit_id: 2, patient_id: 12, patient_name: "合成 太郎", kind: "pharmacy.home_visit", status: "planned", room_label: "202", absence_kind: null}]};
+  const roundBox = run("roundCard(round)");
+  assert.match(content(roundBox), /合成 花子[\s\S]*入院中/);
+  const buttons = roundBox.querySelectorAll("button").map(node => node.textContent);
+  assert.ok(buttons.includes("巡回を実施済みにする") && buttons.includes("巡回を取り消す") && buttons.includes("巡回を保存"));
+  sandbox.confirm = () => true;
+  sandbox.fetch = answer({ok: false, status: 400, json: async () => ({error: "visit_not_qualified", fields: ["patient:12"]})});
+  roundBox.querySelectorAll("button").find(node => node.textContent === "巡回を実施済みにする").onclick();
+  await tick();
+  assert.deepEqual([sent.at(-1).url, sent.at(-1).body.id, sent.at(-1).body.expected_version], ["api/hc/round.complete", 7, 3]);
+  assert.match(content(roundBox), /必要な資格[\s\S]*（合成 太郎）/);
+  sandbox.fetch = answer({ok: false, status: 400, json: async () => ({error: "invalid_fields", fields: ["staff_id"]})});
+  roundBox.querySelectorAll("button").find(node => node.textContent === "巡回を実施済みにする").onclick();
+  await tick();
+  assert.match(content(roundBox), /担当を決めてから実施済みに/);
+  sandbox.fetch = answer({ok: true, status: 200, json: async () => ({record: {}, warnings: [{code: "staff_unavailable", title: "合成会議", label: "会議"}]})});
+  await roundBox.querySelector("form").onsubmit({preventDefault() {}});
+  await tick();
+  assert.deepEqual([sent.at(-1).url, sent.at(-1).body.expected_version, sent.at(-1).body.values.start_time], ["api/hc/round.update", 3, "10:00"]);
+  assert.match(content(roundBox), /保存しました。担当には「合成会議」（会議）があるため/);
+  sandbox.confirm = () => false;
+  // The round form lists the chosen unit's residents on the chosen day and re-reads them when the unit changes.
+  sandbox.facility = {facility_id: 2, name: "見本ホーム", active: 1, version: 1, residents: 3, absent: 1, units: [
+    {unit_id: 5, name: "北棟", active: 1}, {unit_id: 6, name: "南棟", active: 1}, {unit_id: 9, name: "旧棟", active: 0}],
+    contacts: [], residencies: [
+      {residency_id: 1, version: 2, patient_id: 11, name: "合成 花子", birth_date: "1940-01-02", unit_id: 5, started_on: "2026-01-01", ended_on: null, room_label: "201", absence_kind: "hospital"},
+      {residency_id: 2, version: 1, patient_id: 13, name: "合成 花子", birth_date: "1942-03-04", unit_id: 6, started_on: "2026-01-01", ended_on: null, room_label: "301", absence_kind: null},
+      {residency_id: 3, version: 1, patient_id: 12, name: "合成 太郎", birth_date: null, unit_id: 5, started_on: "2026-01-01", ended_on: null, room_label: "202", absence_kind: null}]};
+  const residents = {5: [{patient_id: 11, name: "合成 花子", birth_date: "1940-01-02", room_label: "201", absence_kind: "hospital"}, {patient_id: 12, name: "合成 太郎", room_label: "202", absence_kind: null}],
+                     6: [{patient_id: 13, name: "合成 花子", birth_date: "1942-03-04", room_label: "301", absence_kind: null}]};
+  sandbox.fetch = answer(url => {const unit = new URLSearchParams(url.split("?")[1]).get("unit"); return {ok: true, status: 200, json: async () => ({items: residents[unit]})};});
+  const form = run("roundForm(facility)");
+  await tick();
+  const unitPick = form.querySelector("select");
+  assert.deepEqual(unitPick.options.map(node => node.textContent), ["北棟", "南棟"], "an ended unit is not offered");
+  const checks = () => form.querySelectorAll("input").filter(node => node.type === "checkbox").map(node => [node.value, node.checked]);
+  assert.deepEqual(checks(), [["11", false], ["12", true]]);
+  assert.match(content(form), /合成 花子・201[\s\S]*入院中/);
+  unitPick.value = "6"; unitPick.listeners.change(); await tick();
+  assert.deepEqual(checks(), [["13", true]]);
+  sandbox.fetch = answer({ok: false, status: 503, json: async () => ({error: "storage_unavailable"})});
+  unitPick.listeners.change(); await tick();
+  assert.match(content(form), /入居者を読み込めませんでした/);
+  assert.equal(form.querySelectorAll("button").find(node => node.textContent === "この単位の巡回を登録").disabled, true);
+  // The facility card counts absent residents, names who is away today, and tells same-name residents apart.
+  sandbox.fetch = answer({ok: true, status: 200, json: async () => ({items: []})});
+  const box = run("facilityCard(facility, [])");
+  await tick();
+  const text = content(box);
+  assert.match(text, /現在の入居者 3 件（うち入院・外泊・休止中 1 件）/);
+  assert.match(text, /今日不在: 合成 花子（1940\/01\/02）（入院中）/);
+  assert.match(text, /合成 花子（1942\/03\/04）/);
+  assert.match(text, /施設の情報を編集/);
+  assert.ok(box.querySelectorAll("button").some(node => node.textContent === "単位を終える"));
+  const leave = box.querySelectorAll("form").find(node => node.querySelectorAll("button").some(button => button.textContent === "退去を記録"));
+  sandbox.fetch = answer({ok: false, status: 409, json: async () => ({error: "version_conflict"})});
+  await leave.onsubmit({preventDefault() {}});
+  assert.deepEqual([sent.at(-1).url, sent.at(-1).body.expected_version], ["api/hc/residency.end", 2]);
+  sandbox.fetch = () => new Promise(() => {});
+}
+
 function checkPostSummaryFrame() {
   // The summary is a collapsible block between body and footer; the fixed
   // surrounding frame carries sender, original text, stamps, and state chips.
@@ -1364,7 +1436,7 @@ async function checkTodayScreen() {
   assert.doesNotMatch(content(byId("panel-view")), /取得できませんでした/);
   run("hc.enabled = false");
 }
-async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace();
+async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkFacilityRounds();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkOpenMcsMissingKeepsTarget(); await checkSummaryScreen(); await checkTodayScreen();
   assert.deepEqual(storageUses, [], "browser storage used");
