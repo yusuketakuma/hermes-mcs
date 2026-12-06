@@ -95,8 +95,7 @@ def patients(view, allowed, *, query="", cursor=None, sort="activity"):
     # and ``_signal_counts``); anything else stays NULL, so it never sorts as a confirmed 0.
     reply_sources = []
     now = time.time()
-    scope_ids = sorted(allowed) if allowed is not None else [
-        row[0] for row in view.db.execute("SELECT project_id FROM patients")]
+    scope_ids = _waiting_candidate_ids(view, allowed, query) if sort == "waiting" else []
     if sort == "waiting" and settings[0] is not None and _live_waiting_reply_table(view, scope_ids, settings, now):
         stats_joins += " LEFT JOIN live_reply_waiting lw ON lw.project_id=p.project_id"
         reply_sources.append("WHEN lw.project_id IS NOT NULL THEN lw.waiting")
@@ -207,6 +206,20 @@ def _valid_waiting_reply_projects(view, ids, digest, now):
                 f"SELECT project_id FROM patient_reply_counts WHERE project_id IN ({marks}) AND valid_until>?",
                 (*chunk, now)))
     return valid
+
+
+def _waiting_candidate_ids(view, allowed, query):
+    """Patient ids the waiting list's scope and search terms keep, without loading their rows."""
+    params = []
+    sql = "SELECT p.project_id FROM patients p WHERE 1=1"
+    if allowed is not None:
+        import scope_temp
+        sql += " AND p.project_id IN (SELECT project_id FROM " + scope_temp.project_table(view.db, sorted(allowed)) + ")"
+    register_search_fold(view.db)
+    for term in query.split():
+        sql += " AND (instr(mcs_fold(p.patient_name),?)>0 OR CAST(p.project_id AS TEXT)=?)"
+        params.extend((search_fold(term), term))
+    return [row[0] for row in view.db.execute(sql, params)]
 
 
 def _live_waiting_reply_table(view, ids, settings, now):

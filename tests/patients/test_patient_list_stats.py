@@ -513,6 +513,10 @@ def test_waiting_sort_puts_patients_without_both_counts_after_the_confirmed_ones
         by = {row["project_id"]: row for row in waiting["items"]}
         assert by[4]["replies"]["state"] in ("partial", "observed") and by[4]["replies"]["requests"] == 0
         assert by[2]["replies"]["not_found"] == 5
+        local_chat_view._CACHE.clear()
+        monkeypatch.setattr(patient_context_view, "replies",
+                            lambda *a: (_ for _ in ()).throw(AssertionError("outside search")))
+        assert local_chat_view.patients(view, None, query="一致しない名前", sort="waiting")["items"] == []
     finally:
         view.close()
         local_chat_view._CACHE.clear()
