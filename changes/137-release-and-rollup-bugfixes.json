@@ -1,12 +1,17 @@
 {
   "category": "fixed",
   "title": "公開経路と患者集計の期限切れ再構築を修正",
-  "summary": "GitHub ActionsのOIDC token取得方法とaudience指定、Release assetのupload URL展開とexact集合登録を修正し、中央生成metadataを取得できずpublish jobが停止する問題も解消しました。finalize後のauthorize再実行ではアップロード済みobjectを再利用して完了できます。患者一覧の期限切れ返信集計とmaterialized表の再生成失敗も修正します。",
-  "upgrade": "追加操作はありません。",
+  "summary": "GitHub ActionsのOIDC token取得方法とaudience指定、Release assetのupload URL展開とexact集合登録を修正し、中央生成metadataを取得できずpublish jobが停止する問題に対応しました（中央側が同じ読み取りAPIを提供していることが前提で、実際のタグでの公開はまだ確認していません）。finalize後のauthorize再実行ではアップロード済みobjectを再利用して完了できます。患者一覧の期限切れ返信集計とmaterialized表の再生成失敗も修正します。",
+  "upgrade": "利用者の追加操作はありません。自動リリースを運用する環境では、中央が既定（csdc-publisher）と違う audience を期待する場合だけリポジトリ変数 MCS_PUBLISH_OIDC_AUDIENCE を設定します。また GitHub の immutable releases が無効なリポジトリでは、公開後の確認で止まります。",
   "details": [
     "OIDC endpointへはGitHub Actionsの仕様どおりGETで接続し、GitHub Releaseのupload_urlテンプレートはasset POST前に除去して展開します。",
     "finalize完了後に失敗したauthorizeの再実行では、同じbytesの既存objectを中央receiptから再利用し、chunk uploadとverifyを重複して実行しません。",
-    "valid_untilを過ぎたpatient_list_stats行は再利用されないだけでなく、次回deriveで再構築対象にもなります。"
+    "valid_untilを過ぎたpatient_list_stats行は再利用されないだけでなく、次回deriveで再構築対象にもなります。",
+    "OIDC token の audience はリポジトリ変数 MCS_PUBLISH_OIDC_AUDIENCE で指定し、未設定なら csdc-publisher を使います。",
+    "中央生成の metadata asset は /v3/mcs/publications/assets/read から、plan の revision・fencing token・sha256・size に束縛して読みます。このため中央APIの応答の上限を 1MiB から 2MiB に上げました。",
+    "中断後の draft release の復旧は、release 一覧（100件ずつ最大20ページ）から tag の一致を探します。そこまでに見つからず一覧が続く場合は GITHUB_PAGINATION_LIMIT で止まります。",
+    "公開後に読み直した release の immutable が true と観測できない場合（false のほか、項目が返らない場合も）は RELEASE_NOT_IMMUTABLE で止めます。これまでは項目が返らない場合を通していました。",
+    "register の asset 照合は、5つの必須 asset に加えて plan と観測の asset 名の集合が一致することも要求します（ASSET_SET_MISMATCH）。"
   ],
   "refs": [
     "scripts/development/release_publish_api.py",
@@ -14,6 +19,7 @@
     "mcs/patients/snapshot_read_model.py",
     ".github/workflows/release-publish.yml",
     "scripts/development/release_publish.py",
-    "adapters/sdc/contracts/mcs-auto/v3/contracts/contracts-v3.schema.json"
+    "adapters/sdc/contracts/mcs-auto/v3/contracts/contracts-v3.schema.json",
+    "tests/meta/test_release_publish.py"
   ]
 }

@@ -5,13 +5,17 @@
   "upgrade": "追加操作は不要です。自動リリースを運用する環境では、実測toolchainの記録が公開ワークフローの成果物に追加されます。",
   "details": [
     "公開要求IDは契約で定めた公開対象の情報だけから決定的に計算し、runnerや再試行の補助情報は監査用の項目としてだけ保持します。",
-    "toolchainのrunner patch driftは、実行path・major/minor version・必要な検証能力を満たす場合に限り受け入れ、実測値をrun artifactへ残します。既定の手動照合は従来どおりexact一致を要求します。"
+    "toolchainのrunner patch driftは、実行path・major/minor version・必要な検証能力を満たす場合に限り受け入れ、実測値をrun artifactへ残します。既定の手動照合は従来どおりexact一致を要求します。",
+    "受け入れる条件は、git と gh の実行pathが lock と同じ、Python が hosted toolcache の 3.14 系、git 2.x と gh 2.x、gh release verify / verify-asset が使えることです。この場合 digest は照合しません。",
+    "runner の差を受け入れた実行でも、register へ送る toolchain の値はリポジトリ変数 MCS_PUBLISH_TOOLCHAIN_SHA256 のままで、実測からは計算しません。実際に使った toolchain は成果物 publisher-toolchain-measured.json にだけ残ります。",
+    "deployment/release-publisher/publisher-toolchain.lock はこの変更では測り直していません。"
   ],
   "refs": [
     "#767",
     "#768",
     "scripts/development/build_request.py",
     "scripts/development/publisher_toolchain.py",
-    ".github/workflows/release-publish.yml"
+    ".github/workflows/release-publish.yml",
+    "tests/meta/test_publisher_toolchain.py"
   ]
 }
