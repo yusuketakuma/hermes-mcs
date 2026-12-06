@@ -151,7 +151,7 @@ def _notify_flags(cfg: dict, root: str) -> dict:
         "route_epoch": notify_scope.route_epoch(cfg),
         "routes": [dict(route) for route in route_list],
         "route_epochs": {route["route_id"]: notify_scope.route_epoch(cfg, route["route_id"])
-                         for route in route_list},
+                         for route in route_list if route["route_id"] != "default"},
         "card_thread": n.get("card_thread") is True,
         "restore_pending": restore_pending(root) is not None,
         # the Hermes plugin stands down when MCS runs its own connector

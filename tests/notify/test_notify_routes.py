@@ -111,4 +111,4 @@ def test_notify_flags_publish_canonical_routes_and_per_route_epochs(tmp_path):
     assert flags["route_epoch"] == 7
     assert [route["route_id"] for route in flags["routes"]] == ["default", "team"]
     assert flags["routes"][1]["channel_id"] == "shared"
-    assert flags["route_epochs"] == {"default": 7, "team": 3}
+    assert flags["route_epochs"] == {"team": 3}

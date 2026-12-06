@@ -167,20 +167,48 @@ def read_flags(root: str) -> dict:
     return data
 
 
+def _route_scope_matches(route: dict, scope: dict, transport: str) -> bool:
+    for key in ("profile", "application_id", "channel_id"):
+        if str(route.get(key) or "") != str(scope.get(key) or ""):
+            return False
+    tenant = "guild_id" if transport == "discord" else "team_id"
+    return str(route.get(tenant) or "") == str(scope.get(tenant) or "")
+
+
 def route_open(flags: dict, transport: str, epoch=None, *,
                check_epoch: bool = True, int_epoch: bool = False,
-               default_transport: str | None = None) -> bool:
+               default_transport: str | None = None, scope: dict | None = None) -> bool:
     """Whether effective flags still route interactive cards to transport.
 
     The transports differ only in the options: Discord treats a missing
     transport as its own, Slack/Discord actions skip the epoch check when
     no route_epoch is configured, and the delivery worker also requires an
-    int epoch on the flags.
+    int epoch on the flags. A runner that publishes ``routes`` scopes the
+    same check to the exact route when the caller supplies its delivery
+    scope; older flags keep the single-route comparison byte-compatible.
     """
+    if flags.get("interactive") is not True or flags.get("restore_pending"):
+        return False
+    if "routes" in flags:
+        entries = flags.get("routes")
+        if not isinstance(entries, list):
+            return False
+        epochs = flags.get("route_epochs")
+        for route in entries:
+            if not isinstance(route, dict) or route.get("transport") != transport:
+                continue
+            if scope is not None and not _route_scope_matches(route, scope, transport):
+                continue
+            if not check_epoch:
+                return True
+            route_epoch = epochs.get(route.get("route_id")) if isinstance(epochs, dict) else None
+            if route_epoch is None and route.get("route_id") == "default":
+                route_epoch = flags.get("route_epoch")
+            if (not int_epoch or type(route_epoch) is int) and route_epoch == epoch:
+                return True
+        return False
     flag_epoch = flags.get("route_epoch")
-    return (flags.get("interactive") is True
-            and flags.get("transport", default_transport) == transport
-            and not flags.get("restore_pending")
+    return (flags.get("transport", default_transport) == transport
             and (not check_epoch
                  or ((not int_epoch or type(flag_epoch) is int)
                      and flag_epoch == epoch)))

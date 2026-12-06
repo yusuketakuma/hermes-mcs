@@ -390,7 +390,7 @@ class Actions:
         return ((not require_epoch or type(epoch) is int)
                 and paths.route_open(flags, "slack", epoch,
                                      check_epoch=require_epoch or epoch is not None,
-                                     int_epoch=require_epoch))
+                                     int_epoch=require_epoch, scope=self._settings))
 
     def _client(self):
         # The adapter vends a send-safe snapshot of the shared native
