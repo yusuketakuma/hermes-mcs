@@ -1,0 +1,20 @@
+{
+  "category": "changed",
+  "title": "複数の訪問をまとめて書く土台を追加する",
+  "summary": "入院・休止期間の訪問の一括取り消しを、1回の操作として束に記録するようになりました。同じ操作を繰り返しても予定を二重に書かず、あとから人が変えていない訪問だけを一つの取引で戻せる土台です。",
+  "upgrade": "既存の台帳は自動で移行されます。これまでの訪問や入院・休止の記録は変わりません。画面からの戻し操作は後続で追加します。",
+  "details": [
+    "束には種類・実行者・元になった操作・呼び出し鍵を記録し、各訪問はこれまで通り1件ごとの監査も残ります。",
+    "1件でも条件に合わない場合は全体を書かずに戻し、何件目で失敗したかを返します。",
+    "戻せるのは、束が書いた時点から版が変わっていない予定だけです。実施済みの訪問や、その後に人が変更した訪問は残ります。",
+    "今回の土台を入院・休止期間の一括取り消しへ適用しました。繰り返し予定や提案確定などの操作は後続で同じ土台へ寄せます。"
+  ],
+  "refs": [
+    "#693",
+    "mcs/homecare/core/migrations/0011_visit_batches.sql",
+    "mcs/homecare/core/homecare_visit_batches.py",
+    "mcs/homecare/core/homecare_absences.py",
+    "mcs/homecare/core/homecare_api.py",
+    "tests/homecare/test_homecare_facilities.py"
+  ]
+}

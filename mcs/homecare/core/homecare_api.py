@@ -7,6 +7,7 @@ from __future__ import annotations
 import homecare_links as links
 import homecare_records as records
 import homecare_store
+import homecare_visit_batches
 import homecare_route as route
 import homecare_team as team
 import homecare_followups
@@ -25,7 +26,7 @@ ERRORS = frozenset({"version_conflict", "already_linked", "not_linked", "already
                     "admin_required", "not_qualified", "role_not_allowed", "still_assigned", "team_changed", "visit_not_qualified", "invalid_fields", "not_found",
                     "project_not_allowed", "route_unavailable", "route_failed",
                     "too_many_stops", "bad_request", "bad_scope", "already_resident", "already_absent", "round_not_planned", "round_has_done_visits",
-                    "output_unknown", "output_unencodable"})
+                    "output_unknown", "output_unencodable", "batch_stale", "batch_already_reverted", "batch_revert_not_allowed"})
 
 
 def _no_items(_ids):
@@ -68,6 +69,15 @@ def _read(db, route, params, *, registry, mcs_patients, followup_items):
         facility = params.get("facility")
         return {"items": homecare_rounds.for_day(db, params.get("date") or visits.site_today(),
                                                  facility_id=None if facility in (None, "") else _id(facility))}
+    if route == "visit-batches":
+        visit = params.get("visit")
+        return {"items": homecare_visit_batches.list_batches(db, visit_id=None if visit in (None, "") else _id(visit),
+                                                             day=params.get("date"), kind=params.get("kind"))}
+    if route == "visit-batch":
+        batch_id = _id(params.get("id"))
+        if params.get("plan"):
+            return homecare_visit_batches.revert_plan(db, batch_id)
+        return {"record": homecare_visit_batches.batch(db, batch_id)}
     if route == "scope":
         # ``mine`` needs the member it belongs to; the resident server puts its session's staff id in ``actor``.
         scope, actor = params.get("scope", "all"), params.get("actor")
@@ -175,6 +185,8 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
         return {"record": homecare_absences.end(db, _id(body.get("id")), body.get("ended_on"), actor=actor)}
     if op == "absence.cancel-visits":
         return {"record": homecare_absences.cancel_visits(db, registry, _id(body.get("id")), actor=actor)}
+    if op == "visit-batch.revert":
+        return {"record": homecare_visit_batches.revert(db, registry, _id(body.get("id")), actor=actor)}
     if op == "residency.start":
         return {"record": homecare_facilities.start_residency(db, body.get("values"), actor=actor)}
     if op == "residency.update":
@@ -292,7 +304,13 @@ def sheet(db, patient_id, *, registry, mcs_patients, today=None):
 def error_body(exc):
     """The browser-safe error for an exception a route raised."""
     if isinstance(exc, records.InvalidFields):
-        return {"error": "invalid_fields", "fields": exc.fields}
+        body = {"error": "invalid_fields", "fields": exc.fields}
+        if getattr(exc, "batch_index", None) is not None:
+            body["batch_index"] = exc.batch_index
+        return body
     code = str(exc)
-    return {"error": code if code in ERRORS else "bad_request"}
+    body = {"error": code if code in ERRORS else "bad_request"}
+    if getattr(exc, "batch_index", None) is not None:
+        body["batch_index"] = exc.batch_index
+    return body
 
