@@ -109,8 +109,8 @@ def _read(db, route, params, *, registry, mcs_patients, followup_items):
         project = _id(params.get("project"))
         if project not in {row["project_id"] for row in mcs_patients()}:
             raise ValueError("project_not_allowed")
-        patient = links.patient_of(db, project)
-        return {"patient": None if patient is None else records.get(db, "patient", patient)}
+        patients = [records.get(db, "patient", patient) for patient in links.patients_of(db, project)]
+        return {"patient": patients[0] if len(patients) == 1 else None, "patients": patients}
     if route == "link-candidates":
         rows = list(mcs_patients())
         linked = links.current(db)
@@ -127,11 +127,11 @@ def _read(db, route, params, *, registry, mcs_patients, followup_items):
     raise ValueError("bad_request")
 
 
-def _require_linkable(project, allowed, scope):
-    """A new link names an allowed, in-scope MCS room for one patient, never a group room."""
-    if allowed is not None and project not in allowed \
-            or project not in scope or scope[project].get("project_type") == "group":
+def _link_kind(project, allowed, scope):
+    """The link kind for an allowed, in-scope MCS room."""
+    if allowed is not None and project not in allowed or project not in scope:
         raise ValueError("project_not_allowed")
+    return "facility_group" if scope[project].get("project_type") == "group" else "patient_room"
 
 
 def _event_warnings(db, registry, visit):
@@ -251,10 +251,14 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
     if op in ("link", "unlink"):
         project = _id(body.get("project"))
         if op == "link":
-            _require_linkable(project, allowed, {row["project_id"]: row for row in mcs_patients()})
+            kind = _link_kind(project, allowed, {row["project_id"]: row for row in mcs_patients()})
         elif allowed is not None and project not in allowed:
             raise ValueError("project_not_allowed")
-        getattr(links, op)(db, _id(body.get("patient")), project, actor=actor, reason=body.get("reason", ""))
+        patient = _id(body.get("patient"))
+        if op == "link":
+            links.link(db, patient, project, actor=actor, reason=body.get("reason", ""), kind=kind)
+        else:
+            links.unlink(db, patient, project, actor=actor, reason=body.get("reason", ""))
         return {"ok": True}
     if op == "link.bulk":
         rows = body.get("rows")
@@ -271,8 +275,8 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
                 if not isinstance(item, dict):
                     raise ValueError("bad_request")
                 patient, project = _id(item.get("patient")), _id(item.get("project"))
-                _require_linkable(project, allowed, scope)
-                links.link(db, patient, project, actor=actor, reason=reason)
+                kind = _link_kind(project, allowed, scope)
+                links.link(db, patient, project, actor=actor, reason=reason, kind=kind)
                 results.append({"patient": patient, "project": project, "ok": True})
             except homecare_store.Conflict as error:
                 results.append({"patient": patient, "project": project, "ok": False, "error": str(error)})

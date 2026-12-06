@@ -574,8 +574,8 @@ function mcsLink(link, patientId, data, refresh, current) {
       pick.onclick = () => relink("link", candidate.project_id, pick);
       link.append(pick);
     }
-    const manual = el("form", null, "hc-inline"), input = el("input"); input.placeholder = "MCS の患者ID"; input.inputMode = "numeric";
-    input.setAttribute("aria-label", "MCS の患者ID");
+    const manual = el("form", null, "hc-inline"), input = el("input"); input.placeholder = "MCS の部屋ID"; input.inputMode = "numeric";
+    input.setAttribute("aria-label", "MCS の部屋ID");
     const submit = el("button", "この ID と対応付ける", "button");
     manual.append(input, submit);
     manual.onsubmit = event => {event.preventDefault(); relink("link", Number(input.value.trim()), submit);};
@@ -1486,11 +1486,14 @@ async function showLinkedPharmacyPatient(projectId) {
   const request = ++hc.linkRequest;
   try {
     const data = await api("hc/linked", {project: projectId});
-    if (request !== hc.linkRequest || !data.patient || state.project !== projectId) return;
-    const link = el("button", `台帳: ${data.patient.name}`, "chip chip-info hc-linked"); link.type = "button";
-    link.title = "患者台帳で開く"; link.onclick = () => openPatient(data.patient.patient_id);
-    $("patient-chips").querySelector(".hc-linked")?.remove();
-    $("patient-chips").append(link);
+    const patients = data.patients || (data.patient ? [data.patient] : []);
+    if (request !== hc.linkRequest || !patients.length || state.project !== projectId) return;
+    $("patient-chips").querySelectorAll(".hc-linked").forEach(node => node.remove());
+    for (const patient of patients) {
+      const link = el("button", `台帳: ${patient.name}`, "chip chip-info hc-linked"); link.type = "button";
+      link.title = "患者台帳で開く"; link.onclick = () => openPatient(patient.patient_id);
+      $("patient-chips").append(link);
+    }
   } catch (error) {if (request === hc.linkRequest) fail(error);}
 }
 async function initHomecare() {

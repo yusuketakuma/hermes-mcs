@@ -1,0 +1,19 @@
+{
+  "category": "added",
+  "title": "施設のグループ部屋に複数の入居者を対応付けられるようにする",
+  "summary": "在宅台帳の患者とMCSの部屋の対応付けに、1人の患者の部屋と施設のグループ部屋の区別を付けました。施設のグループ部屋には、確認した複数の入居者を対応付けられます。",
+  "upgrade": "既存の対応付けは1人の患者の部屋として引き継がれます。施設のグループ部屋は、患者台帳のMCS対応付けで部屋IDを入力して確認してください。",
+  "details": [
+    "1人の患者の部屋はこれまで通り1対1で、別の患者やグループ部屋と混ざらないようにします。",
+    "施設のグループ部屋には複数の入居者を対応付けられます。患者1人が複数の部屋へ対応付くことはありません。",
+    "氏名一致の一括候補にはグループ部屋を出しません。グループ部屋との対応付けはIDを確認して行います。"
+  ],
+  "refs": [
+    "#541",
+    "mcs/homecare/core/migrations/0012_link_kinds.sql",
+    "mcs/homecare/core/homecare_links.py",
+    "mcs/homecare/core/homecare_api.py",
+    "mcs/views/local_chat/homecare.js",
+    "tests/homecare/test_homecare.py"
+  ]
+}

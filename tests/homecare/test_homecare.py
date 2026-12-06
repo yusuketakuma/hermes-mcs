@@ -140,7 +140,7 @@ def test_database_is_private_migrated_per_module_and_reopenable(tmp_path):
     assert path.stat().st_mode & 0o777 == 0o600 and path.parent.stat().st_mode & 0o777 == 0o700
     again = homecare_store.connect(path, REGISTRY.modules)
     assert [tuple(row) for row in again.execute("SELECT module, number FROM schema_migrations")] == [
-        ("core", 1), ("core", 2), ("core", 3), ("core", 4), ("core", 5), ("core", 6), ("core", 7), ("core", 8), ("core", 9), ("core", 10), ("core", 11),
+        ("core", 1), ("core", 2), ("core", 3), ("core", 4), ("core", 5), ("core", 6), ("core", 7), ("core", 8), ("core", 9), ("core", 10), ("core", 11), ("core", 12),
         ("pharmacy", 1), ("pharmacy", 2)]
     again.close()
 
@@ -443,9 +443,10 @@ def test_an_existing_file_that_is_not_a_homecare_database_is_left_untouched(tmp_
         other.close()
 
 
-def test_links_are_one_to_one_append_only_and_suggested_only_on_exact_name(db):
+def test_patient_rooms_are_one_to_one_and_facility_groups_hold_many_residents(db):
     me = first_staff(db)
     one, two = patient(db, me["staff_id"]), patient(db, me["staff_id"], name="合成 太郎")
+    three = patient(db, me["staff_id"], name="合成 次郎")
     mcs = [{"project_id": 11, "patient_name": "合成　花子"}, {"project_id": 12, "patient_name": "合成 花"}]
     assert [row["project_id"] for row in links.candidates(db, one["patient_id"], mcs)] == [11]
     links.link(db, one["patient_id"], 11, actor=me["staff_id"])
@@ -453,13 +454,22 @@ def test_links_are_one_to_one_append_only_and_suggested_only_on_exact_name(db):
     with pytest.raises(homecare_store.Conflict, match="already_linked"):
         links.link(db, two["patient_id"], 11, actor=me["staff_id"])
     with pytest.raises(homecare_store.Conflict, match="already_linked"):
+        links.link(db, two["patient_id"], 11, actor=me["staff_id"], kind="facility_group")
+    with pytest.raises(homecare_store.Conflict, match="already_linked"):
         links.link(db, one["patient_id"], 12, actor=me["staff_id"])
+    links.link(db, two["patient_id"], 13, actor=me["staff_id"], kind="facility_group")
+    links.link(db, three["patient_id"], 13, actor=me["staff_id"], kind="facility_group")
+    assert links.residents_of(db, 13) == [two["patient_id"], three["patient_id"]]
+    assert links.patient_of(db, 13) is None
+    with pytest.raises(homecare_store.Conflict, match="already_linked"):
+        links.link(db, patient(db, me["staff_id"], name="合成 花子2")["patient_id"], 13,
+                   actor=me["staff_id"], kind="patient_room")
     with pytest.raises(homecare_store.Conflict, match="not_linked"):
         links.unlink(db, two["patient_id"], 11, actor=me["staff_id"])
     links.unlink(db, one["patient_id"], 11, actor=me["staff_id"], reason="合成の取り違え")
     assert links.project_of(db, one["patient_id"]) is None
-    links.link(db, two["patient_id"], 11, actor=me["staff_id"])
-    assert [row["action"] for row in links.history(db, one["patient_id"])] == ["unlink", "link"]  # newest first
+    links.link(db, one["patient_id"], 11, actor=me["staff_id"])
+    assert [row["action"] for row in links.history(db, one["patient_id"])] == ["link", "unlink", "link"]  # newest first
     for statement in ("UPDATE patient_mcs_links SET project_id=99", "DELETE FROM patient_mcs_links",
                       "UPDATE audit_events SET kind='x'", "DELETE FROM audit_events"):
         with pytest.raises(sqlite3.IntegrityError, match="append_only"):
@@ -494,7 +504,7 @@ def test_bulk_link_audit_records_every_row_room_not_the_top_level_project(server
         ("homecare.link.bulk", [11, 12], "submit")]
 
 
-def test_bulk_link_candidates_exclude_groups_and_partial_failures_keep_success(db):
+def test_bulk_link_candidates_exclude_group_suggestions_but_explicit_group_links_succeed(db):
     me = first_staff(db)
     one = patient(db, me["staff_id"])
     two = patient(db, me["staff_id"], name="合成 太郎", kana="ゴウセイ タロウ")
@@ -514,16 +524,19 @@ def test_bulk_link_candidates_exclude_groups_and_partial_failures_keep_success(d
             {"patient": two["patient_id"], "project": 11},
             {"patient": two["patient_id"], "project": 13}]},
         registry=REGISTRY, allowed=None, mcs_patients=scope)
-    assert result["linked"] == 1
+    assert result["linked"] == 2
     assert [(row["ok"], row["error"] if not row["ok"] else None) for row in result["results"]] == [
-        (True, None), (False, "already_linked"), (False, "project_not_allowed")]
+        (True, None), (False, "already_linked"), (True, None)]
     assert links.project_of(db, one["patient_id"]) == 11
-    assert links.project_of(db, two["patient_id"]) is None
+    assert links.residents_of(db, 13) == [two["patient_id"]]
     assert links.history(db, one["patient_id"])[0]["reason"] == "導入時の確認"
-    with pytest.raises(ValueError, match="project_not_allowed"):  # the single link refuses a group room too
-        homecare_api.write(db, "link", {"patient": two["patient_id"], "project": 13, "actor": me["staff_id"]},
-                           registry=REGISTRY, allowed=None, mcs_patients=scope)
-    assert links.project_of(db, two["patient_id"]) is None
+    three = patient(db, me["staff_id"], name="合成 次郎")
+    homecare_api.write(db, "link", {"patient": three["patient_id"], "project": 13, "actor": me["staff_id"]},
+                       registry=REGISTRY, allowed=None, mcs_patients=scope)
+    assert links.residents_of(db, 13) == [two["patient_id"], three["patient_id"]]
+    linked = homecare_api.read(db, "linked", {"project": 13}, registry=REGISTRY, mcs_patients=scope)
+    assert linked["patient"] is None and [row["patient_id"] for row in linked["patients"]] == [
+        two["patient_id"], three["patient_id"]]
     read = homecare_api.read(db, "link-candidates", {}, registry=REGISTRY, mcs_patients=scope)
     assert [row["project_id"] for row in read["rooms"]] == [12, 14]
     assert all(row["patient_id"] != one["patient_id"] for row in read["patients"])
