@@ -1593,9 +1593,26 @@ async function loadScopeBar() {
 }
 async function applyScope() {
   if (!hc.enabled || hc.scope === "all") {hc.scopeResolved = null; $("scope-outside").hidden = true; return;}
+  if (hc.scope === "mine" && hc.actor == null) {
+    hc.scopeResolved = {projects: [], patients: [], unlinked: [], unlinked_mcs: [], as_of: null};
+    $("scope-outside").hidden = false;
+    $("scope-outside").textContent = "自分の担当を表示するには操作者を選んでください";
+    return;
+  }
   hc.scopeResolved = await api("hc/scope", {scope: hc.scope, actor: hc.actor ?? ""});
   $("scope-outside").hidden = false;
-  $("scope-outside").textContent = "範囲外の緊急は受信箱の件数に含めません";
+  $("scope-outside").textContent = "範囲外の緊急を数えています…";
+  let outside = 0, cursor = null, truncated = false;
+  for (let pages = 0; pages < 20; pages += 1) {
+    const params = {kinds: "urgent"};
+    if (cursor) params.cursor = cursor;
+    const data = await api("followups", params);
+    outside += (data.items || []).filter(item => !scopeAllowsProject(item.project_id)).length;
+    cursor = data.next_cursor;
+    if (!cursor) break;
+    if (pages === 19) truncated = true;
+  }
+  $("scope-outside").textContent = outside ? `範囲外に緊急 ${outside}${truncated ? "件以上" : "件"}` : "範囲外の緊急はありません";
 }
 function scopeAllowsProject(project) {
   return !hc.enabled || hc.scope === "all" || !hc.scopeResolved || hc.scopeResolved.projects.includes(Number(project));
@@ -1863,7 +1880,10 @@ async function initHomecare() {
     await loadStaff();
     await loadScopeBar();
     $("hc-tools").hidden = false; renderScreenNav(); renderPatientViewSwitch();
-    $("hc-actor").onchange = () => {hc.actor = $("hc-actor").value ? Number($("hc-actor").value) : null;};
+    $("hc-actor").onchange = () => {
+      hc.actor = $("hc-actor").value ? Number($("hc-actor").value) : null;
+      if (hc.scope !== "all") applyScope().then(() => setScreen(hc.mode, hc.mode === "patients" ? {view: hc.patientView} : {})).catch(fail);
+    };
     state.onSelect = showLinkedPharmacyPatient;
     state.onSearch = () => (hc.mode === "patients" && hc.patientView === "mcs" ? loadPatients() : loadHcPatients().catch(fail));
     const startupHash = startupHashParams();
