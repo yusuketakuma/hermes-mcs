@@ -188,10 +188,12 @@ def addressed_unanswered_rows(db, until, ok, self_id, signals_on,
             if hit is None:
                 unknown += 1
                 continue
+            # Without own station IDs a station mention stays undecided; it is
+            # never reported as another facility's.
             own_station_hit = mentions_own_station(meta, station_ids)
             if own_station_hit is True:
                 station_own += 1
-            elif any(m["type"] == "station" for m in meta["mentions"]):
+            elif own_station_hit is False and any(m["type"] == "station" for m in meta["mentions"]):
                 station_other += 1
             if not hit or r["message_id"] in signal_mids:
                 continue
