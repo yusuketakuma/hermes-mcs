@@ -21,7 +21,7 @@
 
 ## 計測
 
-導入前に1回、各段の導入後2週目に1回、MCS の導入先（`~/.mcs`）で次を実行します。`PY` は MCS が使う Python です（Hermes 経路は `~/.hermes/hermes-agent/venv/bin/python`、独立実行は `~/.mcs/venv/bin/python3`）。`--name` は回ごとに変えます（英小文字・数字・`-`・`_`、64文字まで。例: `pilot-before`、`pilot-step1`）。
+導入前に1回、各段の導入後2週目に1回、MCS の導入先（`~/.mcs`）で次を実行します。`PY` は導入方式のMCS用Pythonです。standalone は `PY="$HOME/.mcs/venv/bin/python3"`、Hermes連携は `PY="<Hermesホーム>/hermes-agent/venv/bin/python"`（既定は `$HOME/.hermes`）を設定してから使います。macOS標準の `python3` とは区別します。`--name` は回ごとに変えます（英小文字・数字・`-`・`_`、64文字まで。例: `pilot-before`、`pilot-step1`）。
 
 ```bash
 cd ~/.mcs
