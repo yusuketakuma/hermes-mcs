@@ -1,5 +1,8 @@
 """Synthetic contracts for durable follow-up inbox items."""
 import json
+import time
+
+import pytest
 
 import followup_items
 from common_testkit import make_ledger
@@ -52,5 +55,30 @@ def test_closed_items_are_retained_then_deleted(tmp_path):
         assert led.db.execute("SELECT count(*) FROM followup_items").fetchone()[0] == 1
         followup_items.sync(led.db, {}, now=101 + followup_items.RETENTION_S)
         assert led.db.execute("SELECT count(*) FROM followup_items").fetchone()[0] == 0
+    finally:
+        led.close()
+
+
+def test_rows_page_filter_and_expose_no_post_body(tmp_path):
+    led = make_ledger(tmp_path)
+    try:
+        with led.db:
+            led.db.execute("INSERT INTO patients(project_id,patient_name) VALUES(1,'合成患者')")
+        now = time.time()
+        for index, (kind, priority) in enumerate((("urgent", 3), ("mention", 5), ("task", 4)), 1):
+            led.db.execute(
+                "INSERT INTO followup_items(item_id,source_key,kind,project_id,message_id,signal_key,priority,"
+                "first_seen_at,last_seen_at,closed_at) VALUES(?,?,?,?,NULL,NULL,?,?,?,NULL)",
+                (f"{index:032x}", f"test:{index}", kind, 1, priority, now - 100, now - index))
+        first = followup_items.rows(led.db, limit=2, now=now)
+        assert [row["kind"] for row in first["items"]] == ["urgent", "task"]
+        assert first["next_cursor"]
+        second = followup_items.rows(led.db, limit=2, cursor=first["next_cursor"], now=now)
+        assert [row["kind"] for row in second["items"]] == ["mention"] and second["next_cursor"] is None
+        assert all("body" not in row and row["title"] and row["reason"] and row["age_s"] >= 100 for row in first["items"])
+        only = followup_items.rows(led.db, kinds=["mention"], now=now)
+        assert [row["kind"] for row in only["items"]] == ["mention"]
+        with pytest.raises(ValueError, match="bad_arguments"):
+            followup_items.rows(led.db, kinds=["not-a-kind"])
     finally:
         led.close()

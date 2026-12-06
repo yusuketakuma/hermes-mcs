@@ -806,7 +806,7 @@ async function checkScreenRegistryAndHash() {
   assert.equal(params().get("screen"), "visits");
   assert.equal(params().get("date"), "2026-12-01");
   assert.equal(document.body.dataset.view, "");
-  const expectedModes = Array.from(run('hcScreens.items["pharmacy.episode"] ? ["今日", "患者", "訪問", "訪問記録", "事業所"] : ["今日", "患者", "訪問", "事業所"]'));
+  const expectedModes = Array.from(run('hcScreens.items["pharmacy.episode"] ? ["今日", "患者", "施設", "訪問", "訪問記録", "事業所"] : ["今日", "患者", "施設", "訪問", "事業所"]'));
   assert.deepEqual(byId("hc-modes").children.map(node => node.textContent), expectedModes);
   assert.equal(byId("hc-patient-view").hidden, true);
 

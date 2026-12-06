@@ -80,7 +80,7 @@ def test_database_is_private_migrated_per_module_and_reopenable(tmp_path):
     assert path.stat().st_mode & 0o777 == 0o600 and path.parent.stat().st_mode & 0o777 == 0o700
     again = homecare_store.connect(path, REGISTRY.modules)
     assert [tuple(row) for row in again.execute("SELECT module, number FROM schema_migrations")] == [
-        ("core", 1), ("core", 2), ("core", 3), ("core", 4), ("core", 5), ("pharmacy", 1)]
+        ("core", 1), ("core", 2), ("core", 3), ("core", 4), ("core", 5), ("core", 6), ("pharmacy", 1)]
     again.close()
 
 
@@ -115,6 +115,50 @@ def test_migrations_must_be_numbered_without_gaps(tmp_path):
         (tmp_path / name).write_text("SELECT 1;\n")
     with pytest.raises(RuntimeError, match="gaps"):
         homecare_store.migrations(tmp_path)
+
+
+def test_scope_api_intersects_homecare_resolution_with_the_launch_scope(db):
+    actor = first_staff(db)["staff_id"]
+    row = patient(db, actor)
+    links.link(db, row["patient_id"], 11, actor=actor, reason="合成")
+    def available():
+        return [{"project_id": 11}, {"project_id": 12}]
+    answer = homecare_api.read(db, "scope", {"scope": "all"}, registry=REGISTRY, mcs_patients=available)
+    assert answer["projects"] == [11, 12] and answer["patients"] == [row["patient_id"]]
+    assert answer["unlinked"] == 0 and answer["unlinked_mcs"] == 1
+    one = homecare_api.read(db, "scope", {"scope": f"person:{row['patient_id']}"}, registry=REGISTRY,
+                            mcs_patients=available)
+    assert one["projects"] == [11] and one["patients"] == [row["patient_id"]]
+
+
+def test_facilities_and_units_are_recorded(db):
+    actor = first_staff(db)["staff_id"]
+    facility = homecare_api.write(db, "facility.create", {"values": {"name": "合成施設"}, "actor": actor},
+                                  registry=REGISTRY, allowed=None, mcs_patients=list)["record"]
+    unit = homecare_api.write(db, "facility-unit.create", {"values": {"facility_id": facility["facility_id"], "name": "北棟"}, "actor": actor},
+                              registry=REGISTRY, allowed=None, mcs_patients=list)["record"]
+    rows = homecare_api.read(db, "facilities", {}, registry=REGISTRY, mcs_patients=list)["items"]
+    assert rows[0]["name"] == "合成施設" and rows[0]["units"][0]["unit_id"] == unit["unit_id"]
+    with pytest.raises(ValueError, match="invalid_fields"):
+        homecare_api.write(db, "facility.create", {"values": {"name": ""}, "actor": actor},
+                           registry=REGISTRY, allowed=None, mcs_patients=list)
+
+
+def test_followup_item_marks_are_separate_human_state(db):
+    import homecare_followups
+    actor = first_staff(db)["staff_id"]
+    item_id = "0123456789abcdef0123456789abcdef"
+    marked = homecare_api.write(db, "followup.mark", {"item": item_id, "action": "confirmed", "actor": actor}, registry=REGISTRY,
+                                allowed=None, mcs_patients=list)["mark"]
+    assert marked["item_id"] == item_id and marked["actor_staff_id"] == actor
+    rows = homecare_api.read(db, "followup-marks", {"items": item_id}, registry=REGISTRY,
+                             mcs_patients=list)["items"]
+    assert [(row["item_id"], row["action"], row["actor_staff_id"], row["actor_name"]) for row in rows] == [
+        (item_id, "confirmed", actor, "合成 薬剤師")]
+    assert db.execute("SELECT kind,entity_id,after_json FROM audit_events WHERE kind='followup_item.mark'").fetchone()[0] == \
+        "followup_item.mark"
+    with pytest.raises(ValueError, match="bad_request"):
+        homecare_followups.mark(db, item_id, "closed", actor=actor)
 
 
 def test_only_the_first_staff_member_needs_no_actor_and_becomes_administrator(db):

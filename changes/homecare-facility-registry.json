@@ -1,0 +1,21 @@
+{
+  "category": "added",
+  "title": "在宅台帳に施設と単位を登録できるようにしました",
+  "summary": "施設と、その中の単位・棟・フロアを台帳へ登録し、施設画面で現在の入居者数と一緒に見られるようになりました。これは施設に入っている患者と在宅の患者を同じ範囲ルールで扱うための基礎です。",
+  "upgrade": "在宅台帳は初回アクセス時に自動で移行されます。患者個別の入居期間の登録画面は今後の変更で追加します。",
+  "details": [
+    "施設と単位は在宅台帳の共通コアに保存し、職種別モジュールから同じ基礎として使えます。",
+    "現在の入居者数は入居期間の終わっていない記録から読みます。",
+    "施設・単位の作成は台帳の監査記録に残ります。"
+  ],
+  "refs": [
+    "#597",
+    "#446",
+    "mcs/homecare/core/migrations/0005_facilities.sql",
+    "mcs/homecare/core/homecare_facilities.py",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/homecare/core/homecare_scope.py",
+    "mcs/homecare/core/homecare_api.py",
+    "tests/homecare/test_homecare.py"
+  ]
+}

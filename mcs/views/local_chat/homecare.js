@@ -728,11 +728,33 @@ async function showToday() {
     if (!data.items.length) {host.append(el("p", "今日の対応待ちはありません。", "empty")); return;}
     const list = el("div", null, "hc-card-list");
     const labels = {mention: "宛先の確認", signal: "シグナル", urgent: "緊急", task: "期限のある作業", rx_period: "処方期間", own_unreacted: "自分の投稿の反応"};
+    const actionLabels = {confirmed: "確認した", assigned: "自分が担当する", deferred: "まとめへ回す", external_done: "MCSの外で対応済み"};
+    const itemIds = data.items.map(item => item.item_id).filter(Boolean);
+    const marks = hc.enabled && itemIds.length
+      ? await api("hc/followup-marks", {items: itemIds.join(",")}).catch(() => ({items: []}))
+      : {items: []};
+    const marksByItem = {};
+    for (const mark of marks.items) (marksByItem[mark.item_id] ||= {})[mark.action] = mark;
     for (const item of data.items) {
       const card = el("article", null, "hc-card");
       const title = el("button", `${labels[item.kind] || item.kind} — ${item.patient_name || `患者ID ${item.project_id}`}`, "linklike");
       title.onclick = () => {if (item.message_id) openLinkedMessage(item.project_id, item.message_id); else openLinkedPatient(item.project_id);};
       card.append(title, el("p", `最終確認 ${postTime(item.last_seen_at)}`, "hc-quiet"));
+      if (hc.enabled && item.item_id) {
+        const actions = el("div", null, "hc-actions");
+        for (const [action, label] of Object.entries(actionLabels)) {
+          const mark = marksByItem[item.item_id]?.[action];
+          const button = el("button", mark ? `${label}済み` : label, mark ? "small done" : "small");
+          button.disabled = Boolean(mark);
+          button.onclick = async event => {
+            event.stopPropagation();
+            try {await hcPost("followup.mark", {item: item.item_id, action}); await showToday();}
+            catch (error) {fail(error);}
+          };
+          actions.append(button);
+        }
+        card.append(actions);
+      }
       list.append(card);
     }
     host.append(list);
@@ -752,9 +774,47 @@ async function openLinkedMessage(projectId, messageId) {
     openDetail(source.message);
   } catch (error) {fail(error);}
 }
+
+async function showFacilities() {
+  shell.heading("施設");
+  const host = el("div", null, "hc-page");
+  hcMain(host);
+  try {
+    const data = await api("hc/facilities");
+    const add = el("form", null, "hc-card");
+    const name = el("input"); name.placeholder = "施設名"; name.required = true; name.maxLength = 100;
+    const submit = el("button", "施設を登録"); submit.type = "submit";
+    add.append(name, submit);
+    add.onsubmit = async event => {
+      event.preventDefault();
+      try {await hcPost("facility.create", {values: {name: name.value}}); await showFacilities();}
+      catch (error) {fail(error);}
+    };
+    host.append(add);
+    const list = el("div", null, "hc-card-list");
+    for (const facility of data.items) {
+      const card = el("article", null, "hc-card");
+      card.append(el("h3", facility.name), el("p", `現在の入居者 ${facility.residents} 件`, "hc-quiet"));
+      if (facility.units.length) card.append(el("p", `単位: ${facility.units.map(unit => unit.name).join(" / ")}`));
+      const unitForm = el("form", null, "hc-inline-form");
+      const unitName = el("input"); unitName.placeholder = "単位・棟・フロア名"; unitName.maxLength = 100;
+      const unitSubmit = el("button", "単位を登録"); unitSubmit.type = "submit";
+      unitForm.append(unitName, unitSubmit);
+      unitForm.onsubmit = async event => {
+        event.preventDefault();
+        try {await hcPost("facility-unit.create", {values: {facility_id: facility.facility_id, name: unitName.value}}); await showFacilities();}
+        catch (error) {fail(error);}
+      };
+      card.append(unitForm);
+      list.append(card);
+    }
+    host.append(list);
+  } catch (error) {host.append(el("p", error.message || "施設を読めませんでした。", "empty"));}
+}
+
 hcScreens.register("patients", {label: "患者", order: 20, show: options => showPatientsScreen(options), available: () => true,
   listKind: () => hc.patientView === "register" ? "hc" : "mcs", usesPatientSheet: true});
-hcScreens.register("facilities", {label: "施設", order: 30, show: () => showMissingScreen("施設"), available: () => false, listKind: "none"});
+hcScreens.register("facilities", {label: "施設", order: 30, show: () => showFacilities(), available: () => hc.enabled, listKind: "hc"});
 hcScreens.register("visits", {label: "訪問", order: 40, show: options => showDay(options.date || hc.day || siteToday()),
   available: () => hc.enabled, listKind: "hc", usesPatientSheet: true});
 hcScreens.register("office", {label: "事業所", order: 50, show: () => showStaff(), available: () => hc.enabled,

@@ -17,7 +17,7 @@ def _ids(db, table):
 def _parse(scope):
     if scope in ("all", "mine", "home"):
         return scope, None
-    for prefix in ("facility:", "unit:"):
+    for prefix in ("person:", "facility:", "unit:"):
         if isinstance(scope, str) and scope.startswith(prefix):
             try:
                 value = int(scope[len(prefix):])
@@ -42,6 +42,8 @@ def scope_patients(db, scope, *, actor=None):
         return {r[0] for r in db.execute(
             "SELECT patient_id FROM patients WHERE patient_id NOT IN "
             "(SELECT patient_id FROM patient_residencies WHERE ended_on IS NULL)")}
+    if kind == "person":
+        return {value} if db.execute("SELECT 1 FROM patients WHERE patient_id=?", (value,)).fetchone() else set()
     column = "facility_id" if kind == "facility" else "unit_id"
     return {r[0] for r in db.execute(
         f"SELECT patient_id FROM patient_residencies WHERE {column}=? AND ended_on IS NULL", (value,))}

@@ -9,6 +9,9 @@ import homecare_records as records
 import homecare_store
 import homecare_route as route
 import homecare_team as team
+import homecare_followups
+import homecare_facilities
+import homecare_scope
 import homecare_visits as visits
 from homecare_records import record_id as _id
 from homecare_store import read_snapshot
@@ -44,6 +47,17 @@ def _read(db, route, params, *, registry, mcs_patients):
         return registry.describe()
     if route == "staff":
         return {"items": records.staff_list(db)}
+    if route == "facilities":
+        return {"items": homecare_facilities.list_facilities(db)}
+    if route == "scope":
+        scope = params.get("scope", "all")
+        projects = {row["project_id"] for row in mcs_patients() if row.get("project_id") is not None}
+        resolved = homecare_scope.scope_projects(db, scope, mcs_projects=projects)
+        return {"scope": scope, "projects": sorted(resolved["projects"]), "patients": sorted(resolved["patients"]),
+                "unlinked": resolved["unlinked"], "unlinked_mcs": resolved["unlinked_mcs"], "as_of": resolved["as_of"]}
+    if route == "followup-marks":
+        raw = params.get("items", "")
+        return {"items": homecare_followups.marks(db, raw.split(",") if raw else [])}
     if route == "patients":
         linked, upcoming = links.current(db), visits.next_planned(db, visits.site_today())
         return {"items": [{**row, "project_id": linked.get(row["patient_id"]), "next_visit": upcoming.get(row["patient_id"])}
@@ -105,6 +119,13 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None)
         staff = body.get("staff")
         return route.plan(db, route_settings, body.get("date"), actor=actor,
                           staff_id=None if staff in (None, "") else _id(staff))
+    if op == "facility.create":
+        return {"record": homecare_facilities.create_facility(db, body.get("values"), actor=actor)}
+    if op == "facility-unit.create":
+        return {"record": homecare_facilities.create_unit(db, body.get("values"), actor=actor)}
+    if op == "followup.mark":
+        return {"mark": homecare_followups.mark(db, body.get("item"), body.get("action"), actor=actor,
+                                                 note=body.get("note", ""))}
     if op == "visit.create":
         return {"record": visits.create(db, registry, body.get("values"), actor=actor)}
     if op == "visit.update":

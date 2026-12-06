@@ -165,13 +165,11 @@ def patients(view, allowed, *, query="", cursor=None, sort="activity"):
     return {"snapshot": view.meta, **page}
 
 
-def followups(view, allowed):
-    """Open machine-computed follow-up rows in the caller's scope."""
+def followups(view, allowed, *, cursor=None, kinds=None):
+    """One page of open machine-computed follow-up rows in the caller's scope."""
     import followup_items
-    rows = followup_items.rows(view.db)
-    if allowed is not None:
-        rows = [row for row in rows if row["project_id"] in allowed]
-    return {"snapshot": view.meta, "items": rows}
+    page = followup_items.rows(view.db, cursor=cursor, kinds=kinds, projects=allowed)
+    return {"snapshot": view.meta, **page}
 
 
 def _patient(view, row, signals, settings):

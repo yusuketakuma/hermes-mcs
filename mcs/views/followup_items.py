@@ -1,4 +1,6 @@
 """受信箱に出す対応待ち項目を派生表へ同期する。"""
+import base64
+import json
 import secrets
 import sqlite3
 import time
@@ -94,11 +96,65 @@ def sync(db, cfg, now=None):
     return {"open": len(desired), "opened": opened, "reopened": reopened, "closed": closed}
 
 
-def rows(db, *, include_closed=False, limit=200):
-    """Stable inbox rows newest-first, still free of patient names and post bodies."""
-    where = "" if include_closed else "WHERE f.closed_at IS NULL"
-    return [dict(r) for r in db.execute(
-        f"SELECT f.item_id,f.kind,f.project_id,f.message_id,f.signal_key,f.priority,f.first_seen_at,"
-        f"f.last_seen_at,f.closed_at,p.patient_name FROM followup_items f "
-        f"JOIN patients p ON p.project_id=f.project_id {where} "
-        f"ORDER BY f.priority,f.last_seen_at DESC,f.item_id LIMIT ?", (limit,))]
+KIND_TITLES = {
+    "mention": ("宛先の確認", "自分や事業所への連絡に返信の記録が見つかりません"),
+    "signal": ("シグナル", "未解消のシグナルがあります"),
+    "urgent": ("緊急", "至急を示す投稿があります"),
+    "task": ("期限のある作業", "依頼の期限が近いか過ぎています"),
+    "rx_period": ("処方期間", "処方期間の終了が近いか過ぎています"),
+    "own_unreacted": ("自分の投稿の反応", "自分の投稿に反応の記録が見つかりません"),
+}
+
+
+def _encode_cursor(row):
+    return base64.urlsafe_b64encode(json.dumps(
+        {"priority": row["priority"], "seen": row["last_seen_at"], "id": row["item_id"]},
+        separators=(",", ":")).encode()).decode().rstrip("=")
+
+
+def _decode_cursor(cursor):
+    try:
+        raw = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))
+        value = json.loads(raw)
+        if type(value.get("priority")) is not int or type(value.get("seen")) not in (int, float)                 or type(value.get("id")) is not str or len(value["id"]) != 32:
+            raise ValueError
+        return value["priority"], value["seen"], value["id"]
+    except (ValueError, TypeError, json.JSONDecodeError, UnicodeDecodeError):
+        raise ValueError("bad_arguments") from None
+
+
+def rows(db, *, include_closed=False, limit=200, cursor=None, kinds=None, projects=None, now=None):
+    """One stable inbox page newest-first, free of patient post bodies."""
+    limit = max(1, min(int(limit), 200))
+    now = time.time() if now is None else now
+    where, params = ([] if include_closed else ["f.closed_at IS NULL"]), []
+    if kinds is not None:
+        kinds = list(kinds)
+        if not kinds or any(kind not in KIND_TITLES for kind in kinds):
+            raise ValueError("bad_arguments")
+        where.append("f.kind IN (" + ",".join("?" for _ in kinds) + ")")
+        params.extend(kinds)
+    if projects is not None:
+        projects = sorted(projects)
+        if not projects:
+            return {"items": [], "next_cursor": None}
+        where.append("f.project_id IN (" + ",".join("?" for _ in projects) + ")")
+        params.extend(projects)
+    if cursor is not None:
+        priority, seen, item_id = _decode_cursor(cursor)
+        where.append("(f.priority>? OR (f.priority=? AND f.last_seen_at<?) "
+                     "OR (f.priority=? AND f.last_seen_at=? AND f.item_id>?))")
+        params.extend((priority, priority, seen, priority, seen, item_id))
+    sql = ("SELECT f.item_id,f.kind,f.project_id,f.message_id,f.signal_key,f.priority,f.first_seen_at,"
+           "f.last_seen_at,f.closed_at,p.patient_name FROM followup_items f "
+           "JOIN patients p ON p.project_id=f.project_id " +
+           ("WHERE " + " AND ".join(where) if where else "") +
+           " ORDER BY f.priority,f.last_seen_at DESC,f.item_id LIMIT ?")
+    rows = [dict(r) for r in db.execute(sql, (*params, limit + 1))]
+    page, rows = rows[:limit], rows[limit:]
+    items = []
+    for row in page:
+        title, reason = KIND_TITLES[row["kind"]]
+        items.append({**row, "title": title, "reason": reason, "age_s": max(0, now - row["first_seen_at"]),
+                      "due": None, "state": "closed" if row["closed_at"] is not None else "open"})
+    return {"items": items, "next_cursor": _encode_cursor(page[-1]) if rows and page else None}
