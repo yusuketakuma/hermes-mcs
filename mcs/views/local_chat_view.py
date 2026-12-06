@@ -199,7 +199,8 @@ def followups(view, allowed, *, cursor=None, kinds=None):
     uncounted = []
     if not cursor:
         for row in followup_items.not_counted(view, allowed):
-            uncounted.append({**row, "fetch_reason_label": _fetch_reason(row.pop("fetch_reason"))[1]})
+            label = _fetch_reason(row.pop("fetch_reason"))[1]  # the stored spelling itself is not returned
+            uncounted.append({**row, "fetch_reason_label": label})
     return {"snapshot": view.meta, **page, "not_counted": uncounted}
 
 

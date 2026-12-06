@@ -101,6 +101,7 @@ def test_followups_route_pages_the_scope_and_lists_uncounted_patients(inbox_snap
     assert {item["project_id"] for item in first["items"]} == {1, 2}
     assert [row["project_id"] for row in first["not_counted"]] == [2]
     assert first["not_counted"][0]["fetch_state"] == "incomplete"
+    assert first["not_counted"][0]["fetch_reason_label"] and "fetch_reason" not in first["not_counted"][0]
     assert "範囲外" not in json.dumps(first, ensure_ascii=False)
     # The oldest waiting signal comes first within one priority.
     assert [item["item_id"] for item in first["items"][1:3]] == [f"{1:032x}", f"{2:032x}"]
@@ -122,6 +123,38 @@ def test_followups_route_pages_the_scope_and_lists_uncounted_patients(inbox_snap
             chat.response(inbox_snapshot, {1, 2}, "followups", query)
     with pytest.raises(ValueError, match="bad_arguments"):
         chat.response(inbox_snapshot, {1, 2}, "patients", "kinds=task")
+
+
+def test_mark_routes_use_the_snapshot_and_the_launch_scope(inbox_snapshot, tmp_path):
+    """Through the route wiring: the server's snapshot and scope decide which items can carry a mark."""
+    from types import SimpleNamespace
+    import homecare_catalog
+    import homecare_records
+    import homecare_store
+    import local_chat_homecare as hc
+    registry = homecare_catalog.registry(["pharmacy"])
+    path = tmp_path / "homecare.db"
+    db = homecare_store.connect(path, registry.modules)
+    actor = homecare_records.create(db, "staff", {"name": "合成 薬剤師", "qualifications": ["pharmacy.pharmacist"]},
+                                    actor=None, registry=registry)["staff_id"]
+    db.close()
+    server = SimpleNamespace(homecare=path, homecare_registry=registry, snapshot=inbox_snapshot, allowed={1},
+                             route_settings=None)
+    mine, other, missing = f"{1:032x}", f"{200:032x}", "e" * 32
+
+    def mark(item):
+        return hc.answer(server, "POST", "followup.mark", body={"item": item, "action": "confirmed", "actor": actor})
+
+    assert mark(mine)["mark"]["item_id"] == mine
+    for item in (other, missing):  # another patient's item and an id that names nothing answer alike
+        with pytest.raises(ValueError, match="not_found"):
+            mark(item)
+    query = "items=" + ",".join((mine, other, missing))
+    assert [row["item_id"] for row in hc.answer(server, "GET", "followup-marks", query)["items"]] == [mine]
+    server.allowed = {1, 2}
+    assert mark(other)["mark"]["item_id"] == other
+    server.allowed = {2}  # the scope of this launch, not the scope when the mark was written
+    assert [row["item_id"] for row in hc.answer(server, "GET", "followup-marks", query)["items"]] == [other]
 
 
 def test_item_projects_names_only_items_inside_the_scope(inbox_snapshot):

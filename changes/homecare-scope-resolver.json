@@ -7,7 +7,9 @@
     "受け持ちは現在のケアチーム、施設とユニットはその日に入居中の記録、個人宅はその日に入居中でない台帳の患者から解きます。",
     "「自分の受け持ち」は操作者の職員を指定したときだけ解き、指定がなければ操作者の指定を求めます。範囲の指定が誤っているときは bad_scope を返します。",
     "範囲の結果には台帳の監査番号を版として付けます。600人分でも患者IDをSQLのINへ展開せず集合として渡せます。",
-    "画面の閲覧範囲を広げる用途では使わず、呼出し側が既存のallowedとの積を取る前提です。"
+    "画面の閲覧範囲を広げる用途では使わず、呼出し側が既存のallowedとの積を取る前提です。",
+    "職員として署名して使う常駐の画面では、読取りの操作者（actor）を画面からの指定ではなく署名中の職員に固定します。ほかの職員の「自分の受け持ち」を指定して読むことはできません。",
+    "範囲の読取り（api/hc/scope）は、返したMCS部屋IDを閲覧記録に残します。閲覧記録に書けないときは結果を返しません。"
   ],
   "refs": [
     "#597",
@@ -16,6 +18,7 @@
     "tests/homecare/test_homecare.py",
     "mcs/homecare/core/homecare_facilities.py",
     "mcs/homecare/core/homecare_api.py",
-    "tests/homecare/test_homecare_facilities.py"
+    "tests/homecare/test_homecare_facilities.py",
+    "mcs/ops/local_chat/local_chat_homecare.py"
   ]
 }

@@ -734,6 +734,7 @@ async function showToday() {
   host.append(el("label", "種類 ", "hc-quiet"), filter);
   const list = el("div", null, "hc-card-list");
   host.append(list);
+  let marksFailed = false;  // said once per screen, however many pages are loaded
 
   async function appendItems(data) {
     const itemIds = data.items.map(item => item.item_id).filter(Boolean);
@@ -741,7 +742,7 @@ async function showToday() {
     let marks = {items: []};
     if (hc.enabled && itemIds.length) {
       try {marks = await api("hc/followup-marks", {items: itemIds.join(",")});}
-      catch {list.append(el("p", "確認操作の記録を取得できませんでした。ボタンの表示は記録を反映していません。", "hc-quiet state-note"));}
+      catch {if (!marksFailed) list.append(el("p", "確認操作の記録を取得できませんでした。ボタンの表示は記録を反映していません。", "hc-quiet state-note")); marksFailed = true;}
     }
     const marksByItem = {};
     for (const mark of marks.items) (marksByItem[mark.item_id] ||= {})[mark.action] = mark;

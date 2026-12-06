@@ -169,8 +169,8 @@ def test_release_publish_uses_bounded_runner_drift_mode():
 
 
 def test_check_with_drift_mode_still_refuses_a_toolchain_outside_the_hosted_shape(fake_bin, tmp_path):
-    """drift許容は GitHub hosted runner の形に限る。合成tool(pythonは実行中のinterpreter)は
-    その形ではないので、flagがあってもdigestの違いは通らず、実測fileも書かない。"""
+    """drift許容は GitHub hosted runner の形に限る。合成gitのversionは 2.x ではないので、
+    flagがあってもdigestの違いは通らず、実測fileも書かない。"""
     lock_path, measured = tmp_path / 'lock.json', tmp_path / 'measured.json'
     assert _run('measure', '--output', str(lock_path)).returncode == 0
     _fake_tool(fake_bin, 'git', version='1.0.0-drift')
