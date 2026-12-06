@@ -1322,9 +1322,34 @@ async function checkSummaryScreen() {
     assert.equal(count("新着").tagName, "span"); assert.equal(rows().length, 0);
   } finally {sandbox.openMcs = realOpen;}
 }
+async function checkTodayScreen() {
+  const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
+  const asked = [];
+  run('hc.enabled = false; hc.todayKind = ""');
+  const item = {item_id: "a".repeat(32), kind: "task", project_id: 1, patient_name: "合成 花子", reason: "依頼の期限が近いか過ぎています", first_seen_at: 1793491200};
+  sandbox.api = async (kind, params) => {
+    asked.push([kind, params.cursor || null]);
+    if (!params.cursor) return {items: [item], next_cursor: "next", not_counted: [{project_id: 2, patient_name: "合成 太郎", fetch_state: "incomplete", fetch_reason_label: "合成の理由", history_floor: -1, last_complete_fetch: null}]};
+    return {items: [{...item, item_id: "b".repeat(32), patient_name: "合成 次郎"}], next_cursor: null, not_counted: []};
+  };
+  await run("showToday()");
+  const page = byId("panel-view");
+  assert.match(content(page), /期限のある作業 — 合成 花子/);
+  // Patients whose fetch is incomplete are listed apart with the patient list's fetch label, never as zero.
+  assert.match(content(page), /流入を数えられていない患者 1人[\s\S]*合成 太郎[\s\S]*一部未取得（合成の理由）/);
+  const more = page.querySelectorAll("button").find(node => node.textContent === "さらに表示");
+  await more.onclick();
+  assert.deepEqual(asked, [["followups", null], ["followups", "next"]]);
+  assert.match(content(page), /合成 次郎/);
+  assert.equal((content(page).match(/流入を数えられていない患者/g) || []).length, 1, "a later page keeps the first page's uncounted list");
+  sandbox.api = async () => ({items: [], next_cursor: null, not_counted: []});
+  await run("showToday()");
+  assert.match(content(byId("panel-view")), /対応待ちの記録は見つかりませんでした。/);
+  assert.doesNotMatch(content(byId("panel-view")), /流入を数えられていない|ありません/);
+}
 async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
-  await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkOpenMcsMissingKeepsTarget(); await checkSummaryScreen();
+  await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkOpenMcsMissingKeepsTarget(); await checkSummaryScreen(); await checkTodayScreen();
   assert.deepEqual(storageUses, [], "browser storage used");
   console.log("local chat DOM contracts passed");}
 main().catch(error => {console.error(error); process.exitCode = 1;});

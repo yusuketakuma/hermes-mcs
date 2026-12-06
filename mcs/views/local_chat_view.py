@@ -166,10 +166,21 @@ def patients(view, allowed, *, query="", cursor=None, sort="activity"):
 
 
 def followups(view, allowed, *, cursor=None, kinds=None):
-    """One page of open machine-computed follow-up rows in the caller's scope."""
+    """One page of open machine-computed follow-up rows in the caller's scope, with the uncounted patients.
+
+    The first page also lists the in-scope patients whose fetch is not complete, labelled like the patient
+    list, because their follow-ups may simply not have been read yet."""
     import followup_items
-    page = followup_items.rows(view.db, cursor=cursor, kinds=kinds, projects=allowed)
-    return {"snapshot": view.meta, **page}
+    page = followup_items.page(view, allowed, cursor=cursor, kinds=kinds)
+    uncounted = []
+    if not cursor:
+        for row in followup_items.not_counted(view, allowed):
+            reason = row.pop("fetch_reason")
+            code = None if reason is None else reason \
+                if isinstance(reason, str) and _REASON_CODE.fullmatch(reason) else "other"
+            uncounted.append({**row, "fetch_reason_label": None if code is None else "理由を判別できません"
+                              if code == "other" else notify_views.fetch_reason_ja(code)})
+    return {"snapshot": view.meta, **page, "not_counted": uncounted}
 
 
 def _patient(view, row, signals, settings):
