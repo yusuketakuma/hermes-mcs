@@ -131,6 +131,26 @@ def _canonical_readiness(ledger, cfg: dict | None) -> dict:
     return out
 
 
+def _reprocess_cap_report(progress) -> dict:
+    """Whether past-post reprocessing is waiting for the next JST day's cap window."""
+    from inference_version import is_current
+    unknown = {'status': 'unverified', 'wait_until': None, 'deferred': None, 'day': None, 'adopted': None}
+    if not isinstance(progress, dict) or not is_current(progress):
+        return unknown
+    if 'cap_day' not in progress:
+        return dict(unknown, status='none_observed')
+    day, wait = progress['cap_day'], progress.get('cap_wait_until')
+    total, deferred = progress.get('cap_total'), progress.get('cap_deferred_ids')
+    if (not isinstance(day, str) or type(total) is not int or total < 0
+            or not isinstance(deferred, list)
+            or wait is not None and (type(wait) not in (int, float) or not math.isfinite(wait))):
+        return unknown
+    waiting = wait is not None and time.time() < wait
+    return {'status': 'cap_waiting' if waiting else 'cap_deferred' if deferred else 'none_observed',
+            'wait_until': wait if waiting else None,
+            'deferred': len(deferred), 'day': day, 'adopted': total}
+
+
 def status_report(ledger, cfg: dict | None = None) -> dict:
     from semantic_metrics import audit_history, current_quality
     jobs = {"pending": 0, "failed": 0, "done": 0}
@@ -150,6 +170,7 @@ def status_report(ledger, cfg: dict | None = None) -> dict:
         "SELECT MIN(created_at) FROM fetch_jobs WHERE kind=? AND state='pending'",
         (semantic_policy.JOB_KIND,)).fetchone()[0]
     reprocess_held = {'status': 'unverified', 'count': None, 'observed_at': None}
+    reprocess_cap = _reprocess_cap_report(None)
     row = ledger.db.execute(
         'SELECT substr(payload,1,?) FROM fetch_jobs WHERE kind=? AND project_id=0 AND message_id=0',
         (semantic_drain._REPROCESS_JOB_MAX_BYTES + 1, semantic_policy.SCHED_KIND)).fetchone()
@@ -169,6 +190,7 @@ def status_report(ledger, cfg: dict | None = None) -> dict:
         if (type(held) is int and 0 <= held < 2**63
                 and type(observed) in (int, float) and math.isfinite(observed) and observed >= 0):
             reprocess_held = {'status': 'previous_scan', 'count': held, 'observed_at': observed}
+        reprocess_cap = _reprocess_cap_report(progress)
     try:
         usage = {"jev_requests_today": semantic_store.jev_usage_today(ledger)}
     except ValueError:
@@ -200,6 +222,7 @@ def status_report(ledger, cfg: dict | None = None) -> dict:
     except sqlite3.Error:
         intake_unstored = 'unverified'
     return {"semantic_jobs": jobs, "reprocess_held": reprocess_held,
+            "reprocess_cap": reprocess_cap,
             "intake_hold": intake_hold, "intake_unstored": intake_unstored,
             "audit_statuses": history["audit_statuses"],
             "canonical_readiness": _canonical_readiness(ledger, cfg),
