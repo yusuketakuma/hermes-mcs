@@ -417,7 +417,8 @@ def validate_notify(ntf: dict) -> list[str]:
                         errors.append(f"{prefix}.route_id: 既存のdefaultと重ならない一意な名前を指定してください")
                     seen.add(normalized)
                 transport = entry.get("transport")
-                tenant = {"discord": "guild_id", "slack": "team_id", "lineworks": "team_id"}.get(transport)
+                tenant = ({"discord": "guild_id", "slack": "team_id", "lineworks": "team_id"}.get(transport)
+                          if isinstance(transport, str) else None)
                 if tenant is None:
                     errors.append(f'{prefix}.transport: "discord"、"slack"、"lineworks"から選んでください')
                     continue

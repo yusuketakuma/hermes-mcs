@@ -48,3 +48,9 @@ def test_validate_notify_routes_rejects_bad_shapes_without_rejecting_valid_route
     assert any("routes[0].route_id" in error for error in errors)
     assert any("unexpected" in error for error in errors)
     assert any("routes" in error for error in mcs_config.validate_notify({"routes": {}}))
+
+
+def test_validate_notify_routes_reports_non_string_transport_without_crashing():
+    for transport in (["slack"], {"transport": "slack"}):
+        errors = mcs_config.validate_notify({"routes": [{"route_id": "x", "transport": transport}]})
+        assert any("routes[0].transport" in error for error in errors)
