@@ -60,6 +60,18 @@ async function csrfPost(route, body, csrf) {
   const unknown = reply.ok ? data === null : !data?.error && reply.status >= 500;
   return {ok: reply.ok && !unknown, unknown, status: reply.status, data: data || {}};
 }
+// The same write channel for a non-JSON answer; the caller decides whether the body is bytes or JSON.
+async function csrfPostRaw(route, body, csrf) {
+  let reply;
+  try {
+    reply = await fetch(route, {method: "POST", cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer",
+      headers: {"Content-Type": "application/json", "X-MCS-CSRF": csrf}, body: JSON.stringify(body)});
+  } catch {
+    return {ok: false, unknown: true, status: 0, reply: null};
+  }
+  return {ok: reply.ok, unknown: false, status: reply.status, reply};
+}
+
 // Runs step(attempt) now and again every `interval` ms until a step returns true. A step ends its own polling (a result, or running out of attempts).
 function pollUntil(step, interval = 4000, attempt = 0) {
   Promise.resolve(step(attempt)).then(done => {if (!done) setTimeout(() => pollUntil(step, interval, attempt + 1), interval);});

@@ -10,6 +10,7 @@ import homecare_links as links
 import homecare_records as records
 import homecare_scope
 import homecare_store
+import homecare_visit_batches as visit_batches
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 TODAY = "2026-06-15"
@@ -345,3 +346,62 @@ def test_absence_cancels_only_planned_visits_inside_its_period(db):
     assert [row["visit_id"] for row in result["visits"]] == [inside["visit_id"]]
     statuses = {row["visit_id"]: row["status"] for row in db.execute("SELECT visit_id,status FROM visits")}
     assert statuses == {inside["visit_id"]: "cancelled", outside["visit_id"]: "planned"}
+    assert db.execute("SELECT count(*) FROM visit_batches WHERE kind='core.absence'").fetchone()[0] == 1
+    assert db.execute("SELECT count(*) FROM visit_batch_items").fetchone()[0] == 1
+    again = _write(db, "absence.cancel-visits", {"actor": actor, "id": absence["absence_id"]})["record"]
+    assert again["visits"] == []
+    assert db.execute("SELECT version FROM visits WHERE visit_id=?", (inside["visit_id"],)).fetchone()[0] == 2
+    assert db.execute("SELECT count(*) FROM visit_batches").fetchone()[0] == 1
+
+
+def test_a_visit_batch_is_atomic_idempotent_and_reversible(db):
+    actor = _actor(db)
+    patient = _patient(db, actor, "合成 束")
+    operations = [{"op": "create", "values": {"patient_id": patient, "kind": "pharmacy.home_visit",
+                                              "visit_date": "2026-06-16", "start_time": "10:00"}}]
+    first = visit_batches.apply(db, REGISTRY, "core.series", operations, actor=actor, request_key="series-test-key")
+    second = visit_batches.apply(db, REGISTRY, "core.series", operations, actor=actor, request_key="series-test-key")
+    assert second["reused"] is True and second["batch"]["batch_id"] == first["batch"]["batch_id"]
+    assert db.execute("SELECT count(*) FROM visits").fetchone()[0] == 1
+
+    reverted = visit_batches.revert(db, REGISTRY, first["batch"]["batch_id"], actor=actor)
+    assert reverted["batch"]["status"] == "reverted" and not reverted["skipped"]
+    assert db.execute("SELECT status FROM visits").fetchone()[0] == "cancelled"
+    assert db.execute("SELECT count(*) FROM visit_batches WHERE kind='core.revert'").fetchone()[0] == 1
+    with pytest.raises(homecare_store.Conflict, match="batch_already_reverted"):
+        visit_batches.revert(db, REGISTRY, first["batch"]["batch_id"], actor=actor)
+
+
+def test_a_visit_batch_revert_restores_updated_values_and_skips_later_changes(db):
+    actor = _actor(db)
+    patient = _patient(db, actor, "合成 戻し")
+    created = _write(db, "visit.create", {"actor": actor, "values": {"patient_id": patient, "kind": "pharmacy.home_visit",
+                                                                     "visit_date": "2026-06-16", "start_time": "10:00"}})["record"]
+    applied = visit_batches.apply(db, REGISTRY, "core.reassign",
+                                  [{"op": "update", "visit_id": created["visit_id"], "values": {"start_time": "11:00"},
+                                    "expected_version": created["version"]}], actor=actor)
+    assert db.execute("SELECT start_time FROM visits").fetchone()[0] == "11:00"
+    reverted = visit_batches.revert(db, REGISTRY, applied["batch"]["batch_id"], actor=actor)
+    assert not reverted["skipped"] and db.execute("SELECT start_time FROM visits").fetchone()[0] == "10:00"
+
+    second = visit_batches.apply(db, REGISTRY, "core.reassign",
+                                 [{"op": "update", "visit_id": created["visit_id"], "values": {"start_time": "12:00"},
+                                   "expected_version": reverted["reverted"][0]["version"]}], actor=actor)
+    _write(db, "visit.update", {"actor": actor, "id": created["visit_id"], "values": {"note": "人が修正"},
+                                "expected_version": second["visits"][0]["version"]})
+    skipped = visit_batches.revert(db, REGISTRY, second["batch"]["batch_id"], actor=actor)
+    assert [row["skip_reason"] for row in skipped["skipped"]] == ["changed_after_batch"]
+    assert db.execute("SELECT start_time FROM visits").fetchone()[0] == "12:00"
+
+
+def test_a_failed_visit_batch_leaves_no_partial_visit_or_batch(db):
+    actor = _actor(db)
+    patient = _patient(db, actor, "合成 失敗")
+    operations = [
+        {"op": "create", "values": {"patient_id": patient, "kind": "pharmacy.home_visit", "visit_date": "2026-06-16"}},
+        {"op": "create", "values": {"patient_id": patient, "kind": "unknown.kind", "visit_date": "2026-06-16"}}]
+    with pytest.raises(records.InvalidFields) as raised:
+        visit_batches.apply(db, REGISTRY, "core.series", operations, actor=actor)
+    assert db.execute("SELECT count(*) FROM visits").fetchone()[0] == 0
+    assert db.execute("SELECT count(*) FROM visit_batches").fetchone()[0] == 0
+    assert homecare_api.error_body(raised.value)["batch_index"] == 2

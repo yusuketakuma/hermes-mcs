@@ -8,39 +8,64 @@ from homecare_records import get, require_actor
 from homecare_store import Conflict, audit, transaction
 
 
-def current(db):
-    """{patient_id: project_id} for every link whose latest row is a link."""
-    rows = db.execute("""SELECT l.patient_id,l.project_id,l.action FROM patient_mcs_links l
+KINDS = ("patient_room", "facility_group")
+
+
+def current_rows(db):
+    """The active link rows, newest action per patient/project pair."""
+    rows = db.execute("""SELECT l.patient_id,l.project_id,l.action,l.kind FROM patient_mcs_links l
         JOIN (SELECT patient_id,project_id,max(link_id) AS link_id FROM patient_mcs_links
               GROUP BY patient_id,project_id) latest USING(link_id)""")
-    return {row["patient_id"]: row["project_id"] for row in rows if row["action"] == "link"}
+    return [dict(row) for row in rows if row["action"] == "link"]
+
+
+def current(db):
+    """{patient_id: project_id} for every link whose latest row is a link."""
+    return {row["patient_id"]: row["project_id"] for row in current_rows(db)}
 
 
 def project_of(db, patient_id):
     return current(db).get(patient_id)
 
 
+def patients_of(db, project_id, *, kind=None):
+    """Ledger patients currently linked to one MCS room; a facility group room may have several."""
+    return sorted(row["patient_id"] for row in current_rows(db)
+                  if row["project_id"] == project_id and (kind is None or row["kind"] == kind))
+
+
+def residents_of(db, project_id):
+    """Residents linked to a facility group room."""
+    return patients_of(db, project_id, kind="facility_group")
+
+
 def patient_of(db, project_id):
-    return next((patient for patient, project in current(db).items() if project == project_id), None)
+    patients = patients_of(db, project_id)
+    return patients[0] if len(patients) == 1 else None
 
 
-def link_tx(db, patient_id, project_id, *, actor, reason=""):
+def link_tx(db, patient_id, project_id, *, actor, reason="", kind="patient_room"):
     """The checked patient-MCS link inside a caller's transaction."""
     if not db.in_transaction:
         raise RuntimeError("link write outside transaction")
     _check(project_id, reason)
     require_actor(db, actor)
     get(db, "patient", patient_id)
-    links = current(db)
-    if patient_id in links or project_id in links.values():
+    if kind not in KINDS:
+        raise ValueError("bad_request")
+    rows = current_rows(db)
+    if any(row["patient_id"] == patient_id for row in rows):
         raise Conflict("already_linked")
-    _record(db, patient_id, project_id, "link", actor, reason)
+    same_project = [row for row in rows if row["project_id"] == project_id]
+    if kind == "patient_room" and same_project             or kind == "facility_group" and any(row["kind"] != "facility_group" for row in same_project):
+        raise Conflict("already_linked")
+    _record(db, patient_id, project_id, "link", actor, reason, kind)
 
 
-def link(db, patient_id, project_id, *, actor, reason=""):
-    """One pharmacy patient ↔ one MCS room; a name match alone never creates a link."""
+def link(db, patient_id, project_id, *, actor, reason="", kind="patient_room"):
+    """Link a patient to their own room, or a resident to a facility group room after a person confirms it."""
     with transaction(db):
-        link_tx(db, patient_id, project_id, actor=actor, reason=reason)
+        link_tx(db, patient_id, project_id, actor=actor, reason=reason, kind=kind)
 
 
 def unlink_tx(db, patient_id, project_id, *, actor, reason=""):
@@ -49,9 +74,10 @@ def unlink_tx(db, patient_id, project_id, *, actor, reason=""):
         raise RuntimeError("link write outside transaction")
     _check(project_id, reason)
     require_actor(db, actor)
-    if current(db).get(patient_id) != project_id:
+    active = next((row for row in current_rows(db) if row["patient_id"] == patient_id), None)
+    if active is None or active["project_id"] != project_id:
         raise Conflict("not_linked")
-    _record(db, patient_id, project_id, "unlink", actor, reason)
+    _record(db, patient_id, project_id, "unlink", actor, reason, active["kind"])
 
 
 def unlink(db, patient_id, project_id, *, actor, reason=""):
@@ -61,7 +87,7 @@ def unlink(db, patient_id, project_id, *, actor, reason=""):
 
 def history(db, patient_id):
     return [dict(row) for row in db.execute(
-        "SELECT link_id,project_id,action,reason,actor_staff_id,at FROM patient_mcs_links "
+        "SELECT link_id,project_id,kind,action,reason,actor_staff_id,at FROM patient_mcs_links "
         "WHERE patient_id=? ORDER BY link_id DESC", (patient_id,))]
 
 
@@ -89,8 +115,8 @@ def _check(project_id, reason):
         raise ValueError("bad_reason")
 
 
-def _record(db, patient_id, project_id, action, actor, reason):
-    cursor = db.execute("INSERT INTO patient_mcs_links(patient_id,project_id,action,reason,actor_staff_id,at) "
-                        "VALUES(?,?,?,?,?,?)", (patient_id, project_id, action, reason.strip(), actor, time.time()))
+def _record(db, patient_id, project_id, action, actor, reason, kind):
+    cursor = db.execute("INSERT INTO patient_mcs_links(patient_id,project_id,action,kind,reason,actor_staff_id,at) "
+                        "VALUES(?,?,?,?,?,?,?)", (patient_id, project_id, action, kind, reason.strip(), actor, time.time()))
     audit(db, actor, f"patient.{action}_mcs", patient_id, None,
-          {"link_id": cursor.lastrowid, "project_id": project_id, "reason": reason.strip()})
+          {"link_id": cursor.lastrowid, "project_id": project_id, "kind": kind, "reason": reason.strip()})

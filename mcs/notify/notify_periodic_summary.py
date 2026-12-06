@@ -32,8 +32,10 @@ from mcs_config import positive_number_problem
 from medication_queries import CHANGE_ACTIONS, med_capability_evidence, med_is_patient_current
 from mcs_queries import JST
 from notify_card_identity import plain_notice, project_display_name
+from notify_preview import masked_name, preview_privacy
 from notify_render import live_notification_rows
 from structured_view import structured_summary
+import homecare_mcs_context
 import summary_markup as markup
 from summary_schedule import due_slot, next_slot, settings as settings
 
@@ -148,7 +150,7 @@ def _waiting(db, row, now) -> bool:
         and mcs_queries.current_message_facts(db, row["message_id"]) is None
 
 
-def collect(db, cfg, since: float, now: float) -> dict | None:
+def collect(db, cfg, since: float, now: float, *, homecare=None) -> dict | None:
     """The record for posts first seen from ``since``: the window ends at ``now`` or just before
     the first post still waiting for extraction. None when only waiting posts exist so far."""
     rows = _rows(db, cfg, since, now)
@@ -161,6 +163,8 @@ def collect(db, cfg, since: float, now: float) -> dict | None:
     target_words = own_target_words(sig_cfg, db)
     record = {"since": since, "until": until, "total": len(rows), "other": 0, "attachment_only": 0, "unfetched": 0,
               "own": own_names[0] if own_names else None, "entries": []}
+    on_date = datetime.fromtimestamp(now, JST).date().isoformat()
+    places = homecare_mcs_context.projects(homecare, [row["project_id"] for row in rows], on_date=on_date)
     for row in rows:
         facts = mcs_queries.current_message_facts(db, row["message_id"])
         if not (row["body_text"] or "").strip():
@@ -173,9 +177,11 @@ def collect(db, cfg, since: float, now: float) -> dict | None:
         if section == "other":
             record["other"] += 1
             continue
-        record["entries"].append({
-            "section": section, "project_id": row["project_id"], "message_id": row["message_id"],
-            "posted_at": row["posted_at_ts"] or row["first_seen"], "summary": summary})
+        entry = {"section": section, "project_id": row["project_id"], "message_id": row["message_id"],
+                 "posted_at": row["posted_at_ts"] or row["first_seen"], "summary": summary}
+        if row["project_id"] in places:
+            entry["homecare"] = homecare_mcs_context.stored(places[row["project_id"]])
+        record["entries"].append(entry)
     return record
 
 
@@ -183,7 +189,32 @@ def _when(moment, today) -> str:
     return f"{moment:%H:%M}" if moment.date() == today else f"{moment.month}/{moment.day} {moment:%H:%M}"
 
 
-def render_text(db, record, *, subtext: bool = False) -> str:
+_ABSENCE_LABELS = {"hospital": "入院中", "overnight": "外泊中", "short_stay": "短期入所中", "pause": "休止中"}
+
+
+def _homecare_suffix(project, base, privacy) -> str:
+    """A compact place/status suffix; a facility group is never drawn as if it were one resident."""
+    if not isinstance(project, dict) or not project.get("residents"):
+        return ""
+    residents = project["residents"]
+    if privacy == "minimal":
+        return ""
+    if project.get("kind") == "facility_group":
+        facilities = sorted({r.get("facility_name") for r in residents if r.get("facility_name")})
+        facility = facilities[0] if len(facilities) == 1 else "複数施設" if facilities else "施設"
+        if facility == base:
+            facility = "施設"
+        return f"（{facility}グループ・入居者{len(residents)}名・入居者未仕分け）"
+    resident = residents[0]
+    room = resident.get("room_label") if privacy == "full" else ""
+    place = " ".join(part for part in (resident.get("facility_name"), resident.get("unit_name"), room) if part)
+    parts = [place] if place else []
+    if resident.get("absence_kind") in _ABSENCE_LABELS:
+        parts.append(_ABSENCE_LABELS[resident["absence_kind"]])
+    return f"（{'・'.join(parts)}）" if parts else ""
+
+
+def render_text(db, record, *, subtext: bool = False, homecare=None, privacy="full") -> str:
     """The record as the chat text, in ``summary_markup``'s line grammar: a title, one line of
     counts that names every icon, each post led by its icon, and one line of notes. Patient names
     are resolved here, not stored. ``subtext`` writes the notes in Discord's small text."""
@@ -200,7 +231,12 @@ def render_text(db, record, *, subtext: bool = False) -> str:
     for key, entries in grouped.items():
         for entry in entries:
             who = plain_notice(project_display_name(db, entry["project_id"]), 40) or f"project {entry['project_id']}"
-            summary = None if key == "unsummarized" else (
+            if privacy == "minimal":
+                who = "施設グループ" if (entry.get("homecare") or {}).get("kind") == "facility_group" else "患者記録"
+            elif privacy == "initial" and (entry.get("homecare") or {}).get("kind") != "facility_group":
+                who = masked_name(who)
+            who += _homecare_suffix(homecare_mcs_context.resolve(homecare, entry.get("homecare")), who, privacy)
+            summary = None if key == "unsummarized" or privacy == "minimal" else (
                 plain_notice(entry["summary"], SUMMARY_CAP) or "要約なし（本文を確認してください）")
             lines.append(markup.entry(SECTIONS[key][0], markup.literal(who),
                                       _when(datetime.fromtimestamp(entry["posted_at"], JST), end.date()),
@@ -219,6 +255,15 @@ def render_text(db, record, *, subtext: bool = False) -> str:
     if notes:
         lines.append(markup.note(" ／ ".join(notes), subtext=subtext))
     return "\n".join(lines)
+
+
+def _open_homecare():
+    """The site's home-care ledger when one already exists; the summary never creates it just to annotate itself."""
+    import mcs_util
+    import homecare_modules
+    import homecare_store
+    path = homecare_store.default_path(mcs_util.HOME)
+    return homecare_store.connect(path, [homecare_modules.CORE]) if path.exists() else None
 
 
 def maybe_issue(ledger, cfg, now=None) -> int:
@@ -241,14 +286,20 @@ def maybe_issue(ledger, cfg, now=None) -> int:
         since = now - FIRST_WINDOW_S
     # the read-heavy body is built outside the write lock; the insert
     # re-checks that no other writer issued a summary meanwhile
-    record = collect(db, cfg, max(since, now - DAY_S), now)
-    if record is None:
-        return 0                     # only waiting posts so far — the next run looks again
-    upcoming = next_slot(s, now)
-    record.update(slot=slot.isoformat(), upcoming=upcoming.isoformat() if upcoming else None,
-                  skipped=len(_rows(db, cfg, since, now - DAY_S)) if since < now - DAY_S else 0)
-    target = notify_sender.target(cfg or {}, KIND)
-    text = render_text(db, record, subtext=(target or "").startswith("discord:"))
+    homecare = _open_homecare()
+    try:
+        record = collect(db, cfg, max(since, now - DAY_S), now, homecare=homecare)
+        if record is None:
+            return 0                     # only waiting posts so far — the next run looks again
+        upcoming = next_slot(s, now)
+        record.update(slot=slot.isoformat(), upcoming=upcoming.isoformat() if upcoming else None,
+                      skipped=len(_rows(db, cfg, since, now - DAY_S)) if since < now - DAY_S else 0)
+        target = notify_sender.target(cfg or {}, KIND)
+        text = render_text(db, record, subtext=(target or "").startswith("discord:"), homecare=homecare,
+                           privacy=preview_privacy(cfg))
+    finally:
+        if homecare is not None:
+            homecare.close()
     with db:
         db.execute("BEGIN IMMEDIATE")
         if mcs_queries.latest_artifact(db, KIND)[0] != last_id:

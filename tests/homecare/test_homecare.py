@@ -140,7 +140,7 @@ def test_database_is_private_migrated_per_module_and_reopenable(tmp_path):
     assert path.stat().st_mode & 0o777 == 0o600 and path.parent.stat().st_mode & 0o777 == 0o700
     again = homecare_store.connect(path, REGISTRY.modules)
     assert [tuple(row) for row in again.execute("SELECT module, number FROM schema_migrations")] == [
-        ("core", 1), ("core", 2), ("core", 3), ("core", 4), ("core", 5), ("core", 6), ("core", 7), ("core", 8), ("core", 9),
+        ("core", 1), ("core", 2), ("core", 3), ("core", 4), ("core", 5), ("core", 6), ("core", 7), ("core", 8), ("core", 9), ("core", 10), ("core", 11), ("core", 12),
         ("pharmacy", 1), ("pharmacy", 2)]
     again.close()
 
@@ -443,9 +443,10 @@ def test_an_existing_file_that_is_not_a_homecare_database_is_left_untouched(tmp_
         other.close()
 
 
-def test_links_are_one_to_one_append_only_and_suggested_only_on_exact_name(db):
+def test_patient_rooms_are_one_to_one_and_facility_groups_hold_many_residents(db):
     me = first_staff(db)
     one, two = patient(db, me["staff_id"]), patient(db, me["staff_id"], name="合成 太郎")
+    three = patient(db, me["staff_id"], name="合成 次郎")
     mcs = [{"project_id": 11, "patient_name": "合成　花子"}, {"project_id": 12, "patient_name": "合成 花"}]
     assert [row["project_id"] for row in links.candidates(db, one["patient_id"], mcs)] == [11]
     links.link(db, one["patient_id"], 11, actor=me["staff_id"])
@@ -453,13 +454,22 @@ def test_links_are_one_to_one_append_only_and_suggested_only_on_exact_name(db):
     with pytest.raises(homecare_store.Conflict, match="already_linked"):
         links.link(db, two["patient_id"], 11, actor=me["staff_id"])
     with pytest.raises(homecare_store.Conflict, match="already_linked"):
+        links.link(db, two["patient_id"], 11, actor=me["staff_id"], kind="facility_group")
+    with pytest.raises(homecare_store.Conflict, match="already_linked"):
         links.link(db, one["patient_id"], 12, actor=me["staff_id"])
+    links.link(db, two["patient_id"], 13, actor=me["staff_id"], kind="facility_group")
+    links.link(db, three["patient_id"], 13, actor=me["staff_id"], kind="facility_group")
+    assert links.residents_of(db, 13) == [two["patient_id"], three["patient_id"]]
+    assert links.patient_of(db, 13) is None
+    with pytest.raises(homecare_store.Conflict, match="already_linked"):
+        links.link(db, patient(db, me["staff_id"], name="合成 花子2")["patient_id"], 13,
+                   actor=me["staff_id"], kind="patient_room")
     with pytest.raises(homecare_store.Conflict, match="not_linked"):
         links.unlink(db, two["patient_id"], 11, actor=me["staff_id"])
     links.unlink(db, one["patient_id"], 11, actor=me["staff_id"], reason="合成の取り違え")
     assert links.project_of(db, one["patient_id"]) is None
-    links.link(db, two["patient_id"], 11, actor=me["staff_id"])
-    assert [row["action"] for row in links.history(db, one["patient_id"])] == ["unlink", "link"]  # newest first
+    links.link(db, one["patient_id"], 11, actor=me["staff_id"])
+    assert [row["action"] for row in links.history(db, one["patient_id"])] == ["link", "unlink", "link"]  # newest first
     for statement in ("UPDATE patient_mcs_links SET project_id=99", "DELETE FROM patient_mcs_links",
                       "UPDATE audit_events SET kind='x'", "DELETE FROM audit_events"):
         with pytest.raises(sqlite3.IntegrityError, match="append_only"):
@@ -494,7 +504,7 @@ def test_bulk_link_audit_records_every_row_room_not_the_top_level_project(server
         ("homecare.link.bulk", [11, 12], "submit")]
 
 
-def test_bulk_link_candidates_exclude_groups_and_partial_failures_keep_success(db):
+def test_bulk_link_candidates_exclude_group_suggestions_but_explicit_group_links_succeed(db):
     me = first_staff(db)
     one = patient(db, me["staff_id"])
     two = patient(db, me["staff_id"], name="合成 太郎", kana="ゴウセイ タロウ")
@@ -514,16 +524,19 @@ def test_bulk_link_candidates_exclude_groups_and_partial_failures_keep_success(d
             {"patient": two["patient_id"], "project": 11},
             {"patient": two["patient_id"], "project": 13}]},
         registry=REGISTRY, allowed=None, mcs_patients=scope)
-    assert result["linked"] == 1
+    assert result["linked"] == 2
     assert [(row["ok"], row["error"] if not row["ok"] else None) for row in result["results"]] == [
-        (True, None), (False, "already_linked"), (False, "project_not_allowed")]
+        (True, None), (False, "already_linked"), (True, None)]
     assert links.project_of(db, one["patient_id"]) == 11
-    assert links.project_of(db, two["patient_id"]) is None
+    assert links.residents_of(db, 13) == [two["patient_id"]]
     assert links.history(db, one["patient_id"])[0]["reason"] == "導入時の確認"
-    with pytest.raises(ValueError, match="project_not_allowed"):  # the single link refuses a group room too
-        homecare_api.write(db, "link", {"patient": two["patient_id"], "project": 13, "actor": me["staff_id"]},
-                           registry=REGISTRY, allowed=None, mcs_patients=scope)
-    assert links.project_of(db, two["patient_id"]) is None
+    three = patient(db, me["staff_id"], name="合成 次郎")
+    homecare_api.write(db, "link", {"patient": three["patient_id"], "project": 13, "actor": me["staff_id"]},
+                       registry=REGISTRY, allowed=None, mcs_patients=scope)
+    assert links.residents_of(db, 13) == [two["patient_id"], three["patient_id"]]
+    linked = homecare_api.read(db, "linked", {"project": 13}, registry=REGISTRY, mcs_patients=scope)
+    assert linked["patient"] is None and [row["patient_id"] for row in linked["patients"]] == [
+        two["patient_id"], three["patient_id"]]
     read = homecare_api.read(db, "link-candidates", {}, registry=REGISTRY, mcs_patients=scope)
     assert [row["project_id"] for row in read["rooms"]] == [12, 14]
     assert all(row["patient_id"] != one["patient_id"] for row in read["patients"])
@@ -1747,3 +1760,62 @@ def test_core_event_kinds_work_without_an_occupation_module(tmp_path):
                                                   "title": "合成研修"}, actor=me["staff_id"])
     assert made["kind"] == "core.training" and "pharmacy.counter_shift" not in registry.event_kinds
     connection.close()
+
+
+def test_daily_visit_output_is_audited_csv_safe_and_print_html_uses_the_static_stylesheet(db):
+    me = first_staff(db)
+    actor = me["staff_id"]
+    row = patient(db, actor, name="=合成 花子", address="東京都合成区1-2-3")
+    visits.create(db, REGISTRY, {"patient_id": row["patient_id"], "staff_id": actor, "kind": "pharmacy.home_visit",
+                                 "visit_date": "2026-06-15", "start_time": "10:00"}, actor=actor)
+    answer = homecare_api.write(db, "output", {"actor": actor, "report": "daily-visits", "format": "csv",
+                                               "fieldset": "address", "scope": {"date": "2026-06-15"}},
+                                registry=REGISTRY, allowed=None, mcs_patients=list)
+    assert answer.mime == "text/csv; charset=utf-8" and answer.headers[0][0] == "Content-Disposition"
+    text = answer.data.decode("utf-8-sig")
+    assert "'=合成 花子" in text and "東京都合成区1-2-3" in text
+    facility = facilities.create_facility(db, {"name": "合成施設"}, actor=actor)
+    unit = facilities.create_unit(db, {"facility_id": facility["facility_id"], "name": "北棟"}, actor=actor)
+    facilities.start_residency(db, {"patient_id": row["patient_id"], "facility_id": facility["facility_id"],
+                                    "unit_id": unit["unit_id"], "started_on": "2026-06-01", "room_label": "101"}, actor=actor)
+    answer = homecare_api.write(db, "output", {"actor": actor, "report": "daily-visits", "format": "csv",
+                                               "scope": {"date": "2026-06-15"}}, registry=REGISTRY, allowed=None,
+                                mcs_patients=list)
+    assert "合成施設 / 北棟 / 101" in answer.data.decode("utf-8-sig")
+    logged = db.execute("SELECT report,format,fieldset,row_count,scope_json FROM output_events").fetchone()
+    assert tuple(logged[:4]) == ("daily-visits", "csv", "address", 1)
+    assert json.loads(logged[4]) == {"date": "2026-06-15", "staff_id": None}
+
+    printed = homecare_api.write(db, "output", {"actor": actor, "report": "daily-visits", "format": "print",
+                                                "fieldset": "standard", "scope": {"date": "2026-06-15"}},
+                                 registry=REGISTRY, allowed=None, mcs_patients=list)
+    page = printed.data.decode()
+    assert printed.mime == "text/html; charset=utf-8" and "homecare.css" in page
+    assert "<script" not in page and "style=" not in page and "=合成 花子" in page
+    assert db.execute("SELECT count(*) FROM output_events").fetchone()[0] == 3
+
+
+def test_output_rendering_failure_leaves_no_output_record(db):
+    me = first_staff(db)
+    actor = me["staff_id"]
+    row = patient(db, actor, name="合成😀花子")
+    visits.create(db, REGISTRY, {"patient_id": row["patient_id"], "kind": "pharmacy.home_visit",
+                                 "visit_date": "2026-06-15"}, actor=actor)
+    with pytest.raises(ValueError, match="output_unencodable"):
+        homecare_api.write(db, "output", {"actor": actor, "report": "daily-visits", "format": "csv",
+                                          "encoding": "cp932", "scope": {"date": "2026-06-15"}},
+                           registry=REGISTRY, allowed=None, mcs_patients=list)
+    assert db.execute("SELECT count(*) FROM output_events").fetchone()[0] == 0
+
+
+def test_output_route_returns_csv_bytes_with_a_download_header(server):
+    db = homecare_store.connect(server.homecare, REGISTRY.modules)
+    me = first_staff(db)
+    row = patient(db, me["staff_id"])
+    visits.create(db, REGISTRY, {"patient_id": row["patient_id"], "kind": "pharmacy.home_visit",
+                                 "visit_date": "2026-06-15"}, actor=me["staff_id"])
+    db.close()
+    status, data, mime, headers = post(server, {"actor": me["staff_id"], "report": "daily-visits", "format": "csv",
+                                                "scope": {"date": "2026-06-15"}}, op="output")
+    assert status == 200 and mime.startswith("text/csv") and data.startswith(b"\xef\xbb\xbf")
+    assert any(name == "Content-Disposition" and "daily-visits-2026-06-15.csv" in value for name, value in headers)

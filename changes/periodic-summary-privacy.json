@@ -1,0 +1,14 @@
+{
+  "category": "changed",
+  "title": "まとめ配信が通知プレビューのプライバシー設定に従う",
+  "summary": "notify.preview_privacyをinitialにすると患者名を伏せ、minimalにすると患者名・施設名・居室と投稿要約をまとめ配信へ出しません。施設グループは患者名ではないためinitialでも施設名を残します。",
+  "upgrade": "まとめ配信で患者情報を抑える場合は、既存のnotify.preview_privacyをinitialまたはminimalに設定してください。既定のfullでは表示は変わりません。",
+  "details": [
+    "initialでは患者名を1文字目だけにし、居室番号を省略します。施設名・ユニット名と入院や外泊の状態は残ります。",
+    "minimalでは患者記録または施設グループという表示に置き換え、施設名・居室・投稿要約を出しません。"
+  ],
+  "refs": [
+    "mcs/notify/notify_periodic_summary.py",
+    "tests/notify/test_notify_periodic_summary.py"
+  ]
+}

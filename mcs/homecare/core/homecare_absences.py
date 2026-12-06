@@ -68,7 +68,7 @@ def end(db, absence_id, ended_on, *, actor):
 
 def cancel_visits(db, registry, absence_id, *, actor):
     """Cancel every still-planned visit inside one absence in the same transaction, visit by visit in the audit."""
-    import homecare_visits as visits
+    import homecare_visit_batches as visit_batches
     with homecare_store.transaction(db):
         records.require_actor(db, actor)
         row = absence(db, absence_id)
@@ -76,8 +76,15 @@ def cancel_visits(db, registry, absence_id, *, actor):
             "SELECT visit_id,version FROM visits WHERE patient_id=? AND status='planned' AND visit_date>=? "
             "AND (? IS NULL OR visit_date<=?) ORDER BY visit_date,visit_id",
             (row["patient_id"], row["started_on"], row["ended_on"], row["ended_on"])).fetchall()
-        updated = [visits.update_tx(db, registry, visit["visit_id"], {"status": "cancelled"},
-                                    expected_version=visit["version"], actor=actor) for visit in planned]
+        operations = [{"op": "update", "visit_id": visit["visit_id"], "values": {"status": "cancelled"},
+                       "expected_version": visit["version"]} for visit in planned]
+        if operations:
+            applied = visit_batches.apply_tx(db, registry, "core.absence", operations, actor=actor,
+                                             source={"absence_id": absence_id},
+                                             request_key=f"absence-cancel-visits-{absence_id}")
+            updated = applied["visits"]
+        else:
+            updated = []
     return {"absence": row, "visits": updated}
 
 
