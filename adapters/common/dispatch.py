@@ -284,7 +284,7 @@ def dispatch_operation(data: dict, settings: dict[str, Any],
             identity.get("transport"), "discord")
         got = summary.answer(settings["snapshot"], data.get("scope", ""),
                              allowed=projects.summary_scope(settings),
-                             dialect=dialect, names=False)
+                             dialect=dialect, names=False, actor=actor(identity))
         if "error" in got:
             return _Shown(got["error"], outcome="summary_unavailable")
         return _Shown(got["text"], patients=got.get("project_ids", ()))

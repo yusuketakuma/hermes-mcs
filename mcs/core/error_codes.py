@@ -154,7 +154,7 @@ KNOWN_ERROR_CODES = frozenset({
     "witness_value", "worker_not_stopped", "worker_reason_invalid", "worker_status_path_invalid", "worker_stop_unverified", "worker_transport_invalid",
     # Raised literals found by tests/core/test_error_code_registry.py (2026-11-23).
     "RELEASE_AUTO_REQUEST_INVALID", "RELEASE_HEALTH_INVALID", "RESERVED_OWNER_BYTES", "SDC_RUNTIME_ENTRY_LOCK_REENTRY", "SDC_TELEMETRY_CONNECTION_REQUIRED", "SDC_TELEMETRY_OUTBOX_INVALID", "SDC_TELEMETRY_POLICY_INVALID", "SDC_TELEMETRY_RUNTIME_UNKNOWN", "STAGE_DIR",
-    "STAGE_TARGET", "actor_required", "admin_required", "anthropic_profile_invalid", "attachment_paid_scan_incomplete", "bad_arguments", "bad_identities", "bad_master_impact",
+    "STAGE_TARGET", "actor_required", "admin_required", "anthropic_profile_invalid", "attachment_paid_scan_incomplete", "bad_arguments", "bad_identities", "bad_master_impact", "identity_already_linked",
     "bad_names", "bad_processing_header_quiet", "bad_reason", "bad_request", "bad_scope", "bad_since", "configuration_unreadable", "context_role_invalid", "database_unverified",
     "drug_catalog_code", "drug_catalog_limit", "drug_catalog_query", "extract_proof_prior_missing", "extract_scope_invalid", "extract_upgrade_scope_unverified", "fresh_resume_unverified", "historical_contracts_invalid",
     "invalid_fields", "invalid_previsit_limit", "invalid_previsit_time", "local_rebuild_after_invalid", "local_rebuild_database_unverified", "local_rebuild_limit_invalid", "max_bytes_invalid", "not_found", "not_qualified",

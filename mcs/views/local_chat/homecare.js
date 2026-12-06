@@ -1,7 +1,7 @@
 "use strict";
 // Home-care core screens (staff, patient register, visit day board, MCS links). Shares $, el, api, fail, state and the UI kit with app.js.
 // Occupation modules add their own sections; the core only reads their declared qualifications, roles and visit kinds from api/hc/meta.
-const hc = {enabled: false, notice: null, page: null, printSheet: null, routes: false, csrf: "", actor: null, resident: false, user: null, meta: {qualifications: {}, roles: {}, visit_kinds: {}}, staff: [], patients: [], patient: null, day: null, mode: "patients", patientView: "mcs", patientSection: null, request: 0, view: 0, linkRequest: 0, scope: "all", scopeResolved: null,
+const hc = {enabled: false, notice: null, page: null, printSheet: null, routes: false, csrf: "", actor: null, resident: false, user: null, meta: {qualifications: {}, roles: {}, visit_kinds: {}}, staff: [], identityCandidates: [], patients: [], patient: null, day: null, mode: "patients", patientView: "mcs", patientSection: null, request: 0, view: 0, linkRequest: 0, scope: "all", scopeResolved: null,
   // Occupation modules register their own register section and visit-sheet card here (see pharmacy.js).
   modules: {}};
 const VISIT_STATUS = {planned: "予定", done: "実施", cancelled: "中止"};
@@ -25,7 +25,7 @@ const STAFF_FORM = [
   ["tailscale_login", "Tailscale のログイン名"], ["admin", "管理者（職員の登録・変更ができる）", "checkbox", false],
   ["active", "在籍", "checkbox", true]];
 const HC_ERRORS = {version_conflict: "ほかの人が先に更新しました。最新を読み直してから、もう一度やり直してください。入力した内容は残しています。",
-  already_linked: "この患者か MCS の患者は、すでに別の相手と対応付けられています。", not_linked: "対応付けが見つかりません。読み直してください。",
+  already_linked: "この患者か MCS の患者は、すでに別の相手と対応付けられています。", identity_already_linked: "この外部の利用者IDは、すでに別の職員に登録されています。", not_linked: "対応付けが見つかりません。読み直してください。",
   already_assigned: "この職員はすでにこの役割の担当です。", admin_required: "この操作は管理者だけができます。",
   not_qualified: "この役割に必要な資格を持つ在籍中の職員を選んでください。", role_not_allowed: "この役割は今は使えません。", still_assigned: "担当を持っています。先に担当を交代するか外してください。", team_changed: "ほかの人が先に担当を変えました。最新のケアチームを読み直しました。",
   visit_not_qualified: "この種類の訪問を「実施」にできるのは、必要な資格を持つ職員だけです。記録する人と訪問した職員を確かめてください。",
@@ -210,7 +210,7 @@ function rowTable(headers) {
 }
 const emptyRow = (text, span) => {const row = el("tr", null, "hc-empty"), cell = el("td", text); cell.colSpan = span; row.append(cell); return row;};
 // One record per row; opening it shows its edit form on the row below, built when first opened.
-function expandRow(cells, makeForm, span) {
+function expandRow(cells, makeForm, span, onToggle) {
   const row = el("tr", null, "hc-open"), formRow = el("tr", null, "hc-form-row"), holder = el("td");
   holder.colSpan = span; formRow.append(holder); formRow.hidden = true;
   cells.forEach((value, index) => {
@@ -227,8 +227,10 @@ function expandRow(cells, makeForm, span) {
     const open = formRow.hidden;
     if (open && !holder.firstChild) holder.append(makeForm());
     formRow.hidden = !open; row.classList.toggle("open", open); toggle.setAttribute("aria-expanded", String(open));
+    if (onToggle) onToggle(open);
   };
   const pair = document.createDocumentFragment(); pair.append(row, formRow);
+  pair.open = () => {if (formRow.hidden) row.onclick({target: row});};
   return pair;
 }
 const clipped = text => text ? el("span", text.split("\n")[0], "hc-clip") : "";
@@ -297,6 +299,7 @@ function markPatient(patientId) {
 }
 async function loadStaff() {
   hc.staff = (await api("hc/staff")).items;
+  try {hc.identityCandidates = (await api("hc/identity-candidates")).items;} catch {hc.identityCandidates = [];}
   const select = $("hc-actor"); select.replaceChildren(el("option", "操作者を選択"));
   select.firstChild.value = "";
   for (const person of hc.staff.filter(s => s.active)) {const option = el("option", person.name); option.value = String(person.staff_id); select.append(option);}
@@ -305,6 +308,85 @@ async function loadStaff() {
     // On the tailnet the server knows who is writing from the Tailscale login; the choice is shown, not made.
     hc.actor = hc.user?.staff_id ?? null; select.value = hc.actor == null ? "" : String(hc.actor); select.disabled = true;
   }
+}
+const IDENTITY_KINDS = {slack_user: "Slack", discord_user: "Discord", lineworks_user: "LINE WORKS", mcs_sender: "MCS"};
+function identityManager(person, refresh) {
+  const wrap = el("div"), form = recordForm("staff", STAFF_FORM, person, refresh), section = el("section", null, "hc-identities");
+  wrap.append(form, section);
+  const render = () => {
+    section.replaceChildren(el("h3", "外部の利用者ID"));
+    const me = hc.staff.find(s => s.staff_id === hc.actor), canManage = Boolean(me?.admin);
+    const active = (person.identities || []).filter(row => !row.ended_at);
+    if (!active.length) section.append(el("p", "登録されている外部IDはありません。", "state-note"));
+    const list = el("ul", null, "hc-identity-list");
+    for (const row of active) {
+      const item = el("li"), end = el("button", "終了", "reply-link");
+      item.append(`${IDENTITY_KINDS[row.kind] || row.kind}: ${row.external_id}`);
+      if (canManage) {
+        end.type = "button";
+        end.onclick = async () => {
+          if (!globalThis.confirm(`${person.name}の${IDENTITY_KINDS[row.kind] || row.kind} IDの対応を終了します。`)) return;
+          try {
+            const answer = await hcPost("identity.end", {id: row.identity_id}, {quiet: true});
+            person.identities = (person.identities || []).map(x => x.identity_id === row.identity_id ? answer.record : x);
+            render();
+          } catch (error) {globalThis.alert(error.message || "終了できませんでした");}
+        };
+        item.append(" ", end);
+      }
+      list.append(item);
+    }
+    if (active.length) section.append(list);
+    if (!canManage) {
+      section.append(el("p", "外部IDの登録・終了は管理者だけができます。", "state-note"));
+      return;
+    }
+    const formNode = el("form", null, "hc-form"), kind = el("select"), external = el("input"), picker = el("select"), save = el("button", "IDを登録", "button button-primary"), message = el("p", null, "state-note");
+    for (const [value, label] of Object.entries(IDENTITY_KINDS)) {const option = el("option", label); option.value = value; kind.append(option);}
+    external.name = "external_id"; external.maxLength = 200; external.autocomplete = "off";
+    const sourceLabel = row => row.sources?.includes("mcs_roster") ? "MCS名簿" : "通知操作";
+    const fillCandidates = () => {
+      picker.replaceChildren(el("option", "観測候補から選ぶ"));
+      picker.firstChild.value = "";
+      const linked = new Set(active.filter(row => row.kind === kind.value).map(row => row.external_id));
+      const rows = (hc.identityCandidates || []).filter(row => row.kind === kind.value && !linked.has(row.external_id));
+      for (const row of rows) {
+        const option = el("option", `${row.label || row.external_id}（${sourceLabel(row)}）`);
+        option.value = row.external_id; picker.append(option);
+      }
+      picker.disabled = !rows.length;
+    };
+    let picked = false;
+    kind.onchange = () => {
+      if (picked) external.value = "";
+      picked = false;
+      fillCandidates();
+    };
+    picker.onchange = () => {
+      picked = Boolean(picker.value);
+      if (picker.value) external.value = picker.value;
+    };
+    external.oninput = () => {picked = false;};
+    fillCandidates();
+    const kindLabel = el("label", null, "hc-field"), pickerLabel = el("label", null, "hc-field"), externalLabel = el("label", null, "hc-field");
+    kindLabel.append(el("span", "種類"), kind);
+    pickerLabel.append(el("span", "観測候補"), picker);
+    externalLabel.append(el("span", "外部ID"), external);
+    formNode.append(kindLabel, pickerLabel, externalLabel, save, message);
+    section.append(el("p", "候補はMCS名簿と通知操作で観測されたIDです。氏名だけでは結ばず、管理者が利用者IDを確認して登録します。Slackは teamID:userID、LINE WORKSは teamID:userID、DiscordはユーザーID、MCSは送信者IDです。", "state-note"), formNode);
+    formNode.onsubmit = async event => {
+      event.preventDefault(); save.disabled = true; message.textContent = "";
+      try {
+        const answer = await hcPost("identity.create", {values: {staff_id: person.staff_id, kind: kind.value, external_id: external.value}}, {quiet: true});
+        person.identities = [answer.record, ...(person.identities || [])];
+        render();
+      } catch (error) {
+        message.textContent = error.message || "登録できませんでした"; save.disabled = false;
+      }
+    };
+  };
+  render();
+  return wrap;
 }
 function showStaff() {
   const current = hcScreen(); closeDetail(); markPatient(null);
@@ -320,8 +402,11 @@ function showStaff() {
   for (const person of hc.staff) {
     const name = el("span", person.name); if (person.kana) name.append(el("small", person.kana));
     const held = el("span", null, "chips"); held.append(...person.qualifications.map(code => chip(qualificationLabel(code), "info")));
-    body.append(expandRow([name, held, person.admin ? chip("管理者", "warn") : "", person.tailscale_login,
-      person.active ? chip("在籍", "done") : chip("退職", "muted")], () => recordForm("staff", STAFF_FORM, person, refresh), 5));
+    const pair = expandRow([name, held, person.admin ? chip("管理者", "warn") : "", person.tailscale_login,
+      person.active ? chip("在籍", "done") : chip("退職", "muted")], () => identityManager(person, refresh), 5,
+      open => {if (open) hc.openStaffId = person.staff_id; else if (hc.openStaffId === person.staff_id) hc.openStaffId = null;});
+    body.append(pair);
+    if (hc.openStaffId === person.staff_id) pair.open();
   }
   const intro = firstRun ? [el("p", hc.resident ? `最初に自分を職員として登録してください。今の Tailscale のログイン（${hc.login}）がこの人に結び付き、管理者になります。` : "最初に自分を職員として登録してください。登録した人がそのまま操作者と管理者になります。", "state-note")] : [];
   const sessionActions = [add.button];
@@ -1996,6 +2081,7 @@ async function initHomecare() {
     $("hc-tools").hidden = false; renderScreenNav(); renderPatientViewSwitch();
     $("hc-actor").onchange = () => {
       hc.actor = $("hc-actor").value ? Number($("hc-actor").value) : null;
+      if (hc.mode === "office") showStaff();
       if (hc.scope !== "all") applyScope().then(() => setScreen(hc.mode, hc.mode === "patients" ? {view: hc.patientView} : {})).catch(fail);
     };
     state.onSelect = showLinkedPharmacyPatient;

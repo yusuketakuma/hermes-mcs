@@ -124,8 +124,8 @@ def test_native_json_summary_uses_channel_display_contract(tmp_path, monkeypatch
     parts = {"containers": [{"type": "heading", "text": "合成サマリー"}],
              "footer": [{"type": "text", "text": "合成データの確認結果"}]}
 
-    def computed(_snapshot, _scope, *, allowed, dialect, names):
-        assert allowed == [1] and names is False
+    def computed(_snapshot, _scope, *, allowed, dialect, names, actor=None):
+        assert allowed == [1] and names is False and actor is not None
         return {"text": notify_render.parts_text(parts, dialect), "parts": parts}
 
     monkeypatch.setattr(summary, "answer", computed)
