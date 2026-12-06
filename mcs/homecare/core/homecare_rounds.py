@@ -198,7 +198,7 @@ def update(db, registry, round_id, values, *, expected_version, actor):
         for child in _children(db, round_id):
             if child["status"] == "planned" and (child["staff_id"], child["start_time"]) != (row["staff_id"], row["start_time"]):
                 visits.update_tx(db, registry, child["visit_id"], {"staff_id": row["staff_id"], "start_time": row["start_time"]},
-                                 expected_version=child["version"], actor=actor)
+                                 expected_version=child["version"], actor=actor, in_round=True)
         after = round_row(db, round_id)
         homecare_store.audit(db, actor, "visit_round.update", round_id, _audited(before), _audited(after))
     return after
@@ -310,7 +310,7 @@ def set_status(db, registry, round_id, status, *, expected_version, actor):
                 try:
                     visits.update_tx(db, registry, child["visit_id"],
                                      {"status": "done", "staff_id": child["staff_id"] or before["staff_id"]},
-                                     expected_version=child["version"], actor=actor)
+                                     expected_version=child["version"], actor=actor, in_round=True)
                 except ValueError as error:
                     if str(error) != "visit_not_qualified":
                         raise
@@ -325,7 +325,7 @@ def set_status(db, registry, round_id, status, *, expected_version, actor):
             for child in children:
                 if child["status"] == "planned":
                     visits.update_tx(db, registry, child["visit_id"], {"status": "cancelled"},
-                                     expected_version=child["version"], actor=actor)
+                                     expected_version=child["version"], actor=actor, in_round=True)
         _bump(db, round_id, expected_version, "status=?,", (status,))
         after = round_row(db, round_id)
         homecare_store.audit(db, actor, f"visit_round.{status}", round_id, before, after)

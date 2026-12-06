@@ -105,7 +105,7 @@ def create(db, registry, values, *, actor):
         return create_tx(db, registry, values, actor=actor)
 
 
-def update_tx(db, registry, visit_id, values, *, expected_version, actor):
+def update_tx(db, registry, visit_id, values, *, expected_version, actor, in_round=False):
     """The checked visit edit inside a caller's transaction."""
     if not db.in_transaction:
         raise RuntimeError("visit write outside transaction")
@@ -116,7 +116,7 @@ def update_tx(db, registry, visit_id, values, *, expected_version, actor):
     row = _clean(db, registry, {field: before[field] for field in FIELDS} | values, before["kind"],
                  before["staff_id"])
     _require_clinical(db, registry, row, actor, before)
-    if before["round_id"] is not None and any(row[field] != before[field] for field in ("visit_date", "staff_id", "start_time")):
+    if before["round_id"] is not None and not in_round and any(row[field] != before[field] for field in ("visit_date", "staff_id", "start_time")):
         # A visit whose day, staff, or time no longer matches leaves its round; the round version refuses stale cards.
         row["round_id"] = None
         db.execute("UPDATE visit_rounds SET version=version+1,updated_at=? WHERE round_id=?", (time.time(), before["round_id"]))
