@@ -232,6 +232,34 @@ def test_posting_silence_requires_observed_zero_not_failed_fetch(led):
     assert "取得完了済み" in sig["note"]
 
 
+def test_comm_concentration_key_and_policy_backcompat(led):
+    """承認済みの閾値が変わってもシグナル鍵は変わらず、解消は現在の承認閾値で測る。"""
+    key = "comm_concentration:1:current"
+    for i in range(signal_policy.CONC_MIN_POSTS):
+        _msg(led.db, 100 + i, ts=NOW - 3600)
+    assert _ev(led)["open"] == 1
+    assert key in _states(led.db)
+    assert _policy(led, {"conc_min_posts": 20, "conc_window_h": 72})["outcome"] == "applied"
+    res = _ev(led, now=NOW + 1)
+    assert (res["opened"], res["resolved"]) == (0, 1)
+    row = signal_store.latest_signal_states(led.db)[key]
+    assert row["state"] == "resolved"
+    assert row["resolution"]["cause"] == "volume_below_threshold"
+
+
+
+def test_comm_concentration_uses_approved_legacy_shape_policy(led):
+    """既存の signal_policy_v1 shape で承認された最小件数・窓をそのまま解釈する。"""
+    assert _policy(led, {"conc_min_posts": 2, "conc_window_h": 6})["outcome"] == "applied"
+    _msg(led.db, 100, ts=NOW - 3600)
+    _msg(led.db, 101, ts=NOW - 3600)
+    assert _ev(led)["open"] == 1
+    sig = mcs_signals.current_open(led.db)["items"][0]
+    assert sig["type"] == "comm_concentration"
+    assert sig["context"]["threshold"] == 2 and sig["context"]["window_hours"] == 6
+
+
+
 def test_request_aging(led):
     _req(led.db, "open", created=NOW - 40 * DAY)   # aged -> candidate
     _req(led.db, "open", created=NOW - 5 * DAY)    # fresh -> not
