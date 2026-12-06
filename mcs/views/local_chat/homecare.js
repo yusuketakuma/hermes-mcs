@@ -993,8 +993,13 @@ function eventCard(event, date) {
   box.append(el("span", event.all_day ? "終日" : event.start_time, "visit-time"), body, edit, remove, holder);
   return box;
 }
+function roundInScope(round) {
+  return !hc.enabled || hc.scope === "all" || !hc.scopeResolved
+    || (round.visits || []).some(visit => scopeAllowsPatient(visit.patient_id));
+}
 function dayBoard(date, data, roundsData) {
   if (data) data = {...data, items: scopedRows(data.items, "patient")};
+  if (roundsData) roundsData = {...roundsData, items: (roundsData.items || []).filter(roundInScope)};
   const board = el("div", null, "day-board"), list = el("section", null, "day-visits"), route = routeCard(date), output = dayOutputForm(date);
   route.card.append(output.box);
   list.setAttribute("aria-label", "この日の訪問と職員の予定");
