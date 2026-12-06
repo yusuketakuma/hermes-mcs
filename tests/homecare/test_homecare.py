@@ -18,6 +18,7 @@ import homecare_catalog
 import homecare_facilities as facilities
 import homecare_links as links
 import homecare_rounds as rounds
+import homecare_schedule as schedule
 import homecare_modules
 import homecare_records as records
 import homecare_route as route
@@ -76,7 +77,7 @@ def test_module_contract_carries_feature_declaration_slots_without_core_changes(
     registry = homecare_modules.Registry([nursing])
     described = registry.describe()
     assert described["notices"] == {"nursing.order_expiry": "指示書の期限"}
-    assert described["event_kinds"] == {"nursing.office_work": "所内業務"}
+    assert described["event_kinds"] == {"nursing.office_work": "所内業務", **{code: label for code, label in homecare_modules.CORE.event_kinds.items()}}
     assert registry.system_actor("nursing.import") == "取込"
     with pytest.raises(ValueError, match="namespace"):
         homecare_modules.Module("nursing", "訪問看護", notices={"core.notice": "coreの符号"})
@@ -139,7 +140,7 @@ def test_database_is_private_migrated_per_module_and_reopenable(tmp_path):
     assert path.stat().st_mode & 0o777 == 0o600 and path.parent.stat().st_mode & 0o777 == 0o700
     again = homecare_store.connect(path, REGISTRY.modules)
     assert [tuple(row) for row in again.execute("SELECT module, number FROM schema_migrations")] == [
-        ("core", 1), ("core", 2), ("core", 3), ("core", 4), ("core", 5), ("core", 6), ("core", 7), ("core", 8),
+        ("core", 1), ("core", 2), ("core", 3), ("core", 4), ("core", 5), ("core", 6), ("core", 7), ("core", 8), ("core", 9),
         ("pharmacy", 1), ("pharmacy", 2)]
     again.close()
 
@@ -1708,3 +1709,41 @@ def test_scope_resolver_handles_six_hundred_patients_without_in_expansion(db):
                        (pid, 1000 + number, "link", clerk["staff_id"], now))
     resolved = homecare_scope.scope_projects(db, "all", mcs_projects=range(1000, 1600))
     assert len(resolved["projects"]) == 600 and len(resolved["patients"]) == 600
+
+
+def test_staff_events_share_the_day_and_block_visit_times_as_warnings(db):
+    me = first_staff(db)
+    actor = me["staff_id"]
+    leave = schedule.create(db, REGISTRY, {"staff_id": actor, "kind": "core.leave", "event_date": "2026-06-15",
+                                           "all_day": True, "title": "合成の休み"}, actor=actor)
+    meeting = schedule.create(db, REGISTRY, {"staff_id": actor, "kind": "core.meeting", "event_date": "2026-06-16",
+                                             "start_time": "10:00", "end_time": "11:00", "title": "合成会議"}, actor=actor)
+    day = schedule.for_day(db, REGISTRY, "2026-06-16")
+    assert [row["title"] for row in day["events"]] == [meeting["title"]]
+    target = patient(db, actor)
+    answer = homecare_api.write(db, "visit.create", {"actor": actor, "values": {
+        "patient_id": target["patient_id"], "staff_id": actor, "kind": "pharmacy.home_visit",
+        "visit_date": "2026-06-16", "start_time": "10:30"}}, registry=REGISTRY, allowed=None, mcs_patients=list)
+    assert answer["warnings"] == [{"code": "staff_unavailable", "event_id": meeting["event_id"],
+                                   "kind": "core.meeting", "label": "会議", "title": "合成会議"}]
+    answer = homecare_api.write(db, "visit.create", {"actor": actor, "values": {
+        "patient_id": target["patient_id"], "staff_id": actor, "kind": "pharmacy.home_visit",
+        "visit_date": "2026-06-15", "start_time": "10:30"}}, registry=REGISTRY, allowed=None, mcs_patients=list)
+    assert answer["warnings"][0]["event_id"] == leave["event_id"]
+    changed = schedule.update(db, REGISTRY, meeting["event_id"], {"title": "合成の定期会議"},
+                              expected_version=meeting["version"], actor=actor)
+    assert changed["title"] == "合成の定期会議" and changed["version"] == meeting["version"] + 1
+    with pytest.raises(homecare_store.Conflict):
+        schedule.update(db, REGISTRY, meeting["event_id"], {"title": "古い画面"}, expected_version=meeting["version"], actor=actor)
+
+
+def test_core_event_kinds_work_without_an_occupation_module(tmp_path):
+    registry = homecare_modules.Registry([])
+    connection = homecare_store.connect(tmp_path / "homecare.db", registry.modules)
+    me = records.create(connection, "staff", {"name": "合成 事務", "qualifications": ["core.clerk"]},
+                        actor=None, registry=registry)
+    made = schedule.create(connection, registry, {"staff_id": me["staff_id"], "kind": "core.training",
+                                                  "event_date": "2026-06-15", "start_time": "13:00", "end_time": "14:00",
+                                                  "title": "合成研修"}, actor=me["staff_id"])
+    assert made["kind"] == "core.training" and "pharmacy.counter_shift" not in registry.event_kinds
+    connection.close()

@@ -40,6 +40,8 @@ class Module:
     drafters: dict[str, str] = field(default_factory=dict)
     outputs: dict[str, str] = field(default_factory=dict)
     event_kinds: dict[str, str] = field(default_factory=dict)
+    # Event kinds during which the staff member cannot leave for a visit.
+    unavailable_events: tuple[str, ...] = ()
     system_actors: dict[str, str] = field(default_factory=dict)
     api: object = None
 
@@ -53,6 +55,11 @@ class Module:
             for code in codes:
                 if not code.startswith(self.name + "."):
                     raise ValueError(f"{self.name} declares a code outside its namespace: {code}")
+        for code in self.unavailable_events:
+            if not code.startswith(self.name + "."):
+                raise ValueError(f"{self.name} declares a code outside its namespace: {code}")
+        if not set(self.unavailable_events) <= set(self.event_kinds):
+            raise ValueError(f"{self.name} marks an event kind it does not declare as unavailable")
         if not set(self.done_requires) <= set(self.visit_kinds):
             raise ValueError(f"{self.name} restricts a visit kind it does not declare")
 
@@ -60,6 +67,8 @@ class Module:
 CORE = Module("core", "共通", Path(__file__).resolve().parent / "migrations",
               qualifications={"core.clerk": "事務", "core.other": "その他"},
               visit_kinds={"core.other": "その他の訪問"},
+              event_kinds={"core.leave": "休み", "core.meeting": "会議", "core.training": "研修", "core.other": "その他"},
+              unavailable_events=("core.leave", "core.meeting", "core.training"),
               system_actors={"core.import": "取込", "core.suggestions": "候補の作成"})
 
 
@@ -79,6 +88,7 @@ class Registry:
         for slot in ("notices", "schedule_checks", "importers", "suggesters", "drafters", "outputs",
                      "event_kinds", "system_actors"):
             setattr(self, slot, {code: label for module in self.modules for code, label in getattr(module, slot).items()})
+        self.unavailable_events = {code for module in self.modules for code in module.unavailable_events}
         for codes in (*(role.requires for role in self.roles.values()), *self.done_requires.values()):
             if not set(codes) <= set(self.qualifications):
                 raise ValueError("a role or visit kind requires an unknown qualification")
@@ -97,7 +107,8 @@ class Registry:
                 "suggesters": self.suggesters,
                 "drafters": self.drafters,
                 "outputs": self.outputs,
-                "event_kinds": self.event_kinds}
+                "event_kinds": self.event_kinds,
+                "unavailable_events": sorted(self.unavailable_events)}
 
     def system_actor(self, code):
         """The label of a declared non-human actor; client requests cannot invent one."""

@@ -118,7 +118,7 @@ function formValues(form, spec) {
   }
   return values;
 }
-function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null} = {}) {
+function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idField = null} = {}) {
   const form = el("form", null, groups ? "hc-form hc-form-grouped" : "hc-form"), message = el("p", null, "state-note");
   if (groups) for (const [title, fields] of groups) {
     const set = el("fieldset", null, "hc-group"), grid = el("div", null, "hc-group-fields");
@@ -135,7 +135,7 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null} = {
     let data;
     try {
       const values = {...formValues(form, spec), ...(current ? {} : fixed)};
-      data = current ? await hcPost(`${kind}.update`, {id: current[`${kind}_id`], values, expected_version: current.version})
+      data = current ? await hcPost(`${kind}.update`, {id: current[idField || `${kind}_id`], values, expected_version: current.version})
                      : await hcPost(`${kind}.create`, {values});
     } catch (error) {
       saveFailed(error, save, message, !current);
@@ -144,6 +144,9 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null} = {
     }
     current = data.record;
     await afterSave(save, message, () => onSaved(data.record));
+    if (data.warnings?.length && message.isConnected) {
+      message.textContent = `保存しました。担当には${data.warnings.map(row => `「${row.title}」（${row.label}）`).join("・")}があるため、時間を確かめてください。`;
+    }
   };
   return form;
 }
@@ -626,9 +629,10 @@ async function showDay(date) {
   if (hc.mode === "visits") writeScreenHash();
   shell.heading("訪問予定", longDay(date), date === siteToday() ? [chip("今日", "info")] : []);
   hcMain(dayNav(date), el("p", "読込中…", "empty"));
-  const [data, week, rounds] = await Promise.all([api("hc/visits", {date}).catch(() => null), api("hc/days", {from: date}).catch(() => null), api("hc/rounds", {date}).catch(() => null)]);
+  const [scheduleData, week, rounds] = await Promise.all([api("hc/schedule", {date}).catch(() => null), api("hc/days", {from: date}).catch(() => null), api("hc/rounds", {date}).catch(() => null)]);
+  const data = scheduleData?.visits ? {items: scheduleData.visits} : null;
   if (!current()) return;
-  hcMain(dayNav(date), weekStrip(date, week), dayBoard(date, data, rounds));
+  hcMain(dayNav(date), weekStrip(date, week), dayBoard(date, data, rounds, scheduleData?.events || []));
 }
 function dayNav(date) {
   const bar = el("div", null, "day-nav"), step = (label, target, cls) => {const button = el("button", label, `button ${cls}`); button.type = "button"; button.onclick = () => showDay(target); return button;};
@@ -698,9 +702,34 @@ function roundCard(round) {
   } else box.append(head, rows);
   return box;
 }
-function dayBoard(date, data, roundsData) {
+
+function staffEventForm(date, record, saved) {
+  const kinds = hc.meta.event_kinds || {};
+  const spec = [["staff_id", "職員", "staff"], ["kind", "種類", "select", kinds],
+                ["all_day", "終日", "checkbox"], ["start_time", "開始", "time"], ["end_time", "終了", "time"],
+                ["title", "題", "text"], ["note", "メモ", "textarea"]];
+  const form = recordForm("staff-event", spec, record, saved, {fixed: {event_date: date}, idField: "event_id"});
+  form.append(el("p", "患者に結ばない予定です。題とメモには患者の名前や個人情報を書かないでください。", "hc-quiet"));
+  return form;
+}
+function eventCard(event, date) {
+  const box = el("article", null, "visit-card event-card");
+  const body = el("div", null, "visit-body"), top = el("span", null, "visit-top");
+  top.append(el("b", event.title, "visit-name"), el("span", (hc.meta.event_kinds || {})[event.kind] || event.kind, "visit-kind"));
+  body.append(top, el("span", `${event.staff_name}${event.all_day ? "・終日" : `・${event.start_time}〜${event.end_time}`}`, "visit-line"));
+  if (event.note) body.append(el("span", event.note.split("\n")[0], "visit-note"));
+  const edit = el("button", "予定を編集", "text-button"); edit.type = "button";
+  const holder = el("div"); holder.hidden = true;
+  edit.onclick = () => {holder.hidden = !holder.hidden;};
+  holder.append(staffEventForm(date, event, async () => showDay(date)));
+  box.append(el("span", event.all_day ? "終日" : event.start_time, "visit-time"), body, edit, holder);
+  return box;
+}
+function dayBoard(date, data, roundsData, events = []) {
   const board = el("div", null, "day-board"), list = el("section", null, "day-visits"), route = routeCard(date);
-  list.setAttribute("aria-label", "この日の訪問");
+  list.setAttribute("aria-label", "この日の訪問と職員の予定");
+  const addEvent = el("details", null, "card event-add"), summary = el("summary", "＋ 会議・研修・休みなどを登録");
+  addEvent.append(summary, staffEventForm(date, null, async () => showDay(date)));
   board.append(list, route.card);
   if (!data) {list.append(el("p", "この日の訪問を読み込めませんでした。", "state-note")); return board;}
   // Filtering by staff only narrows what is shown; the counts follow the filter.
@@ -721,8 +750,14 @@ function dayBoard(date, data, roundsData) {
     }
     if (data.items.length) bar.append(counts, people);
     const rounds = roundsData?.items?.filter(round => who === "all" || (round.staff_id ?? "none") === who) || [];
-    const cards = [...rounds.map(roundCard), ...shown.filter(visit => !visit.round_id).map(visitCard)];
-    list.replaceChildren(bar, ...(cards.length ? cards : [el("p", data.items.length || roundsData?.items?.length ? "この職員の訪問はこの日に登録されていません。" : "この日の訪問は登録されていません。", "empty")]));
+    const shownEvents = events.filter(event => who === "all" || event.staff_id === who);
+    const entries = [
+      ...rounds.map(round => ({time: round.start_time, card: roundCard(round)})),
+      ...shown.filter(visit => !visit.round_id).map(visit => ({time: visit.start_time, card: visitCard(visit)})),
+      ...shownEvents.map(event => ({time: event.all_day ? "" : event.start_time, card: eventCard(event, date)}))];
+    entries.sort((a, b) => (a.time || "99:99").localeCompare(b.time || "99:99"));
+    const cards = entries.map(entry => entry.card);
+    list.replaceChildren(bar, addEvent, ...(cards.length ? cards : [el("p", data.items.length || roundsData?.items?.length || events.length ? "この職員の訪問はこの日に登録されていません。" : "この日の訪問は登録されていません。", "empty")]));
   };
   draw();
   return board;
