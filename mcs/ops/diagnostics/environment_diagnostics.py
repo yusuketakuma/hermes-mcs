@@ -318,6 +318,13 @@ def check_environment(cfg: dict, *, paths: service_management.ServicePaths,
     exe = mcs_util.hermes_exe(cfg) if cfg.get("runtime_mode") != "standalone" else ""
     lineworks = isinstance(ntf, dict) and ntf.get("interactive") == "lineworks"
     targets = (cfg.get("notify_target"), cfg.get("notify_system_target"))
+    patient_target = cfg.get("notify_target").strip() if isinstance(cfg.get("notify_target"), str) else ""
+    system_target = cfg.get("notify_system_target").strip() if isinstance(cfg.get("notify_system_target"), str) else ""
+    if patient_target not in ("", "off", "local") and (not system_target or system_target == patient_target):
+        warnings.append("運用の通知先が患者の通知先と同じです。更新・稼働の通知で患者の通知が埋もれにくくなるよう、"
+                        "notify_system_targetに別の通知先を設定してください"
+                        + ("（LINE WORKSだけの構成では運用通知だけを別ルームに分けられないため、運用通知には別サービスの通知先を使ってください）"
+                           if lineworks or patient_target.startswith("lineworks:") else ""))
     if mcs_runtime.standalone(cfg):
         # Slack/Discord run on MCS's own connector — Hermes is not used.
         r = run([mcs_runtime.python_executable(cfg),
