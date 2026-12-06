@@ -702,7 +702,7 @@ def wizard(cfg: dict):
     current/default value, so a beginner can step through safely.
     Recommended setup skips advanced items while retaining existing values.
     Items whose feature is off are skipped via their gate. ``b`` backs up
-    one answered item and restores that item's prior value before asking again."""
+    one answered item and restores the config as it was before that answer."""
     print("\nMCS の設定を順番にご案内します。番号を入力して Enter を押してください。"
           "\n空欄で Enter を押すと、現在の設定を保持します。未設定なら推奨設定を使います。"
           "\n1つ前の項目へ戻るときは b、説明は ?、中止は q または Ctrl+C です。"
@@ -787,8 +787,12 @@ def wizard(cfg: dict):
                 if not history:
                     print("    これ以上前の項目はありません。")
                     continue
-                index, path, was_present, value = history.pop()
-                set_key(cfg, path, value if was_present else UNSET)
+                # Restore the whole earlier structure in place: undoing only the
+                # answered key would also drop a block that was already empty
+                # before it, which changes which block the runtime reads.
+                index, before = history.pop()
+                cfg.clear()
+                cfg.update(before)
                 break
             if key in ("notify.slack.project_ids", "notify.discord.project_ids") \
                     and cfg.get("runtime_mode") == "standalone":
@@ -801,7 +805,7 @@ def wizard(cfg: dict):
             if problem:
                 print(f"    {problem}")
                 continue
-            history.append((index, stored, old_present, old_value))
+            history.append((index, copy.deepcopy(cfg)))
             if key in FOLLOWS_RELEASE_DEFAULT and not old_present and answer == default:
                 answer = UNSET
             set_key(cfg, stored, answer)
