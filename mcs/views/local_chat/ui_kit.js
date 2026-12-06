@@ -43,6 +43,50 @@ function tabs(items, current, onPick) {
   }
   return strip;
 }
+// One work/communication item as a compact row. Screens fill `badges`, `meta` and `actions` with their own words;
+// the shape (patient, reason, time, actions, one activation path) stays the same so rows do not diverge by source.
+function itemRow(item, {title = "", reason = "", time = null, badges = [], meta = "", actions = [], onOpen = null} = {}) {
+  const row = el("article", null, "item-row");
+  row.dataset.item = item?.item_id || item?.id || "";
+  const head = el("div", null, "item-row-head"), patient = item?.patient_name || title || "患者不明";
+  head.append(el("b", patient, "item-patient"), ...badges);
+  const when = time == null ? "" : postTime(time);
+  if (when) head.append(el("time", when, "item-time"));
+  row.append(head);
+  const text = reason || item?.reason || item?.summary || item?.body_text || "";
+  if (text) row.append(el("p", text, "item-reason"));
+  if (meta) row.append(el("p", meta, "item-meta"));
+  if (actions.length) {const tools = el("div", null, "item-actions"); tools.append(...actions); row.append(tools);}
+  if (onOpen) {
+    row.tabIndex = 0; row.setAttribute("role", "button"); row.setAttribute("aria-label", `${patient}の詳細を開く`);
+    const open = event => {
+      for (let node = event.target; node && node !== row; node = node.parentNode) if (["button", "a", "input", "select", "textarea"].includes(node.tagName?.toLowerCase())) return;
+      onOpen(item);
+    };
+    row.onclick = open;
+    row.onkeydown = event => {if (event.key === "Enter" || event.key === " ") {event.preventDefault(); open(event);}};
+  }
+  return row;
+}
+// The right-hand detail of one item. Missing or unfetched fields are said as such; nothing is invented.
+function itemDetail(item, {title = "詳細", rows = [], evidence = [], actions = [], note = ""} = {}) {
+  const box = el("section", null, "item-detail");
+  box.append(el("h2", title));
+  const pairs = [];
+  if (item?.patient_name) pairs.push(["患者", item.patient_name]);
+  if (item?.project_id != null) pairs.push(["MCS ID", item.project_id]);
+  pairs.push(...rows);
+  box.append(kv(pairs));
+  if (item?.reason) box.append(el("p", item.reason, "item-detail-reason"));
+  for (const line of evidence) {
+    const quote = el("blockquote", line.text || line);
+    if (line.source) quote.append(el("small", line.source));
+    box.append(quote);
+  }
+  if (!evidence.length && note) box.append(el("p", note, "state-note"));
+  if (actions.length) {const tools = el("div", null, "item-actions"); tools.append(...actions); box.append(tools);}
+  return box;
+}
 // The page frame: mode, one-line heading, the main area and (on phones) the patient sheet.
 function fail(error) {$("error").textContent = error.message || "表示できませんでした。更新して再度お試しください。"; $("error").hidden = false;}
 // A same-origin JSON POST that carries the staff session's CSRF token. Resolves to {ok, unknown, status, data}; data is {} when

@@ -1,7 +1,7 @@
 "use strict";
 // Home-care core screens (staff, patient register, visit day board, MCS links). Shares $, el, api, fail, state and the UI kit with app.js.
 // Occupation modules add their own sections; the core only reads their declared qualifications, roles and visit kinds from api/hc/meta.
-const hc = {enabled: false, notice: null, page: null, printSheet: null, routes: false, csrf: "", actor: null, resident: false, user: null, meta: {qualifications: {}, roles: {}, visit_kinds: {}}, staff: [], patients: [], patient: null, day: null, mode: "patients", patientView: "mcs", patientSection: null, request: 0, view: 0, linkRequest: 0,
+const hc = {enabled: false, notice: null, page: null, printSheet: null, routes: false, csrf: "", actor: null, resident: false, user: null, meta: {qualifications: {}, roles: {}, visit_kinds: {}}, staff: [], patients: [], patient: null, day: null, mode: "patients", patientView: "mcs", patientSection: null, request: 0, view: 0, linkRequest: 0, scope: "all", scopeResolved: null,
   // Occupation modules register their own register section and visit-sheet card here (see pharmacy.js).
   modules: {}};
 const VISIT_STATUS = {planned: "予定", done: "実施", cancelled: "中止"};
@@ -352,7 +352,7 @@ async function loadHcPatients() {
   const request = ++hc.request;
   const data = await api("hc/patients", {q: $("patient-search").value.trim()});
   if (request !== hc.request) return;
-  hc.patients = data.items;
+  hc.patients = scopedRows(data.items, "patient");
   $("patients").replaceChildren();
   for (const patient of hc.patients) {
     const picked = patient.patient_id === hc.patient;
@@ -994,6 +994,7 @@ function eventCard(event, date) {
   return box;
 }
 function dayBoard(date, data, roundsData) {
+  if (data) data = {...data, items: scopedRows(data.items, "patient")};
   const board = el("div", null, "day-board"), list = el("section", null, "day-visits"), route = routeCard(date), output = dayOutputForm(date);
   route.card.append(output.box);
   list.setAttribute("aria-label", "この日の訪問と職員の予定");
@@ -1130,12 +1131,8 @@ async function showToday() {
     const marksByItem = {};
     for (const mark of marks.items) (marksByItem[mark.item_id] ||= {})[mark.action] = mark;
     for (const item of data.items) {
-      const card = el("article", null, "card");
-      const title = el("button", `${labels[item.kind] || item.kind} — ${item.patient_name || `患者ID ${item.project_id}`}${item.is_archived ? "（アーカイブ済み）" : ""}`, "text-button");
-      title.onclick = () => {if (item.message_id) openLinkedMessage(item.project_id, item.message_id); else openLinkedPatient(item.project_id);};
-      card.append(title, el("p", `${item.reason} — 検出 ${postTime(item.first_seen_at)}`, "hc-quiet"));
+      const actions = [];
       if (hc.enabled && item.item_id) {
-        const actions = el("div", null, "card-actions");
         for (const [action, label] of Object.entries(actionLabels)) {
           const mark = marksByItem[item.item_id]?.[action];
           const button = el("button", mark ? `${label}済み` : label, "button");
@@ -1145,11 +1142,28 @@ async function showToday() {
             try {await hcPost("followup.mark", {item: item.item_id, action}); await showToday();}
             catch (error) {fail(error);}
           };
-          actions.append(button);
+          actions.push(button);
         }
-        card.append(actions);
       }
-      list.append(card);
+      const badges = [chip(labels[item.kind] || item.kind, item.kind === "urgent" ? "warn" : "info")];
+      if (item.is_archived) badges.push(chip("アーカイブ済み", "muted"));
+      const openSource = el("button", item.message_id ? "元の投稿を開く" : "患者を開く", "text-button");
+      openSource.type = "button";
+      openSource.onclick = event => {
+        event.stopPropagation();
+        if (item.message_id) openLinkedMessage(item.project_id, item.message_id); else openLinkedPatient(item.project_id);
+      };
+      const row = itemRow(item, {
+        badges, time: item.first_seen_at, actions, meta: `検出 ${postTime(item.first_seen_at)}`,
+        onOpen: () => openItemPanel(itemDetail(item, {
+          title: labels[item.kind] || item.kind,
+          rows: [["種類", labels[item.kind] || item.kind], ["最初に検出", postTime(item.first_seen_at)], item.source_posted_at != null && ["投稿の時刻", postTime(item.source_posted_at)]].filter(Boolean),
+          evidence: item.body_text ? [{text: item.body_text, source: "根拠の投稿"}] : [],
+          note: item.message_id ? "根拠の本文は未取得です。元の投稿を開いて確認してください。" : "根拠の投稿は特定されていません。",
+          actions: [openSource, ...actions.map(button => {const copy = el("button", button.textContent, button.className); copy.type = "button"; copy.disabled = button.disabled; copy.onclick = button.onclick; return copy;})]
+        }))
+      });
+      list.append(row);
     }
   }
 
@@ -1158,6 +1172,8 @@ async function showToday() {
     if (hc.todayKind) params.kinds = hc.todayKind;
     if (cursor) params.cursor = cursor;
     const data = await api("followups", params);
+    data.items = scopedRows(data.items, "project");
+    data.not_counted = scopedRows(data.not_counted || [], "project");
     await appendItems(data);
     if (!cursor && !data.items.length) list.append(el("p", "対応待ちの記録は見つかりませんでした。", "empty"));
     if (data.next_cursor) {
@@ -1483,6 +1499,7 @@ function screenRequest(key, options = {}) {
 function currentScreenHash() {
   const params = new URLSearchParams();
   params.set("screen", hc.mode);
+  if (hc.scope !== "all") params.set("scope", hc.scope);
   if (hc.mode === "patients") {
     params.set("view", hc.patientView);
     if (hc.patientView === "register" && hc.patient != null) params.set("patient", String(hc.patient));
@@ -1551,6 +1568,44 @@ function renderPatientViewSwitch() {
     button.onclick = () => {if (!picked) setScreen("patients", {view});};
     box.append(button);
   }
+}
+function validScope(value) {
+  return value === "all" || value === "mine" || value === "home" || /^facility:\d+$/.test(value || "") || /^unit:\d+$/.test(value || "");
+}
+async function loadScopeBar() {
+  const select = $("hc-scope");
+  const label = select.closest("label") || select.parentNode;
+  if (!hc.enabled) {if (label) label.hidden = true; $("scope-outside").hidden = true; return;}
+  if (label) label.hidden = false;
+  const startup = hashParams().get("scope");
+  if (validScope(startup)) hc.scope = startup;
+  let facilities = [];
+  try {facilities = (await api("hc/facilities")).items || [];} catch {}
+  select.replaceChildren(new Option("全体", "all"), new Option("自分の担当", "mine"), new Option("個人宅", "home"));
+  for (const facility of facilities) {
+    select.append(new Option(`施設: ${facility.name}`, `facility:${facility.facility_id}`));
+    for (const unit of facility.units || []) if (unit.active) select.append(new Option(`単位: ${facility.name} ${unit.name}`, `unit:${unit.unit_id}`));
+  }
+  if (![...select.options].some(option => option.value === hc.scope)) hc.scope = "all";
+  select.value = hc.scope;
+  select.onchange = () => {hc.scope = select.value; applyScope().then(() => setScreen(hc.mode, hc.mode === "patients" ? {view: hc.patientView} : {})).catch(fail);};
+  await applyScope();
+}
+async function applyScope() {
+  if (!hc.enabled || hc.scope === "all") {hc.scopeResolved = null; $("scope-outside").hidden = true; return;}
+  hc.scopeResolved = await api("hc/scope", {scope: hc.scope, actor: hc.actor ?? ""});
+  $("scope-outside").hidden = false;
+  $("scope-outside").textContent = "範囲外の緊急は受信箱の件数に含めません";
+}
+function scopeAllowsProject(project) {
+  return !hc.enabled || hc.scope === "all" || !hc.scopeResolved || hc.scopeResolved.projects.includes(Number(project));
+}
+function scopeAllowsPatient(patient) {
+  return !hc.enabled || hc.scope === "all" || !hc.scopeResolved || hc.scopeResolved.patients.includes(Number(patient));
+}
+function scopedRows(rows, key) {
+  if (!hc.enabled || hc.scope === "all" || !hc.scopeResolved) return rows;
+  return rows.filter(row => key === "project" ? scopeAllowsProject(row.project_id) : scopeAllowsPatient(row.patient_id));
 }
 async function showLinkReview() {
   const current = hcScreen(); markPatient(null);
@@ -1806,6 +1861,7 @@ async function initHomecare() {
     // The toolbar appears only once the modules and staff it relies on have loaded.
     hc.meta = await api("hc/meta");
     await loadStaff();
+    await loadScopeBar();
     $("hc-tools").hidden = false; renderScreenNav(); renderPatientViewSwitch();
     $("hc-actor").onchange = () => {hc.actor = $("hc-actor").value ? Number($("hc-actor").value) : null;};
     state.onSelect = showLinkedPharmacyPatient;

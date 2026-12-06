@@ -238,6 +238,26 @@ def test_assets_are_static_and_patient_text_is_not_html():
     assert b"synthetic" not in result[0][1]
 
 
+def test_generation_response_is_metadata_only_and_refuses_arguments(snapshot):
+    data = chat.response(snapshot, {1}, "generation", "")
+    assert sorted(data) == ["generated_at", "generation_id"]
+    assert isinstance(data["generation_id"], str) and isinstance(data["generated_at"], (int, float))
+    with pytest.raises(ValueError, match="bad_arguments"):
+        chat.response(snapshot, {1}, "generation", "project=1")
+
+
+def test_generation_http_carries_etag_and_answers_not_modified(monkeypatch):
+    result_data = {"generation_id": "synthetic-generation", "generated_at": 1793491200}
+    monkeypatch.setattr(chat, "response", lambda *args: result_data)
+    obj, result = handler("/synthetic-capability/api/generation")
+    obj.do_GET()
+    assert result == [(200, json.dumps(result_data).encode(), "application/json", (("ETag", '"synthetic-generation"'),))]
+    obj, result = handler("/synthetic-capability/api/generation", [("Host", "127.0.0.1:8765"), ("If-None-Match", '"synthetic-generation"')])
+    monkeypatch.setattr(chat, "response", lambda *args: result_data)
+    obj.do_GET()
+    assert result == [(304, b"", "text/plain; charset=utf-8", (("ETag", '"synthetic-generation"'),))]
+
+
 def test_http_errors_do_not_echo_paths_queries_or_exception(monkeypatch):
     obj, result = handler("/synthetic-capability/api/patients?q=private")
     monkeypatch.setattr(chat, "response", lambda *args: (_ for _ in ()).throw(ValueError("private")))

@@ -1651,7 +1651,11 @@ async function checkTodayScreen() {
   };
   await run("showToday()");
   const page = byId("panel-view");
-  assert.match(content(page), /期限のある作業 — 合成 花子/);
+  assert.match(content(page), /合成 花子[\s\S]*期限のある作業[\s\S]*依頼の期限が近いか過ぎています/);
+  const firstRow = page.querySelectorAll(".item-row")[0];
+  assert.equal(firstRow.getAttribute?.("role") || firstRow.role || "button", "button");
+  firstRow.onclick({target: firstRow});
+  assert.match(content(document.getElementById("detail-content")), /期限のある作業[\s\S]*合成 花子[\s\S]*根拠の投稿は特定されていません/);
   // Patients whose fetch is incomplete are listed apart with the patient list's fetch label, never as zero.
   assert.match(content(page), /流入を数えられていない患者 1人[\s\S]*合成 太郎[\s\S]*一部未取得（合成の理由）/);
   const more = page.querySelectorAll("button").find(node => node.textContent === "さらに表示");

@@ -148,6 +148,14 @@ def response(snapshot, allowed, route, query):
         if project is not None or message is not None or cursor:
             raise ValueError("bad_arguments")
         return local_chat_view.sections() if route == "sections" else local_chat_view.drugs(text)
+    if route == "generation":
+        if project is not None or message is not None or cursor or text:
+            raise ValueError("bad_arguments")
+        view = View(snapshot)
+        try:
+            return dict(view.meta)
+        finally:
+            view.close()
     if route in ("summaries", "followups"):
         if project is not None or message is not None or text:
             raise ValueError("bad_arguments")
@@ -336,8 +344,12 @@ class ChatHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def _json(self, status, data):
-        self._send(status, json.dumps(data, ensure_ascii=False).encode(), "application/json")
+    def _json(self, status, data, headers=()):
+        body = json.dumps(data, ensure_ascii=False).encode()
+        if headers:
+            self._send(status, body, "application/json", headers)
+        else:
+            self._send(status, body, "application/json")
 
     def _error(self, status, code):
         """A JSON error carrying one fixed code."""
@@ -505,9 +517,16 @@ class ChatHandler(BaseHTTPRequestHandler):
         except (OSError, sqlite3.Error):
             self._error(503, "snapshot_unavailable")
         else:
-            # The catalogue routes carry no patient record.
-            if route in ("sections", "drugs") or self._recorded(route, query, result):
-                self._json(200, result)
+            # The catalogue routes and the generation probe carry no patient record.
+            if route in ("sections", "drugs", "generation") or self._recorded(route, query, result):
+                if route == "generation":
+                    etag = '"' + result["generation_id"] + '"'
+                    if self.headers.get("If-None-Match") == etag:
+                        self._send(304, b"", "text/plain; charset=utf-8", (("ETag", etag),))
+                    else:
+                        self._json(200, result, headers=(("ETag", etag),))
+                else:
+                    self._json(200, result)
             else:
                 self._error(503, "access_log_unavailable")
 
