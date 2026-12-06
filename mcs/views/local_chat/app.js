@@ -245,11 +245,18 @@ function writeHashParams(params) {
 }
 function startupHashParams() {return new URLSearchParams(state.startupHash.replace(/^#/, ""));}
 function rememberedId() {const value = hashParams().get("project"); return /^\d+$/.test(value || "") ? Number(value) : null;}
+function mcsScopeParams(values = {}) {
+  if (typeof hc !== "undefined" && hc.enabled && hc.scope !== "all") {
+    values.scope = hc.scope;
+    if (hc.actor != null) values.actor = hc.actor;
+  }
+  return values;
+}
 async function rememberedPatient() {
   const id = rememberedId();
   if (id == null) return null;
   return state.patients.find(row => row.project_id === id)
-    || (await api("patients", {q: String(id)}).catch(() => ({items: []}))).items.find(row => row.project_id === id) || null;
+    || (await api("patients", mcsScopeParams({q: String(id)})).catch(() => ({items: []}))).items.find(row => row.project_id === id) || null;
 }
 async function loadPatients(more = false, {deferSelection = false} = {}) {
   if (!more) {
@@ -260,12 +267,7 @@ async function loadPatients(more = false, {deferSelection = false} = {}) {
   if (!state.project) loadSideStatus();
   let data;
   try {
-    const query = {...state.patientPage};
-    if (typeof hc !== "undefined" && hc.enabled && hc.scope !== "all") {
-      query.scope = hc.scope;
-      if (hc.actor != null) query.actor = hc.actor;
-    }
-    data = await api("patients", query);
+    data = await api("patients", mcsScopeParams({...state.patientPage}));
   } catch (error) {
     if (request !== state.patientRequest) return;
     if (more) {fail(error); return;}
