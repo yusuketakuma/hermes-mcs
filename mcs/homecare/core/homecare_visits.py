@@ -116,8 +116,8 @@ def update_tx(db, registry, visit_id, values, *, expected_version, actor):
     row = _clean(db, registry, {field: before[field] for field in FIELDS} | values, before["kind"],
                  before["staff_id"])
     _require_clinical(db, registry, row, actor, before)
-    if row["visit_date"] != before["visit_date"] and before["round_id"] is not None:
-        # A visit moved to another day leaves its round, and the round's version moves so a stale card is refused.
+    if before["round_id"] is not None and any(row[field] != before[field] for field in ("visit_date", "staff_id", "start_time")):
+        # A visit whose day, staff, or time no longer matches leaves its round; the round version refuses stale cards.
         row["round_id"] = None
         db.execute("UPDATE visit_rounds SET version=version+1,updated_at=? WHERE round_id=?", (time.time(), before["round_id"]))
     db.execute(f"UPDATE visits SET {','.join(f'{field}=?' for field in row)},version=version+1,updated_at=? "
