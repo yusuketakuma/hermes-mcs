@@ -184,6 +184,25 @@ PATIENT_SIGNAL_STATS_TRIGGERS = dict((
 PATIENT_SIGNAL_STATS_TRIGGER_SQL = {name: " ".join(ddl.split()) for name, ddl in PATIENT_SIGNAL_STATS_TRIGGERS.items()}
 
 
+FOLLOWUP_ITEMS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS followup_items(
+  item_id TEXT PRIMARY KEY CHECK(length(item_id)=32),
+  source_key TEXT NOT NULL UNIQUE,
+  kind TEXT NOT NULL CHECK(kind IN ('mention','signal','urgent','task','rx_period','own_unreacted')),
+  project_id INTEGER NOT NULL,
+  message_id INTEGER,
+  signal_key TEXT,
+  priority INTEGER NOT NULL,
+  first_seen_at REAL NOT NULL,
+  last_seen_at REAL NOT NULL,
+  closed_at REAL);
+CREATE INDEX IF NOT EXISTS idx_followup_items_open
+  ON followup_items(closed_at,priority,last_seen_at,project_id);
+CREATE INDEX IF NOT EXISTS idx_followup_items_project
+  ON followup_items(project_id,closed_at,priority);
+"""
+
+
 NOTIFICATION_SCHEMA = """
 CREATE TABLE IF NOT EXISTS notification_cards(
   card_id INTEGER PRIMARY KEY AUTOINCREMENT,

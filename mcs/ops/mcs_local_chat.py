@@ -162,6 +162,10 @@ def response(snapshot, allowed, route, query):
     try:
         if route == "patients":
             return local_chat_view.patients(view, allowed, query=text, cursor=cursor, sort=sort)
+        if route == "followups":
+            if text or cursor or project or message:
+                raise ValueError("bad_arguments")
+            return local_chat_view.followups(view, allowed)
         if route == "summaries":
             return periodic_summary_view.summaries(view, allowed, cursor=cursor)
         if route in ("counts", "registered"):

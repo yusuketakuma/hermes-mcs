@@ -165,6 +165,15 @@ def patients(view, allowed, *, query="", cursor=None, sort="activity"):
     return {"snapshot": view.meta, **page}
 
 
+def followups(view, allowed):
+    """Open machine-computed follow-up rows in the caller's scope."""
+    import followup_items
+    rows = followup_items.rows(view.db)
+    if allowed is not None:
+        rows = [row for row in rows if row["project_id"] in allowed]
+    return {"snapshot": view.meta, "items": rows}
+
+
 # Reply checks built per patient-list request; rows past it read "not_computed" until built (by a later
 # list request or the patient's own heading counts), so a page never waits on sixty rollups at once.
 LIST_REPLY_BUILDS = 12

@@ -717,7 +717,41 @@ function showMissingScreen(place) {
   shell.heading(place);
   hcMain(el("p", "この場所はまだ使えません。機能が入った版で表示されます。", "empty"));
 }
-hcScreens.register("today", {label: "今日", order: 10, show: () => showMissingScreen("今日"), available: () => false, listKind: "none"});
+hcScreens.register("today", {label: "今日", order: 10, show: options => showToday(options), available: () => true, listKind: "none"});
+
+async function showToday() {
+  shell.heading("今日の対応");
+  const host = el("div", null, "hc-page");
+  hcMain(host);
+  try {
+    const data = await api("followups");
+    if (!data.items.length) {host.append(el("p", "今日の対応待ちはありません。", "empty")); return;}
+    const list = el("div", null, "hc-card-list");
+    const labels = {mention: "宛先の確認", signal: "シグナル", urgent: "緊急", task: "期限のある作業", rx_period: "処方期間", own_unreacted: "自分の投稿の反応"};
+    for (const item of data.items) {
+      const card = el("article", null, "hc-card");
+      const title = el("button", `${labels[item.kind] || item.kind} — ${item.patient_name || `患者ID ${item.project_id}`}`, "linklike");
+      title.onclick = () => {if (item.message_id) openLinkedMessage(item.project_id, item.message_id); else openLinkedPatient(item.project_id);};
+      card.append(title, el("p", `最終確認 ${postTime(item.last_seen_at)}`, "hc-quiet"));
+      list.append(card);
+    }
+    host.append(list);
+  } catch (error) {host.append(el("p", error.message || "対応待ちを読めませんでした。", "empty"));}
+}
+
+function openLinkedPatient(projectId) {
+  const row = state.patients?.find(patient => patient.project_id === projectId);
+  if (row) selectPatient(row);
+  else if (typeof selectPatientById === "function") selectPatientById(projectId);
+}
+
+async function openLinkedMessage(projectId, messageId) {
+  openLinkedPatient(projectId);
+  try {
+    const source = await api("evidence", {project: projectId, message: messageId});
+    openDetail(source.message);
+  } catch (error) {fail(error);}
+}
 hcScreens.register("patients", {label: "患者", order: 20, show: options => showPatientsScreen(options), available: () => true,
   listKind: () => hc.patientView === "register" ? "hc" : "mcs", usesPatientSheet: true});
 hcScreens.register("facilities", {label: "施設", order: 30, show: () => showMissingScreen("施設"), available: () => false, listKind: "none"});

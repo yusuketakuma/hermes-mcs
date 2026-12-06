@@ -257,3 +257,10 @@ def stage_derive(ledger, result, deadline, cfg=None,
     except Exception as e:
         result["errors"].append(f"signals: {type(e).__name__}")
     transaction_pending()
+    try:
+        import followup_items
+        with ledger.db:
+            result["followup_items"] = followup_items.sync(ledger.db, cfg or {})
+    except Exception as e:
+        result["errors"].append(f"followup_items: {type(e).__name__}")
+    transaction_pending()
