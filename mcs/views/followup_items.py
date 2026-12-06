@@ -132,8 +132,8 @@ def page(view, allowed, *, cursor=None, kinds=None, now=None):
         params.extend(kinds)
     scope = None if allowed is None else sorted(allowed)
     if scope is not None:
-        sql += " AND f.project_id IN (" + ",".join("?" for _ in scope) + ")"
-        params.extend(scope)
+        import scope_temp
+        sql += " AND f.project_id IN (SELECT project_id FROM " + scope_temp.project_table(view.db, scope) + ")"
     sql = f"SELECT * FROM ({sql}) WHERE 1=1"
     result = view._page(sql, params, ["_rank", "_seen", "_key"], ["local-chat-followups", scope, kinds],
                         100, cursor, key_fields=("_rank", "_seen", "_key"), ascending=True)
@@ -158,6 +158,6 @@ def not_counted(view, allowed):
     params, sql = [], ("SELECT project_id,patient_name,fetch_state,fetch_reason,history_floor,last_complete_fetch "
                        "FROM patients WHERE COALESCE(fetch_state,'')!='complete' AND COALESCE(is_archived,0)=0")
     if allowed is not None:
-        sql += " AND project_id IN (" + ",".join("?" for _ in allowed) + ")"
-        params.extend(sorted(allowed))
+        import scope_temp
+        sql += " AND project_id IN (SELECT project_id FROM " + scope_temp.project_table(view.db, sorted(allowed)) + ")"
     return [dict(row) for row in view.db.execute(sql + " ORDER BY project_id", params)]

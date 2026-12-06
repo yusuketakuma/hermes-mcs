@@ -143,8 +143,8 @@ def patients(view, allowed, *, query="", cursor=None, sort="activity"):
         WHERE 1=1"""
     scope = None if allowed is None else sorted(allowed)
     if allowed is not None:
-        sql += " AND p.project_id IN (" + ",".join("?" for _ in allowed) + ")"
-        params.extend(scope)
+        import scope_temp
+        sql += " AND p.project_id IN (SELECT project_id FROM " + scope_temp.project_table(view.db, scope) + ")"
     register_search_fold(view.db)
     for term in query.split():
         sql += " AND (instr(mcs_fold(p.patient_name),?)>0 OR CAST(p.project_id AS TEXT)=?)"

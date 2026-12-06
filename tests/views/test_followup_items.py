@@ -125,6 +125,13 @@ def test_followups_route_pages_the_scope_and_lists_uncounted_patients(inbox_snap
         chat.response(inbox_snapshot, {1, 2}, "patients", "kinds=task")
 
 
+def test_followups_large_scope_is_readable(inbox_snapshot):
+    scope = set(range(1000, 2200)) | {1, 2}
+    page = chat.response(inbox_snapshot, scope, "followups", "kinds=task")
+    assert [item["item_id"] for item in page["items"]] == [f"{200:032x}"]
+    assert [row["project_id"] for row in page["not_counted"]] == [2]
+
+
 def test_mark_routes_use_the_snapshot_and_the_launch_scope(inbox_snapshot, tmp_path):
     """Through the route wiring: the server's snapshot and scope decide which items can carry a mark."""
     from types import SimpleNamespace
