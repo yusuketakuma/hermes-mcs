@@ -278,16 +278,17 @@ def test_patient_list_reads_reply_checks_built_ahead_without_building_in_the_req
         assert by[pid] == chat.response(counted, None, "counts", f"project={pid}")["replies"]   # the same reading
     assert by[1]["state"] == "partial" and by[1]["requests"] == 0 and builds == []
 
-    # Without counts built ahead the list still builds nothing and says so instead of showing 0.
+    # Without counts built ahead the list uses the one-version fallback: build each visible patient once,
+    # never showing an uncomputed row as 0.
     local_chat_view._CACHE.clear()
     live = _live_read_snapshot(snapshot, tmp_path)
     items = chat.response(live, None, "patients", "")["items"]
-    assert builds == [] and all(item["replies"] == local_chat_view.NOT_COMPUTED for item in items)
-    # Opening the patient builds its counts once; the list then shows the same reading.
+    assert sorted(builds) == [1, 2, 3, 4]
+    assert all(item["replies"]["state"] != "not_computed" for item in items)
     opened = chat.response(live, None, "counts", "project=1")["replies"]
-    assert builds == [1] and opened["requests"] == 0
+    assert opened["requests"] == 0 and sorted(builds) == [1, 2, 3, 4]
     again = {item["project_id"]: item["replies"] for item in chat.response(live, None, "patients", "")["items"]}
-    assert again[1] == opened and again[2] == local_chat_view.NOT_COMPUTED and builds == [1]
+    assert again[1] == opened and sorted(builds) == [1, 2, 3, 4]
 
 
 def test_reply_counts_and_their_failed_state(snapshot, monkeypatch, tmp_path):

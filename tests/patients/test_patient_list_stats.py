@@ -511,7 +511,7 @@ def test_waiting_sort_puts_patients_without_both_counts_after_the_confirmed_ones
         # A confirmed 0 comes before an unknown total, even one whose known part (9) is larger.
         assert [row["project_id"] for row in waiting["items"]] == [2, 1, 3, 4]
         by = {row["project_id"]: row for row in waiting["items"]}
-        assert by[4]["replies"] == local_chat_view.NOT_COMPUTED
+        assert by[4]["replies"]["state"] in ("partial", "observed") and by[4]["replies"]["requests"] == 0
         assert by[2]["replies"]["not_found"] == 5
     finally:
         view.close()

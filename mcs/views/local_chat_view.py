@@ -225,7 +225,7 @@ def _patient(view, row, signals, settings):
         fetch_reason=code, fetch_reason_label=label,
         last_complete_fetch=row["last_complete_fetch"] if type(row["last_complete_fetch"]) in (int, float) else None,
         initial_import=phase,
-        open_signals=_open_signals(signals, pid), replies=_replies(view, pid, settings, build=False))
+        open_signals=_open_signals(signals, pid), replies=_replies(view, pid, settings))
     return result
 
 
@@ -692,19 +692,15 @@ def _stored_reply_row(view, project, cfg):
     return row if row is not None and time.time() < row["valid_until"] else None
 
 
-# A patient-list row whose counts were not built ahead of the request: shown as not counted, never as 0.
-NOT_COMPUTED = {"requests": None, "not_found": None, "unknown": None, "state": "not_computed"}
-
-
-def _replies(view, project, settings, *, build=True):
-    """One patient's request-reply counts, read from the derived rows when current; otherwise built
-    once per snapshot generation and reading of the settings, or ``not_computed`` without ``build``."""
+def _replies(view, project, settings):
+    """One patient's request-reply counts, read from the derived rows when current and otherwise
+    built once per snapshot generation and reading of the settings."""
     store = _generation_store(view)
     key = ("replies", project, settings[1])
     # Reply matching depends on the clock, so a kept result lasts until its evaluation expires.
     if key in store and time.time() < store[key][1]:
         return store[key][0]
-    replies, kept, valid_until = _build_replies(view, project, settings[0], build=build)
+    replies, kept, valid_until = _build_replies(view, project, settings[0])
     if kept:
         store[key] = (replies, valid_until)
     return replies
@@ -723,16 +719,13 @@ def _stored_reply_counts(view, project, cfg):
     return tuple(row) if row is not None else None
 
 
-def _build_replies(view, project, cfg, *, build=True):
+def _build_replies(view, project, cfg):
     """``(counts, whether every read succeeded, when the evaluation expires)`` of the 連絡・返答の確認
     card's requests; without readable settings (``cfg`` None) completeness cannot be judged and the
-    counts stay a lower bound. Without ``build`` a patient with no stored counts is ``not_computed``."""
+    counts stay a lower bound."""
     import patient_context_view as pcv
 
     counts = _stored_reply_counts(view, project, cfg)
-    if counts is None and not build:
-        # Not kept: the patient's own heading counts build it within this generation.
-        return dict(NOT_COMPUTED), False, None
     if counts is not None:
         requests_total, not_found, unknown, valid_until = counts
     else:
