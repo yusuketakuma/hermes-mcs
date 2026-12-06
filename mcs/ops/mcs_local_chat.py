@@ -32,6 +32,7 @@ import local_chat_stamps
 import local_chat_view
 import local_chat_vocabulary
 import periodic_summary_view
+import homecare_api
 import homecare_catalog
 import homecare_route
 import homecare_store
@@ -79,7 +80,7 @@ FILES = {"": ("index.html", "text/html; charset=utf-8"),
 # The views of one patient's room; local_chat_view serves the last six through read().
 # Only these fixed, non-clinical MCS read refusals reach the browser; every other one is bad_request.
 MCS_ERRORS = frozenset({"cursor_scope_or_generation_changed", "project_not_allowed", "bad_search_filter",
-                        "search_cursor_invalid", "search_query_empty"})
+                        "search_cursor_invalid", "search_query_empty", "bad_scope", "actor_required", "item_not_found"})
 REQUEST_OPS = {"api/ops/request.preview": local_chat_requests.preview,
                "api/ops/request.confirm": local_chat_requests.confirm}
 _NO_BODY = object()
@@ -138,8 +139,13 @@ def response(snapshot, allowed, route, query):
     since = hc.one_param(params, "since")
     sort = hc.one_param(params, "sort", "activity")
     kinds = hc.one_param(params, "kinds")
+    item_id = hc.one_param(params, "id")
+    scope = hc.one_param(params, "scope", "all")
+    actor = hc.one_param(params, "actor", "")
     if params or route != "panel" and (section is not None or page or role) \
             or since is not None and (route not in ("brief", "panel") or not (since.isascii() and since.isdigit())):
+        raise ValueError("bad_arguments")
+    if scope != "all" and route not in ("patients", "followups", "summaries") or actor and scope == "all"             or item_id is not None and route != "item":
         raise ValueError("bad_arguments")
     since = None if since is None else int(since)
     if route != "patients" and sort != "activity" or kinds is not None and route != "followups":
@@ -148,7 +154,15 @@ def response(snapshot, allowed, route, query):
         if project is not None or message is not None or cursor:
             raise ValueError("bad_arguments")
         return local_chat_view.sections() if route == "sections" else local_chat_view.drugs(text)
-    if route in ("summaries", "followups"):
+    if route == "generation":
+        if project is not None or message is not None or cursor or text:
+            raise ValueError("bad_arguments")
+        view = View(snapshot)
+        try:
+            return dict(view.meta)
+        finally:
+            view.close()
+    if route in ("summaries", "followups", "item"):
         if project is not None or message is not None or text:
             raise ValueError("bad_arguments")
     elif route != "patients":
@@ -168,6 +182,11 @@ def response(snapshot, allowed, route, query):
                                              kinds=None if kinds is None else kinds.split(","))
         if route == "summaries":
             return periodic_summary_view.summaries(view, allowed, cursor=cursor)
+        if route == "item":
+            if item_id is None or cursor:
+                raise ValueError("bad_arguments")
+            import followup_items
+            return followup_items.detail(view, allowed, item_id)
         if route in ("counts", "registered"):
             if text or cursor or message:
                 raise ValueError("bad_arguments")
@@ -204,6 +223,9 @@ def read_subject(route, query, result=None):
         result = result or {}
         rows = [*result.get("items", ()), *result.get("not_counted", ())]
         return None, list(dict.fromkeys(row["project_id"] for row in rows)), searched
+    if route == "item":
+        project = (result or {}).get("item", {}).get("project_id")
+        return project, [] if project is None else [project], searched
     asked = params.get("project", [])
     project = int(asked[0]) if len(asked) == 1 and asked[0].isascii() and asked[0].isdigit() else None
     return project, [] if project is None else [project], searched
@@ -308,6 +330,13 @@ class ChatServer(ThreadingHTTPServer):
         pass
 
 
+def etag_matches(header, etag):
+    """Whether one If-None-Match header matches this strong tag under GET semantics."""
+    if not header:
+        return False
+    return any(part.strip() in ("*", etag, "W/" + etag) for part in header.split(","))
+
+
 class ChatHandler(BaseHTTPRequestHandler):
     """Transport, authentication and dispatch of one request; each feature answers through the helpers below."""
 
@@ -336,8 +365,12 @@ class ChatHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def _json(self, status, data):
-        self._send(status, json.dumps(data, ensure_ascii=False).encode(), "application/json")
+    def _json(self, status, data, headers=()):
+        body = json.dumps(data, ensure_ascii=False).encode()
+        if headers:
+            self._send(status, body, "application/json", headers)
+        else:
+            self._send(status, body, "application/json")
 
     def _error(self, status, code):
         """A JSON error carrying one fixed code."""
@@ -482,9 +515,38 @@ class ChatHandler(BaseHTTPRequestHandler):
             return False
         return self._audit("view", route, project_id=project, patients=patients, outcome=outcome, query=searched)
 
+    def _scoped_allowed(self, route, query, allowed):
+        """The launch scope narrowed to one ledger scope, or None when no ledger scope is requested."""
+        values = parse_qs(query, max_num_fields=10)
+        scope = values.get("scope", ["all"])[0]
+        if scope == "all" or route not in ("patients", "followups", "summaries"):
+            return allowed
+        if self.server.homecare is None:
+            raise ValueError("bad_scope")
+        actor_values = values.get("actor", [])
+        actor = self.user and self.user.get("staff_id")
+        if actor is None and len(actor_values) == 1 and actor_values[0].isascii() and actor_values[0].isdigit():
+            actor = int(actor_values[0])
+        params = {"scope": scope}
+        if actor is not None:
+            params["actor"] = str(actor)
+        db = homecare_store.connect_readonly(self.server.homecare)
+        try:
+            resolved = homecare_api.read(
+                db, "scope", params, registry=self.server.homecare_registry,
+                mcs_patients=lambda: hc.mcs_patients(self.server.snapshot, allowed))
+        finally:
+            db.close()
+        projects = set(resolved["projects"])
+        if allowed is not None:
+            projects &= set(allowed)
+        # Positive ids only: one impossible id keeps the shared SQL scope valid when the ledger scope is empty.
+        return projects or {-1}
+
     def _mcs(self, route, query):
         try:
-            result = response(self.server.snapshot, self.server.allowed, route, query)
+            allowed = self._scoped_allowed(route, query, self.server.allowed)
+            result = response(self.server.snapshot, allowed, route, query)
         except ValueError as exc:
             code = str(exc)
             if code in {"snapshot_upgrade_required", "published_snapshot_required"}:
@@ -505,9 +567,16 @@ class ChatHandler(BaseHTTPRequestHandler):
         except (OSError, sqlite3.Error):
             self._error(503, "snapshot_unavailable")
         else:
-            # The catalogue routes carry no patient record.
-            if route in ("sections", "drugs") or self._recorded(route, query, result):
-                self._json(200, result)
+            # The catalogue routes and the generation probe carry no patient record.
+            if route in ("sections", "drugs", "generation") or self._recorded(route, query, result):
+                if route == "generation":
+                    etag = '"' + result["generation_id"] + '"'
+                    if etag_matches(self.headers.get("If-None-Match"), etag):
+                        self._send(304, b"", "text/plain; charset=utf-8", (("ETag", etag),))
+                    else:
+                        self._json(200, result, headers=(("ETag", etag),))
+                else:
+                    self._json(200, result)
             else:
                 self._error(503, "access_log_unavailable")
 

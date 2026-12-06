@@ -76,12 +76,88 @@ function ageText(seconds) {
 // How old the data is: in the heading, and as a line under the posts with the snapshot's own warnings.
 function snapshotNote() {
   if (state.snapshotAt == null) return;
-  const at = fmt(state.snapshotAt, {year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit"}), age = ageText(Date.now() / 1000 - state.snapshotAt);
+  const ageSeconds = Date.now() / 1000 - state.snapshotAt;
+  const at = fmt(state.snapshotAt, {year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit"}), age = ageText(ageSeconds);
   $("snapshot-time").textContent = `スナップショット ${at} JST · ${age}`;
+  $("snapshot-time").classList.toggle("stale", ageSeconds > 30 * 60);
   const warnings = (state.snapshotWarnings || []).map(code => warningLabels[code] || `スナップショットの注意事項があります（${code}）。`);
   $("snapshot-note").textContent = [`表示は ${at} JST（${age}）時点のスナップショットです。`, ...warnings].join("");
 }
 globalThis.setInterval?.(snapshotNote, 60000);
+// The generation probe is the only periodic read: it carries no patient data and, when the generation is unchanged,
+// the server answers 304 without reading any patient's rows. A changed generation refreshes only the open snapshot-backed place.
+let pendingSnapshotGeneration = null, generationCheckBusy = false;
+async function generationProbe() {
+  const headers = {};
+  if (state.generation) headers["If-None-Match"] = `"${state.generation}"`;
+  let reply;
+  try {reply = await fetch("api/generation", {cache: "no-store", credentials: "same-origin", referrerPolicy: "no-referrer", headers});}
+  catch {throw new Error("generation_unavailable");}
+  if (reply.status === 304) return null;
+  const data = await reply.json().catch(() => null);
+  if (!reply.ok || !data?.generation_id) throw new Error("generation_unavailable");
+  return data;
+}
+function dirtyInput(input) {
+  if (input.type === "checkbox" || input.type === "radio") return input.checked !== input.defaultChecked;
+  if (input.tagName === "select") return [...input.options].some(option => option.selected !== option.defaultSelected);
+  return input.value !== input.defaultValue;
+}
+function markSnapshotInput(event) {
+  const input = event.target;
+  if (input?.matches?.("input, textarea, select")) input.dataset.snapshotDirty = "1";
+}
+document.addEventListener?.("input", markSnapshotInput, true);
+document.addEventListener?.("change", markSnapshotInput, true);
+function snapshotEditing() {
+  return [...document.querySelectorAll("#panel-view input, #panel-view textarea, #panel-view select")]
+    .some(input => input.dataset.snapshotDirty === "1");
+}
+async function reloadMcsSnapshotData() {
+  await loadPatients();
+  if (!state.project) return;
+  await Promise.all([loadPatientContext(state.project), loadSideStatus(), loadCounts()]);
+  loadMain();
+}
+async function reloadSnapshotData() {
+  if (typeof hc !== "undefined" && hc.enabled) {
+    if (hc.mode === "today") return showToday();
+    if (hc.mode === "summary" && typeof showSummaries === "function") return showSummaries();
+    if (hc.mode !== "patients" || hc.patientView !== "mcs") return;  // ledger-backed places do not change with the MCS generation
+  }
+  return reloadMcsSnapshotData();
+}
+async function checkSnapshotGeneration() {
+  if (generationCheckBusy || document.hidden || !state.generation) return;
+  generationCheckBusy = true;
+  try {
+    const latest = pendingSnapshotGeneration || await generationProbe();
+    if (!latest || latest.generation_id === state.generation) return;
+    if (snapshotEditing()) {
+      pendingSnapshotGeneration = latest;
+      $("snapshot-update").hidden = false;
+      return;
+    }
+    const previous = state.generation;
+    state.generation = latest.generation_id;
+    try {
+      await reloadSnapshotData();
+      pendingSnapshotGeneration = null;
+      state.snapshotAt = latest.generated_at;
+      $("snapshot-update").hidden = true;
+      snapshotNote();
+    } catch (error) {
+      state.generation = previous;
+      pendingSnapshotGeneration = latest;
+      $("snapshot-update").hidden = false;
+    }
+  } catch {
+    // A probe failure must not replace the open data or create patient reads; the next tick tries again.
+  } finally {generationCheckBusy = false;}
+}
+const pollSnapshotGeneration = () => {checkSnapshotGeneration();};
+globalThis.setInterval?.(pollSnapshotGeneration, 60000);
+document.addEventListener?.("visibilitychange", () => {if (!document.hidden) pollSnapshotGeneration();});
 // The room's own heading (same names carry facility and ID; group rooms their group name).
 const patientTitle = patient => patient.heading || patient.patient_name || `患者 ${patient.project_id}`;
 // Facility and group names, unless the heading already carries them.
@@ -169,11 +245,18 @@ function writeHashParams(params) {
 }
 function startupHashParams() {return new URLSearchParams(state.startupHash.replace(/^#/, ""));}
 function rememberedId() {const value = hashParams().get("project"); return /^\d+$/.test(value || "") ? Number(value) : null;}
+function mcsScopeParams(values = {}) {
+  if (typeof hc !== "undefined" && hc.enabled && hc.scope !== "all") {
+    values.scope = hc.scope;
+    if (hc.actor != null) values.actor = hc.actor;
+  }
+  return values;
+}
 async function rememberedPatient() {
   const id = rememberedId();
   if (id == null) return null;
   return state.patients.find(row => row.project_id === id)
-    || (await api("patients", {q: String(id)}).catch(() => ({items: []}))).items.find(row => row.project_id === id) || null;
+    || (await api("patients", mcsScopeParams({q: String(id)})).catch(() => ({items: []}))).items.find(row => row.project_id === id) || null;
 }
 async function loadPatients(more = false, {deferSelection = false} = {}) {
   if (!more) {
@@ -184,7 +267,7 @@ async function loadPatients(more = false, {deferSelection = false} = {}) {
   if (!state.project) loadSideStatus();
   let data;
   try {
-    data = await api("patients", state.patientPage);
+    data = await api("patients", mcsScopeParams({...state.patientPage}));
   } catch (error) {
     if (request !== state.patientRequest) return;
     if (more) {fail(error); return;}
@@ -195,7 +278,8 @@ async function loadPatients(more = false, {deferSelection = false} = {}) {
   if (request !== state.patientRequest) return;
   try {
     state.patientListError = "";
-    state.patients = more ? state.patients.concat(data.items) : data.items;
+    const rows = typeof scopeAllowsProject === "function" ? data.items.filter(row => scopeAllowsProject(row.project_id)) : data.items;
+    state.patients = more ? state.patients.concat(rows) : rows;
     state.patientPage.cursor = data.next_cursor;
     // A linked navigation draws this page when it selects its patient.
     if (deferSelection && !state.project) return;
@@ -211,8 +295,15 @@ function closeDetail() {
   ++state.detailRequest;
   // Focus inside the closing detail goes back to whatever opened it.
   const hadFocus = $("detail").contains(document.activeElement);
-  $("detail").classList.remove("open"); $("close-detail").hidden = true; $("detail-content").replaceChildren(el("p", "投稿の「詳細・返信」から記録を確認できます。", "empty"));
+  $("detail").classList.remove("open"); $("close-detail").hidden = true; $("detail-content").replaceChildren(el("p", "一覧から項目を選ぶと詳細を確認できます。", "empty"));
   if (hadFocus) restoreFocus(state.detailOpener, $("timeline-panel"));
+}
+function openItemPanel(node) {
+  ++state.detailRequest;
+  if (!$("detail").contains(document.activeElement)) state.detailOpener = document.activeElement;
+  $("detail").classList.add("open"); $("close-detail").hidden = false;
+  $("detail-content").replaceChildren(node);
+  $("close-detail").focus({preventScroll: true});
 }
 function selectPatient(patient) {
   shell.openList(false);

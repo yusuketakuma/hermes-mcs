@@ -1,0 +1,148 @@
+"""運用系通知の重複判定と日次要約のoutbox記録を扱う。"""
+from __future__ import annotations
+
+from datetime import datetime, time as day_time, timedelta
+import json
+import time
+
+from mcs_queries import JST
+from mcs_util import loads_dict
+import notify_system_text
+
+# 近似の運用区分: 情報確認型だけを日次要約へ回し、失敗・復旧・人手の判断が要る種類は即時のままにする。
+OPS_NOTICE_POLICY = {
+    "update_notice": {
+        "summary": frozenset({"available", "applied", "recovery_completed"}),
+        "immediate": frozenset({
+            "aborted", "rolled_back", "rollback_failed", "recovery_required", "runtime_rolled_back",
+            "gateway_restart_failed", "lineworks_restart_failed", "standalone_restart_failed",
+            "delivery_reconcile_held", "drug_master_changed", "drug_insert_changed", "unknown",
+        }),
+    },
+    "health_watch": {"summary": frozenset(), "immediate": frozenset({"all"}),
+                     "note": "既存のepisode dedupを優先"},
+}
+ROUTINE_UPDATE_NOTICE_CODES = OPS_NOTICE_POLICY["update_notice"]["summary"]
+ACTION_REQUIRED_UPDATE_NOTICE_CODES = OPS_NOTICE_POLICY["update_notice"]["immediate"]
+
+
+def _row_dict(row):
+    return {key: row[key] for key in row.keys()}
+
+
+def _same_day_bounds(stamp):
+    day = datetime.fromtimestamp(stamp, JST).date()
+    start = datetime.combine(day, day_time.min, tzinfo=JST).timestamp()
+    return day.isoformat(), start, start + timedelta(days=1).total_seconds()
+
+
+def _notice_identity(payload):
+    """The daily repeat identity required for operational notices: the classified notice code."""
+    if not isinstance(payload, dict):
+        return None
+    code = notify_system_text._update_event(payload)[0]
+    return (code,) if code is not None else None
+
+
+def _accepted_update_notices(db, identity, start, end, exclude_id):
+    rows = db.execute(
+        "SELECT event_id,payload FROM notify_outbox WHERE kind='update_notice' AND state='accepted' "
+        "AND created_at>=? AND created_at<? AND event_id<>? ORDER BY event_id",
+        (start, end, exclude_id)).fetchall()
+    individual, summary = [], []
+    code = identity[0]
+    for row in rows:
+        payload = loads_dict(row["payload"])
+        if _notice_identity(payload) != identity:
+            continue
+        aggregate = payload.get("ops_aggregate")
+        if isinstance(aggregate, dict) and aggregate.get("notice_code") == code:
+            summary.append(row["event_id"])
+        else:
+            individual.append(row["event_id"])
+    return individual, summary
+
+
+def _unsent_update_notices(db, identity, start, end, after_id, now):
+    rows = db.execute(
+        "SELECT event_id,payload FROM notify_outbox WHERE kind='update_notice' "
+        "AND state IN ('pending','failed') AND created_at>=? AND created_at<? "
+        "AND event_id>? AND next_try<=? AND progress IS NULL ORDER BY event_id",
+        (start, end, after_id, now)).fetchall()
+    return [row["event_id"] for row in rows if _notice_identity(loads_dict(row["payload"])) == identity]
+
+
+def _same_day_notice_count(db, identity, start, end, current_event_id):
+    rows = db.execute(
+        "SELECT payload FROM notify_outbox WHERE kind='update_notice' "
+        "AND state IN ('pending','in_flight','accepted','failed','suppressed') "
+        "AND event_id<>? AND created_at>=? AND created_at<?",
+        (current_event_id, start, end)).fetchall()
+    return sum(1 for row in rows if _notice_identity(loads_dict(row["payload"])) == identity) + 1
+
+
+def prepare_update_notice(ledger, ev):
+    """まとめ対象の更新通知を必要に応じて日次要約へ変える。
+
+    Returns ``(action, event_or_none, suppressed_count)`` where action is
+    ``send``, ``suppressed``, ``skip`` or ``ignore`` (already terminal).
+    The original row is never deleted: repeats stay in the outbox as ``suppressed`` rows,
+    while the summary row records how many same-day rows it folded.
+    """
+    if ev["kind"] != "update_notice" or ev["project_id"] is not None or ev["progress"]:
+        return "send", None, 0
+    initial = loads_dict(ev["payload"])
+    if initial is None or notify_system_text._update_event(initial)[0] not in ROUTINE_UPDATE_NOTICE_CODES:
+        return "send", None, 0
+    if ledger.db.in_transaction:
+        raise ValueError("ops_aggregation_transaction_active")
+    with ledger.db:
+        ledger.db.execute("BEGIN IMMEDIATE")
+        row = ledger.db.execute("SELECT * FROM notify_outbox WHERE event_id=?", (ev["event_id"],)).fetchone()
+        if (row is not None and row["state"] in ("accepted", "suppressed", "withdrawn")
+                and row["payload"] == ev["payload"]):
+            return "ignore", None, 0
+        if (row is None or row["state"] != ev["state"] or row["payload"] != ev["payload"]
+                or row["next_try"] != ev["next_try"] or row["progress"] != ev["progress"]):
+            return "skip", None, 0
+        payload = loads_dict(row["payload"])
+        code = notify_system_text._update_event(payload)[0] if payload is not None else None
+        if code not in ROUTINE_UPDATE_NOTICE_CODES:
+            return "send", None, 0
+        identity = _notice_identity(payload)
+        if identity is None:
+            return "send", None, 0
+        created = row["created_at"] if type(row["created_at"]) in (int, float) else time.time()
+        day, start, end = _same_day_bounds(created)
+        individual, summaries = _accepted_update_notices(
+            ledger.db, identity, start, end, row["event_id"])
+        if summaries:
+            ledger.db.execute(
+                "UPDATE notify_outbox SET state='suppressed',next_try=NULL,updated_at=? WHERE event_id=?",
+                (time.time(), row["event_id"]))
+            return "suppressed", None, 1
+        unsent = _unsent_update_notices(ledger.db, identity, start, end, row["event_id"], time.time())
+        if not individual and not unsent:
+            return "send", None, 0
+        summary_payload = dict(payload)
+        summary_payload["ops_aggregate"] = {
+            "v": 1, "day": day, "notice_code": code,
+            "count": _same_day_notice_count(ledger.db, identity, start, end, row["event_id"]),
+            "first_event_id": individual[0] if individual else row["event_id"],
+        }
+        frozen = json.dumps(summary_payload, ensure_ascii=False)
+        changed = ledger.db.execute(
+            "UPDATE notify_outbox SET payload=?,updated_at=? WHERE event_id=? AND state=? AND payload=? "
+            "AND next_try IS ? AND progress IS ?",
+            (frozen, time.time(), row["event_id"], row["state"], row["payload"],
+             row["next_try"], row["progress"])).rowcount
+        if changed != 1:
+            return "skip", None, 0
+        for duplicate in unsent:
+            ledger.db.execute(
+                "UPDATE notify_outbox SET state='suppressed',next_try=NULL,updated_at=? "
+                "WHERE event_id=? AND state IN ('pending','failed')",
+                (time.time(), duplicate))
+        replacement = _row_dict(row)
+        replacement["payload"] = frozen
+        return "send", replacement, len(unsent)

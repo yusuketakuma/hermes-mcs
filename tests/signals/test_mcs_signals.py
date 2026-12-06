@@ -190,6 +190,76 @@ def test_comm_concentration(led):
 
 
 
+def test_comm_concentration_compares_the_patient_baseline(led):
+    # 3 posts/day over the preceding 28 days makes the same-length baseline about
+    # 9 posts per 72h; 10 current posts are above the fixed floor but not 3x baseline.
+    mid = 1000
+    for day in range(signal_policy.CONC_BASELINE_DAYS):
+        for _ in range(3):
+            _msg(led.db, mid, ts=NOW - (4 + day) * DAY, chash=f"base{mid}")
+            mid += 1
+    for i in range(signal_policy.CONC_MIN_POSTS):
+        _msg(led.db, mid + i, ts=NOW - 3600, chash=f"cur{mid + i}")
+    assert _ev(led)["open"] == 0
+    start = mid + signal_policy.CONC_MIN_POSTS
+    for i in range(18):
+        _msg(led.db, start + i, ts=NOW - 1800, chash=f"burst{start + i}")
+    assert _ev(led)["open"] == 1
+    sig = mcs_signals.current_open(led.db)["items"][0]
+    assert sig["context"]["baseline_posts"] == signal_policy.CONC_BASELINE_DAYS * 3
+    assert sig["context"]["threshold"] > signal_policy.CONC_MIN_POSTS
+
+
+def test_posting_silence_requires_observed_zero_not_failed_fetch(led):
+    mid = 3000
+    for days in (29, 22, 15, 14.1):
+        _msg(led.db, mid, ts=NOW - int(days * DAY), chash=f"silence{mid}")
+        mid += 1
+    led.db.execute("UPDATE patients SET fetch_state='complete',history_floor=-1 WHERE project_id=1")
+    led.ensure_patient(2)
+    led.db.execute("UPDATE patients SET fetch_state='incomplete' WHERE project_id=2")
+    for days in (29, 22, 15, 14.1):
+        _msg(led.db, mid, pid=2, ts=NOW - int(days * DAY), chash=f"silence{mid}")
+        mid += 1
+    led.db.execute("UPDATE patients SET history_floor=NULL WHERE project_id=1")
+    assert _ev(led)["open"] == 0
+    led.db.execute("UPDATE patients SET history_floor=-1 WHERE project_id=1")
+    assert _ev(led)["open"] == 1
+    sig = mcs_signals.current_open(led.db)["items"][0]
+    assert sig["type"] == "posting_silence" and sig["project_id"] == 1
+    assert sig["context"]["observed_zero"] is True and sig["context"]["fetch_state"] == "complete"
+    assert sig["context"]["baseline_posts"] == 4  # the silent days are not part of the ordinary rhythm
+    assert "取得完了済み" in sig["note"]
+
+
+def test_comm_concentration_key_and_policy_backcompat(led):
+    """承認済みの閾値が変わってもシグナル鍵は変わらず、解消は現在の承認閾値で測る。"""
+    key = "comm_concentration:1:current"
+    for i in range(signal_policy.CONC_MIN_POSTS):
+        _msg(led.db, 100 + i, ts=NOW - 3600)
+    assert _ev(led)["open"] == 1
+    assert key in _states(led.db)
+    assert _policy(led, {"conc_min_posts": 20, "conc_window_h": 72})["outcome"] == "applied"
+    res = _ev(led, now=NOW + 1)
+    assert (res["opened"], res["resolved"]) == (0, 1)
+    row = signal_store.latest_signal_states(led.db)[key]
+    assert row["state"] == "resolved"
+    assert row["resolution"]["cause"] == "volume_below_threshold"
+
+
+
+def test_comm_concentration_uses_approved_legacy_shape_policy(led):
+    """既存の signal_policy_v1 shape で承認された最小件数・窓をそのまま解釈する。"""
+    assert _policy(led, {"conc_min_posts": 2, "conc_window_h": 6})["outcome"] == "applied"
+    _msg(led.db, 100, ts=NOW - 3600)
+    _msg(led.db, 101, ts=NOW - 3600)
+    assert _ev(led)["open"] == 1
+    sig = mcs_signals.current_open(led.db)["items"][0]
+    assert sig["type"] == "comm_concentration"
+    assert sig["context"]["threshold"] == 2 and sig["context"]["window_hours"] == 6
+
+
+
 def test_request_aging(led):
     _req(led.db, "open", created=NOW - 40 * DAY)   # aged -> candidate
     _req(led.db, "open", created=NOW - 5 * DAY)    # fresh -> not

@@ -200,6 +200,8 @@ button.chip:hover { filter: brightness(.96); }
 .heading-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .heading-actions:empty { display: none; }
 .snapshot-time { flex-shrink: 0; font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; }
+.snapshot-time.stale { color: var(--warn-ink); }
+.snapshot-update { flex-shrink: 0; font-size: var(--fs-xs); color: var(--warn-ink); white-space: nowrap; }
 
 /* MCS-only parts of the frame disappear on the home-care screens. */
 body:not([data-view="mcs"]) .mcs-only { display: none !important; }
@@ -272,3 +274,27 @@ main:focus { outline: none; }
 
 .patient-sort{display:flex;align-items:center;gap:.4rem;margin:.35rem .75rem 0;font-size:.82rem;color:var(--muted)}
 .patient-sort select{min-width:0;flex:1;padding:.3rem .45rem;border:1px solid var(--line);border-radius:.45rem;background:var(--panel);color:inherit}
+
+/* Common item rows/details (#586): communication and work rows keep one shape across screens. */
+.item-row { padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); cursor: pointer; }
+.item-row:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.item-row-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.item-patient { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item-place { flex-shrink: 1; min-width: 0; overflow: hidden; color: var(--muted); font-size: var(--fs-xs); text-overflow: ellipsis; white-space: nowrap; }
+.item-time { margin-left: auto; flex-shrink: 0; color: var(--muted); font-size: var(--fs-xs); }
+.item-reason { margin: 8px 0 0; line-height: 1.55; }
+.item-meta { margin: 5px 0 0; color: var(--muted); font-size: var(--fs-xs); }
+.item-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 10px; }
+.item-detail h2 { margin-top: 0; }
+.item-detail-reason { padding: 8px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.hc-scope-bar { display: contents; }
+.hc-scope { display: flex; align-items: center; gap: 6px; font-size: var(--fs-xs); color: var(--muted); }
+.hc-scope select { max-width: 15em; }
+.scope-outside { font-size: var(--fs-xs); color: var(--muted); }
+.scope-dock { display: none; }
+@media (max-width: 699px) {
+  .scope-dock:not([hidden]) { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--line); background: var(--bg-soft); }
+  .scope-dock .hc-scope { flex: 1; min-width: 0; }
+  .scope-dock .hc-scope select { flex: 1; min-width: 0; font-size: var(--fs-lg); padding: 6px 8px; }
+  .scope-dock .scope-outside { flex-shrink: 0; }
+}

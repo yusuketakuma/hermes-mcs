@@ -87,6 +87,10 @@ def mcs_subject(method, route, query, body, result):
         # The resolved MCS rooms of a scope are named in the answer, like a patient list.
         ids = [project for project in result.get("projects") or () if _homecare_id(project) is not None]
         return (None, ids) if ids else None
+    if method == "GET" and route == "mcs-context":
+        ids = [_homecare_id(project) for project in (result.get("projects") or {})]
+        ids = [project for project in ids if project is not None]
+        return (None, ids) if ids else None
     if method == "GET" and route == "linked":
         values = parse_qs(query or "", max_num_fields=5).get("project") or []
         project = _homecare_id(values[0]) if len(values) == 1 else None
