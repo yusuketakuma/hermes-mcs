@@ -160,12 +160,25 @@ def remote_access_problem(v):
     return None
 
 
+_homecare_module_validator = None
+
+
+def register_homecare_module_validator(validator):
+    """Register the feature layer's module-list validator without the core importing that layer."""
+    global _homecare_module_validator
+    _homecare_module_validator = validator
+
+
 def _homecare_config(v):
-    """The enabled home-care module list, checked by the module catalog that also refuses it at start."""
+    """The enabled home-care module list; available names are checked by the catalog when it is loaded."""
     if not isinstance(v, dict) or set(v) - {"modules"}:
         return "modulesだけを持つJSONオブジェクトを指定してください"
-    import homecare_catalog
-    return homecare_catalog.problem(homecare_catalog.listed({"homecare": v}))
+    names = v.get("modules", ["pharmacy"])
+    if not isinstance(names, list) or not names or any(not isinstance(name, str) or not name for name in names):
+        return "modules: 有効にするモジュール名の文字列の並びを指定してください"
+    if len(set(names)) != len(names):
+        return "modules: 同じモジュールを重ねて指定しないでください"
+    return _homecare_module_validator(names) if _homecare_module_validator else None
 
 
 def _urgency_escalation(v):
