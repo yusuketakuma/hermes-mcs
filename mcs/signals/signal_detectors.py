@@ -199,12 +199,13 @@ def _comm_concentration(db, now, th, sig_cfg):
 
 def _posting_silence(db, now, th, sig_cfg):
     """Patients with an established posting rhythm whose observed posts have stopped
-    for at least twice their ordinary gap. Only a complete fetch is observed zero;
-    pending, incomplete, failed and forbidden acquisition are not silence."""
+    for at least twice their ordinary gap. Only a complete fetch whose history walk has
+    reached the floor is observed zero; pending, incomplete, failed, forbidden and
+    partially backfilled acquisition are not silence."""
     baseline_s = th["silence_baseline_days"] * DAY_S
     for row in db.execute(
-            "SELECT project_id,fetch_state FROM patients WHERE COALESCE(is_archived,0)=0"):
-        if row["fetch_state"] != "complete":
+            "SELECT project_id,fetch_state,history_floor FROM patients WHERE COALESCE(is_archived,0)=0"):
+        if row["fetch_state"] != "complete" or row["history_floor"] != -1:
             continue
         pid = row["project_id"]
         last = db.execute(

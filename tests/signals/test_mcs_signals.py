@@ -215,12 +215,15 @@ def test_posting_silence_requires_observed_zero_not_failed_fetch(led):
     for days in (29, 22, 15, 14.1):
         _msg(led.db, mid, ts=NOW - int(days * DAY), chash=f"silence{mid}")
         mid += 1
-    led.db.execute("UPDATE patients SET fetch_state='complete' WHERE project_id=1")
+    led.db.execute("UPDATE patients SET fetch_state='complete',history_floor=-1 WHERE project_id=1")
     led.ensure_patient(2)
     led.db.execute("UPDATE patients SET fetch_state='incomplete' WHERE project_id=2")
     for days in (29, 22, 15, 14.1):
         _msg(led.db, mid, pid=2, ts=NOW - int(days * DAY), chash=f"silence{mid}")
         mid += 1
+    led.db.execute("UPDATE patients SET history_floor=NULL WHERE project_id=1")
+    assert _ev(led)["open"] == 0
+    led.db.execute("UPDATE patients SET history_floor=-1 WHERE project_id=1")
     assert _ev(led)["open"] == 1
     sig = mcs_signals.current_open(led.db)["items"][0]
     assert sig["type"] == "posting_silence" and sig["project_id"] == 1
