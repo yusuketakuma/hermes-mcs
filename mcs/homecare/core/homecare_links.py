@@ -1,4 +1,4 @@
-"""Human-confirmed links between pharmacy patients and MCS patient rooms, kept as an append-only history."""
+"""Human-confirmed links from pharmacy patients to their own MCS room or a shared facility group room, kept as an append-only history."""
 from __future__ import annotations
 
 import time
@@ -24,6 +24,11 @@ def current(db):
     return {row["patient_id"]: row["project_id"] for row in current_rows(db)}
 
 
+def link_of(db, patient_id):
+    """The patient's active link row (``project_id``, ``kind``), or None."""
+    return next((row for row in current_rows(db) if row["patient_id"] == patient_id), None)
+
+
 def project_of(db, patient_id):
     return current(db).get(patient_id)
 
@@ -40,7 +45,8 @@ def residents_of(db, project_id):
 
 
 def patient_of(db, project_id):
-    patients = patients_of(db, project_id)
+    """The one patient whose own room this is; a facility group room never names a person, even with one resident."""
+    patients = patients_of(db, project_id, kind="patient_room")
     return patients[0] if len(patients) == 1 else None
 
 
@@ -57,7 +63,7 @@ def link_tx(db, patient_id, project_id, *, actor, reason="", kind="patient_room"
     if any(row["patient_id"] == patient_id for row in rows):
         raise Conflict("already_linked")
     same_project = [row for row in rows if row["project_id"] == project_id]
-    if kind == "patient_room" and same_project             or kind == "facility_group" and any(row["kind"] != "facility_group" for row in same_project):
+    if kind == "patient_room" and same_project or kind == "facility_group" and any(row["kind"] != "facility_group" for row in same_project):
         raise Conflict("already_linked")
     _record(db, patient_id, project_id, "link", actor, reason, kind)
 
@@ -74,7 +80,7 @@ def unlink_tx(db, patient_id, project_id, *, actor, reason=""):
         raise RuntimeError("link write outside transaction")
     _check(project_id, reason)
     require_actor(db, actor)
-    active = next((row for row in current_rows(db) if row["patient_id"] == patient_id), None)
+    active = link_of(db, patient_id)
     if active is None or active["project_id"] != project_id:
         raise Conflict("not_linked")
     _record(db, patient_id, project_id, "unlink", actor, reason, active["kind"])
@@ -98,13 +104,15 @@ def _name_key(text):
 
 
 def candidates(db, patient_id, mcs_patients):
-    """MCS rooms whose patient name matches after folding; suggestions for a person to confirm."""
+    """MCS patient rooms whose patient name matches after folding; suggestions for a person to confirm.
+
+    A facility group room is never suggested: linking one is a deliberate choice by its ID."""
     patient = get(db, "patient", patient_id)
     names = {key for key in (_name_key(patient["name"]), _name_key(patient["kana"])) if key}
     taken = set(current(db).values())
     return [{"project_id": row["project_id"], "patient_name": row["patient_name"]}
             for row in mcs_patients
-            if row["project_id"] not in taken and row.get("patient_name")
+            if row["project_id"] not in taken and row.get("patient_name") and row.get("project_type") != "group"
             and _name_key(row["patient_name"]) in names]
 
 

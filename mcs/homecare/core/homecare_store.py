@@ -57,6 +57,13 @@ def connect(path, modules) -> sqlite3.Connection:
     return db
 
 
+def connect_readonly(path) -> sqlite3.Connection:
+    """A read-only connection for a job outside the resident server: it never migrates or writes, and waits about 1 s at most."""
+    db = sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True, isolation_level=None, timeout=1)
+    db.row_factory = sqlite3.Row
+    return db
+
+
 def _require_homecare_file(path):
     """Look before writing: any other SQLite file (a snapshot, the ledger) is left byte-for-byte as it was."""
     probe = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)

@@ -97,20 +97,22 @@ def _read(db, route, params, *, registry, mcs_patients, followup_items):
         patient_id = _id(params.get("patient"))
         row = records.get(db, "patient", patient_id)
         scope = {row["project_id"]: row for row in mcs_patients()}
-        project = links.project_of(db, patient_id)
+        link = links.link_of(db, patient_id)
+        project = link and link["project_id"]
         return {"patient": row,
-                "mcs": {"project_id": project, "patient_name": scope[project]["patient_name"]}
-                if project in scope else {"project_id": project, "patient_name": None},
+                "mcs": {"project_id": project, "patient_name": scope[project]["patient_name"] if project in scope else None,
+                        **_link_shape(db, link)},
                 "history": links.history(db, patient_id),
                 "team": team.current(db, patient_id),
                 "absences": homecare_absences.for_patient(db, patient_id),
                 "candidates": [] if project else links.candidates(db, patient_id, scope.values())}
     if route == "linked":
+        # The room's kind comes from MCS, so a page can ask before linking; a group room never names one person.
         project = _id(params.get("project"))
-        if project not in {row["project_id"] for row in mcs_patients()}:
-            raise ValueError("project_not_allowed")
-        patients = [records.get(db, "patient", patient) for patient in links.patients_of(db, project)]
-        return {"patient": patients[0] if len(patients) == 1 else None, "patients": patients}
+        kind = _link_kind(project, None, {row["project_id"]: row for row in mcs_patients()})
+        person = links.patient_of(db, project)
+        return {"kind": kind, "patient": None if person is None else records.get(db, "patient", person),
+                "patients": [records.get(db, "patient", patient) for patient in links.patients_of(db, project)]}
     if route == "link-candidates":
         rows = list(mcs_patients())
         linked = links.current(db)
@@ -132,6 +134,15 @@ def _link_kind(project, allowed, scope):
     if allowed is not None and project not in allowed or project not in scope:
         raise ValueError("project_not_allowed")
     return "facility_group" if scope[project].get("project_type") == "group" else "patient_room"
+
+
+def _link_shape(db, link):
+    """The kind of a patient's active link and, for a facility group room, how many residents share it."""
+    if link is None:
+        return {"kind": None}
+    if link["kind"] != "facility_group":
+        return {"kind": link["kind"]}
+    return {"kind": link["kind"], "residents": len(links.residents_of(db, link["project_id"]))}
 
 
 def _event_warnings(db, registry, visit):
@@ -304,7 +315,8 @@ def sheet(db, patient_id, *, registry, mcs_patients, today=None):
     """What to have in hand on a visit: the record, care team, recent and next visits, each module's part and
     the linked MCS room when it is inside the launch scope."""
     patient = records.get(db, "patient", patient_id)
-    project = links.project_of(db, patient_id)
+    link = links.link_of(db, patient_id)
+    project = link and link["project_id"]
     scope = {row["project_id"]: row for row in mcs_patients()}
     recent = visits.done(db, patient_id)
     # 前回から変わったこと on the sheet means since the last visit that took place.
@@ -313,9 +325,10 @@ def sheet(db, patient_id, *, registry, mcs_patients, today=None):
             "next_visits": visits.upcoming(db, patient_id, today or visits.site_today()),
             "recent_visits": recent,
             "modules": {module.name: module.api.sheet(db, patient_id)
-                        for module in registry.modules if module.api is not None},
-            "mcs": {"project_id": project, "patient_name": scope[project]["patient_name"], "since": since}
-            if project in scope else {"project_id": None, "patient_name": None, "since": None}}
+                        for module in registry.modules if getattr(module.api, "sheet", None) is not None},
+            "mcs": {"project_id": project, "patient_name": scope[project]["patient_name"], "since": since,
+                    **_link_shape(db, link)}
+            if project in scope else {"project_id": None, "patient_name": None, "since": None, "kind": None}}
 
 
 def error_body(exc):

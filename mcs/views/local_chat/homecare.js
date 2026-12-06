@@ -453,12 +453,16 @@ function sheetView(data, current) {
   grid.append(mcsCard(data.mcs, current));
   return grid;
 }
+// A facility group room is shared by its residents: it is never drawn as one person's own room.
+const groupLabel = residents => `施設グループ（入居者${residents}名）`;
 function mcsCard(link, current) {
   if (!link.project_id) return card("MCS のやりとり", [el("p", "MCS の患者と対応付けていないか、閲覧範囲の外です。", "hc-quiet")], {wide: true});
   const open = el("button", "タイムラインを開く", "button"); open.type = "button"; open.onclick = () => openMcs(link.project_id).catch(fail);
   const brief = el("div", null, "sheet-brief"); brief.append(el("p", "MCS の記録を読み込んでいます。", "state-note"));
   sheetBrief(brief, link, current);
-  return card(`MCS のやりとり · ${link.patient_name}`, [brief], {wide: true, actions: [open]});
+  const group = link.kind === "facility_group";
+  const notice = group ? [el("p", `この MCS の部屋は${groupLabel(link.residents)}で共有しています。ほかの入居者についての投稿も含まれます。`, "state-note")] : [];
+  return card(`MCS のやりとり · ${link.patient_name}${group ? `（${groupLabel(link.residents)}）` : ""}`, [...notice, brief], {wide: true, actions: [open]});
 }
 async function sheetBrief(box, link, current) {
   // The MCS views as of the published snapshot; 前回から変わったこと counts from the last visit that took place.
@@ -578,13 +582,19 @@ function mcsLink(link, patientId, data, refresh, current) {
   const relink = async (op, project, button) => {
     if (!Number.isInteger(project) || project <= 0) return;
     button.disabled = true;
-    try {await hcPost(op, {patient: patientId, project});} catch (error) {fail(error); button.disabled = false; return;}
+    try {
+      // A facility group room is shared: the person confirms that several residents will see the same room.
+      if (op === "link" && (await api("hc/linked", {project})).kind === "facility_group"
+          && !confirm("この MCS の部屋は施設グループです。複数の入居者で同じ部屋を共有し、ほかの入居者の投稿もこの患者の画面に表示されます。対応付けますか？")) {button.disabled = false; return;}
+      await hcPost(op, {patient: patientId, project});
+    } catch (error) {fail(error); button.disabled = false; return;}
     await refreshAfterWrite(async () => {if (!current()) return; await loadHcPatients(); await refresh();});
     button.disabled = false;
   };
   link.replaceChildren();
   if (data.mcs.project_id) {
-    link.append(el("p", `${data.mcs.patient_name || "閲覧範囲外の患者"}（MCS ID ${data.mcs.project_id}）と対応付けています。`));
+    const shared = data.mcs.kind === "facility_group" ? `を${groupLabel(data.mcs.residents)}として` : "と";
+    link.append(el("p", `${data.mcs.patient_name || "閲覧範囲外の患者"}（MCS ID ${data.mcs.project_id}）${shared}対応付けています。`));
     const tools = el("div", null, "hc-inline");
     if (data.mcs.patient_name) {const open = el("button", "MCS のタイムラインを開く", "button"); open.onclick = () => openMcs(data.mcs.project_id).catch(fail); tools.append(open);}
     const undo = el("button", "対応付けを解除", "text-button");
@@ -1552,6 +1562,13 @@ async function showLinkedPharmacyPatient(projectId) {
     const patients = data.patients || (data.patient ? [data.patient] : []);
     if (request !== hc.linkRequest || !patients.length || state.project !== projectId) return;
     $("patient-chips").querySelectorAll(".hc-linked").forEach(node => node.remove());
+    if (data.kind === "facility_group") {
+      // One chip for the whole group, however many residents share the room.
+      const chip = el("span", groupLabel(patients.length), "chip chip-info hc-linked");
+      chip.title = "この MCS の部屋は施設グループで、台帳の入居者と共有しています";
+      $("patient-chips").append(chip);
+      return;
+    }
     for (const patient of patients) {
       const link = el("button", `台帳: ${patient.name}`, "chip chip-info hc-linked"); link.type = "button";
       link.title = "患者台帳で開く"; link.onclick = () => openPatient(patient.patient_id);
