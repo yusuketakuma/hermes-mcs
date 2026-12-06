@@ -108,6 +108,7 @@ from mcs_config import transport_enabled as transport_enabled
 from lifecycle_io import KEYCHAIN_SERVICE as KEYCHAIN_SERVICE
 from cli_args import JapaneseArgumentParser
 from mcs_config import validate_config, validate_notify
+import homecare_catalog  # noqa: F401 — registers the home-care module validator
 import environment_diagnostics
 import mcs_runtime
 import runtime_inspection
