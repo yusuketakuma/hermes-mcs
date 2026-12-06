@@ -33,7 +33,8 @@ const HC_ERRORS = {version_conflict: "ほかの人が先に更新しました。
   project_not_allowed: "この MCS の患者は閲覧範囲の外です。",
   already_resident: "この患者はその日にほかの入居が続いています。先に退去を記録してください。",
   route_unavailable: "訪問ルートは設定されていません。", route_failed: "地図サービスからルートを受け取れませんでした。時間をおいてやり直してください。",
-  too_many_stops: "1日の訪問が多すぎてルートを作れません。職員ごとに分けてください。"};
+  too_many_stops: "1日の訪問が多すぎてルートを作れません。職員ごとに分けてください。",
+  output_unknown: "この帳票・形式・項目の組は出力できません。", output_unencodable: "選んだ文字コードでは表せない字があります。UTF-8を選ぶか、字を確かめてください。"};
 // A write whose outcome csrfPost cannot know is outcome_unknown: it may have been stored.
 async function hcPost(op, body) {
   const {ok, unknown, data} = await csrfPost(`api/hc/${op}`, {...body, actor: hc.actor}, hc.csrf);
@@ -679,6 +680,57 @@ function visitCard(visit) {
   box.onclick = () => openPatient(visit.patient_id);
   return box;
 }
+async function hcOutput(body) {
+  const {ok, unknown, reply} = await csrfPostRaw("api/hc/output", {...body, actor: hc.actor}, hc.csrf);
+  if (unknown) throw new Error("サーバーの応答を確かめられず、出力を確認できませんでした。");
+  if (!ok) {
+    const data = await reply.json().catch(() => ({}));
+    const error = new Error(HC_ERRORS[data.error] || "出力できませんでした。"); error.fields = data.fields || []; error.code = data.error;
+    throw error;
+  }
+  return {blob: await reply.blob(), disposition: reply.headers.get("Content-Disposition") || ""};
+}
+
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob), link = el("a");
+  link.href = url; link.download = filename; document.body.append(link); link.click(); link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+function dayOutputForm(date) {
+  const form = el("form", null, "hc-inline output-form");
+  const fieldset = el("select"); fieldset.setAttribute("aria-label", "出力する項目");
+  for (const [value, label] of [["standard", "基本"], ["address", "住所あり"], ["contact", "連絡先あり"]]) {
+    const option = el("option", label); option.value = value; fieldset.append(option);
+  }
+  const encoding = el("select"); encoding.setAttribute("aria-label", "CSVの文字コード");
+  for (const [value, label] of [["utf-8-sig", "UTF-8"], ["cp932", "Shift_JIS系"]]) {
+    const option = el("option", label); option.value = value; encoding.append(option);
+  }
+  const message = el("p", null, "state-note");
+  const run = async format => {
+    message.textContent = "";
+    try {
+      const result = await hcOutput({report: "daily-visits", format, fieldset: fieldset.value,
+                                     encoding: encoding.value, scope: {date}});
+      if (format === "print") {
+        const url = URL.createObjectURL(result.blob), opened = window.open(url, "_blank");
+        if (!opened) throw new Error("印刷用の表示を開けませんでした。ブラウザのポップアウト設定を確かめてください。");
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+      } else {
+        const found = /filename="([^"]+)"/.exec(result.disposition);
+        downloadBlob(result.blob, found?.[1] || `daily-visits-${date}.csv`);
+      }
+    } catch (error) {message.textContent = error.message;}
+  };
+  const print = el("button", "印刷用の表示", "button"); print.type = "button"; print.onclick = () => run("print");
+  const csv = el("button", "CSVを出力", "button"); csv.type = "button"; csv.onclick = () => run("csv");
+  form.append(fieldset, encoding, print, csv);
+  const box = el("div", null, "output-box");
+  box.append(el("h4", "その日の訪問の一覧"), form,
+             el("p", "出力した人・形式・項目の組と件数は台帳に記録されます。基本の組に住所と電話番号は含まれません。", "hc-quiet"), message);
+  return box;
+}
+
 function roundCard(round) {
   const box = el("article", null, "visit-card visit-planned round-card");
   const head = el("div", null, "visit-body"), title = el("span", null, "visit-top");
@@ -727,6 +779,7 @@ function eventCard(event, date) {
 }
 function dayBoard(date, data, roundsData, events = []) {
   const board = el("div", null, "day-board"), list = el("section", null, "day-visits"), route = routeCard(date);
+  route.card.append(dayOutputForm(date));
   list.setAttribute("aria-label", "この日の訪問と職員の予定");
   const addEvent = el("details", null, "card event-add"), summary = el("summary", "＋ 会議・研修・休みなどを登録");
   addEvent.append(summary, staffEventForm(date, null, async () => showDay(date)));

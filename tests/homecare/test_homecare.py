@@ -140,7 +140,7 @@ def test_database_is_private_migrated_per_module_and_reopenable(tmp_path):
     assert path.stat().st_mode & 0o777 == 0o600 and path.parent.stat().st_mode & 0o777 == 0o700
     again = homecare_store.connect(path, REGISTRY.modules)
     assert [tuple(row) for row in again.execute("SELECT module, number FROM schema_migrations")] == [
-        ("core", 1), ("core", 2), ("core", 3), ("core", 4), ("core", 5), ("core", 6), ("core", 7), ("core", 8), ("core", 9),
+        ("core", 1), ("core", 2), ("core", 3), ("core", 4), ("core", 5), ("core", 6), ("core", 7), ("core", 8), ("core", 9), ("core", 10),
         ("pharmacy", 1), ("pharmacy", 2)]
     again.close()
 
@@ -1747,3 +1747,62 @@ def test_core_event_kinds_work_without_an_occupation_module(tmp_path):
                                                   "title": "合成研修"}, actor=me["staff_id"])
     assert made["kind"] == "core.training" and "pharmacy.counter_shift" not in registry.event_kinds
     connection.close()
+
+
+def test_daily_visit_output_is_audited_csv_safe_and_print_html_uses_the_static_stylesheet(db):
+    me = first_staff(db)
+    actor = me["staff_id"]
+    row = patient(db, actor, name="=合成 花子", address="東京都合成区1-2-3")
+    visits.create(db, REGISTRY, {"patient_id": row["patient_id"], "staff_id": actor, "kind": "pharmacy.home_visit",
+                                 "visit_date": "2026-06-15", "start_time": "10:00"}, actor=actor)
+    answer = homecare_api.write(db, "output", {"actor": actor, "report": "daily-visits", "format": "csv",
+                                               "fieldset": "address", "scope": {"date": "2026-06-15"}},
+                                registry=REGISTRY, allowed=None, mcs_patients=list)
+    assert answer.mime == "text/csv; charset=utf-8" and answer.headers[0][0] == "Content-Disposition"
+    text = answer.data.decode("utf-8-sig")
+    assert "'=合成 花子" in text and "東京都合成区1-2-3" in text
+    facility = facilities.create_facility(db, {"name": "合成施設"}, actor=actor)
+    unit = facilities.create_unit(db, {"facility_id": facility["facility_id"], "name": "北棟"}, actor=actor)
+    facilities.start_residency(db, {"patient_id": row["patient_id"], "facility_id": facility["facility_id"],
+                                    "unit_id": unit["unit_id"], "started_on": "2026-06-01", "room_label": "101"}, actor=actor)
+    answer = homecare_api.write(db, "output", {"actor": actor, "report": "daily-visits", "format": "csv",
+                                               "scope": {"date": "2026-06-15"}}, registry=REGISTRY, allowed=None,
+                                mcs_patients=list)
+    assert "合成施設 / 北棟 / 101" in answer.data.decode("utf-8-sig")
+    logged = db.execute("SELECT report,format,fieldset,row_count,scope_json FROM output_events").fetchone()
+    assert tuple(logged[:4]) == ("daily-visits", "csv", "address", 1)
+    assert json.loads(logged[4]) == {"date": "2026-06-15", "staff_id": None}
+
+    printed = homecare_api.write(db, "output", {"actor": actor, "report": "daily-visits", "format": "print",
+                                                "fieldset": "standard", "scope": {"date": "2026-06-15"}},
+                                 registry=REGISTRY, allowed=None, mcs_patients=list)
+    page = printed.data.decode()
+    assert printed.mime == "text/html; charset=utf-8" and "homecare.css" in page
+    assert "<script" not in page and "style=" not in page and "=合成 花子" in page
+    assert db.execute("SELECT count(*) FROM output_events").fetchone()[0] == 3
+
+
+def test_output_rendering_failure_leaves_no_output_record(db):
+    me = first_staff(db)
+    actor = me["staff_id"]
+    row = patient(db, actor, name="合成😀花子")
+    visits.create(db, REGISTRY, {"patient_id": row["patient_id"], "kind": "pharmacy.home_visit",
+                                 "visit_date": "2026-06-15"}, actor=actor)
+    with pytest.raises(ValueError, match="output_unencodable"):
+        homecare_api.write(db, "output", {"actor": actor, "report": "daily-visits", "format": "csv",
+                                          "encoding": "cp932", "scope": {"date": "2026-06-15"}},
+                           registry=REGISTRY, allowed=None, mcs_patients=list)
+    assert db.execute("SELECT count(*) FROM output_events").fetchone()[0] == 0
+
+
+def test_output_route_returns_csv_bytes_with_a_download_header(server):
+    db = homecare_store.connect(server.homecare, REGISTRY.modules)
+    me = first_staff(db)
+    row = patient(db, me["staff_id"])
+    visits.create(db, REGISTRY, {"patient_id": row["patient_id"], "kind": "pharmacy.home_visit",
+                                 "visit_date": "2026-06-15"}, actor=me["staff_id"])
+    db.close()
+    status, data, mime, headers = post(server, {"actor": me["staff_id"], "report": "daily-visits", "format": "csv",
+                                                "scope": {"date": "2026-06-15"}}, op="output")
+    assert status == 200 and mime.startswith("text/csv") and data.startswith(b"\xef\xbb\xbf")
+    assert any(name == "Content-Disposition" and "daily-visits-2026-06-15.csv" in value for name, value in headers)

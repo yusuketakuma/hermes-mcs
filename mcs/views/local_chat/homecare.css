@@ -294,3 +294,17 @@ button.summary-count[aria-pressed="true"] { border-color: var(--accent); box-sha
   .summary-row { grid-template-columns: 1.9em auto minmax(0, 1fr); gap: 0 8px; }
   .summary-text { grid-column: 2 / -1; }
 }
+
+.output-box { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.output-box h4 { margin: 0 0 8px; font-size: var(--fs); }
+.output-form { margin-bottom: 4px; }
+.output-page { margin: 24px; color: #17202a; font-family: system-ui, sans-serif; }
+.output-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.output-table th, .output-table td { padding: 5px 6px; border: 1px solid #999; text-align: left; vertical-align: top; }
+.output-table th { background: #eee; }
+@media print {
+  .output-page { margin: 0; }
+  .print-help { display: none; }
+  .output-table { font-size: 10px; }
+  .output-table th, .output-table td { padding: 3px 4px; }
+}

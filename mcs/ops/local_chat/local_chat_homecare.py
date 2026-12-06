@@ -6,6 +6,7 @@ from urllib.parse import parse_qs
 
 from mcs_view import View
 import homecare_api
+import homecare_outputs
 import homecare_sessions
 import homecare_store
 import followup_items
@@ -234,6 +235,9 @@ def handle(handler, method, route, query=None, body=None):
         handler._error(503, "storage_unavailable")
     else:
         if pre_recorded or _record(handler, method, route, mcs_subject(method, route, query, body, result), "ok"):
-            handler._json(200, result)
+            if isinstance(result, homecare_outputs.OutputPayload):
+                handler._send(200, result.data, result.mime, result.headers)
+            else:
+                handler._json(200, result)
         else:
             handler._error(503, "access_log_unavailable")

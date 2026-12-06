@@ -14,6 +14,7 @@ import homecare_absences
 import homecare_facilities
 import homecare_rounds
 import homecare_schedule
+import homecare_outputs
 import homecare_scope
 import homecare_visits as visits
 from homecare_records import record_id as _id
@@ -23,7 +24,8 @@ from homecare_store import read_snapshot
 ERRORS = frozenset({"version_conflict", "already_linked", "not_linked", "already_assigned", "actor_required",
                     "admin_required", "not_qualified", "role_not_allowed", "still_assigned", "team_changed", "visit_not_qualified", "invalid_fields", "not_found",
                     "project_not_allowed", "route_unavailable", "route_failed",
-                    "too_many_stops", "bad_request", "bad_scope", "already_resident", "already_absent", "round_not_planned", "round_has_done_visits"})
+                    "too_many_stops", "bad_request", "bad_scope", "already_resident", "already_absent", "round_not_planned", "round_has_done_visits",
+                    "output_unknown", "output_unencodable"})
 
 
 def _no_items(_ids):
@@ -190,6 +192,8 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
         updated = visits.update(db, registry, _id(body.get("id")), body.get("values"),
                                 expected_version=body.get("expected_version"), actor=actor)
         return {"record": updated, "warnings": _event_warnings(db, registry, updated)}
+    if op == "output":
+        return homecare_outputs.output(db, registry, body, actor=actor)
     if op == "staff-event.create":
         return {"record": homecare_schedule.create(db, registry, body.get("values"), actor=actor)}
     if op == "staff-event.update":
