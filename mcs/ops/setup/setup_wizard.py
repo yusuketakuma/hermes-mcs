@@ -491,7 +491,7 @@ def item_problem(cfg: dict, key: str, value) -> str | None:
         if mcs_account.account_user_id(cfg) is None:
             return ("MCSアカウントのユーザーIDが未設定のため、オンを保存できません。"
                     "いいえを選ぶか、MCSへのログイン設定でユーザーIDを登録してから設定してください。")
-    if key == "update.mode" and value == "auto" and _update_consent_managed():
+    if key == "update.mode" and value == "auto" and value != get_key(cfg, key) and _update_consent_managed():
         return ("このMacの自動更新は、登録した同意で管理しています。ここでは自動の適用を選べません。"
                 "知らせるだけにするか、mcs update の自動更新の手順で同意を確認してください。")
     if key == "notify_target" and (
