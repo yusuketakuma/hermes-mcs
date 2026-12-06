@@ -57,6 +57,8 @@ def _read(db, route, params, *, registry, mcs_patients, followup_items):
         return {"items": records.staff_list(db)}
     if route == "facilities":
         return {"items": homecare_facilities.list_facilities(db)}
+    if route == "facility-candidates":
+        return {"items": homecare_facilities.candidates(db)}
     if route == "rounds":
         facility = params.get("facility")
         return {"items": homecare_rounds.for_day(db, params.get("date") or visits.site_today(),
@@ -139,6 +141,8 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
     if op == "facility.update":
         return {"record": homecare_facilities.update_facility(db, _id(body.get("id")), body.get("values"),
                                                               expected_version=body.get("expected_version"), actor=actor)}
+    if op == "facility.import":
+        return {"record": homecare_facilities.import_candidates(db, body.get("values"), actor=actor)}
     if op == "facility-unit.create":
         return {"record": homecare_facilities.create_unit(db, body.get("values"), actor=actor)}
     if op == "facility-contact.create":

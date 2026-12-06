@@ -5,6 +5,7 @@ import time
 import homecare_store
 import homecare_records as records
 import homecare_visits as visits
+from mcs_util import search_fold
 
 # The one "resident on day D" rule for scopes, counts and lists: ended_on is the last day of residence,
 # so a future start is not resident yet and a future end still is.  Bind the day twice.
@@ -36,17 +37,24 @@ def _clean_facility(values):
     return row
 
 
+def create_facility_tx(db, values, *, actor):
+    """The checked facility creation inside a caller's transaction."""
+    if not db.in_transaction:
+        raise RuntimeError("facility write outside transaction")
+    records.require_actor(db, actor)
+    row, now = _clean_facility(values), time.time()
+    cursor = db.execute(
+        "INSERT INTO facilities(name,kind,postal_code,address,visit_cycle,note,active,created_at,updated_at) "
+        "VALUES(?,?,?,?,?,?,1,?,?)", (*row.values(), now, now))
+    created = {"facility_id": cursor.lastrowid, **row, "active": 1, "version": 1}
+    homecare_store.audit(db, actor, "facility.create", cursor.lastrowid, None, created)
+    return created
+
+
 def create_facility(db, values, *, actor):
     """Create one facility with its place and visiting information, and audit it."""
     with homecare_store.transaction(db):
-        records.require_actor(db, actor)
-        row, now = _clean_facility(values), time.time()
-        cursor = db.execute(
-            "INSERT INTO facilities(name,kind,postal_code,address,visit_cycle,note,active,created_at,updated_at) "
-            "VALUES(?,?,?,?,?,?,1,?,?)", (*row.values(), now, now))
-        created = {"facility_id": cursor.lastrowid, **row, "active": 1, "version": 1}
-        homecare_store.audit(db, actor, "facility.create", cursor.lastrowid, None, created)
-    return created
+        return create_facility_tx(db, values, actor=actor)
 
 
 def update_facility(db, facility_id, values, *, expected_version, actor):
@@ -67,35 +75,43 @@ def update_facility(db, facility_id, values, *, expected_version, actor):
     return after
 
 
-def create_unit(db, values, *, actor):
-    """Create one unit inside its facility, its name unique there, and audit it."""
+def _clean_unit(values):
     values = values if isinstance(values, dict) else {}
     bad = records.unknown_fields(values, ("facility_id", "name", "sort_order"))
-    name = records.text_field(values, bad, "name", 100, required=True)
-    sort_order = values.get("sort_order")
-    if sort_order in (None, ""):
-        sort_order = None
-    elif type(sort_order) is not int or not 1 <= sort_order <= 9999:
-        bad.append("sort_order")
+    row = {"name": records.text_field(values, bad, "name", 100, required=True)}
+    row["sort_order"] = _order(values.get("sort_order"), bad, "sort_order")
     try:
-        facility_id = records.record_id(values.get("facility_id"))
+        row["facility_id"] = records.record_id(values.get("facility_id"))
     except ValueError:
         bad.append("facility_id")
-        facility_id = None
+        row["facility_id"] = None
     if bad:
         raise records.InvalidFields(bad)
-    with homecare_store.transaction(db):
-        records.require_actor(db, actor)
-        require_facility(db, facility_id)
-        if db.execute("SELECT 1 FROM facility_units WHERE facility_id=? AND name=?", (facility_id, name)).fetchone():
-            raise records.InvalidFields(["name"])
-        cursor = db.execute(
-            "INSERT INTO facility_units(facility_id,name,sort_order,active,created_at,updated_at) VALUES(?,?,?,1,?,?)",
-            (facility_id, name, sort_order, time.time(), time.time()))
-        row = {"unit_id": cursor.lastrowid, "facility_id": facility_id, "name": name,
-               "sort_order": sort_order, "active": 1}
-        homecare_store.audit(db, actor, "facility_unit.create", cursor.lastrowid, None, row)
     return row
+
+
+def create_unit_tx(db, values, *, actor):
+    """The checked unit creation inside a caller's transaction."""
+    if not db.in_transaction:
+        raise RuntimeError("facility write outside transaction")
+    records.require_actor(db, actor)
+    row = _clean_unit(values)
+    require_facility(db, row["facility_id"])
+    if db.execute("SELECT 1 FROM facility_units WHERE facility_id=? AND name=?",
+                  (row["facility_id"], row["name"])).fetchone():
+        raise records.InvalidFields(["name"])
+    cursor = db.execute(
+        "INSERT INTO facility_units(facility_id,name,sort_order,active,created_at,updated_at) VALUES(?,?,?,1,?,?)",
+        (row["facility_id"], row["name"], row["sort_order"], time.time(), time.time()))
+    created = {"unit_id": cursor.lastrowid, **row, "active": 1}
+    homecare_store.audit(db, actor, "facility_unit.create", cursor.lastrowid, None, created)
+    return created
+
+
+def create_unit(db, values, *, actor):
+    """Create one unit inside its facility, its name unique there, and audit it."""
+    with homecare_store.transaction(db):
+        return create_unit_tx(db, values, actor=actor)
 
 
 def _order(value, bad, field):
@@ -107,46 +123,144 @@ def _order(value, bad, field):
     return value
 
 
-def start_residency(db, values, *, actor):
-    """Place a patient in a facility (and optionally a unit) from a day on; one residency at a time."""
+def _clean_residency(values):
     values = values if isinstance(values, dict) else {}
     bad = records.unknown_fields(values, ("patient_id", "facility_id", "unit_id", "started_on",
                                           "room_label", "round_order", "note"))
     ids = {}
     for field in ("patient_id", "facility_id", "unit_id"):
         try:
-            ids[field] = None if field == "unit_id" and values.get(field) in (None, "") \
-                else records.record_id(values.get(field))
+            ids[field] = (None if field == "unit_id" and values.get(field) in (None, "")
+                          else records.record_id(values.get(field)))
         except ValueError:
             bad.append(field)
+    row = {**ids, "started_on": values.get("started_on"),
+           "note": records.text_field(values, bad, "note", 200),
+           "room_label": records.text_field(values, bad, "room_label", 30),
+           "round_order": _order(values.get("round_order"), bad, "round_order")}
+    if not records.calendar_date(row["started_on"]):
+        bad.append("started_on")
+    if bad:
+        raise records.InvalidFields(bad)
+    return row
+
+
+def start_residency_tx(db, values, *, actor):
+    """The checked residency start inside a caller's transaction."""
+    if not db.in_transaction:
+        raise RuntimeError("residency write outside transaction")
+    records.require_actor(db, actor)
+    row = _clean_residency(values)
+    records.get(db, "patient", row["patient_id"])
+    require_facility(db, row["facility_id"])
+    if row["unit_id"] is not None and db.execute(
+            "SELECT 1 FROM facility_units WHERE unit_id=? AND facility_id=?",
+            (row["unit_id"], row["facility_id"])).fetchone() is None:
+        raise records.InvalidFields(["unit_id"])
+    # An open residency, or a closed one still running on the new first day, must be ended first.
+    if db.execute("SELECT 1 FROM patient_residencies WHERE patient_id=? AND (ended_on IS NULL OR ended_on>=?)",
+                  (row["patient_id"], row["started_on"])).fetchone():
+        raise homecare_store.Conflict("already_resident")
+    created = {**row, "ended_on": None}
+    created["residency_id"] = db.execute(
+        "INSERT INTO patient_residencies(patient_id,facility_id,unit_id,started_on,room_label,round_order,note) "
+        "VALUES(?,?,?,?,?,?,?)",
+        (row["patient_id"], row["facility_id"], row["unit_id"], row["started_on"], row["room_label"],
+         row["round_order"], row["note"])).lastrowid
+    homecare_store.audit(db, actor, "residency.start", row["patient_id"], None, created)
+    return created
+
+
+def start_residency(db, values, *, actor):
+    """Place a patient in a facility (and optionally a unit) from a day on; one residency at a time."""
+    with homecare_store.transaction(db):
+        return start_residency_tx(db, values, actor=actor)
+
+
+def _prefix(strings):
+    if not strings:
+        return ""
+    prefix = strings[0]
+    for text in strings[1:]:
+        while prefix and not text.startswith(prefix):
+            prefix = prefix[:-1]
+    return prefix.rstrip(" -‐—−/・0123456789０-９")
+
+
+def candidates(db):
+    """Same-address active patients not yet placed anywhere, grouped for a person to review as possible facilities."""
+    placed = {row[0] for row in db.execute("SELECT patient_id FROM patient_residencies")}
+    rows = [dict(row) for row in db.execute(
+        "SELECT patient_id,name,kana,address,residence FROM patients WHERE status='active' AND trim(address)!='' "
+        "ORDER BY kana,name,patient_id")]
+    grouped = {}
+    for row in rows:
+        if row["patient_id"] not in placed:
+            grouped.setdefault(search_fold(row["address"]), []).append(row)
+    answer = []
+    for members in grouped.values():
+        if len(members) < 2:
+            continue
+        prefix = _prefix([(row["residence"] or "").strip() for row in members if (row["residence"] or "").strip()])
+        answer.append({"address": members[0]["address"], "residence_prefix": prefix,
+                       "patients": [{**row, "room_label": ((row["residence"] or "").strip()[len(prefix):].strip(" -‐—−/・")
+                                                            if prefix else "")} for row in members]})
+    return sorted(answer, key=lambda group: (-len(group["patients"]), group["address"]))
+
+
+def import_candidates(db, values, *, actor):
+    """Create one reviewed facility, optional unit and its residency rows in one transaction."""
+    if not isinstance(values, dict):
+        raise records.InvalidFields(["values"])
+    bad = records.unknown_fields(values, ("facility", "unit_name", "started_on", "residents"))
+    facility = values.get("facility")
+    unit_name = values.get("unit_name") or ""
     started_on = values.get("started_on")
+    residents = values.get("residents")
+    if not isinstance(facility, dict):
+        bad.append("facility")
+    if not isinstance(unit_name, str) or len(unit_name.strip()) > 100:
+        bad.append("unit_name")
     if not records.calendar_date(started_on):
         bad.append("started_on")
-    note = records.text_field(values, bad, "note", 200)
-    room_label = records.text_field(values, bad, "room_label", 30)
-    round_order = _order(values.get("round_order"), bad, "round_order")
+    if not isinstance(residents, list) or not 1 <= len(residents) <= 200:
+        bad.append("residents")
+        residents = []
+    cleaned = []
+    for item in residents:
+        if not isinstance(item, dict):
+            bad.append("residents")
+            continue
+        try:
+            patient_id = records.record_id(item.get("patient_id"))
+        except ValueError:
+            bad.append("residents")
+            continue
+        item_bad = []
+        room = records.text_field(item, item_bad, "room_label", 30)
+        order = _order(item.get("round_order"), item_bad, "round_order")
+        if item_bad:
+            bad.append("residents")
+        elif patient_id not in [row["patient_id"] for row in cleaned]:
+            cleaned.append({"patient_id": patient_id, "room_label": room, "round_order": order})
     if bad:
         raise records.InvalidFields(bad)
     with homecare_store.transaction(db):
         records.require_actor(db, actor)
-        records.get(db, "patient", ids["patient_id"])
-        require_facility(db, ids["facility_id"])
-        if ids["unit_id"] is not None and db.execute(
-                "SELECT 1 FROM facility_units WHERE unit_id=? AND facility_id=?",
-                (ids["unit_id"], ids["facility_id"])).fetchone() is None:
-            raise records.InvalidFields(["unit_id"])
-        # An open residency, or a closed one still running on the new first day, must be ended first.
-        if db.execute("SELECT 1 FROM patient_residencies WHERE patient_id=? AND (ended_on IS NULL OR ended_on>=?)",
-                      (ids["patient_id"], started_on)).fetchone():
-            raise homecare_store.Conflict("already_resident")
-        row = {**ids, "started_on": started_on, "ended_on": None,
-               "room_label": room_label, "round_order": round_order, "note": note}
-        row["residency_id"] = db.execute(
-            "INSERT INTO patient_residencies(patient_id,facility_id,unit_id,started_on,room_label,round_order,note) "
-            "VALUES(?,?,?,?,?,?,?)",
-            (ids["patient_id"], ids["facility_id"], ids["unit_id"], started_on, room_label, round_order, note)).lastrowid
-        homecare_store.audit(db, actor, "residency.start", ids["patient_id"], None, row)
-    return row
+        keys = set()
+        for item in cleaned:
+            patient = records.get(db, "patient", item["patient_id"])
+            keys.add(search_fold(patient["address"] or ""))
+        if len(keys) != 1 or None in keys:
+            raise records.InvalidFields(["residents"])
+        created_facility = create_facility_tx(db, facility, actor=actor)
+        unit = create_unit_tx(db, {"facility_id": created_facility["facility_id"], "name": unit_name.strip()},
+                              actor=actor) if unit_name.strip() else None
+        residencies = [start_residency_tx(db, {**item, "facility_id": created_facility["facility_id"],
+                                               "unit_id": None if unit is None else unit["unit_id"],
+                                               "started_on": started_on}, actor=actor)
+                       for item in cleaned]
+    return {"facility": created_facility, "unit": unit, "residencies": residencies}
 
 
 def update_residency(db, residency_id, values, *, expected_version, actor):

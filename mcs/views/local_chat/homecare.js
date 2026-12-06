@@ -900,7 +900,7 @@ async function showFacilities() {
   const host = el("div", null, "hc-page");
   hcMain(host);
   try {
-    const [data, register] = await Promise.all([api("hc/facilities"), api("hc/patients")]);
+    const [data, register, candidates] = await Promise.all([api("hc/facilities"), api("hc/patients"), api("hc/facility-candidates").catch(() => ({items: []}))]);
     const add = el("form", null, "card");
     const spec = [["name", "施設名"], ["kind", "種別"], ["postal_code", "郵便番号"], ["address", "住所"],
                   ["visit_cycle", "訪問周期"], ["note", "メモ", "textarea"]];
@@ -912,10 +912,45 @@ async function showFacilities() {
       catch (error) {fail(error);}
     };
     host.append(add);
+    for (const group of candidates.items) host.append(facilityCandidateCard(group));
     const list = el("div", null, "hc-card-list");
     for (const facility of data.items) list.append(facilityCard(facility, register.items));
     host.append(list);
   } catch (error) {host.append(el("p", error.message || "施設を読めませんでした。", "empty"));}
+}
+
+
+function facilityCandidateCard(group) {
+  const box = el("article", null, "card");
+  const form = el("form", null, "hc-form");
+  const name = el("input"); name.placeholder = "施設名"; name.value = group.residence_prefix || ""; name.required = true; name.maxLength = 100;
+  const unit = el("input"); unit.placeholder = "単位名（任意）"; unit.maxLength = 100;
+  const first = el("input"); first.type = "date"; first.value = siteToday(); first.required = true; first.setAttribute("aria-label", "入居開始日");
+  const rows = el("div", null, "hc-checks");
+  for (const patient of group.patients) {
+    const line = el("label", null, "hc-inline"), check = el("input"), room = el("input");
+    check.type = "checkbox"; check.value = String(patient.patient_id); check.checked = true;
+    room.value = patient.room_label || ""; room.placeholder = "居室"; room.maxLength = 30; room.dataset.patient = String(patient.patient_id);
+    line.append(check, el("span", `${patient.name}（${patient.residence || "施設・部屋の記入なし"}）`), room);
+    rows.append(line);
+  }
+  const submit = el("button", "確認して施設と入居を登録", "button button-primary"); submit.type = "submit";
+  form.append(el("h3", "同じ住所の患者"), el("p", `${group.address} の ${group.patients.length} 人。施設とは限らないため、外す患者はチェックを外してください。`, "hc-quiet"),
+              name, unit, first, rows, submit);
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const residents = [...rows.querySelectorAll("input[type=checkbox]:checked")].map(check => {
+      const room = rows.querySelector(`input[data-patient="${check.value}"]`);
+      return {patient_id: Number(check.value), room_label: room.value};
+    });
+    if (!residents.length) return;
+    try {await hcPost("facility.import", {values: {facility: {name: name.value, address: group.address},
+                                                   unit_name: unit.value, started_on: first.value, residents}});
+         await showFacilities();}
+    catch (error) {fail(error);}
+  };
+  box.append(form);
+  return box;
 }
 
 // A facility with its units, contacts, dated room placements and the round form that uses them.

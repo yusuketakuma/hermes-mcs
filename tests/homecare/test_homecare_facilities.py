@@ -294,3 +294,38 @@ def test_transaction_inner_writes_fail_before_writing_outside_a_transaction(db):
         with pytest.raises(RuntimeError, match="outside transaction"):
             call()
     assert db.execute("SELECT count(*) FROM visits").fetchone()[0] == 0
+
+
+def test_same_address_candidates_can_be_reviewed_and_imported_as_one_facility(db):
+    actor = _actor(db)
+    values = {"address": "東京都合成区1-2-3", "phone": "000-0000-0000"}
+    first = records.create(db, "patient", {**values, "name": "合成 一号", "residence": "光の苑 101"},
+                           actor=actor, registry=REGISTRY)["patient_id"]
+    second = records.create(db, "patient", {**values, "name": "合成 二号", "residence": "光の苑 102"},
+                            actor=actor, registry=REGISTRY)["patient_id"]
+    items = homecare_api.read(db, "facility-candidates", {}, registry=REGISTRY, mcs_patients=list)["items"]
+    assert len(items) == 1 and items[0]["residence_prefix"] == "光の苑"
+    assert {row["room_label"] for row in items[0]["patients"]} == {"101", "102"}
+    answer = _write(db, "facility.import", {"actor": actor, "values": {
+        "facility": {"name": "光の苑", "address": "東京都合成区1-2-3"},
+        "unit_name": "2階", "started_on": TODAY,
+        "residents": [{"patient_id": first, "room_label": "101", "round_order": 1},
+                      {"patient_id": second, "room_label": "102", "round_order": 2}]}})["record"]
+    assert answer["facility"]["name"] == "光の苑" and answer["unit"]["name"] == "2階"
+    assert len(answer["residencies"]) == 2
+    assert facilities.candidates(db) == []
+    actions = [row[0] for row in db.execute("SELECT kind FROM audit_events ORDER BY event_id")]
+    assert actions.count("residency.start") == 2
+
+
+def test_candidate_import_refuses_residents_at_different_addresses_without_partial_writes(db):
+    actor = _actor(db)
+    first = records.create(db, "patient", {"name": "合成 一号", "address": "東京都合成区1-2-3", "phone": "000-0000-0000"},
+                           actor=actor, registry=REGISTRY)["patient_id"]
+    second = records.create(db, "patient", {"name": "合成 二号", "address": "東京都合成区4-5-6", "phone": "000-0000-0000"},
+                            actor=actor, registry=REGISTRY)["patient_id"]
+    with pytest.raises(records.InvalidFields):
+        _write(db, "facility.import", {"actor": actor, "values": {
+            "facility": {"name": "合成施設"}, "started_on": TODAY,
+            "residents": [{"patient_id": first}, {"patient_id": second}]}})
+    assert db.execute("SELECT count(*) FROM facilities").fetchone()[0] == 0
