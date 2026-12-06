@@ -119,7 +119,8 @@ def parse_scope(text) -> dict | str:
 def _scope_label(flt, name, meta=None) -> str:
     parts = []
     if flt["mine"]:
-        parts.append(f"担当（記録上: {plain_notice(name, 30) or '不明'}）")
+        kind = "受け持ち" if (meta or {}).get("mine_authoritative") else "記録上"
+        parts.append(f"担当（{kind}: {plain_notice(name, 30) or '不明'}）")
     if flt["stations"]:
         parts.append("施設 " + "・".join(plain_notice(s, 30)
                                          for s in flt["stations"]))
@@ -190,20 +191,25 @@ def scope_projects(db, flt, name=None, allowed=None, *, scope_meta=None, actor=N
         keep = set(ids) if keep is None else keep & set(ids)
 
     if flt["mine"]:
-        mine = {r["project_id"] for r in db.execute(
-            "SELECT project_id, assignee FROM requests "
-            "WHERE status IN ('open','in_progress')")
-            if assignee_matches(r["assignee"], name)}
         staff_id = _staff_for_actor(actor)
-        if staff_id is not None:
+        if staff_id is None:
+            # Before an identity is registered, keep the legacy display-name task scope.
+            mine = {r["project_id"] for r in db.execute(
+                "SELECT project_id, assignee FROM requests "
+                "WHERE status IN ('open','in_progress')")
+                if assignee_matches(r["assignee"], name)}
+        else:
+            mine = set()
+            if scope_meta is not None:
+                scope_meta["mine_authoritative"] = True
             hc, state = _open_homecare()
             if hc is not None:
                 try:
                     import homecare_scope
                     candidates = keep if keep is not None else {
                         row[0] for row in db.execute("SELECT project_id FROM patients")}
-                    mine |= homecare_scope.scope_projects(
-                        hc, "mine", actor=staff_id, mcs_projects=candidates)["projects"]
+                    mine = set(homecare_scope.scope_projects(
+                        hc, "mine", actor=staff_id, mcs_projects=candidates)["projects"])
                 except (sqlite3.Error, RuntimeError, OSError):
                     pass
                 finally:
@@ -399,8 +405,9 @@ def build(db, cfg, since: float, until: float, flt=None, *,
     urgent = followup_queue.urgent_rows(db, since, until, ok, floor, rows=rows)
 
     today = end.date().isoformat()
-    # mine: the reader's own tasks, as the footer says — not the room's
-    tasks = followup_queue.task_due_rows(db, today, ok, name if flt["mine"] else None)
+    # A verified home-care identity makes ``mine`` a patient scope; only the legacy fallback filters tasks by name.
+    task_name = name if flt["mine"] and not scope_meta.get("mine_authoritative") else None
+    tasks = followup_queue.task_due_rows(db, today, ok, task_name)
     late = [t["project_id"] for t in tasks
             if t["due_date"] and t["due_date"] < today]
     due = [t["project_id"] for t in tasks if t["due_date"] == today]
@@ -555,7 +562,8 @@ def build(db, cfg, since: float, until: float, flt=None, *,
     text_container(["■ 取得状況", *cov])
     footer = []
     if flt["mine"]:
-        footer.append("※ 担当: 担当者欄が入力名または登録職員名と一致する未完了タスク")
+        footer.append("※ 担当: 在宅台帳の受け持ち患者" if scope_meta.get("mine_authoritative")
+                      else "※ 担当: 担当者欄が入力名と一致する未完了タスク")
     retained = {}
     model = fit_parts({"containers": containers,
                        "footer": [{"type": "text", "text": t} for t in footer]},
