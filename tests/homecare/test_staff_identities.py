@@ -134,3 +134,21 @@ def test_identity_candidate_api_hides_already_linked_ids(db):
     rows = homecare_api.read(db, "identity-candidates", {}, registry=REGISTRY, mcs_patients=list,
                              identity_candidates=candidates)["items"]
     assert [row["external_id"] for row in rows] == ["T123:U999"]
+
+
+def test_resident_identity_candidates_require_an_active_admin(db, monkeypatch):
+    import local_chat_homecare as local_hc
+
+    admin = _admin(db)
+    person = _staff(db, admin)
+    monkeypatch.setattr(local_hc, "identity_candidates", lambda snapshot: ["candidate"])
+    assert local_hc.identity_candidates_for(db, "snapshot", None) == ["candidate"]
+    assert local_hc.identity_candidates_for(db, "snapshot", admin["staff_id"]) == ["candidate"]
+    with pytest.raises(ValueError, match="admin_required"):
+        local_hc.identity_candidates_for(db, "snapshot", person["staff_id"])
+    other_admin = records.create(db, "staff", {"name": "合成 別管理者", "qualifications": ["pharmacy.pharmacist"], "admin": True},
+                                 actor=admin["staff_id"], registry=REGISTRY)
+    records.update(db, "staff", admin["staff_id"], {"active": False}, expected_version=admin["version"],
+                   actor=other_admin["staff_id"], registry=REGISTRY)
+    with pytest.raises(ValueError, match="admin_required"):
+        local_hc.identity_candidates_for(db, "snapshot", admin["staff_id"])

@@ -79,6 +79,17 @@ def identity_candidates(snapshot):
         view.close()
 
 
+
+
+def identity_candidates_for(db, snapshot, actor):
+    """Identity candidates for a resident administrator, or for the trusted local operator."""
+    if actor is not None:
+        row = db.execute("SELECT staff_id FROM staff WHERE staff_id=? AND active=1 AND admin=1", (actor,)).fetchone()
+        if row is None:
+            raise ValueError("admin_required")
+    return identity_candidates(snapshot)
+
+
 def followup_item_ids(snapshot, allowed, item_ids):
     """The listed follow-up item ids that the snapshot holds inside the launch scope."""
     view = View(snapshot)
@@ -169,7 +180,7 @@ def answer(server, method, route, query=None, body=None, *, actor=None):
                 params["actor"] = str(actor)
             return homecare_api.read(db, route, params, registry=registry,
                                      mcs_patients=lambda: mcs_patients(server.snapshot, server.allowed),
-                                     identity_candidates=lambda: identity_candidates(server.snapshot),
+                                     identity_candidates=lambda: identity_candidates_for(db, server.snapshot, actor),
                                      followup_items=items)
         return homecare_api.write(db, route, body, registry=registry, allowed=server.allowed,
                                   mcs_patients=lambda: mcs_patients(server.snapshot, server.allowed),
