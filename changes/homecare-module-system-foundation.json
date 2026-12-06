@@ -1,0 +1,24 @@
+{
+  "category": "added",
+  "title": "在宅台帳の職種モジュールと自動処理の基盤を追加",
+  "summary": "在宅台帳で有効にする職種モジュールをconfig.jsonのhomecare.modulesで一元管理できるようになりました。未設定では従来どおり薬局だけです。また、今後のお知らせ・予定確認・取込・候補・帳票をcoreへ継ぎ足さずに職種モジュールが宣言できる契約と、定期ジョブや取込が職員になりすまさず監査を残す仕組みを追加しました。",
+  "upgrade": "既存の利用者は追加操作なしで従来どおり薬局モジュールが有効です。常駐画面と職員登録コマンドは同じ設定を読みます。",
+  "details": [
+    "職種モジュールは、見込み日・お知らせ・予定チェック・取込・候補・下書き・帳票・訪問以外の予定を、モジュール名で始まる符号で宣言できます。",
+    "自動処理の監査は職員IDを空にし、宣言済みの仕組みの符号と元になった対象を残します。",
+    "今回は基盤と契約の追加であり、お知らせや取込そのものの画面・解析は個別機能として後続で実装します。"
+  ],
+  "refs": [
+    "#620",
+    "#692",
+    "mcs/homecare/core/homecare_modules.py",
+    "mcs/homecare/homecare_catalog.py",
+    "mcs/homecare/core/homecare_store.py",
+    "mcs/homecare/core/migrations/0007_system_audit.sql",
+    "mcs/core/mcs_config.py",
+    "mcs/ops/mcs_local_chat.py",
+    "mcs/ops/setup/remote_access_setup.py",
+    "docs/specs/homecare-module-contract.md",
+    "tests/homecare/test_homecare.py"
+  ]
+}

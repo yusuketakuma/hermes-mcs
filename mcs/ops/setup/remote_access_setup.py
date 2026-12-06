@@ -338,8 +338,9 @@ def enroll_command(args) -> int:
         print("訪問記録の台帳がまだありません。先に mcs setup remote で常駐画面を設定してください。")
         return 1
     db = None
+    cfg = mcs_util.load_config_checked() or {}
     try:
-        db = homecare_store.connect(ledger, homecare_catalog.registry(("pharmacy",)).modules)
+        db = homecare_store.connect(ledger, homecare_catalog.registry(homecare_catalog.configured(cfg)).modules)
         try:
             if args.first_admin:
                 token = homecare_sessions.issue_enrollment(db, first_admin=True)
@@ -358,7 +359,6 @@ def enroll_command(args) -> int:
     finally:
         if db is not None:
             db.close()
-    cfg = mcs_util.load_config_checked() or {}
     host = (remote_access(cfg) or {}).get("tailnet_host")
     print("登録リンクを発行しました。30分以内・1回だけ使えます。トークンは再表示できません。")
     if host:

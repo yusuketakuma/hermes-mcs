@@ -160,6 +160,18 @@ def remote_access_problem(v):
     return None
 
 
+def _homecare_config(v):
+    """The enabled home-care module list; available names are checked where the module catalog is known."""
+    if not isinstance(v, dict) or set(v) - {"modules"}:
+        return "modulesだけを持つJSONオブジェクトを指定してください"
+    names = v.get("modules", ["pharmacy"])
+    if not isinstance(names, list) or not names or any(not isinstance(name, str) or not name for name in names):
+        return "modules: 有効にするモジュール名の文字列の並びを指定してください"
+    if len(set(names)) != len(names):
+        return "modules: 同じモジュールを重ねて指定しないでください"
+    return None
+
+
 def _urgency_escalation(v):
     """Reuse notify_urgent.settings(): on/shadow with a policy it would
     silently drop (no explicit room_cooldown_min, bad type) is an error."""
@@ -225,6 +237,7 @@ CONFIG_RULES = {
                              else "0から3600までの整数を指定してください"),
     "auto_recovery":         (False, _auto_recovery),
     "remote_access":         (False, remote_access_problem),
+    "homecare":              (False, _homecare_config),
 }
 
 

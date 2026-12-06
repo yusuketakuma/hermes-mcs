@@ -570,6 +570,8 @@ def resident_argv(cfg, root):
             "--cmd-int", str(Path(root) / "data" / "cmd_int"),
             "--command-inbox", str(Path(root) / "data" / "cmd"),
             "--live-ledger", str(Path(root) / "data" / "ledger.db")]
+    for module in homecare_catalog.configured(cfg):
+        argv += ["--homecare-module", module]
     return argv + (["--route-settings", remote["route_settings"]] if "route_settings" in remote else [])
 
 

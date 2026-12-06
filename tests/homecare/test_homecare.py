@@ -60,6 +60,57 @@ def test_modules_declare_only_their_own_namespace_and_unknown_modules_are_refuse
     assert REGISTRY.describe()["roles"]["pharmacy.primary_pharmacist"]["requires"] == ["pharmacy.pharmacist"]
 
 
+def test_module_contract_carries_feature_declaration_slots_without_core_changes():
+    nursing = homecare_modules.Module(
+        "nursing", "訪問看護",
+        notices={"nursing.order_expiry": "指示書の期限"},
+        schedule_checks={"nursing.visit_frequency": "訪問回数"},
+        importers={"nursing.claims": "請求データ"},
+        suggesters={"nursing.schedule": "予定の候補"},
+        drafters={"nursing.report": "報告の下書き"},
+        outputs={"nursing.daily": "日の一覧"},
+        event_kinds={"nursing.office_work": "所内業務"},
+        system_actors={"nursing.import": "取込"})
+    registry = homecare_modules.Registry([nursing])
+    described = registry.describe()
+    assert described["notices"] == {"nursing.order_expiry": "指示書の期限"}
+    assert described["event_kinds"] == {"nursing.office_work": "所内業務"}
+    assert registry.system_actor("nursing.import") == "取込"
+    with pytest.raises(ValueError, match="namespace"):
+        homecare_modules.Module("nursing", "訪問看護", notices={"core.notice": "coreの符号"})
+
+
+def test_system_audit_names_a_declared_actor_and_never_a_staff_member(db):
+    with homecare_store.transaction(db):
+        homecare_store.system_audit(db, REGISTRY, "core.import", "import.batch", 1, None,
+                                    {"state": "held"}, source={"file": "合成.csv"})
+    row = db.execute("SELECT actor_staff_id,system_code,source_json,after_json FROM audit_events").fetchone()
+    assert row["actor_staff_id"] is None and row["system_code"] == "core.import"
+    assert json.loads(row["source_json"]) == {"file": "合成.csv"}
+    assert json.loads(row["after_json"]) == {"state": "held"}
+    with pytest.raises(ValueError, match="unknown_system_actor"):
+        homecare_store.system_audit(db, REGISTRY, "core.unknown", "import.batch", 1, None, {})
+
+
+def test_enabled_modules_have_one_configured_source():
+    import mcs_config
+    cfg = {"mcs_login_id": "u", "notify_target": "local",
+           "remote_access": {"tailnet_host": "mac.example.ts.net"},
+           "homecare": {"modules": ["pharmacy"]}}
+    assert not [error for error in mcs_config.validate_config(cfg)[0] if error.startswith("homecare")]
+    assert homecare_catalog.configured(cfg) == ("pharmacy",)
+    argv = chat.resident_argv(cfg, "/合成/root")
+    assert argv.count("--homecare-module") == 1 and "pharmacy" in argv
+    for modules in ([], ["pharmacy", "pharmacy"], ["unknown"], "pharmacy"):
+        bad = {**cfg, "homecare": {"modules": modules}}
+        if modules == ["unknown"]:
+            assert mcs_config.validate_config(bad)[0] == []
+            with pytest.raises(ValueError, match="unknown_module"):
+                homecare_catalog.configured(bad)
+        else:
+            assert any(error.startswith("homecare") for error in mcs_config.validate_config(bad)[0])
+
+
 def test_modules_import_only_the_core():
     """The catalog is the one place that meets the modules; the core never imports one."""
     base = Path(homecare_catalog.__file__).parent
@@ -81,7 +132,7 @@ def test_database_is_private_migrated_per_module_and_reopenable(tmp_path):
     assert path.stat().st_mode & 0o777 == 0o600 and path.parent.stat().st_mode & 0o777 == 0o700
     again = homecare_store.connect(path, REGISTRY.modules)
     assert [tuple(row) for row in again.execute("SELECT module, number FROM schema_migrations")] == [
-        ("core", 1), ("core", 2), ("core", 3), ("core", 4), ("core", 5), ("core", 6), ("pharmacy", 1)]
+        ("core", 1), ("core", 2), ("core", 3), ("core", 4), ("core", 5), ("core", 6), ("core", 7), ("pharmacy", 1)]
     again.close()
 
 
