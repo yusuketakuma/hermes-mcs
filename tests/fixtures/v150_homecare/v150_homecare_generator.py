@@ -518,10 +518,8 @@ def write_all(output: Path) -> dict:
         "visit_schedule_synthetic.json": canonical(make_visit_schedule_dataset()).encode("utf-8"),
     }
     for name, data in artifacts.items():
-        # lgtm[py/clear-text-storage-sensitive-data] codeql[py/clear-text-storage-sensitive-data]: completely synthetic fixture
         (output / name).write_bytes(data)
     for name, data in make_import_files().items():
-        # lgtm[py/clear-text-storage-sensitive-data] codeql[py/clear-text-storage-sensitive-data]: completely synthetic fixture
         (import_dir / name).write_bytes(data)
     import_manifest = {
         "schema": "hermes-mcs.import-file-synthetic-manifest.v1",
@@ -537,7 +535,6 @@ def write_all(output: Path) -> dict:
         },
     }
     manifest_data = canonical(import_manifest).encode("utf-8")
-    # lgtm[py/clear-text-storage-sensitive-data] codeql[py/clear-text-storage-sensitive-data]: synthetic manifest
     (import_dir / "manifest.json").write_bytes(manifest_data)
     files = {}
     for path in sorted(output.glob("*.json")) + sorted(import_dir.iterdir()):
@@ -550,7 +547,6 @@ def write_all(output: Path) -> dict:
         "seed": SEED,
         "files": files,
     }
-    # lgtm[py/clear-text-storage-sensitive-data] codeql[py/clear-text-storage-sensitive-data]: synthetic manifest
     (output / "manifest.json").write_text(canonical(manifest), encoding="utf-8")
     return manifest
 
