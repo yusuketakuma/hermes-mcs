@@ -80,6 +80,17 @@ def test_residency_write_path_validates_audits_and_keeps_one_residency_at_a_time
     with pytest.raises(ValueError, match="not_found"):
         _start(db, actor, patient, 999, TODAY)
     stay = _start(db, actor, patient, facility, "2026-06-01", unit=unit)
+    moved_room = _write(db, "residency.update", {"id": stay["residency_id"], "expected_version": 1,
+                                                 "values": {"room_label": "101", "round_order": 3, "note": "家族同意済み"},
+                                                 "actor": actor})["record"]
+    assert moved_room["room_label"] == "101" and moved_room["round_order"] == 3 and moved_room["version"] == 2
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        _write(db, "residency.update", {"id": stay["residency_id"], "expected_version": 1,
+                                        "values": {"room_label": "102"}, "actor": actor})
+    with pytest.raises(records.InvalidFields) as raised:
+        _write(db, "residency.update", {"id": stay["residency_id"], "expected_version": 2,
+                                        "values": {"unit_id": 999}, "actor": actor})
+    assert raised.value.fields == ["unit_id"]
     with pytest.raises(homecare_store.Conflict, match="already_resident"):
         _start(db, actor, patient, elsewhere, TODAY)
     with pytest.raises(records.InvalidFields):
@@ -93,7 +104,7 @@ def test_residency_write_path_validates_audits_and_keeps_one_residency_at_a_time
     moved = _start(db, actor, patient, elsewhere, "2026-06-11")
     assert moved["facility_id"] == elsewhere and moved["unit_id"] is None
     kinds = [row[0] for row in db.execute("SELECT kind FROM audit_events WHERE kind LIKE 'residency.%' ORDER BY event_id")]
-    assert kinds == ["residency.start", "residency.end", "residency.start"]
+    assert kinds == ["residency.start", "residency.update", "residency.end", "residency.start"]
     assert homecare_api.error_body(homecare_store.Conflict("already_resident")) == {"error": "already_resident"}
 
 
@@ -156,3 +167,113 @@ def test_scope_api_resolves_mine_for_the_named_actor_and_names_a_bad_scope(db):
     with pytest.raises(ValueError, match="bad_scope") as raised:
         read({"scope": "ward:1"})
     assert homecare_api.error_body(raised.value) == {"error": "bad_scope"}
+
+
+def test_facility_register_contacts_and_room_order_are_recorded(db):
+    actor = _actor(db)
+    created = _write(db, "facility.create", {"values": {
+        "name": "合成施設", "kind": "有料老人ホーム", "postal_code": "1234567", "address": "合成町1-1",
+        "visit_cycle": "毎週火曜", "note": "午前に訪問診療"}, "actor": actor})["record"]
+    assert created["kind"] == "有料老人ホーム" and created["version"] == 1
+    changed = _write(db, "facility.update", {"id": created["facility_id"], "expected_version": 1,
+                                             "values": {"visit_cycle": "月曜・木曜"}, "actor": actor})["record"]
+    assert changed["visit_cycle"] == "月曜・木曜" and changed["version"] == 2
+    unit = _write(db, "facility-unit.create", {"values": {"facility_id": created["facility_id"], "name": "2階",
+                                                          "sort_order": 2}, "actor": actor})["record"]
+    assert unit["sort_order"] == 2
+    contact = _write(db, "facility-contact.create", {"values": {
+        "facility_id": created["facility_id"], "role": "看護師", "phone": "000-0000-0000",
+        "time_band": "平日昼"}, "actor": actor})["record"]
+    assert contact["name"] == "" and contact["active"] == 1
+    patient = _patient(db, actor, "合成 入居")
+    stay = _start(db, actor, patient, created["facility_id"], TODAY, unit=unit["unit_id"])
+    assert stay["room_label"] == "" and stay["round_order"] is None
+    listed = homecare_api.read(db, "facilities", {}, registry=REGISTRY, mcs_patients=list)["items"][0]
+    assert listed["address"] == "合成町1-1" and listed["contacts"][0]["role"] == "看護師"
+    assert listed["units"][0]["sort_order"] == 2
+    with pytest.raises(records.InvalidFields) as raised:
+        _write(db, "facility.create", {"values": {"name": "合成施設2", "postal_code": "123"}, "actor": actor})
+    assert raised.value.fields == ["postal_code"]
+
+
+def test_a_unit_round_writes_checked_visits_for_multiple_residents_in_one_transaction(db):
+    actor = _actor(db)
+    facility, unit = _place(db, actor)
+    first = _patient(db, actor, "合成 一")
+    second = _patient(db, actor, "合成 二")
+    outside = _patient(db, actor, "合成 個人宅")
+    for patient, room, order in ((first, "201", 1), (second, "202", 2)):
+        _write(db, "residency.start", {"values": {"patient_id": patient, "facility_id": facility, "unit_id": unit,
+                                                  "started_on": "2026-06-01", "room_label": room,
+                                                  "round_order": order}, "actor": actor})
+    absent = _patient(db, actor, "合成 入院")
+    _write(db, "residency.start", {"values": {"patient_id": absent, "facility_id": facility, "unit_id": unit,
+                                              "started_on": "2026-06-01"}, "actor": actor})
+    _write(db, "absence.start", {"values": {"patient_id": absent, "kind": "hospital", "started_on": TODAY},
+                                 "actor": actor})
+    created = _write(db, "round.create", {"values": {"facility_id": facility, "unit_id": unit, "staff_id": actor,
+                                                     "round_date": TODAY, "start_time": "10:00",
+                                                     "kind": "pharmacy.home_visit", "note": "訪問診療日"},
+                                          "actor": actor})["record"]
+    assert created["facility_id"] == facility and len(created["visits"]) == 2
+    assert {row["patient_id"] for row in created["visits"]} == {first, second}
+    assert all(row["round_id"] == created["round_id"] and row["kind"] == "pharmacy.home_visit"
+               for row in created["visits"])
+    assert db.execute("SELECT count(*) FROM audit_events WHERE kind='visit.create'").fetchone()[0] == 2
+    with pytest.raises(records.InvalidFields) as raised:
+        _write(db, "visit.create", {"values": {"patient_id": first, "kind": "pharmacy.home_visit", "visit_date": TODAY,
+                                               "round_id": created["round_id"]}, "actor": actor})
+    assert raised.value.fields == ["values"]
+    with pytest.raises(records.InvalidFields) as raised:
+        _write(db, "round.create", {"values": {"facility_id": facility, "unit_id": unit, "round_date": TODAY,
+                                               "kind": "pharmacy.home_visit", "patient_ids": [outside]},
+                                    "actor": actor})
+    assert raised.value.fields == ["patient_ids"]
+    rounds = homecare_api.read(db, "rounds", {"date": TODAY, "facility": str(facility)},
+                               registry=REGISTRY, mcs_patients=list)["items"]
+    assert len(rounds) == 1 and [row["room_label"] for row in rounds[0]["visits"]] == ["201", "202"]
+
+
+def test_absence_periods_are_recorded_once_and_shown_on_that_days_visits(db):
+    actor = _actor(db)
+    patient = _patient(db, actor, "合成 入院")
+    started = _write(db, "absence.start", {"values": {"patient_id": patient, "kind": "hospital",
+                                                      "started_on": TODAY, "note": "合成病院"}, "actor": actor})["record"]
+    assert started["ended_on"] is None
+    with pytest.raises(homecare_store.Conflict, match="already_absent"):
+        _write(db, "absence.start", {"values": {"patient_id": patient, "kind": "overnight", "started_on": TODAY},
+                                     "actor": actor})
+    assert homecare_api.error_body(homecare_store.Conflict("already_absent")) == {"error": "already_absent"}
+    visit = _write(db, "visit.create", {"values": {"patient_id": patient, "staff_id": actor,
+                                                   "kind": "pharmacy.home_visit", "visit_date": TODAY},
+                                        "actor": actor})["record"]
+    day = homecare_api.read(db, "visits", {"date": TODAY}, registry=REGISTRY, mcs_patients=list)["items"]
+    assert next(row for row in day if row["visit_id"] == visit["visit_id"])["absence_kind"] == "hospital"
+    ended = _write(db, "absence.end", {"id": started["absence_id"], "ended_on": "2026-06-20", "actor": actor})["record"]
+    assert ended["ended_on"] == "2026-06-20" and ended["version"] == 2
+    detail = homecare_api.read(db, "patient", {"patient": str(patient)}, registry=REGISTRY, mcs_patients=list)
+    assert detail["absences"][0]["kind"] == "hospital"
+    kinds = [row[0] for row in db.execute("SELECT kind FROM audit_events WHERE kind LIKE 'absence.%' ORDER BY event_id")]
+    assert kinds == ["absence.start", "absence.end"]
+
+
+def test_a_round_is_completed_or_cancelled_with_its_child_visits_in_one_transaction(db):
+    actor = _actor(db)
+    facility, unit = _place(db, actor)
+    patient = _patient(db, actor, "合成 巡回")
+    _write(db, "residency.start", {"values": {"patient_id": patient, "facility_id": facility, "unit_id": unit,
+                                              "started_on": "2026-06-01"}, "actor": actor})
+    values = {"facility_id": facility, "unit_id": unit, "staff_id": actor, "round_date": TODAY,
+              "kind": "pharmacy.home_visit"}
+    round_id = _write(db, "round.create", {"values": values, "actor": actor})["record"]["round_id"]
+    done = _write(db, "round.complete", {"id": round_id, "actor": actor})["record"]
+    assert done["status"] == "done" and done["version"] == 2
+    assert db.execute("SELECT count(*) FROM visits WHERE round_id=? AND status='done'", (round_id,)).fetchone()[0] == 1
+    with pytest.raises(ValueError, match="round_not_planned"):
+        _write(db, "round.cancel", {"id": round_id, "actor": actor})
+    other = _write(db, "round.create", {"values": values, "actor": actor})["record"]
+    cancelled = _write(db, "round.cancel", {"id": other["round_id"], "actor": actor})["record"]
+    assert cancelled["status"] == "cancelled"
+    assert db.execute("SELECT count(*) FROM visits WHERE round_id=? AND status='cancelled'",
+                      (other["round_id"],)).fetchone()[0] == 1
+    assert homecare_api.error_body(ValueError("round_not_planned")) == {"error": "round_not_planned"}

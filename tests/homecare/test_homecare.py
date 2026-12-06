@@ -15,7 +15,9 @@ import pytest
 
 import homecare_api
 import homecare_catalog
+import homecare_facilities as facilities
 import homecare_links as links
+import homecare_rounds as rounds
 import homecare_modules
 import homecare_records as records
 import homecare_route as route
@@ -132,7 +134,8 @@ def test_database_is_private_migrated_per_module_and_reopenable(tmp_path):
     assert path.stat().st_mode & 0o777 == 0o600 and path.parent.stat().st_mode & 0o777 == 0o700
     again = homecare_store.connect(path, REGISTRY.modules)
     assert [tuple(row) for row in again.execute("SELECT module, number FROM schema_migrations")] == [
-        ("core", 1), ("core", 2), ("core", 3), ("core", 4), ("core", 5), ("core", 6), ("core", 7), ("pharmacy", 1)]
+        ("core", 1), ("core", 2), ("core", 3), ("core", 4), ("core", 5), ("core", 6), ("core", 7), ("core", 8),
+        ("pharmacy", 1), ("pharmacy", 2)]
     again.close()
 
 
@@ -1140,7 +1143,8 @@ def test_prescriptions_keep_lines_in_order_with_an_optional_master_code(db):
               "lines": [{"drug_name": "合成錠A", "code_system": "mhlw_medicine", "drug_code": "1234567F1020",
                          "dose": "1錠", "usage": "朝食後", "days": 14}, {"drug_name": "合成散B"}]}
     for line, field in (({"drug_name": ""}, "lines.1.drug_name"), ({"drug_name": "x", "drug_code": "1"},
-                        "lines.1.drug_code"), ({"drug_name": "x", "days": 0}, "lines.1.days")):
+                        "lines.1.drug_code"), ({"drug_name": "x", "days": 0}, "lines.1.days"),
+                        ({"drug_name": "x", "started_on": "2026-02-31"}, "lines.1.started_on")):
         with pytest.raises(records.InvalidFields) as error:
             prescriptions.create(db, values | {"lines": [line]}, actor=me["staff_id"])
         assert error.value.fields == [field]
@@ -1149,11 +1153,19 @@ def test_prescriptions_keep_lines_in_order_with_an_optional_master_code(db):
     assert error.value.fields == ["lines"]
     created = prescriptions.create(db, values, actor=me["staff_id"])
     assert [line["drug_name"] for line in created["lines"]] == ["合成錠A", "合成散B"]
+    assert created["lines"][0]["started_on"] is None and created["lines"][0]["ended_on"] is None
+    period = prescriptions.create(db, values | {"issued_on": "2026-11-21", "lines": [
+        {"drug_name": "合成錠A", "started_on": "2026-11-21", "ended_on": "2026-12-04"}]}, actor=me["staff_id"])
+    assert period["lines"][0]["started_on"] == "2026-11-21" and period["lines"][0]["ended_on"] == "2026-12-04"
+    with pytest.raises(records.InvalidFields) as error:
+        prescriptions.create(db, values | {"lines": [{"drug_name": "x", "started_on": "2026-12-04",
+                                                      "ended_on": "2026-11-21"}]}, actor=me["staff_id"])
+    assert error.value.fields == ["lines.1.ended_on", "lines.1.started_on"]
     updated = prescriptions.update(db, created["prescription_id"], {"lines": [{"drug_name": "合成散B"}]},
                                    expected_version=1, actor=me["staff_id"])
     assert updated["version"] == 2 and [line["drug_name"] for line in updated["lines"]] == ["合成散B"]
     assert [item["prescription_id"] for item in prescriptions.for_patient(db, row["patient_id"])] == [
-        created["prescription_id"]]
+        period["prescription_id"], created["prescription_id"]]
 
 
 def test_visit_sheet_and_module_routes_go_through_the_core_api(db):
@@ -1287,6 +1299,34 @@ def test_route_sends_addresses_only_caches_locations_and_lists_unlocated_visits(
     failing = lambda request: (_ for _ in ()).throw(OSError("offline"))  # noqa: E731
     with pytest.raises(ValueError, match="route_failed"):
         route.plan(db, settings, "2026-11-24", actor=me["staff_id"], fetch=failing)
+
+
+def test_route_groups_one_facility_round_into_one_stop_and_looks_up_the_building_once(db, tmp_path):
+    me = first_staff(db)
+    settings_path = tmp_path / "route.json"
+    settings_path.write_text(json.dumps({"openrouteservice_key": "synthetic-key-0000", "origin_address": "合成市1-1",
+                                         "depart_time": "09:00"}))
+    settings_path.chmod(0o600)
+    facility = facilities.create_facility(db, {"name": "合成施設", "address": "合成市9-9"}, actor=me["staff_id"])
+    unit = facilities.create_unit(db, {"facility_id": facility["facility_id"], "name": "北棟"}, actor=me["staff_id"])
+    residents = [patient(db, me["staff_id"], name="合成 一郎"), patient(db, me["staff_id"], name="合成 二郎")]
+    for row in residents:
+        facilities.start_residency(db, {"patient_id": row["patient_id"], "facility_id": facility["facility_id"],
+                                        "unit_id": unit["unit_id"], "started_on": "2026-01-01"}, actor=me["staff_id"])
+    made = rounds.create(db, REGISTRY, {"facility_id": facility["facility_id"], "unit_id": unit["unit_id"],
+                                        "staff_id": me["staff_id"], "round_date": "2026-11-24",
+                                        "start_time": "10:00", "kind": "pharmacy.home_visit"}, actor=me["staff_id"])
+    fake = FakeServices({"合成市1-1": [[139.7, 35.6]], "合成市9-9": [[139.79, 35.69]]})
+    result = route.plan(db, route.RouteSettings(settings_path), "2026-11-24", actor=me["staff_id"], fetch=fake)
+    assert len(result["stops"]) == 1 and result["stops"][0]["visits"] == 2
+    assert result["stops"][0]["patient_name"] == "合成施設"
+    assert result["stops"][0]["visit_ids"] == [row["visit_id"] for row in made["visits"]]
+    optimised = json.loads([r for r in fake.sent if r.full_url == route.OPTIMIZE_URL][0].data)
+    assert len(optimised["jobs"]) == 1 and optimised["jobs"][0]["service"] == route.SERVICE_SECONDS * 2
+    searches = [r.full_url for r in fake.sent if r.full_url.startswith(route.GEOCODE_URL)]
+    assert sum("q=" in url and parse_qs(urlsplit(url).query)["q"] == ["合成市9-9"] for url in searches) == 1
+    assert db.execute("SELECT count(*) FROM facility_locations WHERE facility_id=?",
+                      (facility["facility_id"],)).fetchone()[0] == 1
 
 
 def test_route_rejects_null_duplicate_and_malformed_route_replies(db, tmp_path):

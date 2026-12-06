@@ -8,7 +8,7 @@ from homecare_records import InvalidFields, calendar_date, get, require_actor, t
 from homecare_store import Conflict, audit, transaction
 
 FIELDS = ("patient_id", "issued_on", "institution", "prescriber", "note", "lines")
-LINE_FIELDS = ("drug_name", "code_system", "drug_code", "dose", "usage", "days")
+LINE_FIELDS = ("drug_name", "code_system", "drug_code", "dose", "usage", "days", "started_on", "ended_on")
 MAX_LINES = 30
 _CODE = re.compile(r"^[0-9A-Za-z]{1,20}$")
 _SYSTEM = re.compile(r"^[a-z][a-z0-9_]{0,19}$")
@@ -54,6 +54,12 @@ def _clean_line(line, bad, where):
     row["days"] = line.get("days")
     if row["days"] is not None and (type(row["days"]) is not int or not 1 <= row["days"] <= 365):
         errors.append("days")
+    for field in ("started_on", "ended_on"):
+        row[field] = line.get(field) or None
+        if row[field] is not None and not calendar_date(row[field]):
+            errors.append(field)
+    if row["started_on"] is not None and row["ended_on"] is not None and row["ended_on"] < row["started_on"]:
+        errors.extend(("started_on", "ended_on"))
     bad.extend(f"{where}.{field}" for field in errors)
     return row
 
