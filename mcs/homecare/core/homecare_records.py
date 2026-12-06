@@ -171,65 +171,80 @@ def qualifications(db, staff_id):
         "SELECT code FROM staff_qualifications WHERE staff_id=? ORDER BY code", (staff_id,))]
 
 
+def create_tx(db, kind, values, *, actor, registry):
+    """The checked patient or staff creation inside a caller's transaction."""
+    if not db.in_transaction:
+        raise RuntimeError("record write outside transaction")
+    first = kind == "staff" and db.execute("SELECT 1 FROM staff").fetchone() is None
+    if not first:
+        # Only the very first staff member is registered without an actor, and becomes the administrator.
+        require_actor(db, actor, admin=kind == "staff")
+    now = time.time()
+    if kind == "staff":
+        row, codes = _clean_staff(values | ({"admin": True, "active": True} if first else {}), registry, ())
+        _unique_login(db, row, None)
+        created_id = _insert(db, "staff", row, now)
+        _set_qualifications(db, created_id, codes)
+    else:
+        created_id = _insert(db, "patients", _clean_patient(values), now)
+    created = get(db, kind, created_id)
+    audit(db, created_id if first else actor, f"{kind}.create", created_id, None, created)
+    return created
+
+
 def create(db, kind, values, *, actor, registry):
     if not isinstance(values, dict):
         raise InvalidFields(["values"])
     with transaction(db):
-        first = kind == "staff" and db.execute("SELECT 1 FROM staff").fetchone() is None
-        if not first:
-            # Only the very first staff member is registered without an actor, and becomes the administrator.
-            require_actor(db, actor, admin=kind == "staff")
-        now = time.time()
-        if kind == "staff":
-            row, codes = _clean_staff(values | ({"admin": True, "active": True} if first else {}), registry, ())
-            _unique_login(db, row, None)
-            created_id = _insert(db, "staff", row, now)
-            _set_qualifications(db, created_id, codes)
-        else:
-            created_id = _insert(db, "patients", _clean_patient(values), now)
-        created = get(db, kind, created_id)
-        audit(db, created_id if first else actor, f"{kind}.create", created_id, None, created)
-    return created
+        return create_tx(db, kind, values, actor=actor, registry=registry)
+
+
+def update_tx(db, kind, record_id, values, *, expected_version, actor, registry):
+    """The checked patient or staff update inside a caller's transaction."""
+    if not db.in_transaction:
+        raise RuntimeError("record write outside transaction")
+    require_actor(db, actor, admin=kind == "staff")
+    before = get(db, kind, record_id)
+    if before["version"] != expected_version:
+        raise Conflict("version_conflict")
+    if kind == "staff":
+        current = {field: before[field] for field in STAFF_FIELDS} | {
+            "admin": bool(before["admin"]), "active": bool(before["active"])}
+        row, codes = _clean_staff(current | values, registry, before["qualifications"])
+        _unique_login(db, row, record_id)
+        if record_id == actor:
+            # Nobody locks themselves out of the register, by role or by the login that identifies them.
+            locked = [field for field in ("active", "admin") if not row[field]]
+            # A first login may be added (that is how an existing administrator prepares for resident mode);
+            # one already set is changed by another administrator.
+            if before["tailscale_login"] and row["tailscale_login"] != before["tailscale_login"]:
+                locked.append("tailscale_login")
+            if locked:
+                raise InvalidFields(locked)
+        _require_assignments_still_valid(db, registry, record_id, row["active"], codes)
+        _set_qualifications(db, record_id, codes)
+        table, key = "staff", "staff_id"
+    else:
+        row = _clean_patient({field: before[field] for field in PATIENT_FIELDS} | values)
+        table, key = "patients", "patient_id"
+    db.execute(f"UPDATE {table} SET {','.join(f'{field}=?' for field in row)},version=version+1,updated_at=? "
+               f"WHERE {key}=? AND version=?", (*row.values(), time.time(), record_id, expected_version))
+    if kind == "staff":
+        import homecare_sessions
+        homecare_sessions.revoke_on_staff_change(
+            db, record_id, active=bool(row["active"]),
+            login_changed=(before["tailscale_login"] or "") != (row["tailscale_login"] or ""), actor=actor)
+    after = get(db, kind, record_id)
+    audit(db, actor, f"{kind}.update", record_id, before, after)
+    return after
 
 
 def update(db, kind, record_id, values, *, expected_version, actor, registry):
     if not isinstance(values, dict) or type(expected_version) is not int:
         raise InvalidFields(["values"])
     with transaction(db):
-        require_actor(db, actor, admin=kind == "staff")
-        before = get(db, kind, record_id)
-        if before["version"] != expected_version:
-            raise Conflict("version_conflict")
-        if kind == "staff":
-            current = {field: before[field] for field in STAFF_FIELDS} | {
-                "admin": bool(before["admin"]), "active": bool(before["active"])}
-            row, codes = _clean_staff(current | values, registry, before["qualifications"])
-            _unique_login(db, row, record_id)
-            if record_id == actor:
-                # Nobody locks themselves out of the register, by role or by the login that identifies them.
-                locked = [field for field in ("active", "admin") if not row[field]]
-                # A first login may be added (that is how an existing administrator prepares for resident mode);
-                # one already set is changed by another administrator.
-                if before["tailscale_login"] and row["tailscale_login"] != before["tailscale_login"]:
-                    locked.append("tailscale_login")
-                if locked:
-                    raise InvalidFields(locked)
-            _require_assignments_still_valid(db, registry, record_id, row["active"], codes)
-            _set_qualifications(db, record_id, codes)
-            table, key = "staff", "staff_id"
-        else:
-            row = _clean_patient({field: before[field] for field in PATIENT_FIELDS} | values)
-            table, key = "patients", "patient_id"
-        db.execute(f"UPDATE {table} SET {','.join(f'{field}=?' for field in row)},version=version+1,updated_at=? "
-                   f"WHERE {key}=? AND version=?", (*row.values(), time.time(), record_id, expected_version))
-        if kind == "staff":
-            import homecare_sessions
-            homecare_sessions.revoke_on_staff_change(
-                db, record_id, active=bool(row["active"]),
-                login_changed=(before["tailscale_login"] or "") != (row["tailscale_login"] or ""), actor=actor)
-        after = get(db, kind, record_id)
-        audit(db, actor, f"{kind}.update", record_id, before, after)
-    return after
+        return update_tx(db, kind, record_id, values, expected_version=expected_version, actor=actor,
+                         registry=registry)
 
 
 def _require_assignments_still_valid(db, registry, staff_id, active, codes):

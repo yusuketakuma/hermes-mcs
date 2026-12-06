@@ -24,25 +24,39 @@ def patient_of(db, project_id):
     return next((patient for patient, project in current(db).items() if project == project_id), None)
 
 
+def link_tx(db, patient_id, project_id, *, actor, reason=""):
+    """The checked patient-MCS link inside a caller's transaction."""
+    if not db.in_transaction:
+        raise RuntimeError("link write outside transaction")
+    _check(project_id, reason)
+    require_actor(db, actor)
+    get(db, "patient", patient_id)
+    links = current(db)
+    if patient_id in links or project_id in links.values():
+        raise Conflict("already_linked")
+    _record(db, patient_id, project_id, "link", actor, reason)
+
+
 def link(db, patient_id, project_id, *, actor, reason=""):
     """One pharmacy patient ↔ one MCS room; a name match alone never creates a link."""
-    _check(project_id, reason)
     with transaction(db):
-        require_actor(db, actor)
-        get(db, "patient", patient_id)
-        links = current(db)
-        if patient_id in links or project_id in links.values():
-            raise Conflict("already_linked")
-        _record(db, patient_id, project_id, "link", actor, reason)
+        link_tx(db, patient_id, project_id, actor=actor, reason=reason)
+
+
+def unlink_tx(db, patient_id, project_id, *, actor, reason=""):
+    """The checked patient-MCS unlink inside a caller's transaction."""
+    if not db.in_transaction:
+        raise RuntimeError("link write outside transaction")
+    _check(project_id, reason)
+    require_actor(db, actor)
+    if current(db).get(patient_id) != project_id:
+        raise Conflict("not_linked")
+    _record(db, patient_id, project_id, "unlink", actor, reason)
 
 
 def unlink(db, patient_id, project_id, *, actor, reason=""):
-    _check(project_id, reason)
     with transaction(db):
-        require_actor(db, actor)
-        if current(db).get(patient_id) != project_id:
-            raise Conflict("not_linked")
-        _record(db, patient_id, project_id, "unlink", actor, reason)
+        unlink_tx(db, patient_id, project_id, actor=actor, reason=reason)
 
 
 def history(db, patient_id):

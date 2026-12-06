@@ -277,3 +277,20 @@ def test_a_round_is_completed_or_cancelled_with_its_child_visits_in_one_transact
     assert db.execute("SELECT count(*) FROM visits WHERE round_id=? AND status='cancelled'",
                       (other["round_id"],)).fetchone()[0] == 1
     assert homecare_api.error_body(ValueError("round_not_planned")) == {"error": "round_not_planned"}
+
+
+def test_transaction_inner_writes_fail_before_writing_outside_a_transaction(db):
+    actor = _actor(db)
+    patient = _patient(db, actor, "合成 内側")
+    calls = [
+        lambda: records.create_tx(db, "patient", {"name": "合成 外"}, actor=actor, registry=REGISTRY),
+        lambda: homecare_visits.create_tx(db, REGISTRY, {"patient_id": patient, "kind": "pharmacy.home_visit",
+                                                         "visit_date": TODAY}, actor=actor),
+        lambda: homecare_links.link_tx(db, patient, 11, actor=actor),
+    ]
+    import homecare_visits
+    import homecare_links
+    for call in calls:
+        with pytest.raises(RuntimeError, match="outside transaction"):
+            call()
+    assert db.execute("SELECT count(*) FROM visits").fetchone()[0] == 0
