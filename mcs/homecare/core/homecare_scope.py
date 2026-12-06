@@ -1,17 +1,13 @@
 """在宅台帳の範囲指定を患者とMCS部屋の集合へ解く。"""
-import time
-
+import homecare_facilities as facilities
 import homecare_links
+import homecare_visits as visits
 
 
 def ledger_version(db):
-    """Audit generation used as the ledger version for scope-result caching."""
+    """Audit generation used as the ledger version of a scope result."""
     row = db.execute("SELECT COALESCE(max(event_id),0) FROM audit_events").fetchone()
     return row[0]
-
-
-def _ids(db, table):
-    return {r[0] for r in db.execute(f"SELECT {table[:-1]}_id FROM {table}")}
 
 
 def _parse(scope):
@@ -28,28 +24,27 @@ def _parse(scope):
     raise ValueError("bad_scope")
 
 
-def scope_patients(db, scope, *, actor=None):
-    """Resolve one scope to ledger patient ids before project translation."""
+def scope_patients(db, scope, *, actor=None, today=None):
+    """Resolve one scope to ledger patient ids, with residency as of ``today`` (the site's day by default)."""
     kind, value = _parse(scope)
+    today = today or visits.site_today()
     if kind == "mine":
         if type(actor) is not int or actor <= 0:
             raise ValueError("actor_required")
         return {r[0] for r in db.execute(
             "SELECT patient_id FROM care_team WHERE staff_id=? AND ended_at IS NULL", (actor,))}
     if kind == "all":
-        return _ids(db, "patients")
+        return {r[0] for r in db.execute("SELECT patient_id FROM patients")}
     if kind == "home":
-        return {r[0] for r in db.execute(
-            "SELECT patient_id FROM patients WHERE patient_id NOT IN "
-            "(SELECT patient_id FROM patient_residencies WHERE ended_on IS NULL)")}
+        return scope_patients(db, "all", today=today) - facilities.residents(db, today=today)
     if kind == "person":
         return {value} if db.execute("SELECT 1 FROM patients WHERE patient_id=?", (value,)).fetchone() else set()
-    column = "facility_id" if kind == "facility" else "unit_id"
-    return {r[0] for r in db.execute(
-        f"SELECT patient_id FROM patient_residencies WHERE {column}=? AND ended_on IS NULL", (value,))}
+    if kind == "facility":
+        return facilities.residents(db, today=today, facility_id=value)
+    return facilities.residents(db, today=today, unit_id=value)
 
 
-def scope_projects(db, scope, *, actor=None, mcs_projects=None):
+def scope_projects(db, scope, *, actor=None, mcs_projects=None, today=None):
     """Resolve ``scope`` to home-care patients and linked MCS project ids.
 
     ``unlinked`` counts selected ledger patients with no current MCS link;
@@ -57,7 +52,7 @@ def scope_projects(db, scope, *, actor=None, mcs_projects=None):
     latter are included only for ``all`` and ``home``, where no assignment,
     facility, or unit can exclude them.
     """
-    patients = scope_patients(db, scope, actor=actor)
+    patients = scope_patients(db, scope, actor=actor, today=today)
     links = homecare_links.current(db)
     linked_projects = {links[patient] for patient in patients if patient in links}
     available = None if mcs_projects is None else {int(p) for p in mcs_projects}
@@ -72,30 +67,3 @@ def scope_projects(db, scope, *, actor=None, mcs_projects=None):
     return {"projects": frozenset(projects), "patients": frozenset(patients),
             "unlinked": sum(patient not in links for patient in patients),
             "unlinked_mcs": len(unlinked_mcs), "as_of": ledger_version(db)}
-
-
-class ScopeCache:
-    """Per-process cache keyed by the ledger's audit generation."""
-
-    def __init__(self):
-        self._rows = {}
-
-    def resolve(self, db, scope, *, actor=None, mcs_projects=None):
-        version = ledger_version(db)
-        available_key = None if mcs_projects is None else frozenset(mcs_projects)
-        key = (id(db), version, scope, actor, available_key)
-        if key not in self._rows:
-            self._rows = {k: v for k, v in self._rows.items() if k[0] == id(db) and k[1] == version}
-            self._rows[key] = scope_projects(db, scope, actor=actor, mcs_projects=mcs_projects)
-        return self._rows[key]
-
-
-def active_residency(db, patient_id, on_date=None):
-    """The patient's residency row covering ``on_date`` (today by default), or None."""
-    on_date = time.strftime("%Y-%m-%d") if on_date is None else on_date
-    row = db.execute(
-        "SELECT residency_id,patient_id,facility_id,unit_id,started_on,ended_on,note "
-        "FROM patient_residencies WHERE patient_id=? AND started_on<=? "
-        "AND (ended_on IS NULL OR ended_on>=?) ORDER BY started_on DESC,residency_id DESC LIMIT 1",
-        (patient_id, on_date, on_date)).fetchone()
-    return None if row is None else dict(row)
