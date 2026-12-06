@@ -310,7 +310,8 @@ def _stale_open_unacked(db, now: float, *, latest=_UNREAD) -> list:
 
 def build(db, cfg, since: float, until: float, flt=None, *,
           names: bool = False, name: str | None = None,
-          allowed=None, private: bool = False, shown: set | None = None) -> dict:
+          allowed=None, private: bool = False, shown: set | None = None,
+          scope_state: dict | None = None) -> dict:
     """The summary display model for [since, until). ``flt`` is a
     parse_scope dict (None = all); ``names`` shows patient names next to
     project ids; ``allowed`` is the caller's project scope; ``shown``
@@ -321,6 +322,8 @@ def build(db, cfg, since: float, until: float, flt=None, *,
     flt = flt or parse_scope("")
     scope_meta = {}
     keep = scope_projects(db, flt, name, allowed, scope_meta=scope_meta)
+    if scope_state is not None:
+        scope_state.update(scope_meta)
     live = {r[0] for r in db.execute(
         "SELECT project_id FROM patients WHERE COALESCE(is_archived,0)=0")}
     # archived patients stay listed, after the active ones and marked;
@@ -573,7 +576,7 @@ def _daily_since(cfg, since, until):
     return since
 
 
-def daily_parts(db, cfg, since: float, until: float) -> dict:
+def daily_parts(db, cfg, since: float, until: float, *, scope_state: dict | None = None) -> dict:
     """The daily summary's display model (the card notice). Names only
     when ``include_names``; scope from ``daily_digest.scope``."""
     s = settings(cfg) or {}
@@ -581,7 +584,7 @@ def daily_parts(db, cfg, since: float, until: float) -> dict:
     if isinstance(flt, str) or flt["mine"]:
         flt = parse_scope("")          # mine needs a clicker; validated in setup
     return build(db, cfg, _daily_since(cfg, since, until), until, flt,
-                 names=s.get("include_names") is True)
+                 names=s.get("include_names") is True, scope_state=scope_state)
 
 
 def view(db, cfg, scope_text, *, name=None, allowed=None, now=None,
@@ -638,7 +641,10 @@ def maybe_enqueue(ledger, cfg, now=None) -> int:
     since = _daily_since(cfg, since, now)
     # the read-heavy body is built outside the write lock; the insert
     # re-checks that no other writer queued a digest meanwhile
-    parts = daily_parts(db, cfg, since, now)
+    scope_state = {}
+    parts = daily_parts(db, cfg, since, now, scope_state=scope_state)
+    if scope_state.get("homecare_state") in ("missing", "unreadable"):
+        return 0
     with db:
         db.execute("BEGIN IMMEDIATE")
         if last_digest()[0] != seen:

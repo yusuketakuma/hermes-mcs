@@ -130,11 +130,11 @@ def test_body_is_built_outside_the_write_lock(led, monkeypatch):
     queued meanwhile wins and no duplicate is written."""
     real = notify_digest.daily_parts
 
-    def build(db, *a):
+    def build(db, *a, **kw):
         assert not db.in_transaction
         led.outbox_add(notify_digest.KIND, None, {"text": "x",
                                                   "date": "2026-10-01"})
-        return real(db, *a)
+        return real(db, *a, **kw)
     monkeypatch.setattr(notify_digest, "daily_parts", build)
     assert notify_digest.maybe_enqueue(led, ON, now=T) == 0
     assert len(_digests(led)) == 1
@@ -547,7 +547,22 @@ def test_homecare_scope_uses_residency_without_confusing_unknown_rooms(tmp_path,
     hc.close()
 
 
-def test_homecare_scope_query_failure_is_disclosed_without_stopping_digest(led, monkeypatch):
+def test_homecare_scope_read_failure_defers_the_daily_digest(led, monkeypatch):
+    broken = sqlite3.connect(":memory:")
+    monkeypatch.setattr(notify_digest, "_open_homecare", lambda: (broken, "ok"))
+    cfg = {**ON, "daily_digest": {**ON["daily_digest"], "scope": "facility:1"}}
+    assert notify_digest.maybe_enqueue(led, cfg, now=T) == 0
+    assert _digests(led) == []
+
+
+def test_missing_homecare_ledger_defers_the_daily_digest(led, monkeypatch):
+    monkeypatch.setattr(notify_digest, "_open_homecare", lambda: (None, "missing"))
+    cfg = {**ON, "daily_digest": {**ON["daily_digest"], "scope": "home"}}
+    assert notify_digest.maybe_enqueue(led, cfg, now=T) == 0
+    assert _digests(led) == []
+
+
+def test_homecare_scope_query_failure_is_disclosed_in_the_on_demand_view(led, monkeypatch):
     broken = sqlite3.connect(":memory:")
     monkeypatch.setattr(notify_digest, "_open_homecare", lambda: (broken, "ok"))
     flt = notify_digest.parse_scope("facility:1")
