@@ -499,12 +499,12 @@ class ChatHandler(BaseHTTPRequestHandler):
             return False
         return self._audit("view", route, project_id=project, patients=patients, outcome=outcome, query=searched)
 
-    def _apply_scope(self, route, query, result):
-        """Filter one cross-patient answer to the requested ledger scope; the scope read carries only ids."""
+    def _scoped_allowed(self, route, query, allowed):
+        """The launch scope narrowed to one ledger scope, or None when no ledger scope is requested."""
         values = parse_qs(query, max_num_fields=10)
         scope = values.get("scope", ["all"])[0]
         if scope == "all" or route not in ("patients", "followups", "summaries"):
-            return result
+            return allowed
         if self.server.homecare is None:
             raise ValueError("bad_scope")
         actor_values = values.get("actor", [])
@@ -518,34 +518,16 @@ class ChatHandler(BaseHTTPRequestHandler):
         try:
             resolved = homecare_api.read(
                 db, "scope", params, registry=self.server.homecare_registry,
-                mcs_patients=lambda: hc.mcs_patients(self.server.snapshot, self.server.allowed))
+                mcs_patients=lambda: hc.mcs_patients(self.server.snapshot, allowed))
         finally:
             db.close()
         projects = set(resolved["projects"])
-        scoped = dict(result)
-        if route == "summaries":
-            items = []
-            for item in result.get("items", []):
-                narrowed = dict(item)
-                sections = []
-                for section in item.get("sections", []):
-                    entries = [entry for entry in section.get("entries", []) if entry.get("project_id") in projects]
-                    if entries:
-                        sections.append({**section, "entries": entries})
-                narrowed["sections"] = sections
-                narrowed["total"] = sum(len(section["entries"]) for section in sections)
-                items.append(narrowed)
-            scoped["items"] = items
-            return scoped
-        for key in ("items", "not_counted"):
-            if isinstance(result.get(key), list):
-                scoped[key] = [row for row in result[key] if row.get("project_id") in projects]
-        return scoped
+        return projects if allowed is None else set(allowed) & projects
 
     def _mcs(self, route, query):
         try:
-            result = response(self.server.snapshot, self.server.allowed, route, query)
-            result = self._apply_scope(route, query, result)
+            allowed = self._scoped_allowed(route, query, self.server.allowed)
+            result = response(self.server.snapshot, allowed, route, query)
         except ValueError as exc:
             code = str(exc)
             if code in {"snapshot_upgrade_required", "published_snapshot_required"}:

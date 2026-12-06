@@ -238,33 +238,28 @@ def test_assets_are_static_and_patient_text_is_not_html():
     assert b"synthetic" not in result[0][1]
 
 
-def test_cross_patient_scope_filters_answered_rows(monkeypatch):
-    result_data = {"items": [{"project_id": 1}, {"project_id": 2}], "not_counted": [{"project_id": 2}], "next_cursor": None}
-    monkeypatch.setattr(chat, "response", lambda *args: result_data)
+def test_cross_patient_scope_narrows_the_read_scope(monkeypatch):
+    seen = []
+    def fake_response(snapshot, allowed, route, query):
+        seen.append((route, allowed))
+        assert allowed == {1}
+        if route == "followups":
+            return {"items": [{"project_id": 1}], "not_counted": [], "next_cursor": None}
+        return {"items": [{"id": 1, "total": 1, "sections": [
+            {"key": "pharmacy", "entries": [{"project_id": 1}]}]}], "next_cursor": None}
+    monkeypatch.setattr(chat, "response", fake_response)
     monkeypatch.setattr(chat.homecare_api, "read", lambda *args, **kwargs: {"projects": [1], "patients": [7]})
     class FakeDb:
         def close(self):
             pass
     monkeypatch.setattr(chat.homecare_store, "connect_readonly", lambda path: FakeDb())
-    obj, result = handler("/synthetic-capability/api/followups?scope=home")
-    obj.server.homecare = "synthetic-homecare.db"
-    obj.server.homecare_registry = object()
-    obj.do_GET()
-    assert result[0][0] == 200
-    assert json.loads(result[0][1])["items"] == [{"project_id": 1}]
-    assert json.loads(result[0][1])["not_counted"] == []
-
-    summary_data = {"items": [{"id": 1, "total": 2, "sections": [
-        {"key": "pharmacy", "entries": [{"project_id": 1}, {"project_id": 2}]},
-        {"key": "admission", "entries": [{"project_id": 2}]}]}], "next_cursor": None}
-    monkeypatch.setattr(chat, "response", lambda *args: summary_data)
-    obj, result = handler("/synthetic-capability/api/summaries?scope=home")
-    obj.server.homecare = "synthetic-homecare.db"
-    obj.server.homecare_registry = object()
-    obj.do_GET()
-    item = json.loads(result[0][1])["items"][0]
-    assert item["total"] == 1 and [section["key"] for section in item["sections"]] == ["pharmacy"]
-    assert item["sections"][0]["entries"] == [{"project_id": 1}]
+    for route in ("followups", "summaries"):
+        obj, result = handler(f"/synthetic-capability/api/{route}?scope=home")
+        obj.server.homecare = "synthetic-homecare.db"
+        obj.server.homecare_registry = object()
+        obj.do_GET()
+        assert result[0][0] == 200
+    assert seen == [("followups", {1}), ("summaries", {1})]
 
 
 def test_generation_response_is_metadata_only_and_refuses_arguments(snapshot):
