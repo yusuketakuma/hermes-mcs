@@ -7,7 +7,7 @@ format and size limits. Counts, ids and (opt-in / private view only)
 patient names — never bodies or summaries. Recorded fetch gaps are
 always shown. A scope narrows the patients: ``all`` / ``mine`` (open
 tasks assigned to the clicker, as recorded) / ``station:<name>`` /
-``project:<id,...>`` / ``days:<1-7>``. Off unless
+``project:<id,...>`` / ``facility:<id>`` / ``unit:<id>`` / ``home`` / ``days:<1-7>``. Off unless
 ``daily_digest.enabled``; the ``notify_outbox`` row is the durable
 once-per-day marker (``payload.date``).
 """
@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import sys
 import time
 import unicodedata
@@ -135,8 +136,8 @@ def _scope_label(flt, name, meta=None) -> str:
         label += "（在宅台帳なし）"
     elif meta.get("homecare_state") == "unreadable":
         label += "（在宅台帳を読めません）"
-    elif meta.get("unlinked"):
-        label += f"（台帳未紐付け {meta['unlinked']}件）"
+    elif meta.get("unlinked_mcs"):
+        label += f"（範囲未確認 {meta['unlinked_mcs']}件）"
     return label
 
 
@@ -148,7 +149,6 @@ def _open_homecare():
     if not path.exists():
         return None, "missing"
     try:
-        import sqlite3
         return homecare_store.connect_readonly(path), "ok"
     except (sqlite3.Error, RuntimeError, OSError):
         return None, "unreadable"
@@ -185,11 +185,17 @@ def scope_projects(db, flt, name=None, allowed=None, *, scope_meta=None) -> set 
                 import homecare_scope
                 candidates = keep if keep is not None else {
                     row[0] for row in db.execute("SELECT project_id FROM patients")}
-                resolved = homecare_scope.scope_projects(
-                    hc, flt["homecare"][0], mcs_projects=candidates)
-                narrow(resolved["projects"])
-                if scope_meta is not None:
-                    scope_meta.update(unlinked=resolved["unlinked"], homecare_state="ok")
+                try:
+                    resolved = homecare_scope.scope_projects(
+                        hc, flt["homecare"][0], mcs_projects=candidates)
+                except (sqlite3.Error, RuntimeError, OSError):
+                    narrow([])
+                    if scope_meta is not None:
+                        scope_meta["homecare_state"] = "unreadable"
+                else:
+                    narrow(resolved["projects"])
+                    if scope_meta is not None:
+                        scope_meta.update(unlinked_mcs=resolved["unlinked_mcs"], homecare_state="ok")
             finally:
                 hc.close()
     return keep

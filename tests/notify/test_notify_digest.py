@@ -514,7 +514,7 @@ def test_rx_period_block_needs_signals_notify(led, signals_notify):
     assert ("処方期限の記録" in _text(led)) is signals_notify
 
 
-def test_homecare_facility_scope_uses_residency_and_discloses_unlinked(tmp_path, led, monkeypatch):
+def test_homecare_scope_uses_residency_without_confusing_unknown_rooms(tmp_path, led, monkeypatch):
     import homecare_catalog
     import homecare_records
     import homecare_store
@@ -538,7 +538,18 @@ def test_homecare_facility_scope_uses_residency_and_discloses_unlinked(tmp_path,
     assert flt["homecare"] == ["facility:1"]
     meta = {}
     assert notify_digest.scope_projects(led.db, flt, allowed={102, 103}, scope_meta=meta) == {103}
-    assert meta["unlinked"] == 1
-    parts = notify_digest.build(led.db, {}, T - 100, T, flt, private=True)
-    assert "対象: 施設ID 1（台帳未紐付け 1件）" in notify_digest.parts_text(parts, "plain")
+    assert meta["unlinked_mcs"] == 1 and "unlinked" not in meta
+    parts = notify_digest.build(led.db, {}, T - 100, T, flt, private=True, allowed={102, 103})
+    text = notify_digest.parts_text(parts, "plain")
+    assert "対象: 施設ID 1（範囲未確認 1件）" in text and "台帳未紐付け" not in text
+    home = notify_digest.parse_scope("home")
+    assert notify_digest.scope_projects(led.db, home, allowed={102, 103}, scope_meta={}) == set()
     hc.close()
+
+
+def test_homecare_scope_query_failure_is_disclosed_without_stopping_digest(led, monkeypatch):
+    broken = sqlite3.connect(":memory:")
+    monkeypatch.setattr(notify_digest, "_open_homecare", lambda: (broken, "ok"))
+    flt = notify_digest.parse_scope("facility:1")
+    parts = notify_digest.build(led.db, {}, T - 100, T, flt, private=True, allowed={102, 103})
+    assert "対象: 施設ID 1（在宅台帳を読めません） 0人" in notify_digest.parts_text(parts, "plain")
