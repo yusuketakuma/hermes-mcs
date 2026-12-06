@@ -1194,14 +1194,14 @@ async function showToday() {
   catch (error) {host.append(el("p", error.message || "対応待ちを読めませんでした。", "empty"));}
 }
 
-function openLinkedPatient(projectId) {
+async function openLinkedPatient(projectId) {
   const row = state.patients?.find(patient => patient.project_id === projectId);
   if (row) selectPatient(row);
-  else if (typeof selectPatientById === "function") selectPatientById(projectId);
+  else await openMcs(projectId);
 }
 
 async function openLinkedMessage(projectId, messageId) {
-  openLinkedPatient(projectId);
+  await openLinkedPatient(projectId);
   try {
     const source = await api("evidence", {project: projectId, message: messageId});
     openDetail(source.message);
