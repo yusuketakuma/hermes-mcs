@@ -71,7 +71,10 @@ def _read(db, route, params, *, registry, mcs_patients, identity_candidates, fol
             row["identities"] = homecare_identities.identities_of(db, row["staff_id"])
         return {"items": items}
     if route == "identity-candidates":
-        return {"items": identity_candidates()}
+        active = {(row["kind"], row["external_id"]) for row in db.execute(
+            "SELECT kind,external_id FROM staff_identities WHERE ended_at IS NULL")}
+        return {"items": [row for row in identity_candidates()
+                          if (row.get("kind"), row.get("external_id")) not in active]}
     if route == "facilities":
         return {"items": homecare_facilities.list_facilities(db)}
     if route == "facility-candidates":

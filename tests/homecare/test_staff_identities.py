@@ -121,3 +121,16 @@ def test_identity_candidates_come_from_mcs_roster_and_observed_chat_actions(tmp_
     assert roster["external_id"] == "77" and roster["label"] == "合成 薬剤師（合成薬局）"
     slack = next(row for row in rows if row["kind"] == "slack_user")
     assert slack["external_id"] == "T123:U456" and slack["sources"] == ["chat_observed"]
+
+
+def test_identity_candidate_api_hides_already_linked_ids(db):
+    admin = _admin(db)
+    person = _staff(db, admin)
+    homecare_identities.create(db, person["staff_id"], "slack_user", "T123:U456", actor=admin["staff_id"])
+    def candidates():
+        return [
+            {"kind": "slack_user", "external_id": "T123:U456", "label": None, "sources": ["chat_observed"]},
+            {"kind": "slack_user", "external_id": "T123:U999", "label": None, "sources": ["chat_observed"]}]
+    rows = homecare_api.read(db, "identity-candidates", {}, registry=REGISTRY, mcs_patients=list,
+                             identity_candidates=candidates)["items"]
+    assert [row["external_id"] for row in rows] == ["T123:U999"]
