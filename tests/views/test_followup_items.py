@@ -143,6 +143,8 @@ def test_item_route_returns_common_evidence_and_missing_facts(inbox_snapshot):
     for query in ("id=short", "id=" + item_id + "&cursor=1", "project=2&id=" + item_id):
         with pytest.raises(ValueError, match="bad_arguments"):
             chat.response(inbox_snapshot, {1, 2}, "item", query)
+    with pytest.raises(ValueError, match="bad_arguments"):
+        chat.response(inbox_snapshot, {1, 2}, "patients", "id=" + item_id)
     with pytest.raises(ValueError, match="item_not_found"):
         chat.response(inbox_snapshot, {1, 2}, "item", "id=" + "f" * 32)
 

@@ -145,7 +145,7 @@ def response(snapshot, allowed, route, query):
     if params or route != "panel" and (section is not None or page or role) \
             or since is not None and (route not in ("brief", "panel") or not (since.isascii() and since.isdigit())):
         raise ValueError("bad_arguments")
-    if scope != "all" and route not in ("patients", "followups", "summaries") or actor and scope == "all":
+    if scope != "all" and route not in ("patients", "followups", "summaries") or actor and scope == "all"             or item_id is not None and route != "item":
         raise ValueError("bad_arguments")
     since = None if since is None else int(since)
     if route != "patients" and sort != "activity" or kinds is not None and route != "followups":
