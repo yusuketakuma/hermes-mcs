@@ -462,10 +462,11 @@ def _build_spec(db, card, content, op, rev, cfg, now, waiting=frozenset(), *,
          card["presentation_generation"], 1 if card["kind"] == "digest" else 0,
          json.dumps(content["shown"], ensure_ascii=False), now))
     content = {**content, "manifest_id": cur.lastrowid}
+    configured_scope = notify_scope.route_scope(notify_scope.route_by_id(cfg, card["route_id"])) or {}
     scope = (notify_scope.stored_scope(card)
              if card["transport"] in ("slack", "lineworks")
              or (card["message_id"] and card["channel_id"])
-             else (notify_scope.delivery_scope(cfg) or {}))
+             else configured_scope)
     event_ids = _ready_intent_ids(db, card, waiting=waiting)
     correlation = secrets.token_hex(16)
     spec = {
