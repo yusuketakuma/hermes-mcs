@@ -1,0 +1,16 @@
+{
+  "category": "added",
+  "title": "職員と外部利用者IDの対応を登録できるようにする",
+  "summary": "在宅台帳で、職員とSlack・Discord・LINE WORKS・MCSの利用者IDの対応を管理者が登録・終了できるようにしました。終了した対応は職員の解決に使われず、登録と終了は監査記録に残ります。",
+  "upgrade": "追加操作は不要です。在宅台帳を開くと表が自動で追加されます。通知の担当判定では、登録済みのチャット利用者IDから職員を解決します。",
+  "details": [
+    "同じ種類・外部IDの有効な対応は1人の職員にだけ登録できます。",
+    "氏名の一致だけでは自動で結ばず、管理者が確認して登録します。MCS名簿と通知操作で観測されたIDを候補として表示します。"
+  ],
+  "refs": [
+    "#531",
+    "mcs/homecare/core/homecare_identities.py",
+    "mcs/homecare/core/migrations/0013_staff_identities.sql",
+    "mcs/homecare/core/homecare_api.py", "mcs/ops/local_chat/local_chat_homecare.py", "mcs/views/local_chat/homecare.js", "mcs/notify/notify_digest.py", "mcs/notify/notify_action_views.py", "tests/homecare/test_staff_identities.py", "docs/guides/LOCAL_CHAT.md"
+  ]
+}

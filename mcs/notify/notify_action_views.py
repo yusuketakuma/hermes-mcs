@@ -39,7 +39,7 @@ def _act_view(db, base, card, action, inputs, now, cfg=None,
         import notify_digest
         got = notify_digest.view(db, cfg or {}, inputs["query"],
                                  name=inputs.get("name"),
-                                 allowed=inputs.get("projects"), now=now)
+                                 allowed=inputs.get("projects"), now=now, actor=base.get("actor"))
         if "error" in got:
             return {**base, "outcome": "applied", "action": "digest",
                     "text": got["error"]}

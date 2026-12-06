@@ -119,7 +119,8 @@ def parse_scope(text) -> dict | str:
 def _scope_label(flt, name, meta=None) -> str:
     parts = []
     if flt["mine"]:
-        parts.append(f"担当（記録上: {plain_notice(name, 30) or '不明'}）")
+        kind = "受け持ち" if (meta or {}).get("mine_authoritative") else "記録上"
+        parts.append(f"担当（{kind}: {plain_notice(name, 30) or '不明'}）")
     if flt["stations"]:
         parts.append("施設 " + "・".join(plain_notice(s, 30)
                                          for s in flt["stations"]))
@@ -154,7 +155,33 @@ def _open_homecare():
         return None, "unreadable"
 
 
-def scope_projects(db, flt, name=None, allowed=None, *, scope_meta=None) -> set | None:
+def _staff_details_for_actor(actor):
+    """Verified active home-care staff ``(id, name)`` for a chat actor, or None."""
+    if not actor:
+        return None
+    hc, _state = _open_homecare()
+    if hc is None:
+        return None
+    try:
+        import homecare_identities
+        staff_id = homecare_identities.staff_for_actor(hc, actor)
+        if staff_id is None:
+            return None
+        row = hc.execute("SELECT name FROM staff WHERE staff_id=?", (staff_id,)).fetchone()
+        return None if row is None else (staff_id, row["name"])
+    except (sqlite3.Error, RuntimeError, OSError):
+        return None
+    finally:
+        hc.close()
+
+
+def _staff_for_actor(actor):
+    """The verified home-care staff id for a chat actor, or None when unavailable."""
+    details = _staff_details_for_actor(actor)
+    return None if details is None else details[0]
+
+
+def scope_projects(db, flt, name=None, allowed=None, *, scope_meta=None, actor=None) -> set | None:
     """Live project ids the filter keeps (None = unrestricted). ``allowed``
     is the caller's project scope and always applies."""
     keep = None if allowed is None else set(allowed)
@@ -164,10 +191,30 @@ def scope_projects(db, flt, name=None, allowed=None, *, scope_meta=None) -> set 
         keep = set(ids) if keep is None else keep & set(ids)
 
     if flt["mine"]:
-        narrow(r["project_id"] for r in db.execute(
-            "SELECT project_id, assignee FROM requests "
-            "WHERE status IN ('open','in_progress')")
-            if assignee_matches(r["assignee"], name))
+        staff_id = _staff_for_actor(actor)
+        if staff_id is None:
+            # Before an identity is registered, keep the legacy display-name task scope.
+            mine = {r["project_id"] for r in db.execute(
+                "SELECT project_id, assignee FROM requests "
+                "WHERE status IN ('open','in_progress')")
+                if assignee_matches(r["assignee"], name)}
+        else:
+            mine = set()
+            if scope_meta is not None:
+                scope_meta["mine_authoritative"] = True
+            hc, state = _open_homecare()
+            if hc is not None:
+                try:
+                    import homecare_scope
+                    candidates = keep if keep is not None else {
+                        row[0] for row in db.execute("SELECT project_id FROM patients")}
+                    mine = set(homecare_scope.scope_projects(
+                        hc, "mine", actor=staff_id, mcs_projects=candidates)["projects"])
+                except (sqlite3.Error, RuntimeError, OSError):
+                    pass
+                finally:
+                    hc.close()
+        narrow(mine)
     if flt["stations"]:
         narrow(r["project_id"] for r in db.execute(
             "SELECT project_id, station_name FROM patients")
@@ -311,7 +358,7 @@ def _stale_open_unacked(db, now: float, *, latest=_UNREAD) -> list:
 def build(db, cfg, since: float, until: float, flt=None, *,
           names: bool = False, name: str | None = None,
           allowed=None, private: bool = False, shown: set | None = None,
-          scope_state: dict | None = None) -> dict:
+          scope_state: dict | None = None, actor=None) -> dict:
     """The summary display model for [since, until). ``flt`` is a
     parse_scope dict (None = all); ``names`` shows patient names next to
     project ids; ``allowed`` is the caller's project scope; ``shown``
@@ -321,7 +368,7 @@ def build(db, cfg, since: float, until: float, flt=None, *,
     import notify_patient_summary
     flt = flt or parse_scope("")
     scope_meta = {}
-    keep = scope_projects(db, flt, name, allowed, scope_meta=scope_meta)
+    keep = scope_projects(db, flt, name, allowed, scope_meta=scope_meta, actor=actor)
     if scope_state is not None:
         scope_state.update(scope_meta)
     live = {r[0] for r in db.execute(
@@ -358,8 +405,9 @@ def build(db, cfg, since: float, until: float, flt=None, *,
     urgent = followup_queue.urgent_rows(db, since, until, ok, floor, rows=rows)
 
     today = end.date().isoformat()
-    # mine: the reader's own tasks, as the footer says — not the room's
-    tasks = followup_queue.task_due_rows(db, today, ok, name if flt["mine"] else None)
+    # A verified home-care identity makes ``mine`` a patient scope; only the legacy fallback filters tasks by name.
+    task_name = name if flt["mine"] and not scope_meta.get("mine_authoritative") else None
+    tasks = followup_queue.task_due_rows(db, today, ok, task_name)
     late = [t["project_id"] for t in tasks
             if t["due_date"] and t["due_date"] < today]
     due = [t["project_id"] for t in tasks if t["due_date"] == today]
@@ -514,7 +562,8 @@ def build(db, cfg, since: float, until: float, flt=None, *,
     text_container(["■ 取得状況", *cov])
     footer = []
     if flt["mine"]:
-        footer.append("※ 担当: 担当者欄が表示名と一致する未完了タスク")
+        footer.append("※ 担当: 在宅台帳の受け持ち患者" if scope_meta.get("mine_authoritative")
+                      else "※ 担当: 担当者欄が入力名と一致する未完了タスク")
     retained = {}
     model = fit_parts({"containers": containers,
                        "footer": [{"type": "text", "text": t} for t in footer]},
@@ -588,19 +637,21 @@ def daily_parts(db, cfg, since: float, until: float, *, scope_state: dict | None
 
 
 def view(db, cfg, scope_text, *, name=None, allowed=None, now=None,
-         names: bool = True) -> dict:
+         names: bool = True, actor=None) -> dict:
     """The clicker-only 📊 view: the scope's window ending now, patient
     names shown unless ``names`` is False (an entry whose answer is not
     proven private), caller scope enforced."""
     flt = parse_scope(scope_text)
     if isinstance(flt, str):
         return {"error": flt}
-    if flt["mine"] and not " ".join(str(name or "").split()):
+    staff = _staff_details_for_actor(actor) if flt["mine"] else None
+    effective_name = " ".join(str(name or "").split()) or (staff[1] if staff else "")
+    if flt["mine"] and not effective_name:
         return {"error": "担当で絞るには名前が必要です。名前欄に入力してください。"}
     now = time.time() if now is None else now
     shown: set = set()
     parts = build(db, cfg, now - flt["days"] * DAY_S, now, flt, names=names,
-                  name=name, allowed=allowed, private=True, shown=shown)
+                  name=effective_name, allowed=allowed, private=True, shown=shown, actor=actor)
     return {"parts": parts, "project_ids": sorted(shown)}
 
 
