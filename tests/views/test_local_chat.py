@@ -238,6 +238,23 @@ def test_assets_are_static_and_patient_text_is_not_html():
     assert b"synthetic" not in result[0][1]
 
 
+def test_cross_patient_scope_filters_answered_rows(monkeypatch):
+    result_data = {"items": [{"project_id": 1}, {"project_id": 2}], "not_counted": [{"project_id": 2}], "next_cursor": None}
+    monkeypatch.setattr(chat, "response", lambda *args: result_data)
+    monkeypatch.setattr(chat.homecare_api, "read", lambda *args, **kwargs: {"projects": [1], "patients": [7]})
+    class FakeDb:
+        def close(self):
+            pass
+    monkeypatch.setattr(chat.homecare_store, "connect_readonly", lambda path: FakeDb())
+    obj, result = handler("/synthetic-capability/api/followups?scope=home")
+    obj.server.homecare = "synthetic-homecare.db"
+    obj.server.homecare_registry = object()
+    obj.do_GET()
+    assert result[0][0] == 200
+    assert json.loads(result[0][1])["items"] == [{"project_id": 1}]
+    assert json.loads(result[0][1])["not_counted"] == []
+
+
 def test_generation_response_is_metadata_only_and_refuses_arguments(snapshot):
     data = chat.response(snapshot, {1}, "generation", "")
     assert sorted(data) == ["generated_at", "generation_id"]

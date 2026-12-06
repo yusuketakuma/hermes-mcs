@@ -1104,6 +1104,19 @@ def test_patient_list_shows_each_patients_next_planned_visit_from_today(db, monk
     assert len([q for q in queries if "FROM visits" in q]) == 1  # one query for every patient
 
 
+def test_api_lists_patients_not_participating_in_mcs(db):
+    me = first_staff(db)
+    linked_row = patient(db, me["staff_id"], name="合成 連携済み")
+    unlinked_row = patient(db, me["staff_id"], name="合成 未連携")
+    scope = lambda: [{"project_id": 11, "patient_name": "合成 連携済み"}]  # noqa: E731
+    homecare_api.write(db, "link", {"patient": linked_row["patient_id"], "project": 11, "actor": me["staff_id"]},
+                       registry=REGISTRY, allowed={11}, mcs_patients=scope)
+    rows = homecare_api.read(db, "patients", {"link": "unlinked"}, registry=REGISTRY, mcs_patients=scope)["items"]
+    ids = {row["patient_id"] for row in rows}
+    assert unlinked_row["patient_id"] in ids and linked_row["patient_id"] not in ids
+    assert all(row["project_id"] is None for row in rows)
+
+
 def test_a_days_visits_carry_the_patients_caution_note(db):
     me = first_staff(db)
     row = patient(db, me["staff_id"], caution_note="合成の注意")

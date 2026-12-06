@@ -253,7 +253,12 @@ async function loadPatients(more = false, {deferSelection = false} = {}) {
   if (!state.project) loadSideStatus();
   let data;
   try {
-    data = await api("patients", state.patientPage);
+    const query = {...state.patientPage};
+    if (typeof hc !== "undefined" && hc.enabled && hc.scope !== "all") {
+      query.scope = hc.scope;
+      if (hc.actor != null) query.actor = hc.actor;
+    }
+    data = await api("patients", query);
   } catch (error) {
     if (request !== state.patientRequest) return;
     if (more) {fail(error); return;}

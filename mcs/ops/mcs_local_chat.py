@@ -32,6 +32,7 @@ import local_chat_stamps
 import local_chat_view
 import local_chat_vocabulary
 import periodic_summary_view
+import homecare_api
 import homecare_catalog
 import homecare_route
 import homecare_store
@@ -79,7 +80,7 @@ FILES = {"": ("index.html", "text/html; charset=utf-8"),
 # The views of one patient's room; local_chat_view serves the last six through read().
 # Only these fixed, non-clinical MCS read refusals reach the browser; every other one is bad_request.
 MCS_ERRORS = frozenset({"cursor_scope_or_generation_changed", "project_not_allowed", "bad_search_filter",
-                        "search_cursor_invalid", "search_query_empty"})
+                        "search_cursor_invalid", "search_query_empty", "bad_scope", "actor_required"})
 REQUEST_OPS = {"api/ops/request.preview": local_chat_requests.preview,
                "api/ops/request.confirm": local_chat_requests.confirm}
 _NO_BODY = object()
@@ -138,8 +139,12 @@ def response(snapshot, allowed, route, query):
     since = hc.one_param(params, "since")
     sort = hc.one_param(params, "sort", "activity")
     kinds = hc.one_param(params, "kinds")
+    scope = hc.one_param(params, "scope", "all")
+    actor = hc.one_param(params, "actor", "")
     if params or route != "panel" and (section is not None or page or role) \
             or since is not None and (route not in ("brief", "panel") or not (since.isascii() and since.isdigit())):
+        raise ValueError("bad_arguments")
+    if scope != "all" and route not in ("patients", "followups", "summaries") or actor and scope == "all":
         raise ValueError("bad_arguments")
     since = None if since is None else int(since)
     if route != "patients" and sort != "activity" or kinds is not None and route != "followups":
@@ -494,9 +499,39 @@ class ChatHandler(BaseHTTPRequestHandler):
             return False
         return self._audit("view", route, project_id=project, patients=patients, outcome=outcome, query=searched)
 
+    def _apply_scope(self, route, query, result):
+        """Filter one cross-patient answer to the requested ledger scope; the scope read carries only ids."""
+        values = parse_qs(query, max_num_fields=10)
+        scope = values.get("scope", ["all"])[0]
+        if scope == "all" or route not in ("patients", "followups", "summaries"):
+            return result
+        if self.server.homecare is None:
+            raise ValueError("bad_scope")
+        actor_values = values.get("actor", [])
+        actor = self.user and self.user.get("staff_id")
+        if actor is None and len(actor_values) == 1 and actor_values[0].isascii() and actor_values[0].isdigit():
+            actor = int(actor_values[0])
+        params = {"scope": scope}
+        if actor is not None:
+            params["actor"] = str(actor)
+        db = homecare_store.connect_readonly(self.server.homecare)
+        try:
+            resolved = homecare_api.read(
+                db, "scope", params, registry=self.server.homecare_registry,
+                mcs_patients=lambda: hc.mcs_patients(self.server.snapshot, self.server.allowed))
+        finally:
+            db.close()
+        projects = set(resolved["projects"])
+        scoped = dict(result)
+        for key in ("items", "not_counted"):
+            if isinstance(result.get(key), list):
+                scoped[key] = [row for row in result[key] if row.get("project_id") in projects]
+        return scoped
+
     def _mcs(self, route, query):
         try:
             result = response(self.server.snapshot, self.server.allowed, route, query)
+            result = self._apply_scope(route, query, result)
         except ValueError as exc:
             code = str(exc)
             if code in {"snapshot_upgrade_required", "published_snapshot_required"}:

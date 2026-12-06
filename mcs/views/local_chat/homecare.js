@@ -1171,9 +1171,11 @@ async function showToday() {
     const params = {};
     if (hc.todayKind) params.kinds = hc.todayKind;
     if (cursor) params.cursor = cursor;
+    if (hc.scope !== "all") {
+      params.scope = hc.scope;
+      if (hc.actor != null) params.actor = hc.actor;
+    }
     const data = await api("followups", params);
-    data.items = scopedRows(data.items, "project");
-    data.not_counted = scopedRows(data.not_counted || [], "project");
     await appendItems(data);
     if (!cursor && !data.items.length) list.append(el("p", "対応待ちの記録は見つかりませんでした。", "empty"));
     if (data.next_cursor) {
@@ -1602,17 +1604,20 @@ async function applyScope() {
   hc.scopeResolved = await api("hc/scope", {scope: hc.scope, actor: hc.actor ?? ""});
   $("scope-outside").hidden = false;
   $("scope-outside").textContent = "範囲外の緊急を数えています…";
-  let outside = 0, cursor = null, truncated = false;
-  for (let pages = 0; pages < 20; pages += 1) {
-    const params = {kinds: "urgent"};
-    if (cursor) params.cursor = cursor;
-    const data = await api("followups", params);
-    outside += (data.items || []).filter(item => !scopeAllowsProject(item.project_id)).length;
-    cursor = data.next_cursor;
-    if (!cursor) break;
-    if (pages === 19) truncated = true;
-  }
-  $("scope-outside").textContent = outside ? `範囲外に緊急 ${outside}${truncated ? "件以上" : "件"}` : "範囲外の緊急はありません";
+  let outside = 0, cursor = null, truncated = false, failed = false;
+  try {
+    for (let pages = 0; pages < 20; pages += 1) {
+      const params = {kinds: "urgent"};
+      if (cursor) params.cursor = cursor;
+      const data = await api("followups", params);
+      outside += (data.items || []).filter(item => !scopeAllowsProject(item.project_id)).length;
+      cursor = data.next_cursor;
+      if (!cursor) break;
+      if (pages === 19) truncated = true;
+    }
+  } catch {failed = true;}
+  $("scope-outside").textContent = failed ? "範囲外の緊急は数えられませんでした"
+    : outside ? `範囲外に緊急 ${outside}${truncated ? "件以上" : "件"}` : "範囲外の緊急はありません";
 }
 function scopeAllowsProject(project) {
   return !hc.enabled || hc.scope === "all" || !hc.scopeResolved || hc.scopeResolved.projects.includes(Number(project));
@@ -1735,6 +1740,30 @@ async function showLinkReview() {
   }
   hcMain(card("MCS との対応付け候補", pieces, {wide: true}));
 }
+function unlinkedPatientsCard() {
+  const body = el("div");
+  const box = card("MCS に参加していない患者", [body]);
+  body.append(el("p", "読込中…", "empty"));
+  api("hc/patients", {link: "unlinked"}).then(data => {
+    const rows = scopedRows(data.items || [], "patient");
+    body.replaceChildren();
+    if (!rows.length) {
+      body.append(el("p", "MCS と対応付いていない患者はいません。", "empty"));
+      return;
+    }
+    const list = el("div", null, "hc-card-list");
+    for (const patient of rows.slice(0, 20)) {
+      const row = itemRow({...patient, patient_name: patient.name}, {
+        badges: [chip("MCS なし", "warn")], meta: patient.kana || "",
+        onOpen: () => openPatient(patient.patient_id)
+      });
+      list.append(row);
+    }
+    body.append(list);
+    if (rows.length > 20) body.append(el("p", `ほか ${rows.length - 20} 件は患者一覧で確認してください。`, "hc-quiet"));
+  }).catch(() => body.replaceChildren(el("p", "MCS に参加していない患者を読み込めませんでした。", "state-note")));
+  return box;
+}
 function showPatientsScreen(options = {}) {
   if (hc.patientView === "mcs") {
     shell.heading("患者を選んでください");
@@ -1753,7 +1782,7 @@ function showPatientsScreen(options = {}) {
   const bulk = el("button", "MCS との対応付けをまとめて確認", "button"); bulk.type = "button"; bulk.onclick = () => setScreen("patients", {view: "register", section: "links"});
   const open = el("button", "患者の一覧を開く", "button hc-phone-only"); open.type = "button"; open.onclick = () => shell.openList(true);
   const hint = el("div", null, "hc-start"); hint.append(el("p", "患者の一覧から選ぶと、訪問時の情報を表示します。", "hc-quiet"), open, add, bulk);
-  hcMain(hint);
+  hcMain(hint, unlinkedPatientsCard());
 }
 function setScreen(key, options = {}) {
   const resolved = screenRequest(key, options);

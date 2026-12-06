@@ -100,8 +100,11 @@ def _read(db, route, params, *, registry, mcs_patients, followup_items):
         return {"items": homecare_followups.marks(db, raw.split(",") if raw else [], known_items=followup_items)}
     if route == "patients":
         linked, upcoming = links.current(db), visits.next_planned(db, visits.site_today())
+        rows = records.patient_list(db, query=params.get("q", ""))
+        if params.get("link") == "unlinked":
+            rows = [row for row in rows if row["patient_id"] not in linked]
         return {"items": [{**row, "project_id": linked.get(row["patient_id"]), "next_visit": upcoming.get(row["patient_id"])}
-                          for row in records.patient_list(db, query=params.get("q", ""))]}
+                          for row in rows]}
     if route == "patient":
         patient_id = _id(params.get("patient"))
         row = records.get(db, "patient", patient_id)
