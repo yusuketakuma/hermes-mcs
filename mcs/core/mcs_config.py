@@ -426,6 +426,18 @@ def validate_notify(ntf: dict) -> list[str]:
             errors.append("notify.routes: 通知経路のリストを指定してください")
         else:
             seen = set()
+            destinations = {}
+            active = ntf.get("interactive")
+            if active not in ("discord", "slack", "lineworks"):
+                active = "discord"
+            active_tenant = {"discord": "guild_id", "slack": "team_id", "lineworks": "team_id"}.get(active)
+            active_scope = ntf.get(active) if active_tenant else None
+            if isinstance(active_scope, dict):
+                values = tuple(active_scope.get(key).strip()
+                               for key in ("profile", "application_id", active_tenant, "channel_id")
+                               if isinstance(active_scope.get(key), str))
+                if len(values) == 4:
+                    destinations[(active, *values)] = "default"
             for index, entry in enumerate(entries):
                 prefix = f"notify.routes[{index}]"
                 if not isinstance(entry, dict):
@@ -458,6 +470,15 @@ def validate_notify(ntf: dict) -> list[str]:
                     if not isinstance(entry.get(key), str) or not entry[key].strip())
                 if transport in ("slack", "lineworks") and "guild_id" in entry:
                     errors.append(f"{prefix}.guild_id: この項目は使えません（{transport}ではteam_idを指定してください）")
+                values = tuple(entry.get(key).strip()
+                               for key in required
+                               if isinstance(entry.get(key), str))
+                if len(values) == 4:
+                    destination = (transport, *values)
+                    if destination in destinations:
+                        errors.append(f"{prefix}: 同じ宛先の経路は1件だけにしてください")
+                    else:
+                        destinations[destination] = route_id.strip() if isinstance(route_id, str) else str(index)
     return errors
 
 

@@ -56,6 +56,26 @@ def test_validate_notify_routes_rejects_bad_shapes_without_rejecting_valid_route
     assert any("routes" in error for error in mcs_config.validate_notify({"routes": {}}))
 
 
+
+
+def test_validate_notify_routes_rejects_duplicate_destinations():
+    value = cfg()["notify"]
+    duplicate_default = {"route_id": "copy", "transport": "discord", "profile": "bot",
+                         "application_id": "app", "guild_id": "guild", "channel_id": "cards"}
+    value["routes"] = [duplicate_default]
+    assert any("同じ宛先" in error for error in mcs_config.validate_notify(value))
+
+    value = cfg()["notify"]
+    first = dict(value["routes"][0])
+    second = {**first, "route_id": "copy"}
+    value["routes"] = [first, second]
+    assert any("同じ宛先" in error for error in mcs_config.validate_notify(value))
+
+    distinct = {**first, "route_id": "copy", "channel_id": "other"}
+    value["routes"] = [first, distinct]
+    assert not mcs_config.validate_notify(value)
+
+
 def test_validate_notify_routes_reports_non_string_transport_without_crashing():
     for transport in (["slack"], {"transport": "slack"}):
         errors = mcs_config.validate_notify({"routes": [{"route_id": "x", "transport": transport}]})

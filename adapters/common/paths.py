@@ -194,19 +194,24 @@ def route_open(flags: dict, transport: str, epoch=None, *,
         if not isinstance(entries, list):
             return False
         epochs = flags.get("route_epochs")
+        matching = 0
+        epoch_matches = False
         for route in entries:
             if not isinstance(route, dict) or route.get("transport") != transport:
                 continue
             if scope is not None and not _route_scope_matches(route, scope, transport):
                 continue
+            matching += 1
             if not check_epoch:
                 return True
             route_epoch = epochs.get(route.get("route_id")) if isinstance(epochs, dict) else None
             if route_epoch is None and route.get("route_id") == "default":
                 route_epoch = flags.get("route_epoch")
             if (not int_epoch or type(route_epoch) is int) and route_epoch == epoch:
-                return True
-        return False
+                epoch_matches = True
+        # A destination duplicated under two route ids cannot be tied back to
+        # one generation on the rollback-compatible wire format; fail closed.
+        return matching == 1 and epoch_matches
     flag_epoch = flags.get("route_epoch")
     return (flags.get("transport", default_transport) == transport
             and (not check_epoch

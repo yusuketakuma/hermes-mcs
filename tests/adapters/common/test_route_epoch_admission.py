@@ -335,3 +335,32 @@ def test_route_open_scopes_multi_route_flags_to_the_exact_delivery_scope():
     assert not paths.route_open(flags, "slack", 3, scope=first)
     assert not paths.route_open(flags, "slack", 3, scope={**second, "channel_id": "C3"})
     assert not paths.route_open(flags, "discord", 3, scope=second)
+
+
+def test_route_open_fails_closed_when_two_routes_share_a_destination():
+    base = {"profile": "mcs", "application_id": "A", "team_id": "T", "channel_id": "C1"}
+    flags = {
+        "interactive": True,
+        "transport": "slack",
+        "route_epoch": 7,
+        "routes": [
+            {"route_id": "default", "transport": "slack", **base},
+            {"route_id": "copy", "transport": "slack", **base},
+        ],
+        "route_epochs": {"copy": 3},
+    }
+    assert not paths.route_open(flags, "slack", 7, scope=base)
+    assert not paths.route_open(flags, "slack", 3, scope=base)
+
+
+def test_route_open_accepts_a_correct_lineworks_delivery_scope():
+    scope = {"transport": "lineworks", "profile": "mcs", "application_id": "123",
+             "team_id": "456", "channel_id": "room"}
+    flags = {
+        "interactive": True,
+        "transport": "lineworks",
+        "route_epoch": 2,
+        "routes": [{"route_id": "default", **scope}],
+        "route_epochs": {},
+    }
+    assert paths.route_open(flags, "lineworks", 2, scope=scope)
