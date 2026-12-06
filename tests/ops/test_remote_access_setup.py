@@ -174,7 +174,8 @@ def test_resident_arguments_come_from_the_saved_settings(tmp_path):
                     "--access-log-dir", str(tmp_path / "data"),
                     "--cmd-int", str(tmp_path / "data/cmd_int"),
                     "--command-inbox", str(tmp_path / "data/cmd"),
-                    "--live-ledger", str(tmp_path / "data/ledger.db")]
+                    "--live-ledger", str(tmp_path / "data/ledger.db"),
+                    "--homecare-module", "pharmacy"]  # no homecare.modules setting: pharmacy only, as before
     routed = mcs_local_chat.resident_argv(
         {"remote_access": {"tailnet_host": HOST, "port": 9000, "route_settings": "/private/route.json"}}, tmp_path)
     assert "--port" not in routed and routed[-2:] == ["--route-settings", "/private/route.json"]
