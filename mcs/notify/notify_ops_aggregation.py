@@ -37,13 +37,11 @@ def _same_day_bounds(stamp):
 
 
 def _notice_identity(payload):
+    """The daily repeat identity required for operational notices: the classified notice code."""
     if not isinstance(payload, dict):
         return None
     code = notify_system_text._update_event(payload)[0]
-    if code is None or not isinstance(payload.get("text"), str):
-        return None
-    tag = payload.get("tag")
-    return code, payload["text"], tag if isinstance(tag, str) else ""
+    return (code,) if code is not None else None
 
 
 def _accepted_update_notices(db, identity, start, end, exclude_id):

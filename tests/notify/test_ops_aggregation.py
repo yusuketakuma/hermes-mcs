@@ -41,8 +41,8 @@ def test_repeat_informational_update_notice_becomes_one_daily_summary_and_rows_r
     assert first["ops_aggregate"]["first_event_id"] == ids[0]
     assert "ops_aggregate" not in second and "ops_aggregate" not in third
     assert len(sent) == 1
-    assert "重複整理: 同じ内容の通知は今日すでに3件記録され" in sent[0]
-    assert "今日の同じ内容の通知は省略します" in sent[0]
+    assert "重複整理: 同じ種類の通知は今日すでに3件記録され" in sent[0]
+    assert "今日の同じ種類の通知は省略します" in sent[0]
 
 
 def test_action_required_update_notices_stay_immediate(led, monkeypatch):
@@ -54,12 +54,12 @@ def test_action_required_update_notices_stay_immediate(led, monkeypatch):
     assert not led.db.execute("SELECT 1 FROM notify_outbox WHERE state='suppressed'").fetchone()
 
 
-def test_same_notice_code_but_different_content_is_not_aggregated(led, monkeypatch):
+def test_same_notice_code_is_aggregated_even_when_content_differs(led, monkeypatch):
     led.outbox_add("update_notice", None, {"text": "一つ目", "notice_code": "applied"})
     led.outbox_add("update_notice", None, {"text": "別内容", "notice_code": "applied"})
     result, sent = _flush(led, monkeypatch)
-    assert result["sent"] == 2 and result["suppressed"] == 0
-    assert len(sent) == 2 and all("重複整理" not in text for text in sent)
+    assert result["sent"] == 1 and result["suppressed"] == 1
+    assert len(sent) == 1 and "同じ種類の通知は今日すでに2件記録され" in sent[0]
 
 
 def test_duplicate_with_send_progress_is_never_suppressed(led, monkeypatch):

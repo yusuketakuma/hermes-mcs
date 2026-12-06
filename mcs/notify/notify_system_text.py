@@ -134,7 +134,7 @@ def _system_event_text(kind, payload):
         lines.append('/mcsの操作を許可したチャンネルで実行（適用前の確認）: /mcs ' + json.dumps(command, ensure_ascii=False, separators=(',', ':')))
     aggregate = payload.get('ops_aggregate') if isinstance(payload, dict) else None
     if isinstance(aggregate, dict) and type(aggregate.get('count')) is int and aggregate['count'] >= 2:
-        lines.append(f"重複整理: 同じ内容の通知は今日すでに{aggregate['count']}件記録され、2件目以降をこの1通にまとめました")
-        lines.append('これ以降、今日の同じ内容の通知は省略します')
+        lines.append(f"重複整理: 同じ種類の通知は今日すでに{aggregate['count']}件記録され、2件目以降をこの1通にまとめました")
+        lines.append('これ以降、今日の同じ種類の通知は省略します')
     lines.append('コード: ' + ('MCS-UPD-' + code.upper().replace('_', '-') if code else kind))
     return '\n'.join(lines)
