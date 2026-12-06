@@ -61,7 +61,7 @@ def test_validate_notify_routes_reports_non_string_transport_without_crashing():
         assert any("routes[0].transport" in error for error in errors)
 
 
-def test_new_card_render_and_spec_carry_the_default_route_id(led):
+def test_new_card_and_render_carry_default_route_id_without_wire_change(led):
     _seed_thread(led)
     outcome = _dispatch(led, _intent(led), cfg=CFG, now=NOW)
     assert outcome["dispatched"] is True
@@ -69,4 +69,4 @@ def test_new_card_render_and_spec_carry_the_default_route_id(led):
     render = _latest_render(led)
     assert card["route_id"] == "default"
     assert render["route_id"] == "default"
-    assert json.loads(render["spec_json"])["delivery"]["route_id"] == "default"
+    assert "route_id" not in json.loads(render["spec_json"])["delivery"]

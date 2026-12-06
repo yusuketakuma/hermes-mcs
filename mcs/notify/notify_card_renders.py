@@ -478,7 +478,6 @@ def _build_spec(db, card, content, op, rev, cfg, now, waiting=frozenset(), *,
         "ui_revision": card["ui_revision"],
         "delivery": {**scope, "intent_event_ids": event_ids,
                      "route_epoch": notify_scope.route_epoch(cfg),
-                     "route_id": card["route_id"],
                      "correlation": correlation},
     }
     # update/revoke target the bound Discord message — self-contained so

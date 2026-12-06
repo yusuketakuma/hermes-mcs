@@ -40,7 +40,6 @@ def _notice_spec(event_id, parts, cfg, scope, rev, transport) -> dict:
         "presentation_generation": 0, "ui_revision": 0,
         "delivery": {**scope, "intent_event_ids": [event_id],
                      "route_epoch": notify_scope.route_epoch(cfg),
-                     "route_id": "default",
                      "correlation": correlation},
         "parts": body}
     payload = canonical({k: body[k] for k in
