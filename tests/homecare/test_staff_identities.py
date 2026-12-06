@@ -93,3 +93,31 @@ def test_staff_api_returns_identities_and_write_validates_admin(db):
     with pytest.raises(ValueError, match="admin_required"):
         homecare_api.write(db, "identity.end", {"actor": person["staff_id"], "id": answer["record"]["identity_id"]},
                            registry=REGISTRY, allowed=None, mcs_patients=list)
+
+
+def test_identity_candidates_come_from_mcs_roster_and_observed_chat_actions(tmp_path):
+    import ledger
+    import local_chat_homecare as local_hc
+    from self_identity import record_station_staff
+
+    source = tmp_path / "ledger.db"
+    store = ledger.Ledger(str(source))
+    try:
+        with store.db:
+            record_station_staff(store.db, [{"staff_id": 77, "name": "合成 薬剤師", "station": "合成薬局"}])
+            store.db.execute(
+                "INSERT INTO notification_cards(card_key,kind,anchor_key,created_at,updated_at) "
+                "VALUES('synthetic-card','digest','anchor',0,0)")
+            card_id = store.db.execute("SELECT card_id FROM notification_cards").fetchone()[0]
+            store.db.execute(
+                "INSERT INTO notification_triage(card_id,owner,state,last_actor,updated_at) VALUES(?,?,'assigned',?,0)",
+                (card_id, "slack:T123:U456", "slack:T123:U456"))
+        snapshot = ledger.publish_snapshot(str(source), str(tmp_path / "snapshots"))
+    finally:
+        store.close()
+
+    rows = local_hc.identity_candidates(snapshot)
+    roster = next(row for row in rows if row["kind"] == "mcs_sender")
+    assert roster["external_id"] == "77" and roster["label"] == "合成 薬剤師（合成薬局）"
+    slack = next(row for row in rows if row["kind"] == "slack_user")
+    assert slack["external_id"] == "T123:U456" and slack["sources"] == ["chat_observed"]

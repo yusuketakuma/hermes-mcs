@@ -37,14 +37,19 @@ def _no_items(_ids):
     return ()
 
 
-def read(db, route, params, *, registry, mcs_patients, followup_items=_no_items):
+def _empty_list():
+    return []
+
+
+def read(db, route, params, *, registry, mcs_patients, identity_candidates=_empty_list, followup_items=_no_items):
     """GET api/hc/<route> from one ledger snapshot; ``mcs_patients`` lists the MCS rooms inside the launch scope
     and ``followup_items(ids)`` the follow-up item ids inside it."""
     with read_snapshot(db):
-        return _read(db, route, params, registry=registry, mcs_patients=mcs_patients, followup_items=followup_items)
+        return _read(db, route, params, registry=registry, mcs_patients=mcs_patients,
+                     identity_candidates=identity_candidates, followup_items=followup_items)
 
 
-def _read(db, route, params, *, registry, mcs_patients, followup_items):
+def _read(db, route, params, *, registry, mcs_patients, identity_candidates, followup_items):
     module, _, sub_route = route.partition("/")
     if sub_route:
         return registry.module(module).api.read(db, sub_route, params)
@@ -65,6 +70,8 @@ def _read(db, route, params, *, registry, mcs_patients, followup_items):
         for row in items:
             row["identities"] = homecare_identities.identities_of(db, row["staff_id"])
         return {"items": items}
+    if route == "identity-candidates":
+        return {"items": identity_candidates()}
     if route == "facilities":
         return {"items": homecare_facilities.list_facilities(db)}
     if route == "facility-candidates":

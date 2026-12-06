@@ -1,7 +1,7 @@
 "use strict";
 // Home-care core screens (staff, patient register, visit day board, MCS links). Shares $, el, api, fail, state and the UI kit with app.js.
 // Occupation modules add their own sections; the core only reads their declared qualifications, roles and visit kinds from api/hc/meta.
-const hc = {enabled: false, notice: null, page: null, printSheet: null, routes: false, csrf: "", actor: null, resident: false, user: null, meta: {qualifications: {}, roles: {}, visit_kinds: {}}, staff: [], patients: [], patient: null, day: null, mode: "patients", patientView: "mcs", patientSection: null, request: 0, view: 0, linkRequest: 0,
+const hc = {enabled: false, notice: null, page: null, printSheet: null, routes: false, csrf: "", actor: null, resident: false, user: null, meta: {qualifications: {}, roles: {}, visit_kinds: {}}, staff: [], identityCandidates: [], patients: [], patient: null, day: null, mode: "patients", patientView: "mcs", patientSection: null, request: 0, view: 0, linkRequest: 0,
   // Occupation modules register their own register section and visit-sheet card here (see pharmacy.js).
   modules: {}};
 const VISIT_STATUS = {planned: "予定", done: "実施", cancelled: "中止"};
@@ -299,6 +299,7 @@ function markPatient(patientId) {
 }
 async function loadStaff() {
   hc.staff = (await api("hc/staff")).items;
+  try {hc.identityCandidates = (await api("hc/identity-candidates")).items;} catch {hc.identityCandidates = [];}
   const select = $("hc-actor"); select.replaceChildren(el("option", "操作者を選択"));
   select.firstChild.value = "";
   for (const person of hc.staff.filter(s => s.active)) {const option = el("option", person.name); option.value = String(person.staff_id); select.append(option);}
@@ -340,14 +341,30 @@ function identityManager(person, refresh) {
       section.append(el("p", "外部IDの登録・終了は管理者だけができます。", "state-note"));
       return;
     }
-    const formNode = el("form", null, "hc-form"), kind = el("select"), external = el("input"), save = el("button", "IDを登録", "button button-primary"), message = el("p", null, "state-note");
+    const formNode = el("form", null, "hc-form"), kind = el("select"), external = el("input"), picker = el("select"), save = el("button", "IDを登録", "button button-primary"), message = el("p", null, "state-note");
     for (const [value, label] of Object.entries(IDENTITY_KINDS)) {const option = el("option", label); option.value = value; kind.append(option);}
     external.name = "external_id"; external.maxLength = 200; external.autocomplete = "off";
-    const kindLabel = el("label", null, "hc-field"), externalLabel = el("label", null, "hc-field");
+    const sourceLabel = row => row.sources?.includes("mcs_roster") ? "MCS名簿" : "通知操作";
+    const fillCandidates = () => {
+      picker.replaceChildren(el("option", "観測候補から選ぶ"));
+      picker.firstChild.value = "";
+      const linked = new Set(active.filter(row => row.kind === kind.value).map(row => row.external_id));
+      const rows = (hc.identityCandidates || []).filter(row => row.kind === kind.value && !linked.has(row.external_id));
+      for (const row of rows) {
+        const option = el("option", `${row.label || row.external_id}（${sourceLabel(row)}）`);
+        option.value = row.external_id; picker.append(option);
+      }
+      picker.disabled = !rows.length;
+    };
+    kind.onchange = fillCandidates;
+    picker.onchange = () => {if (picker.value) external.value = picker.value;};
+    fillCandidates();
+    const kindLabel = el("label", null, "hc-field"), pickerLabel = el("label", null, "hc-field"), externalLabel = el("label", null, "hc-field");
     kindLabel.append(el("span", "種類"), kind);
+    pickerLabel.append(el("span", "観測候補"), picker);
     externalLabel.append(el("span", "外部ID"), external);
-    formNode.append(kindLabel, externalLabel, save, message);
-    section.append(el("p", "Slackは teamID:userID、LINE WORKSは teamID:userID、DiscordはユーザーID、MCSは送信者IDを入力します。", "state-note"), formNode);
+    formNode.append(kindLabel, pickerLabel, externalLabel, save, message);
+    section.append(el("p", "候補はMCS名簿と通知操作で観測されたIDです。氏名だけでは結ばず、管理者が利用者IDを確認して登録します。Slackは teamID:userID、LINE WORKSは teamID:userID、DiscordはユーザーID、MCSは送信者IDです。", "state-note"), formNode);
     formNode.onsubmit = async event => {
       event.preventDefault(); save.disabled = true; message.textContent = "";
       try {

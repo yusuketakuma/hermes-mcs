@@ -35,6 +35,50 @@ def mcs_patients(snapshot, allowed):
         view.close()
 
 
+def identity_candidates(snapshot):
+    """Observed external staff ids the administrator may copy into a verified identity."""
+    view = View(snapshot)
+    try:
+        import homecare_identities
+        import self_identity
+        found = {}
+
+        def add(kind, external_id, label, source):
+            external = str(external_id or "").strip()
+            if not external:
+                return
+            key = (kind, external)
+            row = found.setdefault(key, {"kind": kind, "external_id": external, "label": None, "sources": set()})
+            if label and not row["label"]:
+                row["label"] = label
+            row["sources"].add(source)
+
+        for member in self_identity.latest_station_staff(view.db):
+            sender = self_identity.normalize_sender_id(member.get("staff_id"))
+            if sender is None:
+                continue
+            name = " ".join(str(member.get("name") or "").split())
+            station = " ".join(str(member.get("station") or "").split())
+            label = name + (f"（{station}）" if station else "")
+            add("mcs_sender", sender, label or None, "mcs_roster")
+
+        actors = set()
+        for row in view.db.execute(
+                "SELECT actor FROM notification_acknowledgements WHERE withdrawn_at IS NULL "
+                "UNION SELECT owner FROM notification_triage WHERE owner IS NOT NULL "
+                "UNION SELECT last_actor FROM notification_triage WHERE last_actor IS NOT NULL"):
+            actors.add(row[0])
+        for actor in actors:
+            key = homecare_identities.actor_key(actor)
+            if key is not None:
+                add(key[0], key[1], None, "chat_observed")
+
+        return [{**row, "sources": sorted(row["sources"])}
+                for row in sorted(found.values(), key=lambda item: (item["kind"], item["external_id"]))]
+    finally:
+        view.close()
+
+
 def followup_item_ids(snapshot, allowed, item_ids):
     """The listed follow-up item ids that the snapshot holds inside the launch scope."""
     view = View(snapshot)
@@ -125,6 +169,7 @@ def answer(server, method, route, query=None, body=None, *, actor=None):
                 params["actor"] = str(actor)
             return homecare_api.read(db, route, params, registry=registry,
                                      mcs_patients=lambda: mcs_patients(server.snapshot, server.allowed),
+                                     identity_candidates=lambda: identity_candidates(server.snapshot),
                                      followup_items=items)
         return homecare_api.write(db, route, body, registry=registry, allowed=server.allowed,
                                   mcs_patients=lambda: mcs_patients(server.snapshot, server.allowed),
