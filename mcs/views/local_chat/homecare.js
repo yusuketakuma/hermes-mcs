@@ -38,6 +38,7 @@ const HC_ERRORS = {version_conflict: "ほかの人が先に更新しました。
   batch_stale: "確認のあとで予定が変わりました。読み直してから、もう一度確かめてください。",
   batch_already_reverted: "このまとめ操作は、すでに元に戻されています。",
   batch_revert_not_allowed: "このまとめ操作は元に戻せません。",
+  batch_nothing_to_revert: "元に戻せる訪問予定が残っていません。読み直して確かめてください。",
   route_unavailable: "訪問ルートは設定されていません。", route_failed: "地図サービスからルートを受け取れませんでした。時間をおいてやり直してください。",
   too_many_stops: "1日の訪問が多すぎてルートを作れません。職員ごとに分けてください。",
   output_unknown: "この帳票・形式・項目の組は出力できません。", output_unencodable: "選んだ文字コードでは表せない字があります。UTF-8を選ぶか、字を確かめてください。"};
@@ -484,50 +485,111 @@ async function sheetBrief(box, link, current) {
 }
 
 const ABSENCE_KINDS = {hospital: "入院", overnight: "外泊", short_stay: "短期入所", pause: "休止"};
+const ABSENCE_FIELDS = [["kind", "種類", "select", ABSENCE_KINDS], ["started_on", "開始日", "date"], ["ended_on", "最終日（未定なら空欄）", "date"], ["note", "メモ"]];
+const absenceValues = form => Object.fromEntries(ABSENCE_FIELDS.map(([key]) => [key, form.querySelector(`[name="${key}"]`).value]));
 function absenceForm(patientId, added) {
   const form = el("form", null, "hc-form");
   const submit = el("button", "期間を登録", "button button-primary"); submit.type = "submit";
-  form.append(field(["kind", "種類", "select", ABSENCE_KINDS], "hospital", "absence"), field(["started_on", "開始日", "date"], siteToday(), "absence"), field(["note", "メモ"], "", "absence"), submit);
+  const start = {kind: "hospital", started_on: siteToday()};
+  form.append(...ABSENCE_FIELDS.map(spec => field(spec, start[spec[0]], "absence")), submit);
   form.onsubmit = async event => {
     event.preventDefault();
-    const values = {patient_id: patientId, kind: form.querySelector('[name="kind"]').value,
-                    started_on: form.querySelector('[name="started_on"]').value, note: form.querySelector('[name="note"]').value};
-    try {await hcPost("absence.start", {values}); await added();}
+    try {await hcPost("absence.start", {values: {patient_id: patientId, ...absenceValues(form)}}); await added();}
     catch (error) {fail(error);}
   };
   return form;
+}
+// Corrects a wrongly entered kind, period or note of one absence; the version read with the list guards the edit.
+function absenceEdit(absence, reload) {
+  const form = el("form", null, "hc-form"); form.hidden = true;
+  const save = el("button", "訂正を保存", "button button-primary"); save.type = "submit";
+  form.append(...ABSENCE_FIELDS.map(spec => field(spec, absence[spec[0]], `absence-${absence.absence_id}`)), save);
+  form.onsubmit = async event => {
+    event.preventDefault();
+    try {await hcPost("absence.update", {id: absence.absence_id, expected_version: absence.version, values: absenceValues(form)}); await reload();}
+    catch (error) {fail(error);}
+  };
+  return form;
+}
+const BATCH_SKIPS = {changed_after_batch: "まとめ操作のあとで変更されています", already_done: "実施済みです", round_not_planned: "巡回が実施済みか取り消し済みです"};
+// One bulk cancel of an absence: its date, size and state, and an undo that shows what it would restore before it writes.
+function absenceBatch(batch, box, reload) {
+  const item = el("div", null, "hc-absence-batch"), line = el("div", null, "hc-inline"), plan = el("div");
+  line.append(el("span", `${postTime(batch.at)} にまとめて取り消し ${batch.item_count}件`, "hc-quiet"),
+              chip(batch.status === "reverted" ? "元に戻し済み" : "取り消し済み"));
+  if (batch.status === "confirmed") {
+    const undo = el("button", "元に戻す", "text-button"); undo.type = "button";
+    undo.onclick = async () => {
+      const read = await api("hc/visit-batch", {id: batch.batch_id, plan: 1}).catch(() => null);
+      if (!read) {plan.replaceChildren(el("p", "戻せる予定を読み込めませんでした。", "state-note")); return;}
+      const restore = read.items.filter(row => row.revertible), skipped = read.items.filter(row => !row.revertible);
+      const nodes = [el("p", restore.length ? `${restore.length}件の訪問予定を元に戻します。` : "元に戻せる訪問予定はありません。", "hc-note")];
+      for (const row of skipped) nodes.push(el("p", `戻さない: ${dayLabel(row.visit_date)}・${BATCH_SKIPS[row.skip_reason] || "戻せない状態です"}`, "hc-quiet"));
+      if (restore.length) {
+        const run = el("button", "この内容で元に戻す", "button button-primary"); run.type = "button";
+        run.onclick = async () => {
+          run.disabled = true;
+          try {
+            const {record} = await hcPost("visit-batch.revert", {id: batch.batch_id});
+            await reload();
+            box.prepend(el("p", `${record.reverted.length}件を元に戻しました。${record.skipped.length ? `${record.skipped.length}件は戻していません。` : ""}`, "hc-note"));
+          } catch (error) {run.disabled = error.code === "outcome_unknown"; fail(error);}
+        };
+        nodes.push(run);
+      }
+      plan.replaceChildren(...nodes);
+    };
+    line.append(undo);
+  }
+  item.append(line, plan);
+  return item;
 }
 async function patientAbsences(box, patientId, reload, current) {
   const data = await api("hc/patient", {patient: patientId}).catch(() => null);
   if (!current()) return;
   if (!data) {box.replaceChildren(el("p", "入院・休止の記録を読み込めませんでした。", "state-note")); return;}
+  const absences = data.absences || [];
+  const batches = await Promise.all(absences.map(absence => api("hc/visit-batches", {absence: absence.absence_id, kind: "core.absence"}).catch(() => null)));
+  if (!current()) return;
   const rows = [];
   const today = siteToday();
-  for (const absence of data.absences || []) {
-    const row = el("form", null, "hc-inline");
+  absences.forEach((absence, index) => {
+    const entry = el("div", null, "hc-absence"), row = el("form", null, "hc-inline"), note = el("div"), edit = absenceEdit(absence, reload);
     const active = absence.started_on <= today && (!absence.ended_on || absence.ended_on >= today);
     row.append(el("span", `${ABSENCE_KINDS[absence.kind] || absence.kind}${active ? "（現在）" : ""}`),
                el("span", `${dayLabel(absence.started_on)}から${absence.ended_on ? `${dayLabel(absence.ended_on)}まで` : ""}`, "hc-quiet"));
     if (absence.note) row.append(el("span", absence.note, "hc-quiet"));
     const cancel = el("button", "期間内の予定を取り消す", "text-button"); cancel.type = "button";
     cancel.onclick = async () => {
-      if (!confirm("この期間内の予定済みの訪問を取り消します。よろしいですか？")) return;
-      try {await hcPost("absence.cancel-visits", {id: absence.absence_id}); await reload();}
-      catch (error) {fail(error);}
+      const preview = await api("hc/absence-visits", {absence: absence.absence_id}).catch(() => null);
+      if (!preview) {note.replaceChildren(el("p", "取り消す予定を読み込めませんでした。", "state-note")); return;}
+      if (!preview.count) {note.replaceChildren(el("p", "対象の訪問予定はありません。", "hc-note")); return;}
+      const span = `${preview.count}件（${dayLabel(preview.first_date)}〜${dayLabel(preview.last_date)}）の訪問予定を取り消します。`;
+      const open = preview.open_ended ? `最終日が未定のため、${dayLabel(absence.started_on)}以降のすべての予定済みの訪問が対象です。` : "";
+      if (!confirm(`${span}${open}よろしいですか？`)) return;
+      try {
+        const {record} = await hcPost("absence.cancel-visits", {id: absence.absence_id});
+        await reload();
+        box.prepend(el("p", `${record.count}件取り消しました。`, "hc-note"));
+      } catch (error) {fail(error);}
     };
-    row.append(cancel);
+    const fix = el("button", "訂正", "text-button"); fix.type = "button"; fix.onclick = () => {edit.hidden = !edit.hidden;};
+    row.append(cancel, fix);
     if (!absence.ended_on) {
       const end = el("input"); end.type = "date"; end.value = today; end.required = true; end.setAttribute("aria-label", "最終日");
       const button = el("button", "終了を記録"); button.type = "submit";
       row.append(end, button);
       row.onsubmit = async event => {
         event.preventDefault();
-        try {await hcPost("absence.end", {id: absence.absence_id, ended_on: end.value}); await reload();}
+        try {await hcPost("absence.end", {id: absence.absence_id, ended_on: end.value, expected_version: absence.version}); await reload();}
         catch (error) {fail(error);}
       };
     }
-    rows.push(row);
-  }
+    entry.append(row, note, edit);
+    if (!batches[index]) entry.append(el("p", "まとめて取り消した記録を読み込めませんでした。", "state-note"));
+    else for (const batch of batches[index].items) entry.append(absenceBatch(batch, box, reload));
+    rows.push(entry);
+  });
   box.replaceChildren(...(rows.length ? rows : [el("p", "入院・外泊・休止の記録はありません。", "hc-quiet")]));
 }
 // ---------- 台帳を編集 ----------
@@ -1068,7 +1130,7 @@ async function showFacilities() {
   const host = el("div", null, "hc-page");
   hcMain(host);
   try {
-    const [data, register, candidates] = await Promise.all([api("hc/facilities"), api("hc/patients"), api("hc/facility-candidates").catch(() => ({items: []}))]);
+    const [data, register, candidates] = await Promise.all([api("hc/facilities"), api("hc/patients"), api("hc/facility-candidates").catch(() => null)]);
     const add = el("form", null, "card");
     const spec = [["name", "施設名"], ["kind", "種別"], ["postal_code", "郵便番号"], ["address", "住所"],
                   ["visit_cycle", "訪問周期"], ["note", "メモ", "textarea"]];
@@ -1080,7 +1142,9 @@ async function showFacilities() {
       catch (error) {fail(error);}
     };
     host.append(add);
-    for (const group of candidates.items) host.append(facilityCandidateCard(group));
+    // A failed read is said so, never shown as "no candidates".
+    if (!candidates) host.append(el("p", "同じ住所の患者の候補を読み込めませんでした。", "empty state-note"));
+    else for (const group of candidates.items) host.append(facilityCandidateCard(group));
     const list = el("div", null, "hc-card-list");
     for (const facility of data.items) list.append(facilityCard(facility, register.items));
     host.append(list);
@@ -1091,31 +1155,32 @@ async function showFacilities() {
 function facilityCandidateCard(group) {
   const box = el("article", null, "card");
   const form = el("form", null, "hc-form");
-  const name = el("input"); name.placeholder = "施設名"; name.value = group.residence_prefix || ""; name.required = true; name.maxLength = 100;
-  const unit = el("input"); unit.placeholder = "単位名（任意）"; unit.maxLength = 100;
+  const name = el("input"); name.placeholder = "施設名"; name.value = group.residence_prefix || ""; name.required = true; name.maxLength = 100; name.setAttribute("aria-label", "施設名");
+  const unit = el("input"); unit.placeholder = "単位名（任意）"; unit.maxLength = 100; unit.setAttribute("aria-label", "単位名（任意）");
   const first = el("input"); first.type = "date"; first.value = siteToday(); first.required = true; first.setAttribute("aria-label", "入居開始日");
-  const rows = el("div", null, "hc-checks");
+  const rows = el("div", null, "hc-checks"), picks = [];
   for (const patient of group.patients) {
     const line = el("label", null, "hc-inline"), check = el("input"), room = el("input");
-    check.type = "checkbox"; check.value = String(patient.patient_id); check.checked = true;
-    room.value = patient.room_label || ""; room.placeholder = "居室"; room.maxLength = 30; room.dataset.patient = String(patient.patient_id);
+    check.type = "checkbox"; check.checked = true; check.setAttribute("aria-label", `${patient.name}を入居者に含める`);
+    room.value = patient.room_label || ""; room.placeholder = "居室"; room.maxLength = 30; room.setAttribute("aria-label", `${patient.name}の居室`);
     line.append(check, el("span", `${patient.name}（${patient.residence || "施設・部屋の記入なし"}）`), room);
-    rows.append(line);
+    rows.append(line); picks.push({patient, check, room});
   }
   const submit = el("button", "確認して施設と入居を登録", "button button-primary"); submit.type = "submit";
   form.append(el("h3", "同じ住所の患者"), el("p", `${group.address} の ${group.patients.length} 人。施設とは限らないため、外す患者はチェックを外してください。`, "hc-quiet"),
               name, unit, first, rows, submit);
   form.onsubmit = async event => {
     event.preventDefault();
-    const residents = [...rows.querySelectorAll("input[type=checkbox]:checked")].map(check => {
-      const room = rows.querySelector(`input[data-patient="${check.value}"]`);
-      return {patient_id: Number(check.value), room_label: room.value};
-    });
+    const residents = picks.filter(pick => pick.check.checked).map(pick => ({patient_id: pick.patient.patient_id, room_label: pick.room.value}));
     if (!residents.length) return;
     try {await hcPost("facility.import", {values: {facility: {name: name.value, address: group.address},
                                                    unit_name: unit.value, started_on: first.value, residents}});
          await showFacilities();}
-    catch (error) {fail(error);}
+    catch (error) {
+      // A refusal about one patient (since placed or no longer in use) names that patient.
+      const named = picks.find(pick => (error.fields || []).includes(`residents.${pick.patient.patient_id}`));
+      fail(named ? Object.assign(new Error(`${named.patient.name}: ${error.code === "invalid_fields" ? "利用中ではなくなりました。チェックを外してください。" : error.message}`), {code: error.code}) : error);
+    }
   };
   box.append(form);
   return box;

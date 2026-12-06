@@ -209,7 +209,7 @@ def candidates(db):
 
 
 def import_candidates(db, values, *, actor):
-    """Create one reviewed facility, optional unit and its residency rows in one transaction."""
+    """Create one reviewed facility, optional unit and its residency rows in one transaction, audited as one import."""
     if not isinstance(values, dict):
         raise records.InvalidFields(["values"])
     bad = records.unknown_fields(values, ("facility", "unit_name", "started_on", "residents"))
@@ -251,7 +251,13 @@ def import_candidates(db, values, *, actor):
         for item in cleaned:
             patient = records.get(db, "patient", item["patient_id"])
             keys.add(search_fold(patient["address"] or ""))
-        if len(keys) != 1 or None in keys:
+            # The candidate list was read earlier: a patient since ended or placed is named, not imported.
+            if patient["status"] != "active":
+                raise records.InvalidFields([f"residents.{patient['patient_id']}"])
+            if db.execute("SELECT 1 FROM patient_residencies WHERE patient_id=? AND (ended_on IS NULL OR ended_on>=?)",
+                          (patient["patient_id"], started_on)).fetchone():
+                raise _resident_conflict(patient["patient_id"])
+        if len(keys) != 1 or "" in keys:
             raise records.InvalidFields(["residents"])
         created_facility = create_facility_tx(db, facility, actor=actor)
         unit = create_unit_tx(db, {"facility_id": created_facility["facility_id"], "name": unit_name.strip()},
@@ -260,7 +266,18 @@ def import_candidates(db, values, *, actor):
                                                "unit_id": None if unit is None else unit["unit_id"],
                                                "started_on": started_on}, actor=actor)
                        for item in cleaned]
+        homecare_store.audit(db, actor, "facility.import", created_facility["facility_id"], None,
+                             {"facility_id": created_facility["facility_id"],
+                              "unit_id": None if unit is None else unit["unit_id"],
+                              "residency_ids": [row["residency_id"] for row in residencies],
+                              "patient_ids": [row["patient_id"] for row in residencies]})
     return {"facility": created_facility, "unit": unit, "residencies": residencies}
+
+
+def _resident_conflict(patient_id):
+    conflict = homecare_store.Conflict("already_resident")
+    conflict.fields = [f"residents.{patient_id}"]
+    return conflict
 
 
 def update_residency(db, residency_id, values, *, expected_version, actor):

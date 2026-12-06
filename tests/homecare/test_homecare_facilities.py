@@ -250,7 +250,8 @@ def test_absence_periods_are_recorded_once_and_shown_on_that_days_visits(db):
                                         "actor": actor})["record"]
     day = homecare_api.read(db, "visits", {"date": TODAY}, registry=REGISTRY, mcs_patients=list)["items"]
     assert next(row for row in day if row["visit_id"] == visit["visit_id"])["absence_kind"] == "hospital"
-    ended = _write(db, "absence.end", {"id": started["absence_id"], "ended_on": "2026-06-20", "actor": actor})["record"]
+    ended = _write(db, "absence.end", {"id": started["absence_id"], "ended_on": "2026-06-20", "expected_version": 1,
+                                       "actor": actor})["record"]
     assert ended["ended_on"] == "2026-06-20" and ended["version"] == 2
     detail = homecare_api.read(db, "patient", {"patient": str(patient)}, registry=REGISTRY, mcs_patients=list)
     assert detail["absences"][0]["kind"] == "hospital"
@@ -341,7 +342,7 @@ def test_absence_cancels_only_planned_visits_inside_its_period(db):
                                                                      "visit_date": "2026-06-20"}})["record"]
     absence = _write(db, "absence.start", {"actor": actor, "values": {"patient_id": patient, "kind": "hospital",
                                                                       "started_on": "2026-06-15"}})["record"]
-    _write(db, "absence.end", {"actor": actor, "id": absence["absence_id"], "ended_on": "2026-06-18"})
+    _write(db, "absence.end", {"actor": actor, "id": absence["absence_id"], "ended_on": "2026-06-18", "expected_version": 1})
     result = _write(db, "absence.cancel-visits", {"actor": actor, "id": absence["absence_id"]})["record"]
     assert [row["visit_id"] for row in result["visits"]] == [inside["visit_id"]]
     statuses = {row["visit_id"]: row["status"] for row in db.execute("SELECT visit_id,status FROM visits")}
@@ -389,8 +390,10 @@ def test_a_visit_batch_revert_restores_updated_values_and_skips_later_changes(db
                                    "expected_version": reverted["reverted"][0]["version"]}], actor=actor)
     _write(db, "visit.update", {"actor": actor, "id": created["visit_id"], "values": {"note": "人が修正"},
                                 "expected_version": second["visits"][0]["version"]})
-    skipped = visit_batches.revert(db, REGISTRY, second["batch"]["batch_id"], actor=actor)
-    assert [row["skip_reason"] for row in skipped["skipped"]] == ["changed_after_batch"]
+    plan = visit_batches.revert_plan(db, second["batch"]["batch_id"])
+    assert [row["skip_reason"] for row in plan["items"]] == ["changed_after_batch"]
+    with pytest.raises(homecare_store.Conflict, match="batch_nothing_to_revert"):
+        visit_batches.revert(db, REGISTRY, second["batch"]["batch_id"], actor=actor)
     assert db.execute("SELECT start_time FROM visits").fetchone()[0] == "12:00"
 
 

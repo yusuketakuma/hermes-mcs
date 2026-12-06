@@ -26,7 +26,8 @@ ERRORS = frozenset({"version_conflict", "already_linked", "not_linked", "already
                     "admin_required", "not_qualified", "role_not_allowed", "still_assigned", "team_changed", "visit_not_qualified", "invalid_fields", "not_found",
                     "project_not_allowed", "route_unavailable", "route_failed",
                     "too_many_stops", "bad_request", "bad_scope", "already_resident", "already_absent", "round_not_planned", "round_has_done_visits",
-                    "output_unknown", "output_unencodable", "batch_stale", "batch_already_reverted", "batch_revert_not_allowed"})
+                    "output_unknown", "output_unencodable", "batch_stale", "batch_already_reverted", "batch_revert_not_allowed",
+                    "batch_nothing_to_revert"})
 
 
 def _no_items(_ids):
@@ -70,9 +71,12 @@ def _read(db, route, params, *, registry, mcs_patients, followup_items):
         return {"items": homecare_rounds.for_day(db, params.get("date") or visits.site_today(),
                                                  facility_id=None if facility in (None, "") else _id(facility))}
     if route == "visit-batches":
-        visit = params.get("visit")
+        visit, absence = params.get("visit"), params.get("absence")
         return {"items": homecare_visit_batches.list_batches(db, visit_id=None if visit in (None, "") else _id(visit),
-                                                             day=params.get("date"), kind=params.get("kind"))}
+                                                             day=params.get("date"), kind=params.get("kind"),
+                                                             absence_id=None if absence in (None, "") else _id(absence))}
+    if route == "absence-visits":
+        return homecare_absences.planned_visits(db, _id(params.get("absence")))
     if route == "visit-batch":
         batch_id = _id(params.get("id"))
         if params.get("plan"):
@@ -200,8 +204,12 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
                                                      "done" if op == "round.complete" else "cancelled", actor=actor)}
     if op == "absence.start":
         return {"record": homecare_absences.create(db, body.get("values"), actor=actor)}
+    if op == "absence.update":
+        return {"record": homecare_absences.update(db, _id(body.get("id")), body.get("values"),
+                                                   expected_version=body.get("expected_version"), actor=actor)}
     if op == "absence.end":
-        return {"record": homecare_absences.end(db, _id(body.get("id")), body.get("ended_on"), actor=actor)}
+        return {"record": homecare_absences.end(db, _id(body.get("id")), body.get("ended_on"),
+                                                expected_version=body.get("expected_version"), actor=actor)}
     if op == "absence.cancel-visits":
         return {"record": homecare_absences.cancel_visits(db, registry, _id(body.get("id")), actor=actor)}
     if op == "visit-batch.revert":
@@ -340,6 +348,8 @@ def error_body(exc):
         return body
     code = str(exc)
     body = {"error": code if code in ERRORS else "bad_request"}
+    if code in ERRORS and getattr(exc, "fields", None):
+        body["fields"] = exc.fields
     if getattr(exc, "batch_index", None) is not None:
         body["batch_index"] = exc.batch_index
     return body

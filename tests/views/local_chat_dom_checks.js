@@ -920,6 +920,92 @@ async function checkBulkLinkReview() {
   assert.match(content(panel), /対応付けました/);
 }
 
+// ---------- Absences: bulk cancel preview and result, undo of a batch, and the same-address candidate card ----------
+async function checkAbsenceCancelAndUndo() {
+  const run = code => vm.runInContext(code, sandbox), errors = document.getElementById("error");
+  run('hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"; hc.meta = {qualifications: {}, roles: {}, visit_kinds: {}}; hc.staff = []');
+  const absence = {absence_id: 3, kind: "hospital", started_on: "2026-12-10", ended_on: null, version: 4, note: ""};
+  let preview = {count: 2, first_date: "2026-12-11", last_date: "2026-12-20", open_ended: true}, batches = {items: [{batch_id: 9, at: 1793491200, item_count: 2, status: "confirmed"}]};
+  const plan = {items: [{visit_id: 1, revertible: true, visit_date: "2026-12-11"}, {visit_id: 2, revertible: false, skip_reason: "round_not_planned", visit_date: "2026-12-12"}]};
+  const asked = [];
+  sandbox.api = async (kind, params) => {
+    asked.push([kind, params]);
+    if (kind === "hc/patient") return {absences: [absence]};
+    if (kind === "hc/visit-batches") {if (!batches) throw new Error("x"); return batches;}
+    if (kind === "hc/absence-visits") return preview;
+    if (kind === "hc/visit-batch") return plan;
+    throw new Error(`unexpected ${kind}`);
+  };
+  const body = vm.runInContext('el("div")', sandbox);
+  const reload = () => run("patientAbsences")(body, 7, reload, () => true);
+  await reload();
+  assert.equal(JSON.stringify(asked.find(([kind]) => kind === "hc/visit-batches")[1]), JSON.stringify({absence: 3, kind: "core.absence"}));
+  // The confirmation names how many visits and which days, and says an open period takes every later visit.
+  let question = null, posted = [];
+  sandbox.confirm = text => {question = text; return true;};
+  sandbox.fetch = async (route, options) => {posted.push([route, JSON.parse(options.body)]); return reply(route.endsWith("absence.cancel-visits") ? {record: {count: 2}} : {record: {reverted: [{}], skipped: [{}]}});};
+  await button(body, "期間内の予定を取り消す").onclick();
+  assert.match(question, /2件（.*〜.*）の訪問予定を取り消します/);
+  assert.match(question, /以降のすべての予定済みの訪問が対象/);
+  assert.deepEqual(posted[0], ["api/hc/absence.cancel-visits", {id: 3, actor: 1}]);
+  assert.match(content(body), /2件取り消しました。/, "the result survives the section reload");
+  // Nothing to cancel: no question and no write, and the screen says so.
+  preview = {count: 0, first_date: null, last_date: null, open_ended: true}; question = null; posted = [];
+  await button(body, "期間内の予定を取り消す").onclick();
+  assert.equal(question, null); assert.deepEqual(posted, []);
+  assert.match(content(body), /対象の訪問予定はありません/);
+  // Undo shows its plan with each skipped visit's reason first, then reverts and reports what it did.
+  await button(body, "元に戻す").onclick();
+  assert.match(content(body), /1件の訪問予定を元に戻します/);
+  assert.match(content(body), /戻さない: .*巡回が実施済みか取り消し済みです/);
+  assert.deepEqual(posted, [], "the plan alone writes nothing");
+  await button(body, "この内容で元に戻す").onclick();
+  assert.deepEqual(posted[0], ["api/hc/visit-batch.revert", {id: 9, actor: 1}]);
+  assert.match(content(body), /1件を元に戻しました。1件は戻していません。/);
+  // A plan with nothing left offers no write.
+  plan.items = plan.items.map(row => ({...row, revertible: false, skip_reason: "changed_after_batch"}));
+  await button(body, "元に戻す").onclick();
+  assert.match(content(body), /元に戻せる訪問予定はありません/);
+  assert.equal(button(body, "この内容で元に戻す"), null);
+  // The end and the correction carry the version they edit.
+  posted = [];
+  await body.querySelector("form").onsubmit({preventDefault() {}});
+  assert.equal(posted[0][0], "api/hc/absence.end"); assert.equal(posted[0][1].expected_version, 4);
+  button(body, "訂正").onclick();
+  const edit = body.querySelectorAll("form").find(form => !form.hidden && button(form, "訂正を保存"));
+  edit.querySelector('[name="ended_on"]').value = "2026-12-24";
+  await edit.onsubmit({preventDefault() {}});
+  assert.equal(posted[1][0], "api/hc/absence.update");
+  assert.deepEqual(posted[1][1], {id: 3, expected_version: 4, values: {kind: "hospital", started_on: "2026-12-10", ended_on: "2026-12-24", note: ""}, actor: 1});
+  // A batch list that cannot be read is said so, never shown as no batches.
+  batches = null;
+  await reload();
+  assert.match(content(body), /まとめて取り消した記録を読み込めませんでした/);
+  sandbox.confirm = () => false; errors.textContent = "";
+}
+async function checkFacilityCandidateCard() {
+  const run = code => vm.runInContext(code, sandbox), errors = document.getElementById("error");
+  run('hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"');
+  const group = {address: "合成県見本市1-2-3", residence_prefix: "見本ホーム", patients: [
+    {patient_id: 7, name: "合成 花子", residence: "見本ホーム 101", room_label: "101"},
+    {patient_id: 8, name: "合成 太郎", residence: "見本ホーム 102", room_label: "102"},
+    {patient_id: 9, name: "合成 次郎", residence: "合成マンション", room_label: ""}]};
+  const card = run("facilityCandidateCard")(group), form = card.querySelector("form");
+  const checks = form.querySelectorAll("input").filter(node => node.type === "checkbox");
+  checks[2].checked = false;
+  let posted = null;
+  sandbox.fetch = async (_route, options) => {posted = JSON.parse(options.body); return reply({error: "already_resident", fields: ["residents.8"]}, false, 409);};
+  await form.onsubmit({preventDefault() {}});
+  assert.deepEqual(posted.values.residents, [{patient_id: 7, room_label: "101"}, {patient_id: 8, room_label: "102"}]);
+  assert.equal(posted.values.facility.name, "見本ホーム");
+  assert.match(errors.textContent, /^合成 太郎: この患者はその日にほかの入居が続いています/);
+  // A failed candidate read is said so on the facility screen, never shown as no candidates.
+  sandbox.api = async kind => {if (kind === "hc/facility-candidates") throw new Error("x"); return {items: []};};
+  await run("showFacilities()");
+  assert.match(content(document.getElementById("panel-view")), /同じ住所の患者の候補を読み込めませんでした/);
+  errors.textContent = "";
+}
+
 async function checkRouteStaffRace() {
   const run = code => vm.runInContext(code, sandbox);
   run('hc.enabled = true; hc.routes = true; hc.actor = 1; hc.csrf = "synthetic"; hc.staff = [{staff_id:1,name:"合成 一",active:true},{staff_id:2,name:"合成 二",active:true}]; hc.meta = {qualifications:{},roles:{},visit_kinds:{}}', sandbox);
@@ -1493,6 +1579,7 @@ async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); aw
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkOpenMcsMissingKeepsTarget(); await checkSummaryScreen(); await checkTodayScreen();
   await checkGroupLinkScreens();
+  await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard();
   assert.deepEqual(storageUses, [], "browser storage used");
   console.log("local chat DOM contracts passed");}
 main().catch(error => {console.error(error); process.exitCode = 1;});
