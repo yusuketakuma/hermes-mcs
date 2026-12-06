@@ -206,7 +206,10 @@ def _begin_check(db, req, cfg) -> str | None:
     render = render_row(db, req["delivery_id"])
     if render is None:
         return "unknown_delivery"
-    if render["transport"] != notify_scope.active_transport(cfg) \
+    route = notify_scope.route_by_id(cfg, render["route_id"])
+    if route is None:
+        return "scope_mismatch"
+    if render["transport"] != route["transport"] \
             or render["transport"] != req.get("transport", "discord"):
         return "transport_mismatch"
     if render["payload_hash"] != req["payload_hash"]:
@@ -214,12 +217,12 @@ def _begin_check(db, req, cfg) -> str | None:
     if render["render_rev"] != req["render_rev"]:
         return "rev_mismatch"
     if render["route_epoch"] != req["route_epoch"] \
-            or render["route_epoch"] != notify_scope.route_epoch(cfg):
+            or render["route_epoch"] != notify_scope.route_epoch(cfg, render["route_id"]):
         return "epoch_mismatch"
     if not scope_matches(render, req):
         return "scope_mismatch"
     if render["transport"] in ("slack", "lineworks") \
-            and not scope_matches(render, notify_scope.delivery_scope(cfg)):
+            and not scope_matches(render, notify_scope.route_scope(route)):
         return "scope_mismatch"
     if render["state"] == "cancelled":
         return "render_cancelled"

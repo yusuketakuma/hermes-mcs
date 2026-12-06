@@ -70,3 +70,24 @@ def test_new_card_and_render_carry_default_route_id_without_wire_change(led):
     assert card["route_id"] == "default"
     assert render["route_id"] == "default"
     assert "route_id" not in json.loads(render["spec_json"])["delivery"]
+
+
+def test_route_epochs_are_per_route_and_do_not_inherit_the_legacy_default_epoch():
+    value = cfg()
+    value["notify"]["route_epoch"] = 7
+    value["notify"]["route_epochs"] = {"team": 3}
+    assert notify_scope.route_epoch(value) == 7
+    assert notify_scope.route_epoch(value, "default") == 7
+    assert notify_scope.route_epoch(value, "team") == 3
+    assert notify_scope.route_epoch(value, "other") == 1
+
+
+def test_validate_notify_route_epochs_rejects_bad_shapes():
+    assert any("route_epochs" in error for error in mcs_config.validate_notify({"route_epochs": []}))
+    errors = mcs_config.validate_notify({"route_epochs": {"team": 0, "bad\nname": 1, "unknown": 1},
+                                         "routes": [{"route_id": "team", "transport": "slack", "profile": "p",
+                                                     "application_id": "a", "team_id": "t", "channel_id": "c"}]})
+    assert any("route_epochs.team" in error for error in errors)
+    assert any("経路名" in error for error in errors)
+    assert any("route_epochs.unknown" in error for error in errors)
+    assert not mcs_config.validate_notify({"route_epochs": {"default": 2}})

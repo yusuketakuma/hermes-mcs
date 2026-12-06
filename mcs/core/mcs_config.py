@@ -348,6 +348,28 @@ def validate_notify(ntf: dict) -> list[str]:
             err = _int_range(1, 10 ** 9)(ntf[key])
             if err:
                 errors.append(f"notify.{key}: {err}")
+    if "route_epochs" in ntf:
+        epochs = ntf["route_epochs"]
+        if not isinstance(epochs, dict):
+            errors.append("notify.route_epochs: 経路名をキーにしたJSONオブジェクトを指定してください")
+        else:
+            known = {"default"}
+            entries = ntf.get("routes", [])
+            if isinstance(entries, list):
+                for entry in entries:
+                    if isinstance(entry, dict) and isinstance(entry.get("route_id"), str):
+                        route_id = entry["route_id"].strip()
+                        if route_id and len(route_id) <= 100 and not any(ord(char) < 32 for char in entry["route_id"]):
+                            known.add(route_id)
+            for route_id, epoch in epochs.items():
+                valid_name = isinstance(route_id, str) and bool(route_id.strip()) \
+                    and len(route_id.strip()) <= 100 and not any(ord(char) < 32 for char in route_id)
+                if not valid_name:
+                    errors.append("notify.route_epochs: 経路名は100字以内の空でない文字列を指定してください")
+                elif route_id.strip() not in known:
+                    errors.append(f"notify.route_epochs.{route_id}: 設定にある経路名を指定してください")
+                if type(epoch) is not int or not 1 <= epoch <= 10 ** 9:
+                    errors.append(f"notify.route_epochs.{route_id}: 1以上10億以下の整数を指定してください")
     if "operator" in ntf:
         err = _nonempty_str(ntf["operator"])
         if err:

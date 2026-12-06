@@ -143,7 +143,14 @@ def active_transport(cfg) -> str:
     return transport if transport in SUPPORTED_TRANSPORTS else "discord"
 
 
-def route_epoch(cfg: dict) -> int:
+def route_epoch(cfg: dict, route_id: str = "default") -> int:
+    epochs = notify_cfg(cfg).get("route_epochs")
+    if isinstance(epochs, dict):
+        v = epochs.get(route_id)
+        if type(v) is int and v > 0:
+            return v
+    if route_id != "default":
+        return 1
     v = notify_cfg(cfg).get("route_epoch", 1)
     return v if type(v) is int and v > 0 else 1
 
@@ -212,6 +219,14 @@ def routes(cfg: dict) -> tuple[dict, ...]:
             found.append(route)
             seen.add(route["route_id"])
     return tuple(found)
+
+
+def route_by_id(cfg: dict, route_id) -> dict | None:
+    """The configured canonical route with this exact id, or None."""
+    if not isinstance(route_id, str):
+        return None
+    wanted = route_id.strip()
+    return next((route for route in routes(cfg) if route["route_id"] == wanted), None)
 
 
 def delivery_scope(cfg: dict) -> dict | None:

@@ -149,9 +149,11 @@ def _cancel_moved_notices(db, event_id, renders, cfg, now) -> list:
 def _notice_route_moved(render, cfg) -> bool:
     """A queued notice aimed at a route the config no longer has (epoch,
     transport or destination changed) — begin would deny it forever."""
-    scope = notify_scope.delivery_scope(cfg) or {}
-    return (render["route_epoch"] != notify_scope.route_epoch(cfg)
-            or render["transport"] != notify_scope.active_transport(cfg)
+    route = notify_scope.route_by_id(cfg, render["route_id"])
+    scope = notify_scope.route_scope(route) or {}
+    return (route is None
+            or render["route_epoch"] != notify_scope.route_epoch(cfg, render["route_id"])
+            or render["transport"] != route["transport"]
             or any(render[k] != scope.get(k) for k in
                    ("application_id", "channel_id", "team_id", "guild_id")
                    if k in scope)

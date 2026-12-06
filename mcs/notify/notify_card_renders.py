@@ -215,10 +215,11 @@ def _render_gates(db, card_id, cfg):
     card = notify_scope.card_row(db, card_id)
     if card is None:
         return None
-    if card["transport"] != notify_scope.active_transport(cfg):
+    route = notify_scope.route_by_id(cfg, card["route_id"])
+    if route is None or card["transport"] != route["transport"]:
         return None
     if card["transport"] in ("slack", "lineworks") \
-            and not notify_scope.scope_matches(card, notify_scope.delivery_scope(cfg) or {}):
+            and not notify_scope.scope_matches(card, notify_scope.route_scope(route)):
         return None
     if unsettled_attempt(db, card_id):
         return None
@@ -306,7 +307,7 @@ def _render_needed(db, card, latest, gens, cfg, now, force, waiting=frozenset())
     revoked owes Discord a delete (without this, archive-revoke left
     the message up forever), while an already-delivered revoke render
     must not re-issue."""
-    epoch_changed = latest is not None and latest["route_epoch"] != notify_scope.route_epoch(cfg)
+    epoch_changed = latest is not None and latest["route_epoch"] != notify_scope.route_epoch(cfg, card["route_id"])
     live = latest is not None and latest["state"] in LIVE_RENDER
     if live and latest["state"] in ("queued", "held") and (gens or epoch_changed):
         # a not-yet-sent render whose content is already stale is
@@ -320,7 +321,7 @@ def _render_needed(db, card, latest, gens, cfg, now, force, waiting=frozenset())
     # route_epoch bump (config changed) or fresh drift re-opens it
     suspended = (card["delivery_state"] == "update_failed"
                  and latest is not None
-                 and latest["route_epoch"] == notify_scope.route_epoch(cfg))
+                 and latest["route_epoch"] == notify_scope.route_epoch(cfg, card["route_id"]))
     unbound_intent = bool(_ready_intent_ids(db, card, unbound=True, waiting=waiting))
     if (card["kind"] == "patient_history" and latest is not None
             and now - latest["created_at"] < notify_history.UPDATE_SECONDS):
@@ -477,7 +478,7 @@ def _build_spec(db, card, content, op, rev, cfg, now, waiting=frozenset(), *,
         "presentation_generation": card["presentation_generation"],
         "ui_revision": card["ui_revision"],
         "delivery": {**scope, "intent_event_ids": event_ids,
-                     "route_epoch": notify_scope.route_epoch(cfg),
+                     "route_epoch": notify_scope.route_epoch(cfg, card["route_id"]),
                      "correlation": correlation},
     }
     # update/revoke target the bound Discord message — self-contained so
