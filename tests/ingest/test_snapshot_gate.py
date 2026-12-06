@@ -914,15 +914,12 @@ def test_commands_copy_allows_writer_and_rechecks_before_publication(tmp_path, m
                       (time.time(),))
     fd = run_check.acquire_run_lock(run_check.LOCKFILE)
     assert fd is not None
-    assert run_command_modes._commands_only(fd, time.monotonic() + snapshots.SNAPSHOT_MIN_WINDOW_S - 1, run_check._CODE_STAMP) == 0
-    assert notify_cards.snapshot_dirty(db) == 1
-    fd = run_check.acquire_run_lock(run_check.LOCKFILE)
-    assert fd is not None
     prepare = snapshots._prepare_in_child
     copied = []
 
     def interleaved(db_path, tmp, copy_deadline, fence_fd, state):
-        assert copy_deadline == deadline - snapshots.SNAPSHOT_GATE_RESERVE_S
+        assert deadline < copy_deadline <= (
+            time.monotonic() + run_command_modes.SNAPSHOT_PUBLISH_WINDOW_S - snapshots.SNAPSHOT_GATE_RESERVE_S)
         competing_fd = writer_lock.acquire_run_lock(run_check.LOCKFILE)
         assert competing_fd is not None
         try:

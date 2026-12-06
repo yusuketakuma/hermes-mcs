@@ -21,6 +21,13 @@ from writer_lock import RUN_LOCK, UPDATE_MARKER_NAME
 # and retakes the same lock the entry point acquired
 LOCKFILE = RUN_LOCK
 
+# A commands snapshot releases the writer lock for the copy and validation,
+# so that slow work need not fit the collection run's 8-minute budget. Keep a
+# separate finite bound: large ledgers can exceed the copy+verify+reacquire
+# time that fits inside the collection deadline, while a wedged child still
+# cannot run forever.
+SNAPSHOT_PUBLISH_WINDOW_S = 900.0
+
 
 def commands_idle() -> bool:
     """Whether a commands-only run would find nothing to do, read before the run lock:
@@ -230,8 +237,9 @@ def _commands_only(lock_fd, deadline, code_stamp) -> int:
             # an urgent change, or any change once the last publish is
             # SNAPSHOT_MIN_INTERVAL_S old; otherwise 'deferred' (kept)
             gate_state = {"allowed": False, "attempted": False}
+            snapshot_deadline = time.monotonic() + SNAPSHOT_PUBLISH_WINDOW_S
             state = _run_stage(result, "cmd_snapshot", deadline, lambda: maintenance.refresh_snapshot(
-                DB, dirty=bool(dirty), deadline=deadline, commands_retry=True,
+                DB, dirty=bool(dirty), deadline=snapshot_deadline, commands_retry=True,
                 verification_context=run_snapshot_gate._verification_context_factory(
                     ledger, lock_fd, gate_state, db_baseline)), required=True)
             result["snapshot"] = state is not None and state != "retry_deferred"
