@@ -508,11 +508,15 @@ def test_waiting_sort_puts_patients_without_both_counts_after_the_confirmed_ones
     view = mcs_view.View(snapshot)
     try:
         waiting = local_chat_view.patients(view, None, sort="waiting")
-        # A confirmed 0 comes before an unknown total, even one whose known part (9) is larger.
-        assert [row["project_id"] for row in waiting["items"]] == [2, 1, 3, 4]
+        # A live fallback count joins the ordering too, and a confirmed 0 comes before an unknown total.
+        assert [row["project_id"] for row in waiting["items"]] == [2, 4, 1, 3]
         by = {row["project_id"]: row for row in waiting["items"]}
-        assert by[4]["replies"] == local_chat_view.NOT_COMPUTED
+        assert by[4]["replies"]["state"] in ("partial", "observed") and by[4]["replies"]["requests"] == 0
         assert by[2]["replies"]["not_found"] == 5
+        local_chat_view._CACHE.clear()
+        monkeypatch.setattr(patient_context_view, "replies",
+                            lambda *a: (_ for _ in ()).throw(AssertionError("outside search")))
+        assert local_chat_view.patients(view, None, query="一致しない名前", sort="waiting")["items"] == []
     finally:
         view.close()
         local_chat_view._CACHE.clear()

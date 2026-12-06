@@ -46,6 +46,8 @@ def _text(led, ev=None):
     ("患者", "患者の指定が不正です（患者IDは数字で指定してください）:"),
     ("days", "絞込みを解釈できません:"),
     ("日数", "絞込みを解釈できません:"),
+    ("facility", "絞込みを解釈できません:"),
+    ("unit", "絞込みを解釈できません:"),
 ])
 def test_scope_integer_decoder_failure_is_usage_error_before_io(
         monkeypatch, capsys, key, error_prefix):
@@ -74,7 +76,7 @@ def test_scope_integer_decoder_failure_is_usage_error_before_io(
     assert captured.out == "" and captured.err.strip() == error
     assert raw not in captured.err
     assert notify_digest.parse_scope("project:1,2 days:2") == {
-        "mine": False, "stations": [], "projects": [1, 2], "days": 2}
+        "mine": False, "stations": [], "projects": [1, 2], "days": 2, "homecare": []}
 
 
 def test_once_per_day_after_the_hour(led):
@@ -128,11 +130,11 @@ def test_body_is_built_outside_the_write_lock(led, monkeypatch):
     queued meanwhile wins and no duplicate is written."""
     real = notify_digest.daily_parts
 
-    def build(db, *a):
+    def build(db, *a, **kw):
         assert not db.in_transaction
         led.outbox_add(notify_digest.KIND, None, {"text": "x",
                                                   "date": "2026-10-01"})
-        return real(db, *a)
+        return real(db, *a, **kw)
     monkeypatch.setattr(notify_digest, "daily_parts", build)
     assert notify_digest.maybe_enqueue(led, ON, now=T) == 0
     assert len(_digests(led)) == 1
@@ -510,3 +512,59 @@ def test_rx_period_block_needs_signals_notify(led, signals_notify):
     cfg = {**ON, "signals": {"notify": True}} if signals_notify else ON
     notify_digest.maybe_enqueue(led, cfg, now=T)
     assert ("処方期限の記録" in _text(led)) is signals_notify
+
+
+def test_homecare_scope_uses_residency_without_confusing_unknown_rooms(tmp_path, led, monkeypatch):
+    import homecare_catalog
+    import homecare_records
+    import homecare_store
+    registry = homecare_catalog.registry(["pharmacy"])
+    hc = homecare_store.connect(tmp_path / "homecare.db", registry.modules)
+    me = homecare_records.create(hc, "staff", {"name": "合成 薬剤師", "qualifications": ["pharmacy.pharmacist"]},
+                                 actor=None, registry=registry)
+    resident = homecare_records.create(hc, "patient", {"name": "合成 入居", "phone": "000-0000-0000"}, actor=me["staff_id"], registry=registry)
+    unlinked = homecare_records.create(hc, "patient", {"name": "合成 未紐付", "phone": "000-0000-0000"}, actor=me["staff_id"], registry=registry)
+    now = 1000.0
+    with hc:
+        hc.execute("INSERT INTO facilities(facility_id,name,created_at,updated_at) VALUES(1,'合成施設',?,?)", (now, now))
+        hc.execute("INSERT INTO patient_residencies(patient_id,facility_id,started_on) VALUES(?,1,'2020-01-01')",
+                   (resident["patient_id"],))
+        hc.execute("INSERT INTO patient_residencies(patient_id,facility_id,started_on) VALUES(?,1,'2020-01-01')",
+                   (unlinked["patient_id"],))
+        hc.execute("INSERT INTO patient_mcs_links(patient_id,project_id,action,actor_staff_id,at) VALUES(?,?,?,?,?)",
+                   (resident["patient_id"], 103, "link", me["staff_id"], now))
+    monkeypatch.setattr(notify_digest, "_open_homecare", lambda: (homecare_store.connect_readonly(tmp_path / "homecare.db"), "ok"))
+    flt = notify_digest.parse_scope("facility:1")
+    assert flt["homecare"] == ["facility:1"]
+    meta = {}
+    assert notify_digest.scope_projects(led.db, flt, allowed={102, 103}, scope_meta=meta) == {103}
+    assert meta["unlinked_mcs"] == 1 and "unlinked" not in meta
+    parts = notify_digest.build(led.db, {}, T - 100, T, flt, private=True, allowed={102, 103})
+    text = notify_digest.parts_text(parts, "plain")
+    assert "対象: 施設ID 1（範囲未確認 1件）" in text and "台帳未紐付け" not in text
+    home = notify_digest.parse_scope("home")
+    assert notify_digest.scope_projects(led.db, home, allowed={102, 103}, scope_meta={}) == set()
+    hc.close()
+
+
+def test_homecare_scope_read_failure_defers_the_daily_digest(led, monkeypatch):
+    broken = sqlite3.connect(":memory:")
+    monkeypatch.setattr(notify_digest, "_open_homecare", lambda: (broken, "ok"))
+    cfg = {**ON, "daily_digest": {**ON["daily_digest"], "scope": "facility:1"}}
+    assert notify_digest.maybe_enqueue(led, cfg, now=T) == 0
+    assert _digests(led) == []
+
+
+def test_missing_homecare_ledger_defers_the_daily_digest(led, monkeypatch):
+    monkeypatch.setattr(notify_digest, "_open_homecare", lambda: (None, "missing"))
+    cfg = {**ON, "daily_digest": {**ON["daily_digest"], "scope": "home"}}
+    assert notify_digest.maybe_enqueue(led, cfg, now=T) == 0
+    assert _digests(led) == []
+
+
+def test_homecare_scope_query_failure_is_disclosed_in_the_on_demand_view(led, monkeypatch):
+    broken = sqlite3.connect(":memory:")
+    monkeypatch.setattr(notify_digest, "_open_homecare", lambda: (broken, "ok"))
+    flt = notify_digest.parse_scope("facility:1")
+    parts = notify_digest.build(led.db, {}, T - 100, T, flt, private=True, allowed={102, 103})
+    assert "対象: 施設ID 1（在宅台帳を読めません） 0人" in notify_digest.parts_text(parts, "plain")

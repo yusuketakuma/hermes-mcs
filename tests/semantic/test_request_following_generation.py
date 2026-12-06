@@ -83,6 +83,25 @@ def test_rows_before_generation_dual_write_still_reuse(source, monkeypatch):
     assert reused["reused_chunks"] == [0]
 
 
+@pytest.mark.parametrize("request_following", [False, True])
+def test_prompt_formatting_is_implementation_identity_not_generation(source, monkeypatch, request_following):
+    prompt_name = "_FACT_V2_REQUEST_FOLLOWING_PROMPT" if request_following else "_FACT_V2_PROMPT"
+    original = getattr(prompts, prompt_name)
+    monkeypatch.setattr(prompts, prompt_name, original + "\n")
+    result = extract(source, lambda _: reply(details=DETAILS if request_following else None),
+                     request_following=request_following)
+    db, _, _ = source
+    meta = json.loads(db.artifacts(extraction.KIND_CHUNK_V2)[0]["meta"])
+    meaning = extraction.v2_meaning_generation(request_following=request_following)
+    digest = extraction._FACT_V2_MEANING_ONE_PROMPT_DIGESTS[meaning][0]
+    expected = extraction._legacy_chunk_generation("fictional-model", digest, 3000)
+    assert meta["generation"] == expected
+    assert meta["implementation_identity"] == extraction.chunk_implementation_identity(original + "\n")
+    assert meta["implementation_identity"] != extraction.chunk_implementation_identity(original)
+    if request_following:
+        assert result["generation"] == expected
+
+
 @pytest.mark.parametrize("first", [False, True])
 def test_default_and_candidate_cache_do_not_cross_generations(source, first):
     # Given
@@ -219,6 +238,17 @@ def test_candidate_repair_uses_selected_machine_route_and_keeps_generation(sourc
     request = next(r for r in candidate["projection"]["requests"] if r["action"] == TEXT)
     assert request["to"] == "薬剤師" and request["from"] == "架空担当A"
     assert candidate["promotion_ready"] is False
+
+
+def test_candidate_repair_generation_ignores_prompt_formatting(source, monkeypatch):
+    extracted = extract(source, lambda _: reply(details=DETAILS), request_following=True)
+    target = next(f for f in extracted["doc"]["facts"] if f["statement"] == TEXT)
+    monkeypatch.setattr(prompts, "_FACT_V2_REQUEST_FOLLOWING_PROMPT",
+                        prompts._FACT_V2_REQUEST_FOLLOWING_PROMPT + "\n")
+    repaired = extraction.repair_facts_v2(
+        lambda _: reply(details=DETAILS), source[2], extracted["doc"],
+        {target["fact_id"]: "synthetic rejection"}, request_following=True)
+    assert repaired["repaired"] and repaired["generation"] == extracted["generation"]
 
 
 @pytest.mark.parametrize("failure", ["empty", "unknown", "callback"])
