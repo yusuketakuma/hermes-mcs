@@ -148,18 +148,49 @@ def test_facilities_and_units_are_recorded(db):
 def test_followup_item_marks_are_separate_human_state(db):
     import homecare_followups
     actor = first_staff(db)["staff_id"]
-    item_id = "0123456789abcdef0123456789abcdef"
+    item_id, hidden = "0123456789abcdef0123456789abcdef", "f" * 32
+    asked = []
+
+    def in_scope(ids):
+        asked.append(list(ids))
+        return {item: 11 for item in ids if item == item_id}
+
     marked = homecare_api.write(db, "followup.mark", {"item": item_id, "action": "confirmed", "actor": actor}, registry=REGISTRY,
-                                allowed=None, mcs_patients=list)["mark"]
+                                allowed=None, mcs_patients=list, followup_items=in_scope)["mark"]
     assert marked["item_id"] == item_id and marked["actor_staff_id"] == actor
-    rows = homecare_api.read(db, "followup-marks", {"items": item_id}, registry=REGISTRY,
-                             mcs_patients=list)["items"]
+    rows = homecare_api.read(db, "followup-marks", {"items": f"{hidden},{item_id}"}, registry=REGISTRY,
+                             mcs_patients=list, followup_items=in_scope)["items"]
     assert [(row["item_id"], row["action"], row["actor_staff_id"], row["actor_name"]) for row in rows] == [
         (item_id, "confirmed", actor, "合成 薬剤師")]
+    assert asked == [[item_id], [hidden, item_id]]
     assert db.execute("SELECT kind,entity_id,after_json FROM audit_events WHERE kind='followup_item.mark'").fetchone()[0] == \
         "followup_item.mark"
     with pytest.raises(ValueError, match="bad_request"):
-        homecare_followups.mark(db, item_id, "closed", actor=actor)
+        homecare_followups.mark(db, item_id, "closed", actor=actor, known_items=in_scope)
+
+
+def test_followup_marks_stay_inside_the_callers_mcs_scope(db):
+    actor = first_staff(db)["staff_id"]
+    item_id = "0123456789abcdef0123456789abcdef"
+
+    def mark(**scope):
+        return homecare_api.write(db, "followup.mark", {"item": item_id, "action": "confirmed", "actor": actor},
+                                  registry=REGISTRY, allowed=None, mcs_patients=list, **scope)
+
+    # An item that does not exist, or whose patient is outside the scope, is refused the same way and leaves no row.
+    for scope in ({}, {"followup_items": lambda ids: {}}):
+        with pytest.raises(ValueError, match="not_found") as raised:
+            mark(**scope)
+        assert homecare_api.error_body(raised.value) == {"error": "not_found"}
+    assert db.execute("SELECT count(*) FROM followup_item_marks").fetchone()[0] == 0
+    assert db.execute("SELECT count(*) FROM audit_events WHERE kind='followup_item.mark'").fetchone()[0] == 0
+    mark(followup_items=lambda ids: {item: 11 for item in ids})
+    # A mark written while the patient was in scope is not returned once the scope no longer holds the item.
+    for scope in ({}, {"followup_items": lambda ids: {}}):
+        assert homecare_api.read(db, "followup-marks", {"items": item_id}, registry=REGISTRY, mcs_patients=list,
+                                 **scope) == {"items": []}
+    assert len(homecare_api.read(db, "followup-marks", {"items": item_id}, registry=REGISTRY, mcs_patients=list,
+                                 followup_items=lambda ids: {item: 11 for item in ids})["items"]) == 1
 
 
 def test_only_the_first_staff_member_needs_no_actor_and_becomes_administrator(db):
@@ -776,6 +807,36 @@ def test_resident_homecare_mcs_references_are_recorded_before_answers(server, tm
 
     (tmp_path / "access_log").chmod(0o755)
     status, data = resident_request(server, "GET", f"/api/hc/sheet?patient={target['patient_id']}", cookie=cookie)
+    assert status == 503 and json.loads(data)["error"] == "access_log_unavailable"
+
+
+def test_resident_scope_reads_are_recorded_and_belong_to_the_signed_in_member(server, tmp_path, monkeypatch):
+    import access_log
+
+    server.tailnet_host = TAILNET
+    server.access_log_dir = tmp_path
+    cookie, me = enroll_session(server)
+    db = homecare_store.connect(server.homecare, REGISTRY.modules)
+    other = staff(db, me["staff_id"], name="合成 別の薬剤師", codes=("pharmacy.pharmacist",))
+    mine, theirs = patient(db, me["staff_id"]), patient(db, me["staff_id"], name="合成 太郎", kana="ゴウセイ タロウ")
+    for row, member, project in ((mine, me, 11), (theirs, other, 12)):
+        links.link(db, row["patient_id"], project, actor=me["staff_id"], reason="合成確認")
+        db.execute("INSERT INTO care_team(patient_id,staff_id,role,started_at,started_by) VALUES(?,?,?,0,?)",
+                   (row["patient_id"], member["staff_id"], "pharmacy.primary_pharmacist", me["staff_id"]))
+    db.commit()
+    db.close()
+    monkeypatch.setattr(hc, "mcs_patients", lambda snapshot, allowed: [{"project_id": 11}, {"project_id": 12}])
+
+    # The page cannot read another member's patients by naming them: the session decides whose "mine" it is.
+    for query in ("scope=mine", f"scope=mine&actor={other['staff_id']}"):
+        status, data = resident_request(server, "GET", "/api/hc/scope?" + query, cookie=cookie)
+        assert status == 200 and json.loads(data)["projects"] == [11], data
+    seen = [(entry["op"], entry["kind"], entry["project_id"], entry["patients"], entry["outcome"])
+            for entry in access_log.read(tmp_path)]
+    assert seen == [("view", "homecare.scope", None, [11], "ok")] * 2
+
+    (tmp_path / "access_log").chmod(0o755)
+    status, data = resident_request(server, "GET", "/api/hc/scope?scope=mine", cookie=cookie)
     assert status == 503 and json.loads(data)["error"] == "access_log_unavailable"
 
 

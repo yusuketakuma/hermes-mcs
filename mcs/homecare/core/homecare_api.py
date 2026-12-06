@@ -23,13 +23,19 @@ ERRORS = frozenset({"version_conflict", "already_linked", "not_linked", "already
                     "too_many_stops", "bad_request", "bad_scope", "already_resident"})
 
 
-def read(db, route, params, *, registry, mcs_patients):
-    """GET api/hc/<route> from one ledger snapshot; ``mcs_patients`` lists the MCS rooms inside the launch scope."""
+def _no_items(_ids):
+    """Without an MCS snapshot no follow-up item is known, so marks are neither written nor returned."""
+    return ()
+
+
+def read(db, route, params, *, registry, mcs_patients, followup_items=_no_items):
+    """GET api/hc/<route> from one ledger snapshot; ``mcs_patients`` lists the MCS rooms inside the launch scope
+    and ``followup_items(ids)`` the follow-up item ids inside it."""
     with read_snapshot(db):
-        return _read(db, route, params, registry=registry, mcs_patients=mcs_patients)
+        return _read(db, route, params, registry=registry, mcs_patients=mcs_patients, followup_items=followup_items)
 
 
-def _read(db, route, params, *, registry, mcs_patients):
+def _read(db, route, params, *, registry, mcs_patients, followup_items):
     module, _, sub_route = route.partition("/")
     if sub_route:
         return registry.module(module).api.read(db, sub_route, params)
@@ -59,7 +65,7 @@ def _read(db, route, params, *, registry, mcs_patients):
                 "unlinked": resolved["unlinked"], "unlinked_mcs": resolved["unlinked_mcs"], "as_of": resolved["as_of"]}
     if route == "followup-marks":
         raw = params.get("items", "")
-        return {"items": homecare_followups.marks(db, raw.split(",") if raw else [])}
+        return {"items": homecare_followups.marks(db, raw.split(",") if raw else [], known_items=followup_items)}
     if route == "patients":
         linked, upcoming = links.current(db), visits.next_planned(db, visits.site_today())
         return {"items": [{**row, "project_id": linked.get(row["patient_id"]), "next_visit": upcoming.get(row["patient_id"])}
@@ -104,7 +110,7 @@ def _require_linkable(project, allowed, scope):
         raise ValueError("project_not_allowed")
 
 
-def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None):
+def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None, followup_items=_no_items):
     """POST api/hc/<op>; the body names its actor, and updates carry the version they edit.
 
     A new link must name an MCS room in the current snapshot and scope; an unlink only needs the scope, so a
@@ -131,7 +137,7 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None)
         return {"record": homecare_facilities.end_residency(db, _id(body.get("id")), body.get("ended_on"), actor=actor)}
     if op == "followup.mark":
         return {"mark": homecare_followups.mark(db, body.get("item"), body.get("action"), actor=actor,
-                                                 note=body.get("note", ""))}
+                                                 known_items=followup_items, note=body.get("note", ""))}
     if op == "visit.create":
         return {"record": visits.create(db, registry, body.get("values"), actor=actor)}
     if op == "visit.update":

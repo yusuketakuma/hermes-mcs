@@ -124,6 +124,16 @@ def test_followups_route_pages_the_scope_and_lists_uncounted_patients(inbox_snap
         chat.response(inbox_snapshot, {1, 2}, "patients", "kinds=task")
 
 
+def test_item_projects_names_only_items_inside_the_scope(inbox_snapshot):
+    import local_chat_homecare as hc
+    mine, other, outside, missing = f"{1:032x}", f"{200:032x}", f"{300:032x}", "e" * 32
+    asked = [mine, other, outside, missing, mine]
+    assert hc.followup_item_ids(inbox_snapshot, {1, 2}, asked) == {mine: 1, other: 2}
+    assert hc.followup_item_ids(inbox_snapshot, {1}, asked) == {mine: 1}
+    assert hc.followup_item_ids(inbox_snapshot, None, asked) == {mine: 1, other: 2, outside: 3}
+    assert hc.followup_item_ids(inbox_snapshot, {1, 2}, []) == {}
+
+
 # ---- sync: incomplete collection, stable rows, retention ----
 
 def test_a_failing_source_read_closes_nothing(tmp_path, monkeypatch):
@@ -170,6 +180,17 @@ def test_retention_follows_the_setting(tmp_path):
     assert followup_items.retention_s({"followup_items": {"retention_days": 0}}) == 180 * 86400
 
 
+@pytest.mark.parametrize("block,ok", [({"retention_days": 30}, True), ({}, True), ({"retention_days": 0}, False),
+                                      ({"retention_days": True}, False), ({"retention_days": "30"}, False),
+                                      ({"retention_days": 30, "other": 1}, False), ([], False)])
+def test_retention_setting_is_a_known_checked_config_item(block, ok):
+    import mcs_config
+    errors, warnings = mcs_config.validate_config({"mcs_login_id": "u", "mcs_account_user_id": 77,
+                                                   "notify_target": "slack", "followup_items": block})
+    assert warnings == [] and (errors == []) is ok
+    assert ok or errors == ["followup_items: retention_days に1以上の整数だけを指定してください"]
+
+
 # ---- per-kind counts against the daily digest (#524, #596) ----
 
 def _digest_counts(text):
@@ -186,6 +207,7 @@ def _digest_counts(text):
         "rx_period": sum(line.startswith("・") for line in rx.splitlines()),
         "own_unreacted": number(r"反応なし (\d+)投稿"),
     }
+
 
 
 def test_per_kind_counts_equal_the_daily_digest_sections(led):

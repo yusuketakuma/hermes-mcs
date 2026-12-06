@@ -737,21 +737,24 @@ async function showToday() {
 
   async function appendItems(data) {
     const itemIds = data.items.map(item => item.item_id).filter(Boolean);
-    const marks = hc.enabled && itemIds.length
-      ? await api("hc/followup-marks", {items: itemIds.join(",")}).catch(() => ({items: []}))
-      : {items: []};
+    // Marks that could not be read are said so: an unmarked button must not look like "nobody handled this".
+    let marks = {items: []};
+    if (hc.enabled && itemIds.length) {
+      try {marks = await api("hc/followup-marks", {items: itemIds.join(",")});}
+      catch {list.append(el("p", "確認操作の記録を取得できませんでした。ボタンの表示は記録を反映していません。", "hc-quiet state-note"));}
+    }
     const marksByItem = {};
     for (const mark of marks.items) (marksByItem[mark.item_id] ||= {})[mark.action] = mark;
     for (const item of data.items) {
-      const card = el("article", null, "hc-card");
-      const title = el("button", `${labels[item.kind] || item.kind} — ${item.patient_name || `患者ID ${item.project_id}`}${item.is_archived ? "（アーカイブ済み）" : ""}`, "linklike");
+      const card = el("article", null, "card");
+      const title = el("button", `${labels[item.kind] || item.kind} — ${item.patient_name || `患者ID ${item.project_id}`}${item.is_archived ? "（アーカイブ済み）" : ""}`, "text-button");
       title.onclick = () => {if (item.message_id) openLinkedMessage(item.project_id, item.message_id); else openLinkedPatient(item.project_id);};
       card.append(title, el("p", `${item.reason} — 検出 ${postTime(item.first_seen_at)}`, "hc-quiet"));
       if (hc.enabled && item.item_id) {
-        const actions = el("div", null, "hc-actions");
+        const actions = el("div", null, "card-actions");
         for (const [action, label] of Object.entries(actionLabels)) {
           const mark = marksByItem[item.item_id]?.[action];
-          const button = el("button", mark ? `${label}済み` : label, mark ? "small done" : "small");
+          const button = el("button", mark ? `${label}済み` : label, "button");
           button.disabled = Boolean(mark);
           button.onclick = async event => {
             event.stopPropagation();
@@ -774,7 +777,7 @@ async function showToday() {
     await appendItems(data);
     if (!cursor && !data.items.length) list.append(el("p", "対応待ちの記録は見つかりませんでした。", "empty"));
     if (data.next_cursor) {
-      const more = el("button", "さらに表示", "small");
+      const more = el("button", "さらに表示", "button");
       more.onclick = async () => {
         more.remove();
         try {await load(data.next_cursor);}
@@ -792,8 +795,8 @@ async function showToday() {
     if (!rows.length) return;
     uncounted.append(el("h3", `流入を数えられていない患者 ${rows.length}人`));
     for (const row of rows) {
-      const card = el("article", null, "hc-card");
-      const title = el("button", row.patient_name || `患者ID ${row.project_id}`, "linklike");
+      const card = el("article", null, "card");
+      const title = el("button", row.patient_name || `患者ID ${row.project_id}`, "text-button");
       title.onclick = () => openLinkedPatient(row.project_id);
       const chips = el("div", null, "chips");
       chips.append(...fetchChips(row));
@@ -830,7 +833,7 @@ async function showFacilities() {
   hcMain(host);
   try {
     const [data, register] = await Promise.all([api("hc/facilities"), api("hc/patients")]);
-    const add = el("form", null, "hc-card");
+    const add = el("form", null, "card");
     const name = el("input"); name.placeholder = "施設名"; name.required = true; name.maxLength = 100;
     const submit = el("button", "施設を登録"); submit.type = "submit";
     add.append(name, submit);
@@ -848,7 +851,7 @@ async function showFacilities() {
 
 // A facility with its units, who lives there (from which day, until which day) and the forms that change them.
 function facilityCard(facility, patients) {
-  const card = el("article", null, "hc-card");
+  const card = el("article", null, "card");
   const unitName = new Map(facility.units.map(unit => [unit.unit_id, unit.name]));
   card.append(el("h3", facility.name), el("p", `現在の入居者 ${facility.residents} 件`, "hc-quiet"));
   if (facility.units.length) card.append(el("p", `単位: ${facility.units.map(unit => unit.name).join(" / ")}`));

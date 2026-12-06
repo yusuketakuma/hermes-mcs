@@ -183,6 +183,12 @@ def _reply_counts_expire(view):
     return store["reply-counts-expire"]
 
 
+def _fetch_reason(reason):
+    """``(code, label)`` of a stored fetch reason; a spelling this version does not know is shown as undetermined."""
+    code = None if reason is None else reason if isinstance(reason, str) and _REASON_CODE.fullmatch(reason) else "other"
+    return code, None if code is None else "理由を判別できません" if code == "other" else notify_views.fetch_reason_ja(code)
+
+
 def followups(view, allowed, *, cursor=None, kinds=None):
     """One page of open machine-computed follow-up rows in the caller's scope, with the uncounted patients.
 
@@ -193,11 +199,7 @@ def followups(view, allowed, *, cursor=None, kinds=None):
     uncounted = []
     if not cursor:
         for row in followup_items.not_counted(view, allowed):
-            reason = row.pop("fetch_reason")
-            code = None if reason is None else reason \
-                if isinstance(reason, str) and _REASON_CODE.fullmatch(reason) else "other"
-            uncounted.append({**row, "fetch_reason_label": None if code is None else "理由を判別できません"
-                              if code == "other" else notify_views.fetch_reason_ja(code)})
+            uncounted.append({**row, "fetch_reason_label": _fetch_reason(row.pop("fetch_reason"))[1]})
     return {"snapshot": view.meta, **page, "not_counted": uncounted}
 
 
@@ -207,8 +209,7 @@ def _patient(view, row, signals, settings):
     db, pid = view.db, row["project_id"]
     result = {key: row[key] for key in _PATIENT_COLUMNS}
     heading, identity = _identity(view, pid)
-    reason = row["fetch_reason"]
-    code = None if reason is None else reason if isinstance(reason, str) and _REASON_CODE.fullmatch(reason) else "other"
+    code, label = _fetch_reason(row["fetch_reason"])
     try:
         capture = initial_import_state.load(db, pid) if row["initial_import"] is not None else None
         phase = None if capture is None else capture["capture_phase"]
@@ -220,8 +221,7 @@ def _patient(view, row, signals, settings):
         station_name=_text(row["station_name"], 200), disease=_text(row["disease"], 500),
         # The medical-room page only: a group room's address is not derived from its ID.
         mcs_url=None if identity["group"] else project_url(pid),
-        fetch_reason=code, fetch_reason_label=None if code is None else "理由を判別できません"
-        if code == "other" else notify_views.fetch_reason_ja(code),
+        fetch_reason=code, fetch_reason_label=label,
         last_complete_fetch=row["last_complete_fetch"] if type(row["last_complete_fetch"]) in (int, float) else None,
         initial_import=phase,
         open_signals=_open_signals(signals, pid), replies=_replies(view, pid, settings, build=False))

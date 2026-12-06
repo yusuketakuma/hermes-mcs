@@ -456,8 +456,9 @@ async function checkMcsData() {
   sandbox.api = async () => {throw new Error("x");};
   await run("loadCounts()");
   assert.equal(texts(box.children), "未解消シグナル 取得失敗|依頼 取得失敗");
-  // Reply checks on the list row: partial is pending, never 0.
+  // Reply checks on the list row: not_computed is pending, never 0; partial is 判定中.
   const reply = replies => (run("replyBadge")(replies) || []).map(node => node.textContent).join("|") || null;
+  assert.equal(reply({state: "not_computed", requests: null, not_found: null, unknown: null}), "依頼 判定中");
   assert.equal(reply({state: "observed", requests: 3, not_found: 0, unknown: 0}), null);
   assert.equal(reply({state: "observed", requests: 3, not_found: 1, unknown: 1}), "返信の記録なし 1|確認できない 1");
   assert.equal(reply({state: "observed", requests: 3, not_found: 0, unknown: 1}), "確認できない 1");
@@ -1346,6 +1347,22 @@ async function checkTodayScreen() {
   await run("showToday()");
   assert.match(content(byId("panel-view")), /対応待ちの記録は見つかりませんでした。/);
   assert.doesNotMatch(content(byId("panel-view")), /流入を数えられていない|ありません/);
+  // With the ledger on, marks that cannot be read are said so; marks that were read disable their button.
+  run("hc.enabled = true");
+  let marksFail = true;
+  sandbox.api = async kind => {
+    if (kind === "followups") return {items: [item], next_cursor: null, not_counted: []};
+    if (marksFail) throw new Error("x");
+    return {items: [{item_id: item.item_id, action: "confirmed"}]};
+  };
+  await run("showToday()");
+  assert.match(content(byId("panel-view")), /確認操作の記録を取得できませんでした。/);
+  marksFail = false;
+  await run("showToday()");
+  const buttons = byId("panel-view").querySelectorAll("button").filter(node => /確認した/.test(node.textContent));
+  assert.deepEqual(buttons.map(node => [node.textContent, node.disabled]), [["確認した済み", true]]);
+  assert.doesNotMatch(content(byId("panel-view")), /取得できませんでした/);
+  run("hc.enabled = false");
 }
 async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();

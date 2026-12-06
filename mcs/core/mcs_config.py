@@ -215,6 +215,9 @@ CONFIG_RULES = {
     "health":                (False, _dict),
     "daily_digest":          (False, _dict),
     "periodic_summary":      (False, _dict),
+    "followup_items":        (False, lambda v: None if isinstance(v, dict) and set(v) <= {"retention_days"}
+                             and (type(v.get("retention_days", 1)) is int and v.get("retention_days", 1) > 0)
+                             else "retention_days に1以上の整数だけを指定してください"),
     "drug_map":              (False, _drug_map_config),
     "backup":                (False, _backup_config),
     "urgency_escalation":    (False, _urgency_escalation),

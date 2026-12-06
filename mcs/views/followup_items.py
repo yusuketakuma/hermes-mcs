@@ -143,6 +143,16 @@ def page(view, allowed, *, cursor=None, kinds=None, now=None):
     return result
 
 
+def item_projects(view, allowed, item_ids):
+    """``{item_id: project_id}`` of the listed items that this snapshot holds inside the caller's scope."""
+    ids = list(dict.fromkeys(item_ids))[:200]
+    if not ids:
+        return {}
+    rows = view.db.execute("SELECT item_id,project_id FROM followup_items WHERE item_id IN ("
+                           + ",".join("?" for _ in ids) + ")", ids)
+    return {row["item_id"]: row["project_id"] for row in rows if allowed is None or row["project_id"] in allowed}
+
+
 def not_counted(view, allowed):
     """Active patients in scope whose fetch is not complete: their follow-ups may be missing, not absent."""
     params, sql = [], ("SELECT project_id,patient_name,fetch_state,fetch_reason,history_floor,last_complete_fetch "
