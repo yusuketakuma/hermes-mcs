@@ -95,6 +95,11 @@ def patients(view, allowed, *, query="", cursor=None, sort="activity"):
     # and ``_signal_counts``); anything else stays NULL, so it never sorts as a confirmed 0.
     reply_sources = []
     now = time.time()
+    scope_ids = sorted(allowed) if allowed is not None else [
+        row[0] for row in view.db.execute("SELECT project_id FROM patients")]
+    if sort == "waiting" and settings[0] is not None and _live_waiting_reply_table(view, scope_ids, settings, now):
+        stats_joins += " LEFT JOIN live_reply_waiting lw ON lw.project_id=p.project_id"
+        reply_sources.append("WHEN lw.project_id IS NOT NULL THEN lw.waiting")
     if settings[0] is not None and store["reply-stats-table"]:
         import patient_list_stats
         params.extend([patient_list_stats.SCHEMA_VERSION, patient_list_stats.settings_digest(settings[0]), now])
@@ -181,6 +186,51 @@ def _reply_counts_expire(view):
         store["reply-counts-expire"] = any(
             row[1] == "valid_until" for row in view.db.execute("PRAGMA table_info(patient_reply_counts)"))
     return store["reply-counts-expire"]
+
+
+def _chunked(ids, size=500):
+    for start in range(0, len(ids), size):
+        yield ids[start:start + size]
+
+
+def _valid_waiting_reply_projects(view, ids, digest, now):
+    """Projects whose reply waiting count the waiting sort can already read from stored rows."""
+    valid = set()
+    if table_exists(view.db, "patient_list_stats"):
+        import patient_list_stats
+        for chunk in _chunked(ids):
+            valid.update(patient_list_stats.current_reply_rows(view.db, chunk, digest))
+    if _reply_counts_expire(view):
+        for chunk in _chunked(ids):
+            marks = ",".join("?" for _ in chunk)
+            valid.update(row[0] for row in view.db.execute(
+                f"SELECT project_id FROM patient_reply_counts WHERE project_id IN ({marks}) AND valid_until>?",
+                (*chunk, now)))
+    return valid
+
+
+def _live_waiting_reply_table(view, ids, settings, now):
+    """One-call temp table of live reply waiting counts for patients without usable stored rows.
+
+    The waiting sort is wrong when a row is displayed with a live count but ordered as unknown.
+    Building only the missing rows keeps the derived-row path cheap, while the transitional
+    fallback still orders by the same number the row is about to show."""
+    if not ids:
+        return False
+    import patient_list_stats
+    digest = patient_list_stats.settings_digest(settings[0])
+    missing = sorted(set(ids) - _valid_waiting_reply_projects(view, ids, digest, now))
+    if not missing:
+        return False
+    rows = []
+    for project in missing:
+        replies = _replies(view, project, settings)
+        if type(replies.get("not_found")) is int and type(replies.get("unknown")) is int:
+            rows.append((project, replies["not_found"] + replies["unknown"]))
+    view.db.execute("DROP TABLE IF EXISTS live_reply_waiting")
+    view.db.execute("CREATE TEMP TABLE live_reply_waiting(project_id INTEGER PRIMARY KEY,waiting INTEGER NOT NULL)")
+    view.db.executemany("INSERT INTO live_reply_waiting(project_id,waiting) VALUES(?,?)", rows)
+    return True
 
 
 def _fetch_reason(reason):
