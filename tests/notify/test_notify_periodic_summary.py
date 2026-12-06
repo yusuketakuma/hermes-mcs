@@ -499,6 +499,66 @@ def test_a_target_that_is_not_text_is_reported_not_raised(value):
     assert any(e.startswith("periodic_summary.target:") for e in errors)
 
 
+def _homecare_ledger(tmp_path):
+    import homecare_modules
+    import homecare_store
+    db = homecare_store.connect(tmp_path / "homecare.db", [homecare_modules.CORE])
+    now = T
+    db.execute("INSERT INTO staff(name,created_at,updated_at) VALUES('職員',?,?)", (now, now))
+    db.execute("INSERT INTO facilities(name,created_at,updated_at) VALUES('光の苑',?,?)", (now, now))
+    db.execute("INSERT INTO facility_units(facility_id,name,created_at,updated_at) VALUES(1,'北棟',?,?)", (now, now))
+    db.commit()
+    return db
+
+
+def _resident(hc, name, room, *, link=None, kind="patient_room", absence=None):
+    hc.execute("INSERT INTO patients(name,created_at,updated_at) VALUES(?,?,?)", (name, T, T))
+    patient_id = hc.execute("SELECT max(patient_id) FROM patients").fetchone()[0]
+    hc.execute("INSERT INTO patient_residencies(patient_id,facility_id,unit_id,started_on,room_label) VALUES(?,1,1,'2026-09-01',?)",
+               (patient_id, room))
+    if absence:
+        hc.execute("INSERT INTO patient_absences(patient_id,kind,started_on,created_at,updated_at) VALUES(?,?,'2026-10-01',?,?)", (patient_id, absence, T, T))
+    hc.commit()
+    if link is not None:
+        import homecare_links
+        homecare_links.link(hc, patient_id, link, actor=1, kind=kind)
+    return patient_id
+
+
+def test_facility_resident_lines_carry_place_and_absence_without_storing_names(led, tmp_path):
+    hc = _homecare_ledger(tmp_path)
+    try:
+        resident = _resident(hc, "台帳 花子", "101", link=11, absence="hospital")
+        _patient(led, 11, name="合成 花子")
+        _post(led, 100, T - 600, pid=11, facts={"summary": "残薬の確認"})
+        record = summary.collect(led.db, ON, T - 3600, T, homecare=hc)
+        stored = record["entries"][0]["homecare"]
+        assert stored == {"kind": "patient_room", "residents": [{"patient_id": resident, "facility_id": 1,
+                          "unit_id": 1, "room_label": "101", "absence_kind": "hospital"}]}
+        assert "name" not in json.dumps(stored, ensure_ascii=False)
+        record.update(slot="2026-10-01T12:00:00+09:00", upcoming=None, skipped=0)
+        text = summary.render_text(led.db, record, homecare=hc)
+        assert "合成 花子（光の苑 北棟 101・入院中）" in text
+    finally:
+        hc.close()
+
+
+def test_a_facility_group_line_is_not_attributed_to_one_resident(led, tmp_path):
+    hc = _homecare_ledger(tmp_path)
+    try:
+        _resident(hc, "台帳 花子", "101", link=13, kind="facility_group")
+        _resident(hc, "台帳 太郎", "102", link=13, kind="facility_group")
+        _patient(led, 13, name="光の苑")
+        _post(led, 100, T - 600, pid=13, facts={"summary": "残薬の確認の相談"})
+        record = summary.collect(led.db, ON, T - 3600, T, homecare=hc)
+        record.update(slot="2026-10-01T12:00:00+09:00", upcoming=None, skipped=0)
+        line = next(row for row in summary.render_text(led.db, record, homecare=hc).split("\n") if row.startswith("💊 "))
+        assert "光の苑（施設グループ・入居者2名・入居者未仕分け）" in line
+        assert "台帳 花子" not in line and "台帳 太郎" not in line
+    finally:
+        hc.close()
+
+
 def test_the_flush_reads_an_unreadable_config_once_as_unknown(monkeypatch, tmp_path):
     path = tmp_path / "config.json"
     path.write_text("{broken")
