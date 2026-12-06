@@ -143,6 +143,77 @@ def page(view, allowed, *, cursor=None, kinds=None, now=None):
     return result
 
 
+def _message_evidence(view, message_ids):
+    """Stored post excerpts for evidence references that still exist in this snapshot."""
+    rows = []
+    for message_id in list(dict.fromkeys(message_ids))[:5]:
+        row = view.db.execute(
+            "SELECT message_id,sender_name,posted_at_ts,body_text,body_state FROM messages WHERE message_id=?",
+            (message_id,)).fetchone()
+        if row is None or row["body_state"] == "deleted":
+            continue
+        text = " ".join((row["body_text"] or "").split())[:500]
+        rows.append({"kind": "post", "message_id": row["message_id"], "source": "根拠の投稿",
+                     "sender_name": row["sender_name"], "posted_at": row["posted_at_ts"], "text": text})
+    return rows
+
+
+def detail(view, allowed, item_id, *, now=None):
+    """One durable inbox item's common detail: classification, evidence references and what is missing."""
+    import re
+    import signal_store
+    if not re.fullmatch(r"[0-9a-f]{32}", item_id or ""):
+        raise ValueError("bad_arguments")
+    row = view.db.execute(
+        "SELECT f.item_id,f.source_key,f.kind,f.project_id,f.message_id,f.signal_key,f.priority,"
+        "f.first_seen_at,f.last_seen_at,f.closed_at,p.patient_name "
+        "FROM followup_items f JOIN patients p ON p.project_id=f.project_id WHERE f.item_id=?",
+        (item_id,)).fetchone()
+    if row is None:
+        raise ValueError("item_not_found")
+    if allowed is not None and row["project_id"] not in allowed:
+        raise ValueError("project_not_allowed")
+    now = time.time() if now is None else now
+    title, reason = KIND_TITLES[row["kind"]]
+    item = {"item_id": row["item_id"], "kind": row["kind"], "title": title, "reason": reason,
+            "project_id": row["project_id"], "patient_name": row["patient_name"], "priority": row["priority"],
+            "first_seen_at": row["first_seen_at"], "last_seen_at": row["last_seen_at"],
+            "closed_at": row["closed_at"], "state": "closed" if row["closed_at"] is not None else "open",
+            "age_s": max(0, now - row["first_seen_at"]), "message_id": row["message_id"],
+            "signal_key": row["signal_key"], "evidence": [], "missing": [], "facts": {}}
+    post_ids = []
+    if row["message_id"] is not None:
+        post_ids.append(row["message_id"])
+    if row["signal_key"]:
+        found = dict(signal_store.open_signal_rows(view.db, [row["signal_key"]])).get(row["signal_key"])
+        if found is None:
+            item["missing"].append("シグナルの記録は見つかっていません")
+        else:
+            item["facts"]["signal_type"] = found["type"]
+            post_ids.extend(signal_store.signal_message_ids(found))
+    if row["kind"] == "task":
+        request_id = row["source_key"].split(":", 1)[1]
+        if request_id.isascii() and request_id.isdigit():
+            request = view.db.execute(
+                "SELECT request_id,source_message_id,title,assignee,due_date,status FROM requests WHERE request_id=?",
+                (int(request_id),)).fetchone()
+            if request is None:
+                item["missing"].append("依頼の記録は見つかっていません")
+            else:
+                item["facts"].update({"request_id": request["request_id"], "request_title": request["title"],
+                                      "assignee": request["assignee"], "due_date": request["due_date"],
+                                      "request_status": request["status"]})
+                post_ids.append(request["source_message_id"])
+        else:
+            item["missing"].append("依頼の記録は見つかっていません")
+    item["evidence"] = _message_evidence(view, post_ids)
+    if post_ids and not item["evidence"]:
+        item["missing"].append("根拠の投稿は見つかっていません")
+    if not post_ids and row["message_id"] is None and not row["signal_key"] and row["kind"] != "task":
+        item["missing"].append("根拠の投稿は特定されていません")
+    return {"snapshot": view.meta, "item": item}
+
+
 def item_projects(view, allowed, item_ids):
     """``{item_id: project_id}`` of the listed items that this snapshot holds inside the caller's scope."""
     ids = list(dict.fromkeys(item_ids))[:200]

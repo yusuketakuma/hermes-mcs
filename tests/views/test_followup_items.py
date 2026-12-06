@@ -88,6 +88,9 @@ def inbox_snapshot(tmp_path):
             for index in range(1, 106):
                 _item(store.db, index, 1, seen=1000.0 + index)
             _item(store.db, 200, 2, kind="task", priority=4)
+            store.db.execute("UPDATE followup_items SET message_id=55 WHERE item_id=?", (f"{200:032x}",))
+            store.db.execute("INSERT INTO messages(message_id,project_id,sender_name,posted_at_ts,body_text,body_state) "
+                             "VALUES(55,2,'試験 花子',1000,'合成の依頼本文','visible')")
             _item(store.db, 300, 3, kind="urgent", priority=3)
         yield ledger.publish_snapshot(str(path), str(tmp_path / "snapshots"))
     finally:
@@ -123,6 +126,25 @@ def test_followups_route_pages_the_scope_and_lists_uncounted_patients(inbox_snap
             chat.response(inbox_snapshot, {1, 2}, "followups", query)
     with pytest.raises(ValueError, match="bad_arguments"):
         chat.response(inbox_snapshot, {1, 2}, "patients", "kinds=task")
+
+
+def test_item_route_returns_common_evidence_and_missing_facts(inbox_snapshot):
+    item_id = f"{200:032x}"
+    answer = chat.response(inbox_snapshot, {1, 2}, "item", "id=" + item_id)
+    item = answer["item"]
+    assert item["item_id"] == item_id and item["kind"] == "task" and item["project_id"] == 2
+    assert item["title"] == "期限のある作業" and item["state"] == "open"
+    assert item["evidence"] == [{"kind": "post", "message_id": 55, "source": "根拠の投稿",
+                                 "sender_name": "試験 花子", "posted_at": 1000, "text": "合成の依頼本文"}]
+    assert item["missing"] == ["依頼の記録は見つかっていません"]
+    assert chat.read_subject("item", "id=" + item_id, answer) == (2, [2], False)
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        chat.response(inbox_snapshot, {1}, "item", "id=" + item_id)
+    for query in ("id=short", "id=" + item_id + "&cursor=1", "project=2&id=" + item_id):
+        with pytest.raises(ValueError, match="bad_arguments"):
+            chat.response(inbox_snapshot, {1, 2}, "item", query)
+    with pytest.raises(ValueError, match="item_not_found"):
+        chat.response(inbox_snapshot, {1, 2}, "item", "id=" + "f" * 32)
 
 
 def test_mark_routes_use_the_snapshot_and_the_launch_scope(inbox_snapshot, tmp_path):

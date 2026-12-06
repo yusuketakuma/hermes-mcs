@@ -1646,6 +1646,7 @@ async function checkTodayScreen() {
   const item = {item_id: "a".repeat(32), kind: "task", project_id: 1, patient_name: "合成 花子", reason: "依頼の期限が近いか過ぎています", first_seen_at: 1793491200};
   sandbox.api = async (kind, params) => {
     asked.push([kind, params.cursor || null]);
+    if (kind === "item") return {item: {...item, title: "期限のある作業", state: "open", facts: {request_title: "合成の依頼", assignee: "合成 三郎", due_date: "2026-12-07"}, missing: [], evidence: [{text: "合成の根拠本文", source: "根拠の投稿", sender_name: "合成 花子", posted_at: 1793491200}]}};
     if (!params.cursor) return {items: [item], next_cursor: "next", not_counted: [{project_id: 2, patient_name: "合成 太郎", fetch_state: "incomplete", fetch_reason_label: "合成の理由", history_floor: -1, last_complete_fetch: null}]};
     return {items: [{...item, item_id: "b".repeat(32), patient_name: "合成 次郎"}], next_cursor: null, not_counted: []};
   };
@@ -1656,11 +1657,13 @@ async function checkTodayScreen() {
   assert.equal(firstRow.getAttribute?.("role") || firstRow.role || "button", "button");
   firstRow.onclick({target: firstRow});
   assert.match(content(document.getElementById("detail-content")), /期限のある作業[\s\S]*合成 花子[\s\S]*根拠の投稿は特定されていません/);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.match(content(document.getElementById("detail-content")), /合成の依頼[\s\S]*合成 三郎[\s\S]*2026-12-07[\s\S]*合成の根拠本文/);
   // Patients whose fetch is incomplete are listed apart with the patient list's fetch label, never as zero.
   assert.match(content(page), /流入を数えられていない患者 1人[\s\S]*合成 太郎[\s\S]*一部未取得（合成の理由）/);
   const more = page.querySelectorAll("button").find(node => node.textContent === "さらに表示");
   await more.onclick();
-  assert.deepEqual(asked, [["followups", null], ["followups", "next"]]);
+  assert.deepEqual(asked, [["followups", null], ["item", null], ["followups", "next"]]);
   assert.match(content(page), /合成 次郎/);
   assert.equal((content(page).match(/流入を数えられていない患者/g) || []).length, 1, "a later page keeps the first page's uncounted list");
   sandbox.api = async () => ({items: [], next_cursor: null, not_counted: []});

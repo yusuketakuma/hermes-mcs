@@ -80,7 +80,7 @@ FILES = {"": ("index.html", "text/html; charset=utf-8"),
 # The views of one patient's room; local_chat_view serves the last six through read().
 # Only these fixed, non-clinical MCS read refusals reach the browser; every other one is bad_request.
 MCS_ERRORS = frozenset({"cursor_scope_or_generation_changed", "project_not_allowed", "bad_search_filter",
-                        "search_cursor_invalid", "search_query_empty", "bad_scope", "actor_required"})
+                        "search_cursor_invalid", "search_query_empty", "bad_scope", "actor_required", "item_not_found"})
 REQUEST_OPS = {"api/ops/request.preview": local_chat_requests.preview,
                "api/ops/request.confirm": local_chat_requests.confirm}
 _NO_BODY = object()
@@ -139,6 +139,7 @@ def response(snapshot, allowed, route, query):
     since = hc.one_param(params, "since")
     sort = hc.one_param(params, "sort", "activity")
     kinds = hc.one_param(params, "kinds")
+    item_id = hc.one_param(params, "id")
     scope = hc.one_param(params, "scope", "all")
     actor = hc.one_param(params, "actor", "")
     if params or route != "panel" and (section is not None or page or role) \
@@ -161,7 +162,7 @@ def response(snapshot, allowed, route, query):
             return dict(view.meta)
         finally:
             view.close()
-    if route in ("summaries", "followups"):
+    if route in ("summaries", "followups", "item"):
         if project is not None or message is not None or text:
             raise ValueError("bad_arguments")
     elif route != "patients":
@@ -181,6 +182,11 @@ def response(snapshot, allowed, route, query):
                                              kinds=None if kinds is None else kinds.split(","))
         if route == "summaries":
             return periodic_summary_view.summaries(view, allowed, cursor=cursor)
+        if route == "item":
+            if item_id is None or cursor:
+                raise ValueError("bad_arguments")
+            import followup_items
+            return followup_items.detail(view, allowed, item_id)
         if route in ("counts", "registered"):
             if text or cursor or message:
                 raise ValueError("bad_arguments")
@@ -217,6 +223,9 @@ def read_subject(route, query, result=None):
         result = result or {}
         rows = [*result.get("items", ()), *result.get("not_counted", ())]
         return None, list(dict.fromkeys(row["project_id"] for row in rows)), searched
+    if route == "item":
+        project = (result or {}).get("item", {}).get("project_id")
+        return project, [] if project is None else [project], searched
     asked = params.get("project", [])
     project = int(asked[0]) if len(asked) == 1 and asked[0].isascii() and asked[0].isdigit() else None
     return project, [] if project is None else [project], searched

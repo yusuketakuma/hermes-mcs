@@ -1104,6 +1104,44 @@ function showMissingScreen(place) {
 }
 hcScreens.register("today", {label: "今日", order: 10, show: options => showToday(options), available: () => true, listKind: "none"});
 
+function detailActionCopies(actions) {
+  return actions.map(button => {const copy = el("button", button.textContent, button.className); copy.type = "button"; copy.disabled = button.disabled; copy.onclick = button.onclick; return copy;});
+}
+
+function openFollowupItemDetail(item, {title, openSource, actions = []} = {}) {
+  const fallback = () => itemDetail(item, {
+    title,
+    rows: [["種類", title], ["最初に検出", postTime(item.first_seen_at)]],
+    evidence: item.body_text ? [{text: item.body_text, source: "根拠の投稿"}] : [],
+    note: item.message_id ? "根拠の本文は未取得です。元の投稿を開いて確認してください。" : "根拠の投稿は特定されていません。",
+    actions: [openSource, ...detailActionCopies(actions)]
+  });
+  openItemPanel(fallback());
+  if (!item.item_id) return;
+  const request = state.detailRequest;
+  api("item", {id: item.item_id}).then(data => {
+    if (request !== state.detailRequest || !data.item) return;
+    const detail = data.item, facts = detail.facts || {}, missing = detail.missing || [];
+    const rows = [
+      ["種類", detail.title || title], ["状態", detail.state === "closed" ? "閉じています" : "開いています"],
+      ["最初に検出", postTime(detail.first_seen_at)], ["依頼", facts.request_title], ["担当", facts.assignee],
+      ["期限", facts.due_date], ["見つかっていないこと", missing.join("、")]
+    ].filter(pair => pair[1] != null && pair[1] !== "");
+    const evidence = (detail.evidence || []).map(line => ({
+      text: line.text, source: [line.source, line.sender_name, line.posted_at != null ? postTime(line.posted_at) : ""].filter(Boolean).join(" — ")
+    }));
+    const node = itemDetail({...item, ...detail}, {
+      title: detail.title || title, rows, evidence,
+      note: missing.length ? missing.join("。") : "根拠の投稿は特定されていません。",
+      actions: [openSource, ...detailActionCopies(actions)]
+    });
+    $("detail-content").replaceChildren(node);
+  }).catch(() => {
+    if (request === state.detailRequest) $("detail-content").replaceChildren(fallback());
+  });
+}
+
+
 async function showToday() {
   shell.heading("今日の対応");
   const host = el("div", null, "hc-page");
@@ -1155,13 +1193,7 @@ async function showToday() {
       };
       const row = itemRow(item, {
         badges, time: item.first_seen_at, actions, meta: `検出 ${postTime(item.first_seen_at)}`,
-        onOpen: () => openItemPanel(itemDetail(item, {
-          title: labels[item.kind] || item.kind,
-          rows: [["種類", labels[item.kind] || item.kind], ["最初に検出", postTime(item.first_seen_at)], item.source_posted_at != null && ["投稿の時刻", postTime(item.source_posted_at)]].filter(Boolean),
-          evidence: item.body_text ? [{text: item.body_text, source: "根拠の投稿"}] : [],
-          note: item.message_id ? "根拠の本文は未取得です。元の投稿を開いて確認してください。" : "根拠の投稿は特定されていません。",
-          actions: [openSource, ...actions.map(button => {const copy = el("button", button.textContent, button.className); copy.type = "button"; copy.disabled = button.disabled; copy.onclick = button.onclick; return copy;})]
-        }))
+        onOpen: () => openFollowupItemDetail(item, {title: labels[item.kind] || item.kind, openSource, actions})
       });
       list.append(row);
     }
