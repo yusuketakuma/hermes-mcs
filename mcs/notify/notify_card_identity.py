@@ -14,7 +14,7 @@ from mcs_contract import project_url, valid_group_name, valid_id
 ACTION_FIRST_LAYOUT = 6
 
 
-REPLY_LAYOUTS = frozenset({4, 5, 6})
+REPLY_LAYOUTS = frozenset({4, 5, 6, 8})
 
 
 # Layout 7 is the face-card counterpart of 6 (LINE WORKS, Discord without
@@ -23,9 +23,21 @@ REPLY_LAYOUTS = frozenset({4, 5, 6})
 QUIET_STAMP_LAYOUT = 7
 
 
+# Layouts 8 and 9 keep the faces of 6 (reply-card threads) and 7 (every other
+# card) and word each post's summary in tiers: the summary sentence, what to
+# do, what changed, then what is not a confirmed statement about the patient
+# (post_summary_tiers). Earlier cards keep their wording, so none is re-posted.
+TIERED_LAYOUT = 8
+
+
 def reply_layout(layout) -> bool:
     """Whether a card of ``layout`` is one post's reply card (or its root)."""
     return (layout or 1) in REPLY_LAYOUTS
+
+
+def quiet_stamp_layout(layout) -> bool:
+    """Whether a card of ``layout`` leaves a stamp-only change to its next render (face cards from layout 7)."""
+    return (layout or 1) >= QUIET_STAMP_LAYOUT and not reply_layout(layout)
 
 
 def patient_name(db, pid) -> str:

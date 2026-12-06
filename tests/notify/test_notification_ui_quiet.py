@@ -87,10 +87,15 @@ def test_preview_privacy_masks_names_and_validates_the_setting():
 
 
 def test_layout7_is_the_face_family_and_keeps_action_first_features():
-    assert notify_cards.CARD_LAYOUT == notify_cards.FACE_LAYOUT == notify_card_identity.QUIET_STAMP_LAYOUT == 7
-    assert notify_cards.REPLY_LAYOUT == notify_card_identity.ACTION_FIRST_LAYOUT == 6
-    assert [notify_card_identity.reply_layout(n) for n in (None, 1, 3, 4, 5, 6, 7)] == [
-        False, False, False, True, True, True, False]
+    # 8 and 9 are the tiered-summary successors of the reply layout 6 and the face layout 7
+    assert notify_cards.CARD_LAYOUT == notify_cards.FACE_LAYOUT == 9
+    assert notify_cards.REPLY_LAYOUT == notify_card_identity.TIERED_LAYOUT == 8
+    assert (notify_card_identity.ACTION_FIRST_LAYOUT, notify_card_identity.QUIET_STAMP_LAYOUT) == (6, 7)
+    layouts = (None, 1, 3, 4, 5, 6, 7, 8, 9)
+    assert [notify_card_identity.reply_layout(n) for n in layouts] == [
+        False, False, False, True, True, True, False, True, False]
+    assert [notify_card_identity.quiet_stamp_layout(n) for n in layouts] == [
+        False, False, False, False, False, False, True, False, True]
 
 
 def _flex(nodes, *, header=None):

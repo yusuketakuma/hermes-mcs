@@ -28,20 +28,16 @@ HEADING = "{icon} 山田 花子（あおぞら）"
 # layout 2: the line under the title — start date, then counts
 META = "10-01〜 · {n}投稿 · 📎 2 · @自分宛て"
 SENDER = "佐藤さん（訪問看護・あおぞら）"
+# layouts 8 and 9: each post's summary reads its summary sentence, then the 📌 request
+# (mcs/views/post_summary_tiers.py); the lines carry their own marks, so they take no bullet
 POSTS = (
     (f"10-01 09:40 {SENDER}",
-     ("依頼・指示: 次回訪問時に残薬を確認(期限:次回訪問時)",
-      "自由文概要",
-      "要点: 残薬の確認 / 服薬カレンダーを共有")),
+     ("残薬の確認を依頼。服薬カレンダーの写真を共有",
+      "📌 次回訪問時に残薬を確認(期限:次回訪問時)")),
     ("10-01 10:05 鈴木さん（ケアマネ・ひなた）",
-     ("依頼・指示: 確認結果を担当者会議で共有",
-      "自由文概要")),
+     ("残薬の確認結果を担当者会議で共有してほしいとの連絡",
+      "📌 確認結果を担当者会議で共有")),
 )
-
-
-def request_first(bullets):
-    """Layout-6 Slack cards use the grouped IR order already present in the example."""
-    return list(bullets)
 
 
 STAMPS = ("スタンプ 👀2 田中・佐藤 / 🙆1 鈴木 · 10-01 10:00時点",
@@ -167,10 +163,9 @@ class Screen:
         for (sender, bullets), stamps in zip(shown, STAMPS[0 if full else post:]):
             y = self.rule(x, y, width)
             y = self.paragraph(x, y, sender, width, 15, MUTED)
-            summary = (request_first(bullets) if status == "complete" else
+            summary = (bullets if status == "complete" else
                        ("要約 要確認",) if status == "attention" else ("要約 処理待ち",))
-            for bullet in summary:
-                text = bullet if bullet.startswith("要約 ") else "・" + bullet
+            for text in summary:
                 y = self.paragraph(x, y - 2, text, width, 18)
             y = self.fold(x, y, width, 16)
         y = self.rule(x, y, width)

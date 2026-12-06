@@ -1,0 +1,266 @@
+"""投稿の要約を「することと変わったこと」と「本人以外・伝聞・未確認」に分けて並べる。"""
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+import re
+
+from post_summary import _VITAL_LABEL, _field_text, _within_budget, hearsay_source
+
+
+@dataclass(frozen=True)
+class TierItem:
+    text: str
+    rows: tuple          # the SummaryRow records this one line stands for
+    inline: bool = False
+
+
+@dataclass(frozen=True)
+class TierZone:
+    key: str
+    label: str
+    items: tuple[TierItem, ...]
+    more: int = 0        # items past the zone's cap, counted but not listed
+
+
+# Zones in reading order: what to do, what changed, then what is not a confirmed statement about the patient.
+_ACTION, _CONDITIONAL = 'action', 'conditional'
+_CHANGE_ZONES = (
+    ('medication', '💊 薬', ('medication_adherence_adverse_effect',)),
+    ('measurements', '🌡 測定', ('vitals_measurement_labs',)),
+    ('condition', '🩺 状態', (
+        'symptom_condition_pain', 'diagnosis_history_allergy', 'adl_iadl_rehabilitation',
+        'nutrition_hydration_swallowing_oral', 'excretion',
+        'sleep_cognition_psychological_communication', 'skin_wound_accident',
+        'medical_device_procedure')),
+    ('services', '📅 予定・出来事', ('care_service_plan', 'appointment_schedule_transition')),
+    ('life', '🏠 生活・意向', ('life_family_intention_contact_document',)),
+)
+_CHANGE_KEYS = tuple(key for key, _, _ in _CHANGE_ZONES)
+_ASIDE_ZONES = (('hearsay', '🗣 伝聞'), ('others', '👪 ご家族・ほかの方'), ('unverified', '❔ 原文で確かめる'))
+ASIDE_CAP = 3            # asides list their first rows and count the rest; the original keeps all of them
+_MED_SIGN = {'start': '＋', 'stop': '－', 'increase': '↑', 'decrease': '↓', 'change': '→'}
+_HEARSAY_KINDS = ('patient_context', 'symptom', 'event', 'event_record')
+_HEARSAY_MARK = '（伝聞）'
+# Dosing times a medication row writes. The marks are drawn only when every word of the
+# written frequency and timing is one of these, so a time the reader cannot place is never guessed.
+_DOSE_TIMES = (('朝', '朝'), ('昼', '昼'), ('夕', '夕'), ('寝', '眠前|就寝前|就寝時|寝る前'))
+_DOSE_FILLER = re.compile(r'食(?:直?[前後間])?|[1１一2２二3３三4４四]日?回|1日|１日|分[1-4１-４]|[・、,／/\s　とに]|服用|内服')
+_WEEKDAYS = '月火水木金土日'
+_BARS = '▁▂▃▄▅▆▇█'
+_WRITTEN_WEEKDAY = re.compile(r'[（(]([月火水木金土日])(?:曜日?)?[）)]')
+_INLINE_KINDS = ('measurement', 'lab', 'symptom', 'event', 'event_record', 'appointment')
+_INLINE_MAX = 24
+_NUMBER = re.compile(r'[0-9０-９]')
+_SUBJECT_MARK = '(対象:未確認)'
+_OTHER_SUBJECT = {'family': '(対象:家族)', 'other': '(対象:本人以外)'}
+
+
+def _zone_labels():
+    """Every zone's label, in reading order."""
+    return {_ACTION: '📌', _CONDITIONAL: '⏳', **{key: label for key, label, _ in _CHANGE_ZONES},
+            **dict(_ASIDE_ZONES)}
+
+
+def _aside(row):
+    if row.state.get('verification') == 'candidate':
+        return 'unverified'
+    if row.domain == 'request_instruction_progress':
+        return None          # a relayed request is still something to do
+    if row.subject in ('family', 'other'):
+        return 'others'
+    # only a described state or event moves aside; a relayed medication change or reading keeps its zone
+    return 'hearsay' if row.kind in _HEARSAY_KINDS and hearsay_source(row)[0] else None
+
+
+def _change_zone(row):
+    # an observation without a measured value is a described state, not a measurement
+    if row.kind == 'patient_context' and row.fields.get('category') == 'observations' \
+            and not _NUMBER.search(str(row.fields.get('statement') or '')):
+        return 'condition'
+    return next(key for key, _, domains in _CHANGE_ZONES if row.domain in domains)
+
+
+def _blood_pressure(rows):
+    """One 血圧 row for a systolic and diastolic pair read from the same post."""
+    pair = {row.fields.get('name'): row for row in rows if row.kind == 'measurement'}
+    high, low = pair.get('収縮期血圧'), pair.get('拡張期血圧')
+    if high is None or low is None:
+        return rows
+    merged = replace(high, fields={**high.fields, 'name': '血圧',
+                                   'value': f"{high.fields['value']}/{low.fields['value']}"},
+                     evidence_refs=high.evidence_refs + low.evidence_refs)
+    return [merged if row is high else row for row in rows if row is not low]
+
+
+def _dose_times(row):
+    """``朝●昼○夕●寝○`` for a medication being taken whose written times are all known words, else ''."""
+    if row.fields.get('action') == 'stop' or row.fields.get('prn') is True:
+        return ''
+    rest = ''.join(str(row.fields.get(key) or '') for key in ('freq', 'timing'))
+    taken = set()
+    if '毎食' in rest:
+        taken.update('朝昼夕')
+        rest = rest.replace('毎食', '食')
+    for mark, words in _DOSE_TIMES:
+        if re.search(words, rest):
+            taken.add(mark)
+            rest = re.sub(words, '', rest)
+    if not taken or _DOSE_FILLER.sub('', rest):
+        return ''
+    return ''.join(mark + ('●' if mark in taken else '○') for mark, _ in _DOSE_TIMES)
+
+
+def _week_mark(row):
+    """``・・水・・・・`` (Monday first) for a planned row whose date writes one weekday, else ''."""
+    if row.state.get('status') != 'planned':
+        return ''
+    days = set(_WRITTEN_WEEKDAY.findall(str(row.fields.get('date_text') or row.fields.get('date') or '')))
+    return ''.join(day if day in days else '・' for day in _WEEKDAYS) if len(days) == 1 else ''
+
+
+def _day(text, year):
+    """A written measurement day as ``M/D``, with its year when the series spans more than one."""
+    y, m, d = (int(part) for part in text.split('-'))
+    return f'{y}/{m}/{d}' if year else f'{m}/{d}'
+
+
+def trend_lines(found):
+    """``推移 血糖値（空腹時）▇▄▁ 11/6 132 → 12/4 118 mg/dL`` for each series of a post's readings.
+
+    A systolic and diastolic series over the same days read as one 血圧 line."""
+    by_key = {(series['key'], series['condition']): series for series in found if series['kind'] == 'vital'}
+    lines = []
+    for series in found:
+        points = series['points']
+        values = [point['value'] for point in points]
+        name = series['name'] if series['kind'] == 'lab' else _VITAL_LABEL.get(series['key'])
+        if series['kind'] == 'vital' and series['key'] in ('sbp', 'dbp'):
+            other = by_key.get(('dbp' if series['key'] == 'sbp' else 'sbp', series['condition']))
+            paired = (other is not None and other['unit'] == series['unit']
+                      and [point['day'] for point in other['points']] == [point['day'] for point in points])
+            if paired and series['key'] == 'dbp':
+                continue            # drawn with its systolic series
+            if paired:
+                name = '血圧'
+                values = [f"{high}/{low['value']}" for high, low in zip(values, other['points'])]
+        if not name:
+            continue
+        numbers = [float(point['value']) for point in points]
+        low, span = min(numbers), max(numbers) - min(numbers)
+        bars = ''.join(_BARS[round((number - low) / span * (len(_BARS) - 1))] if span else _BARS[3]
+                       for number in numbers)
+        years = points[0]['day'][:4] != points[-1]['day'][:4]
+        course = ' → '.join(f"{_day(point['day'], years)} {value}" for point, value in zip(points, values))
+        lines.append(f"推移 {name}（{series['condition']}）{bars} {course} {series['unit']}")
+    return lines
+
+
+def _text(row, zone):
+    if zone == _CONDITIONAL:
+        plain = replace(row, fields={key: value for key, value in row.fields.items() if key != 'condition'})
+        return f"{row.fields['condition']} → {_field_text(plain)}"
+    text = _field_text(row)
+    if zone == 'medication' and row.kind == 'medication':
+        if row.fields.get('action') in _MED_SIGN:
+            text = f"{_MED_SIGN[row.fields['action']]} {text}"
+        text = ' '.join(filter(None, (text, _dose_times(row))))
+    if zone == 'services':
+        text = ' '.join(filter(None, (text, _week_mark(row))))
+    if zone == 'unverified':
+        if row.domain == 'request_instruction_progress':
+            text = '依頼候補 ' + text
+        if row.subject in _OTHER_SUBJECT:
+            text += _OTHER_SUBJECT[row.subject]
+    if row.state.get('condition') and row.domain != 'request_instruction_progress':
+        text += f"(条件:{row.state['condition']})"
+    if zone in _CHANGE_KEYS and hearsay_source(row)[0]:
+        text += _HEARSAY_MARK
+    return text
+
+
+def tiers(frame, carried=None):
+    """Sort the frame's rows into zones; rows that read the same in a zone are one item.
+
+    ``carried`` maps a zone to detail lines the frame cannot represent; they close that zone unchanged."""
+    carried = carried or {}
+    placed = {}
+    rows = _blood_pressure([row for group in frame.groups for row in group.rows])
+    statements = set()
+    for row in sorted(rows, key=lambda row: -row.priority):
+        aside = _aside(row)
+        if aside:
+            zone = aside
+        elif row.domain == 'request_instruction_progress':
+            zone = _CONDITIONAL if row.fields.get('condition') else _ACTION
+        else:
+            zone = _change_zone(row)
+        text = _text(row, zone)
+        if not text:
+            continue
+        if row.kind == 'patient_context':
+            # one quoted statement filed under two categories reads once
+            if (text, row.subject) in statements:
+                continue
+            statements.add((text, row.subject))
+        unknown = row.subject == 'unknown'
+        placed.setdefault(zone, {}).setdefault((text, unknown), []).append(row)
+    shown = {(_field_text(row), row.subject) for zone, items in placed.items() if zone != 'unverified'
+             for found in items.values() for row in found}
+    zones = []
+    labels = _zone_labels()
+    for key in labels:
+        items = placed.get(key, {})
+        if key == 'unverified':
+            # a candidate that repeats a confirmed line adds nothing to check
+            items = {item: found for item, found in items.items()
+                     if not all((_field_text(row), row.subject) in shown for row in found)}
+        extra = tuple(TierItem(line, ()) for line in carried.get(key, ()))
+        if not items:
+            if extra:
+                zones.append(TierZone(key, labels[key], extra))
+            continue
+        # the count tells how much the original holds beyond the listed rows
+        label = labels[key] + (f' {len(items)}件' if key == 'unverified' else '')
+        # a zone whose every row lacks a named subject says so once, on its label
+        unnamed = all(unknown for _, unknown in items)
+        if unnamed:
+            label += '（対象未確認）'
+        capped = key in dict(_ASIDE_ZONES)
+        listed = list(items.items())[:ASIDE_CAP] if capped else list(items.items())
+        zones.append(TierZone(key, label, tuple(
+            TierItem(text + (_SUBJECT_MARK if unknown and not unnamed else ''), tuple(found),
+                     inline=found[0].kind in _INLINE_KINDS and len(text) <= _INLINE_MAX)
+            for (text, unknown), found in listed) + extra, more=len(items) - len(listed)))
+    return tuple(zones)
+
+
+def zone_lines(zones):
+    """The zones as summary lines: one line per request, one block per other zone."""
+    lines = []
+    for zone in zones:
+        if zone.key in (_ACTION, _CONDITIONAL):
+            lines.extend(f'{zone.label} {item.text}' for item in zone.items)
+            continue
+        inline = ' ・ '.join(item.text for item in zone.items if item.inline)
+        listed = [item for item in zone.items if not item.inline]
+        # rows the frame holds come first, then the count of unlisted ones, then carried detail lines
+        rows = ([inline] if inline else []) + [item.text for item in listed if item.rows]
+        if zone.more:
+            rows.append(f'ほか{zone.more}件')
+        rows.extend(item.text for item in listed if not item.rows)
+        lines.append(f'{zone.label}: {rows[0]}' if len(rows) == 1
+                     else f'{zone.label}:\n' + '\n'.join('　・' + row for row in rows))
+    return lines
+
+
+def render_tiered(frame, headline=(), *, carried=None, max_chars=None, max_bytes=None):
+    """``(lines, zones)`` of the tiered summary: the headline, then the zones' lines.
+
+    Returns the frame's legacy lines and no zones when it holds no rows or a line exceeds the budget."""
+    if not frame.fits or not frame.groups:
+        return list(frame.legacy_lines), ()
+    zones = tiers(frame, carried)
+    lines = [*headline, *zone_lines(zones)]
+    if not _within_budget(lines, max_chars=max_chars, max_bytes=max_bytes):
+        return list(frame.legacy_lines), ()
+    return lines, zones

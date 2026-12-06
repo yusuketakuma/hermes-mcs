@@ -135,9 +135,9 @@ def test_legacy_content_fp_migrates_only_when_delivery_presentation_changes(led,
 def test_layout_one_card_keeps_legacy_face_and_new_cards_use_layout_two(led):
     _delivered_card(led)
     card = _card(led)
-    # Reply cards keep layout six; ordinary faces use the newest layout seven.
-    assert card["layout"] == notify_cards.FACE_LAYOUT == 7
-    assert notify_cards.CARD_LAYOUT == 7 and notify_cards.REPLY_LAYOUT == 6
+    # Reply cards use layout eight; ordinary faces use the newest layout nine.
+    assert card["layout"] == notify_cards.FACE_LAYOUT == 9
+    assert notify_cards.CARD_LAYOUT == 9 and notify_cards.REPLY_LAYOUT == 8
     new = notify_cards.card_content(led.db, card)
     legacy = notify_cards.card_content(led.db, {**card, "layout": 1})
     assert " · 起点 " in legacy["containers"][0]["text"]

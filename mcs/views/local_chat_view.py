@@ -19,7 +19,7 @@ from snapshot_access import table_exists
 from stamp_contract import STAMP_EMOJI
 from stamp_format import self_stamps, stamp_counts, thread_stamp_line
 from stamp_read import reaction_actor_summaries
-from structured_view import URGENCY_REVIEW_LINE, URGENT_REQUEST_LINE, structured_summary
+from structured_view import URGENCY_REVIEW_LINE, URGENT_REQUEST_LINE, tiered_summary
 from patient_context_view import SECTION_LABELS, observed_revisions
 from patient_context import extract_context
 import notify_views
@@ -453,6 +453,24 @@ class _PageReads:
         return self._cfg[0]
 
 
+def _summary_zones(zones, body):
+    """The tiered summary's zones for the screen. Each item lists where the shown body words it,
+    as UTF-16 offsets (the unit of a JavaScript string); a quote the body does not hold at that place is left out."""
+    def spans(item):
+        merged = []
+        for start, end in sorted({(ref.start, ref.end) for row in item.rows for ref in row.evidence_refs
+                                  if ref.start is not None and body[ref.start:ref.end] == ref.quote}):
+            if merged and start <= merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], end)
+            else:
+                merged.append([start, end])
+        return [[len(body[:start].encode("utf-16-le")) // 2, len(body[:end].encode("utf-16-le")) // 2]
+                for start, end in merged]
+    return [{"key": zone.key, "label": zone.label, "more": zone.more,
+             "items": [{"text": item.text, "inline": item.inline, "spans": spans(item)} for item in zone.items]}
+            for zone in zones]
+
+
 def _message(view, row, reads):
     keys = ("message_id", "project_id", "parent_id", "sender_name", "posted_at",
             "posted_at_ts", "body_state", "body_complete", "reply_count", "stored_replies",
@@ -464,9 +482,9 @@ def _message(view, row, reads):
                                  for item in row.get("patient_context") or []]
     result["parent_available"] = not row.get("parent_id") or row["parent_id"] in reads.parents
     result["body_text"] = None if deleted else row.get("body_text")
-    summary_lines, urgency = structured_summary(db, mid, drug_candidates=False,
-                                                plain=True, request_first=True, grouped=True)
+    summary_lines, urgency, zones = tiered_summary(db, mid, drug_candidates=False)
     result["summary_lines"] = [part for line in summary_lines for part in line.splitlines()]
+    result["summary_zones"] = _summary_zones(zones, result["body_text"] or "")
     sender = reads.senders[mid]
     result.update(profession=sender[0], organization=sender[1],
                   sender_self=row["is_self_sender"], sender_own_station=row["is_own_station_sender"])
@@ -487,7 +505,7 @@ def _message(view, row, reads):
     result["change_observed_at"] = revision[1] if revision and revision[0] == "full" else None
     result["deleted_observed_at"] = revision[1] if revision and revision[0] == "deleted" else None
     if deleted:
-        result.update(summary_lines=[], stamp_line="", patient_context=[], attachments=[],
+        result.update(summary_lines=[], summary_zones=[], stamp_line="", patient_context=[], attachments=[],
                       attachments_ocr=[], stamps=None, flags=None, summary_state=None, urgency=None)
     result["summary_state_label"] = (None if result["summary_state"] in (None, "done") else
                                      SUMMARY_UNKNOWN_LABEL if result["summary_state"] == "unknown"
@@ -544,7 +562,7 @@ def _stamps(metadata, actors):
 
 
 def _urgency(details):
-    """The urgency the post's summary words (structured_summary's reading), as fields."""
+    """The urgency the post's summary words (tiered_summary's reading), as fields."""
     if details is None:
         return None
     level = {"llm": "high", "rule": "flag"}.get(details["source"])
