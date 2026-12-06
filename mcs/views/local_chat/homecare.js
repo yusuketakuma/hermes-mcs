@@ -723,12 +723,18 @@ async function showToday() {
   shell.heading("今日の対応");
   const host = el("div", null, "hc-page");
   hcMain(host);
-  try {
-    const data = await api("followups");
-    if (!data.items.length) {host.append(el("p", "今日の対応待ちはありません。", "empty")); return;}
-    const list = el("div", null, "hc-card-list");
-    const labels = {mention: "宛先の確認", signal: "シグナル", urgent: "緊急", task: "期限のある作業", rx_period: "処方期間", own_unreacted: "自分の投稿の反応"};
-    const actionLabels = {confirmed: "確認した", assigned: "自分が担当する", deferred: "まとめへ回す", external_done: "MCSの外で対応済み"};
+  const labels = {mention: "宛先の確認", signal: "シグナル", urgent: "緊急", task: "期限のある作業", rx_period: "処方期間", own_unreacted: "自分の投稿の反応"};
+  const actionLabels = {confirmed: "確認した", assigned: "自分が担当する", deferred: "まとめへ回す", external_done: "MCSの外で対応済み"};
+  const filter = el("select");
+  filter.append(new Option("すべて", ""));
+  for (const [kind, label] of Object.entries(labels)) filter.append(new Option(label, kind));
+  filter.value = hc.todayKind || "";
+  filter.onchange = () => {hc.todayKind = filter.value; showToday();};
+  host.append(el("label", "種類 ", "hc-quiet"), filter);
+  const list = el("div", null, "hc-card-list");
+  host.append(list);
+
+  async function appendItems(data) {
     const itemIds = data.items.map(item => item.item_id).filter(Boolean);
     const marks = hc.enabled && itemIds.length
       ? await api("hc/followup-marks", {items: itemIds.join(",")}).catch(() => ({items: []}))
@@ -739,7 +745,7 @@ async function showToday() {
       const card = el("article", null, "hc-card");
       const title = el("button", `${labels[item.kind] || item.kind} — ${item.patient_name || `患者ID ${item.project_id}`}`, "linklike");
       title.onclick = () => {if (item.message_id) openLinkedMessage(item.project_id, item.message_id); else openLinkedPatient(item.project_id);};
-      card.append(title, el("p", `最終確認 ${postTime(item.last_seen_at)}`, "hc-quiet"));
+      card.append(title, el("p", `${item.reason} — 最終確認 ${postTime(item.last_seen_at)}`, "hc-quiet"));
       if (hc.enabled && item.item_id) {
         const actions = el("div", null, "hc-actions");
         for (const [action, label] of Object.entries(actionLabels)) {
@@ -757,8 +763,28 @@ async function showToday() {
       }
       list.append(card);
     }
-    host.append(list);
-  } catch (error) {host.append(el("p", error.message || "対応待ちを読めませんでした。", "empty"));}
+  }
+
+  async function load(cursor=null) {
+    const params = {};
+    if (hc.todayKind) params.kinds = hc.todayKind;
+    if (cursor) params.cursor = cursor;
+    const data = await api("followups", params);
+    await appendItems(data);
+    if (!cursor && !data.items.length) list.append(el("p", "今日の対応待ちはありません。", "empty"));
+    if (data.next_cursor) {
+      const more = el("button", "さらに表示", "small");
+      more.onclick = async () => {
+        more.remove();
+        try {await load(data.next_cursor);}
+        catch (error) {fail(error);}
+      };
+      list.append(more);
+    }
+  }
+
+  try {await load();}
+  catch (error) {host.append(el("p", error.message || "対応待ちを読めませんでした。", "empty"));}
 }
 
 function openLinkedPatient(projectId) {
