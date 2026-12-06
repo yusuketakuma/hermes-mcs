@@ -580,10 +580,10 @@ Hermes cron、手動crontab、旧抽出LaunchAgentを同時に登録しないで
 | `notify_max_age_h` | num | なし | この時間より古い投稿は通知しない。設定時は期間内の新規取込みを既読でも通知（既読投稿は投稿時刻が必要） |
 | `notify_all_replies` | bool | false | 新しく取得した返信を既読でも通知。通知期間（`notify_max_age_h`）は返信にも適用する。初回認識前の投稿、初回認識したグループで投稿時刻が不明のもの、履歴の一括取込みは対象外 |
 | `hermes_bin` | str | 自動検出 | `hermes` コマンドのパス |
-| `daily_digest.enabled` | bool | `false` | 朝の日次ダイジェスト（件数と ID のみ）を `notify_target` に送る |
+| `daily_digest.enabled` | bool | `false`（版の既定に従う） | 朝の日次ダイジェスト（件数と ID のみ）を `notify_target` に送る |
 | `daily_digest.hour_jst` | int(0-23) | `8` | 日次ダイジェストを送る時刻（JST。この時刻以降の最初の実行で1日1回） |
 | `daily_digest.include_names` | bool | `false` | 一覧の project ID に患者名を添える（送信先は `notify_target`） |
-| `periodic_summary.enabled` | bool | `false` | まとめ配信（前回のまとめ以降に届いた投稿の要約。患者名を含む）を使う |
+| `periodic_summary.enabled` | bool | `false`（版の既定に従う） | まとめ配信（前回のまとめ以降に届いた投稿の要約。患者名を含む）を使う |
 | `periodic_summary.target` | str | なし | まとめ配信の専用の送り先（`slack:<チャンネルID>`・`discord:<チャンネルID>`・`lineworks:<トークルームID>`）。Slack は `slack:new` で非公開チャンネル `mcs-matome` を自動作成して、そのIDに置き換える。Discord・LINE WORKS はチャンネル「MCSまとめ配信」を作って指定する。未設定ならチャットへは送らず、記録だけ残す。患者ごとの通知先へは送らない |
 | `periodic_summary.schedule` | list | 毎日 8:00〜20:00 に60分おき | まとめを出す時刻のルール。各ルールは `days`（`all`・`weekday`＝月〜金で `holidays` 以外・`holiday`＝土日と `holidays`、既定 `all`）と、`times`（例 `["07:30"]`）か `start`・`end`・`interval_min`（10〜720分）のどちらか。JST。書き方は [USER_GUIDE](USER_GUIDE.md) の「まとめ配信」 |
 | `periodic_summary.holidays` | list | `[]` | 土日と同じ扱いにする日付（例 `["2027-01-01"]`）。祝日は自動では判定しない |
@@ -595,7 +595,7 @@ Hermes cron、手動crontab、旧抽出LaunchAgentを同時に登録しないで
 | `discover_archived` | bool | `false` | アーカイブ済み患者も収集対象にする |
 | `trickle_pages` | int(1-40) | `3` | 1回の実行で履歴を遡るページ数 |
 | `job_budget_seconds` | num | 既定 | 内部処理の時間予算・秒 |
-| `signals.notify` | bool | `false` | アラートを通知に出す |
+| `signals.notify` | bool | `false`（版の既定に従う） | アラートを通知に出す |
 | `signals.digest` | bool | `true`（キー未設定時。ウィザード既定は `false`） | 複数候補をダイジェストにまとめる |
 | `signals.digest_interval_h` | num | 既定 | ダイジェスト間隔・時間 |
 | `signals.self_reaction_response` | bool | `false`（版の既定に従う） | 依頼投稿そのものに本人の承知・完了スタンプが観測されたら、薬剤師宛依頼の未応答候補から外す。見ました・他者のスタンプ・未取得は数えない。切替え時に既存候補のresolve・再openが起き得る（#22-D5） |
