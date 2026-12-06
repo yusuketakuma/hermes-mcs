@@ -72,6 +72,15 @@ def _unsent_update_notices(db, identity, start, end, after_id, now):
     return [row["event_id"] for row in rows if _notice_identity(loads_dict(row["payload"])) == identity]
 
 
+def _same_day_notice_count(db, identity, start, end, current_event_id):
+    rows = db.execute(
+        "SELECT payload FROM notify_outbox WHERE kind='update_notice' "
+        "AND state IN ('pending','in_flight','accepted','failed','suppressed') "
+        "AND event_id<>? AND created_at>=? AND created_at<?",
+        (current_event_id, start, end)).fetchall()
+    return sum(1 for row in rows if _notice_identity(loads_dict(row["payload"])) == identity) + 1
+
+
 def prepare_update_notice(ledger, ev):
     """まとめ対象の更新通知を必要に応じて日次要約へ変える。
 
@@ -118,7 +127,7 @@ def prepare_update_notice(ledger, ev):
         summary_payload = dict(payload)
         summary_payload["ops_aggregate"] = {
             "v": 1, "day": day, "notice_code": code,
-            "count": len(individual) + len(unsent) + 1,
+            "count": _same_day_notice_count(ledger.db, identity, start, end, row["event_id"]),
             "first_event_id": individual[0] if individual else row["event_id"],
         }
         frozen = json.dumps(summary_payload, ensure_ascii=False)

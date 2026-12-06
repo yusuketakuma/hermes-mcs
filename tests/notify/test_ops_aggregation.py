@@ -62,6 +62,25 @@ def test_same_notice_code_is_aggregated_even_when_content_differs(led, monkeypat
     assert len(sent) == 1 and "同じ種類の通知は今日すでに2件記録され" in sent[0]
 
 
+def test_requeued_summary_recount_includes_rows_already_suppressed(led, monkeypatch):
+    ids = [led.outbox_add("update_notice", None, {"text": "合成", "notice_code": "applied"}) for _ in range(3)]
+    monkeypatch.setattr(notify_flush, "_config", lambda: {"notify_system_target": "local"})
+    monkeypatch.setattr(mcs_util, "hermes_exe", lambda _: sys.executable)
+    calls = {"count": 0}
+    def budget_once(argv, content, *args, **kwargs):
+        calls["count"] += 1
+        raise notify_sender.SendBudget("send_budget_insufficient")
+    monkeypatch.setattr(notify_sender, "send", budget_once)
+    first = notify_flush.flush(led)
+    assert first["sent"] == 0 and first["suppressed"] == 2 and first["skipped"] == 1
+    sent = []
+    monkeypatch.setattr(notify_sender, "send", lambda argv, content, *a, **k: sent.append(content))
+    second = notify_flush.flush(led)
+    assert second["sent"] == 1 and len(sent) == 1
+    row = led.db.execute("SELECT payload FROM notify_outbox WHERE event_id=?", (ids[0],)).fetchone()
+    assert json.loads(row["payload"])["ops_aggregate"]["count"] == 3
+
+
 def test_duplicate_with_send_progress_is_never_suppressed(led, monkeypatch):
     led.outbox_add("update_notice", None, {"text": "合成", "notice_code": "applied"})
     second = led.outbox_add("update_notice", None, {"text": "合成", "notice_code": "applied"})
