@@ -193,3 +193,57 @@ def test_text_fallback_guard_holds_routine_posts_in_replace_mode(led, tmp_path, 
     ev = {"kind": "attachment_followup", "project_id": 1, "payload": jsonlib.dumps({"message_id": 100})}
     assert notify_flush._text_fallback_in_audience(assign_cfg(shared="replace"), ev, led.db) is False
     hc.close()
+
+def duty_homecare(tmp_path, monkeypatch, *, start_min, end_min):
+    """An unassigned patient, with one staff member on duty for the given window."""
+    import homecare_catalog
+    import homecare_records
+    import homecare_store
+    registry = homecare_catalog.registry(["pharmacy"])
+    hc = homecare_store.connect(tmp_path / "homecare.db", registry.modules)
+    me = homecare_records.create(hc, "staff", {"name": "合成 当番", "qualifications": ["pharmacy.pharmacist"]},
+                                 actor=None, registry=registry)
+    patient = homecare_records.create(hc, "patient", {"name": "合成 患者", "phone": "000-0000-0000"},
+                                      actor=me["staff_id"], registry=registry)
+    with hc:
+        hc.execute("INSERT INTO patient_mcs_links(patient_id,project_id,action,actor_staff_id,at) VALUES(?,?,?,?,?)",
+                   (patient["patient_id"], 1, "link", me["staff_id"], NOW))
+        hc.execute("INSERT INTO staff_identities(staff_id,kind,external_id,verified_by,verified_at) VALUES(?,?,?,?,?)",
+                   (me["staff_id"], "discord_user", "U100", me["staff_id"], NOW))
+        hc.execute("INSERT INTO staff_duties(staff_id,start_min,end_min,created_by,created_at) VALUES(?,?,?,?,?)",
+                   (me["staff_id"], start_min, end_min, me["staff_id"], NOW))
+    monkeypatch.setattr(notify_assignment, "_open_homecare",
+                        lambda: homecare_store.connect_readonly(tmp_path / "homecare.db"))
+    return hc
+
+
+def test_duty_window_adds_the_duty_route_for_unassigned_patients(led, tmp_path, monkeypatch):
+    _seed_thread(led)
+    hc = duty_homecare(tmp_path, monkeypatch, start_min=0, end_min=1439)
+    ev = _intent(led, payload={"message_ids": [100]})
+    outcome = _dispatch(led, ev, cfg=assign_cfg(), now=NOW)
+    assert outcome["dispatched"] is True and outcome["cards"] == 2
+    assert sorted(card["channel_id"] for card in cards(led)) == ["ch-assignee", "ch1"]
+    hc.close()
+
+
+def test_outside_the_duty_window_unassigned_stays_on_the_shared_route(led, tmp_path, monkeypatch):
+    _seed_thread(led)
+    hc = duty_homecare(tmp_path, monkeypatch, start_min=1, end_min=2)
+    ev = _intent(led, payload={"message_ids": [100]})
+    outcome = _dispatch(led, ev, cfg=assign_cfg(), now=NOW)
+    assert outcome["dispatched"] is True and outcome["cards"] == 1
+    assert [card["channel_id"] for card in cards(led)] == ["ch1"]
+    hc.close()
+
+
+def test_ended_duty_window_stops_the_duty_copy(led, tmp_path, monkeypatch):
+    _seed_thread(led)
+    hc = duty_homecare(tmp_path, monkeypatch, start_min=0, end_min=1439)
+    hc.execute("UPDATE staff_duties SET ended_at=?, ended_by=1", (NOW,))
+    hc.commit()
+    ev = _intent(led, payload={"message_ids": [100]})
+    outcome = _dispatch(led, ev, cfg=assign_cfg(), now=NOW)
+    assert outcome["dispatched"] is True and outcome["cards"] == 1
+    hc.close()
+

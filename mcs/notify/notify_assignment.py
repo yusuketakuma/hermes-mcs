@@ -83,6 +83,53 @@ def assigned_route_id(cfg, project_id) -> str | None:
         hc.close()
 
 
+def _route_for_staff(hc, stg, staff_ids) -> list[str]:
+    """Route ids reachable for the given staff through their verified external identities."""
+    if not staff_ids:
+        return []
+    marks = ",".join("?" for _ in staff_ids)
+    out = []
+    for row in hc.execute(
+            f"""SELECT kind,external_id FROM staff_identities
+               WHERE staff_id IN ({marks}) AND ended_at IS NULL
+               ORDER BY staff_id, identity_id""", staff_ids):
+        prefix = {"slack_user": "slack:", "discord_user": "discord:",
+                  "lineworks_user": "lineworks:"}.get(row[0])
+        if prefix is None:
+            continue
+        route_id = stg["routes"].get(prefix + row[1])
+        if route_id is not None and route_id not in out:
+            out.append(route_id)
+    return out
+
+
+def duty_route_ids(cfg, now=None) -> list[str]:
+    """Route ids of the staff on duty at ``now`` (epoch), empty outside duty windows.
+
+    The duty window uses the office clock (JST); a window whose start is after its end
+    spans midnight. The ledger being unreadable means no duty routing — the shared and
+    assignee routes still carry the event.
+    """
+    stg = settings(cfg)
+    if stg is None or not stg["routes"]:
+        return []
+    hc = _open_homecare()
+    if hc is None:
+        return []
+    try:
+        import time as time_mod
+        from mcs_queries import JST
+        import homecare_duties
+        import datetime
+        local = datetime.datetime.fromtimestamp(now if now is not None else time_mod.time(), tz=JST)
+        staff_ids = homecare_duties.duty_staff_ids(hc, local.hour * 60 + local.minute)
+        return _route_for_staff(hc, stg, staff_ids)
+    except (sqlite3.Error, RuntimeError, OSError):
+        return []
+    finally:
+        hc.close()
+
+
 def routes_for_event(cfg, project_id, *, always_pass: bool) -> list[dict]:
     """Canonical routes this event fans out to, default route first.
 
@@ -94,11 +141,19 @@ def routes_for_event(cfg, project_id, *, always_pass: bool) -> list[dict]:
     route_id = assigned_route_id(cfg, project_id)
     assignee = notify_scope.route_by_id(cfg, route_id) if route_id else None
     stg = settings(cfg)
-    if assignee is None or stg is None:
-        return [default] if default is not None else []
-    out = [assignee]
-    if always_pass or stg["shared"] == "keep":
-        if default is not None \
-                and notify_scope.route_scope(default) != notify_scope.route_scope(assignee):
-            out.append(default)
+    out = []
+    if assignee is not None and stg is not None:
+        out.append(assignee)
+        if always_pass or stg["shared"] == "keep":
+            if default is not None \
+                    and notify_scope.route_scope(default) != notify_scope.route_scope(assignee):
+                out.append(default)
+    elif default is not None:
+        out.append(default)
+    if stg is not None:
+        for duty_id in duty_route_ids(cfg):
+            route = notify_scope.route_by_id(cfg, duty_id)
+            if route is not None and all(
+                    notify_scope.route_scope(route) != notify_scope.route_scope(seen) for seen in out):
+                out.append(route)
     return out

@@ -310,9 +310,73 @@ async function loadStaff() {
   }
 }
 const IDENTITY_KINDS = {slack_user: "Slack", discord_user: "Discord", lineworks_user: "LINE WORKS", mcs_sender: "MCS"};
+function dutyManager(person) {
+  const section = el("section", null, "hc-duties");
+  const fmt = min => `${String(Math.floor(min / 60)).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`;
+  const parse = value => {
+    const match = /^(\d{1,2}):(\d{2})$/.exec(value || "");
+    if (!match) return null;
+    const min = Number(match[1]) * 60 + Number(match[2]);
+    return min >= 0 && min <= 1439 && Number(match[1]) < 24 && Number(match[2]) < 60 ? min : null;
+  };
+  const render = () => {
+    section.replaceChildren(el("h3", "当番の時間帯"));
+    const me = hc.staff.find(x => x.staff_id === hc.actor), canManage = Boolean(me?.admin);
+    const active = (person.duties || []).filter(row => !row.ended_at);
+    if (!active.length) section.append(el("p", "登録されている当番はありません。", "state-note"));
+    const list = el("ul", null, "hc-identity-list");
+    for (const row of active) {
+      const item = el("li"), end = el("button", "終了", "reply-link");
+      item.append(`${fmt(row.start_min)}〜${fmt(row.end_min)}${row.start_min >= row.end_min ? "（日またぎ）" : ""}`);
+      if (canManage) {
+        end.type = "button";
+        end.onclick = async () => {
+          if (!globalThis.confirm(`${person.name}の当番 ${fmt(row.start_min)}〜${fmt(row.end_min)} を終了します。`)) return;
+          try {
+            const answer = await hcPost("duty.end", {id: row.duty_id}, {quiet: true});
+            person.duties = (person.duties || []).map(x => x.duty_id === row.duty_id ? answer.record : x);
+            render();
+          } catch (error) {globalThis.alert(error.message || "終了できませんでした");}
+        };
+        item.append(" ", end);
+      }
+      list.append(item);
+    }
+    if (active.length) section.append(list);
+    if (!canManage) {
+      if (active.length) section.append(el("p", "当番の登録・終了は管理者だけができます。", "state-note"));
+      return;
+    }
+    const formNode = el("form", null, "hc-form"), start = el("input"), endInput = el("input"), save = el("button", "当番を登録", "button button-primary"), message = el("p", null, "state-note");
+    start.type = "time"; start.name = "start"; endInput.type = "time"; endInput.name = "end";
+    const startLabel = el("label", null, "hc-field"), endLabel = el("label", null, "hc-field");
+    startLabel.append(el("span", "開始"), start);
+    endLabel.append(el("span", "終了"), endInput);
+    formNode.append(startLabel, endLabel, save, message);
+    section.append(el("p", "当番の時間帯は、この職員の経路にも通知が届きます。開始が終了より遅い指定（例: 20:00〜08:00）は日をまたぐ当番です。", "state-note"), formNode);
+    formNode.onsubmit = async event => {
+      event.preventDefault(); message.textContent = "";
+      const startMin = parse(start.value), endMin = parse(endInput.value);
+      if (startMin === null || endMin === null || startMin === endMin) {
+        message.textContent = "開始と終了を違う時刻で入力してください。";
+        return;
+      }
+      save.disabled = true;
+      try {
+        const answer = await hcPost("duty.create", {values: {staff_id: person.staff_id, start_min: startMin, end_min: endMin}}, {quiet: true});
+        person.duties = [answer.record, ...(person.duties || [])];
+        render();
+      } catch (error) {
+        message.textContent = error.message || "登録できませんでした"; save.disabled = false;
+      }
+    };
+  };
+  render();
+  return section;
+}
 function identityManager(person, refresh) {
   const wrap = el("div"), form = recordForm("staff", STAFF_FORM, person, refresh), section = el("section", null, "hc-identities");
-  wrap.append(form, section);
+  wrap.append(form, section, dutyManager(person));
   const render = () => {
     section.replaceChildren(el("h3", "外部の利用者ID"));
     const me = hc.staff.find(s => s.staff_id === hc.actor), canManage = Boolean(me?.admin);
