@@ -114,6 +114,31 @@ def test_residency_write_path_validates_audits_and_keeps_one_residency_at_a_time
     assert homecare_api.error_body(homecare_store.Conflict("already_resident")) == {"error": "already_resident"}
 
 
+def test_a_closed_stays_start_day_is_checked_against_its_own_days_only(db):
+    """Moving a closed stay's first day is refused only when its own [start, end] really overlaps another stay."""
+    actor = _actor(db)
+    facility, _unit = _place(db, actor)
+    elsewhere = _write(db, "facility.create", {"values": {"name": "合成施設2"}, "actor": actor})["record"]["facility_id"]
+    patient = _patient(db, actor, "合成 入居")
+    first = _start(db, actor, patient, facility, "2026-03-01")
+    _write(db, "residency.end", {"id": first["residency_id"], "ended_on": "2026-04-30", "expected_version": 1,
+                                 "actor": actor})
+    later = _start(db, actor, patient, elsewhere, "2026-05-01")  # still open
+    moved = _write(db, "residency.update", {"id": first["residency_id"], "expected_version": 2,
+                                            "values": {"started_on": "2026-02-01"}, "actor": actor})["record"]
+    assert (moved["started_on"], moved["ended_on"], moved["version"]) == ("2026-02-01", "2026-04-30", 3)
+    # The open stay's own start still may not reach back into the closed stay's days.
+    with pytest.raises(homecare_store.Conflict, match="already_resident"):
+        _write(db, "residency.update", {"id": later["residency_id"], "expected_version": 1,
+                                        "values": {"started_on": "2026-04-30"}, "actor": actor})
+    assert _write(db, "residency.update", {"id": later["residency_id"], "expected_version": 1,
+                                           "values": {"started_on": "2026-05-02"}, "actor": actor})["record"]["version"] == 2
+    # A closed stay moved past its own last day is an input error, not a conflict.
+    with pytest.raises(records.InvalidFields):
+        _write(db, "residency.update", {"id": first["residency_id"], "expected_version": 3,
+                                        "values": {"started_on": "2026-05-01"}, "actor": actor})
+
+
 def test_the_table_refuses_impossible_dates_and_two_open_residencies(db):
     actor = _actor(db)
     facility, _unit = _place(db, actor)

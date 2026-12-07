@@ -196,6 +196,13 @@ def _clean_residency(values):
     return row
 
 
+def _overlaps_residency(db, patient_id, started_on, ended_on=None, *, own=None):
+    """Another residency of the patient shares a day with ``[started_on, ended_on]`` (an open end runs on for ever)."""
+    return db.execute("SELECT 1 FROM patient_residencies WHERE patient_id=? AND residency_id IS NOT ? "
+                      "AND (ended_on IS NULL OR ended_on>=?) AND (? IS NULL OR started_on<=?)",
+                      (patient_id, own, started_on, ended_on, ended_on)).fetchone() is not None
+
+
 def start_residency_tx(db, values, *, actor):
     """The checked residency start inside a caller's transaction."""
     if not db.in_transaction:
@@ -210,8 +217,7 @@ def start_residency_tx(db, values, *, actor):
             (row["unit_id"], row["facility_id"])).fetchone() is None:
         raise records.InvalidFields(["unit_id"])
     # An open residency, or a closed one still running on the new first day, must be ended first.
-    if db.execute("SELECT 1 FROM patient_residencies WHERE patient_id=? AND (ended_on IS NULL OR ended_on>=?)",
-                  (row["patient_id"], row["started_on"])).fetchone():
+    if _overlaps_residency(db, row["patient_id"], row["started_on"]):
         raise homecare_store.Conflict("already_resident")
     created = {**row, "ended_on": None}
     created["residency_id"] = db.execute(
@@ -306,8 +312,7 @@ def import_candidates(db, values, *, actor):
             # The candidate list was read earlier: a patient since ended or placed is named, not imported.
             if patient["status"] != "active":
                 raise records.InvalidFields([f"residents.{patient['patient_id']}"])
-            if db.execute("SELECT 1 FROM patient_residencies WHERE patient_id=? AND (ended_on IS NULL OR ended_on>=?)",
-                          (patient["patient_id"], started_on)).fetchone():
+            if _overlaps_residency(db, patient["patient_id"], started_on):
                 raise _resident_conflict(patient["patient_id"])
         if len(keys) != 1 or "" in keys:
             raise records.InvalidFields(["residents"])
@@ -363,13 +368,13 @@ def update_residency(db, residency_id, values, *, expected_version, actor):
                 "SELECT 1 FROM facility_units WHERE unit_id=? AND facility_id=? AND (active=1 OR unit_id=?)",
                 (unit_id, before["facility_id"], before["unit_id"])).fetchone() is None:
             raise records.InvalidFields(["unit_id"])
-        if merged["started_on"] != before["started_on"] and db.execute(
-                "SELECT 1 FROM patient_residencies WHERE patient_id=? AND residency_id!=? "
-                "AND (ended_on IS NULL OR ended_on>=?)",
-                (before["patient_id"], residency_id, merged["started_on"])).fetchone():
-            raise homecare_store.Conflict("already_resident")
         if before["ended_on"] is not None and merged["started_on"] > before["ended_on"]:
             raise records.InvalidFields(["started_on"])
+        # Only a real overlap with the edited stay's own days refuses: a closed stay's start can move freely
+        # between the patient's other stays.
+        if merged["started_on"] != before["started_on"] and _overlaps_residency(
+                db, before["patient_id"], merged["started_on"], before["ended_on"], own=residency_id):
+            raise homecare_store.Conflict("already_resident")
         db.execute("UPDATE patient_residencies SET unit_id=?,started_on=?,room_label=?,round_order=?,note=?,"
                    "version=version+1 WHERE residency_id=? AND version=?",
                    (unit_id, merged["started_on"], room_label, round_order, note, residency_id, expected_version))
