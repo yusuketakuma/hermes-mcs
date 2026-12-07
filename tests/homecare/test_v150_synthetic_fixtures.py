@@ -190,5 +190,5 @@ def test_v150_documents_and_label_definitions_are_aligned():
     labeler = (ROOT / ".github" / "labeler.yml").read_text(encoding="utf-8")
     assert "mcs/homecare/**" in labeler
     module_contract = (ROOT / "docs" / "specs" / "homecare-module-contract.md").read_text(encoding="utf-8")
-    for word in ["notices", "schedule_checks", "importers", "suggesters", "drafters", "outputs", "event_kinds", "system_actors"]:
+    for word in ["outlook_kinds", "notices", "schedule_checks", "importers", "suggesters", "drafters", "outputs", "event_kinds", "system_actors"]:
         assert word in module_contract

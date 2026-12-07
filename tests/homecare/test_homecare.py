@@ -54,9 +54,11 @@ def test_modules_declare_only_their_own_namespace_and_unknown_modules_are_refuse
     assert REGISTRY.describe()["roles"]["pharmacy.primary_pharmacist"]["requires"] == ["pharmacy.pharmacist"]
 
 
-def test_module_contract_carries_feature_declaration_slots_without_core_changes():
+def test_module_contract_carries_feature_declaration_slots_without_core_changes(db):
     nursing = homecare_modules.Module(
         "nursing", "訪問看護",
+        outlook_kinds={"nursing.order_expiry": "指示書の期限"},
+        api=SimpleNamespace(read=lambda db, route, params: {"items": []}, write=lambda db, op, body, *, actor: {}),
         notices={"nursing.order_expiry": "指示書の期限"},
         schedule_checks={"nursing.visit_frequency": "訪問回数"},
         importers={"nursing.claims": "請求データ"},
@@ -67,11 +69,18 @@ def test_module_contract_carries_feature_declaration_slots_without_core_changes(
         system_actors={"nursing.import": homecare_modules.SystemActor("取込", ("visit.",))})
     registry = homecare_modules.Registry([nursing])
     described = registry.describe()
+    assert described["outlook_kinds"] == {"nursing.order_expiry": "指示書の期限"}
     assert described["notices"] == {"nursing.order_expiry": "指示書の期限"}
     assert described["event_kinds"] == {"nursing.office_work": "所内業務", **{code: label for code, label in homecare_modules.CORE.event_kinds.items()}}
     assert registry.system_actor("nursing.import", "visit.create") == "取込"
+    actor = first_staff(db)["staff_id"]
+    row = patient(db, actor)
+    sheet = homecare_api.sheet(db, row["patient_id"], registry=registry, mcs_patients=list)
+    assert sheet["modules"] == {}  # sheet/outlook/tasks may be omitted until a feature issue implements them
     with pytest.raises(ValueError, match="namespace"):
         homecare_modules.Module("nursing", "訪問看護", notices={"core.notice": "coreの符号"})
+    with pytest.raises(ValueError, match="namespace"):
+        homecare_modules.Module("nursing", "訪問看護", outlook_kinds={"pharmacy.next_prescription": "次回処方"})
 
 
 def test_system_audit_names_a_declared_actor_and_never_a_staff_member(db):
