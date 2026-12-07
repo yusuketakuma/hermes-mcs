@@ -26,9 +26,12 @@ FEEDBACK_FIELDS = (("summary", "要約"), ("urgency", "緊急度"), ("meds", "�
 DISMISS_REASONS = (("false_positive", "誤検知"), ("already_handled", "対応済み"),
                    ("duplicate", "重複"), ("out_of_scope", "対象外"),
                    ("other", "その他"))
+HANDLED_OUTSIDE_CHANNELS = (("phone", "電話"), ("fax", "FAX"), ("in_person", "対面"),
+                            ("other", "その他"))
 TASK_REASON = "通知カードからタスク作成"
 STAFF_OPTIONS = 25
 MODAL_TITLES = {"request": "タスク作成", "dismiss": "候補を却下",
+                "handled_outside": "MCSの外で対応済み",
                 "report": "抽出の誤りを報告", "search": "この患者を検索",
                 "drugsearch": "薬剤を検索", "digest": "サマリー（絞込み）",
                 "stamp": "MCSスタンプ"}
@@ -91,6 +94,13 @@ def modal_fields(action: str, form: dict | None = None,
                  "options": list(DISMISS_REASONS), "default": None},
                 {"id": "note", "label": "メモ（任意）", "required": False,
                  "multiline": True, "max": 2000, "default": ""}]
+    if action == "handled_outside":
+        return [{"id": "channel", "label": "対応手段", "required": True,
+                 "options": list(HANDLED_OUTSIDE_CHANNELS), "default": None},
+                {"id": "reason", "label": "対応内容と理由（必須）", "required": True,
+                 "multiline": True, "max": 2000, "default": ""},
+                {"id": "note", "label": "メモ（任意）", "required": False,
+                 "multiline": True, "max": 500, "default": ""}]
     if action == "stamp":
         return stamp_fields(form)
     if action == "search":
@@ -255,6 +265,22 @@ def dismiss_attrs(fields: dict):
     if "reason_code" in fields:
         return "却下理由を選択してください。"
     return (note, None) if note else "理由の入力が必要です。"
+
+
+def handled_outside_attrs(fields: dict):
+    """MCS外対応 modal values -> (channel, reason, note) or an error string."""
+    channel = (fields.get("channel") or "").strip()
+    if channel not in dict(HANDLED_OUTSIDE_CHANNELS):
+        return "対応手段を選択してください。"
+    reason = (fields.get("reason") or "").strip()
+    if not reason:
+        return "対応内容と理由の入力が必要です。"
+    if len(reason) > 2000:
+        return "理由は2000文字以内で入力してください。"
+    note = (fields.get("note") or "").strip()
+    if len(note) > 500:
+        return "メモは500文字以内で入力してください。"
+    return channel, reason, note or None
 
 
 def search_query(fields: dict, *, action: str = "search") -> str | None:

@@ -419,6 +419,13 @@ def preview_text(action: str, payload: dict, markdown: bool, target: str | None 
                 + (f"理由: {reason}\n" if reason != code else "")
                 + "確定すると、この候補を却下済みにし、あなたの名前と理由を記録します。"
                 + CONFIRM_TTL_NOTE)
+    if action == "handled_outside":
+        channel = dict(forms.HANDLED_OUTSIDE_CHANNELS).get(payload.get("channel"), "?")
+        return (f"{bold}確認 — MCSの外で対応済み{bold}\n" + about
+                + f"手段: {channel}\n理由: {lit(payload['reason'])}\n"
+                + (f"メモ: {lit(payload['note'])}\n" if payload.get("note") else "")
+                + "確定すると、この候補を却下せず、MCSの外で対応した記録として残します。"
+                + CONFIRM_TTL_NOTE)
     if action == "report":
         return (f"{bold}確認 — 抽出の誤り報告{bold}\n" + about +
                 f"箇所: {dict(forms.FEEDBACK_FIELDS).get(payload['field'], '?')}\n"
