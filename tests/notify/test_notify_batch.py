@@ -8,11 +8,6 @@ from notify_testkit import CFG, NOW, _dispatch, _intent, _seed_thread, _llm_extr
 __all__ = ["led"]
 
 
-def batch_cfg():
-    cfg = {"notify": {**CFG["notify"], "batch": {"enabled": True, "window_minutes": 120}},
-           "signals": dict(CFG["signals"])}
-    return cfg
-
 
 def level(led, value="digest_only", pid=1):
     led.db.execute(
@@ -221,3 +216,53 @@ def test_batch_body_plan_and_tasks_span_the_batch_not_one_thread(led):
     items, _tokens = notify_actions._thread_tasks(led.db, card,
         {"need_source_gen": 0, "need_manifest_id": 0, "need_ui_rev": 0}, NOW)
     assert [item["title"] for item in items] == ["別スレッドの依頼"]
+
+
+
+def batch_cfg(grouping="patient"):
+    return {"notify": {**CFG["notify"],
+            "batch": {"enabled": True, "window_minutes": 120, "grouping": grouping}},
+            "signals": dict(CFG["signals"])}
+
+
+def facility_homecare(tmp_path, monkeypatch, *, unit=True):
+    import homecare_catalog
+    import homecare_store
+    registry = homecare_catalog.registry(["pharmacy"])
+    hc = homecare_store.connect(tmp_path / "homecare.db", registry.modules)
+    with hc:
+        hc.execute("INSERT INTO staff(name,created_at,updated_at) VALUES('s','2024-01-01','2024-01-01')")
+        hc.execute("INSERT INTO patients(name,created_at,updated_at) VALUES('p','2024-01-01','2024-01-01')")
+        hc.execute("INSERT INTO facilities(name,created_at,updated_at) VALUES('施設A','2024-01-01','2024-01-01')")
+        if unit:
+            hc.execute("INSERT INTO facility_units(facility_id,name,created_at,updated_at) VALUES(1,'ユニット1','2024-01-01','2024-01-01')")
+        hc.execute("INSERT INTO patient_mcs_links(patient_id,project_id,action,actor_staff_id,at) VALUES(1,1,'link',1,'2024-01-01')")
+        hc.execute("INSERT INTO patient_residencies(patient_id,facility_id,unit_id,started_on)"
+                   " VALUES(1,1,?,?)", (1 if unit else None, '2024-01-01'))
+    monkeypatch.setattr(notify_batch, "_open_homecare",
+                        lambda: homecare_store.connect_readonly(tmp_path / "homecare.db"))
+    return hc
+
+
+def test_batch_grouping_validation():
+    import mcs_config
+    assert not mcs_config.validate_notify({"batch": {"grouping": "facility"}})
+    assert mcs_config.validate_notify({"batch": {"grouping": "wing"}})
+
+
+def test_residency_group_resolves_facility_and_unit(tmp_path, monkeypatch):
+    import notify_batch
+    hc = facility_homecare(tmp_path, monkeypatch)
+    assert notify_batch.residency_group(batch_cfg("patient"), 1, today="2025-01-10") is None
+    assert notify_batch.residency_group(batch_cfg("facility"), 1, today="2025-01-10") == ("facility", 1)
+    assert notify_batch.residency_group(batch_cfg("unit"), 1, today="2025-01-10") == ("unit", 1)
+    assert notify_batch.residency_group(batch_cfg("facility"), 99, today="2025-01-10") is None
+    assert notify_batch.residency_group(batch_cfg("facility"), 1, today="2020-01-01") is None
+    hc.close()
+
+
+def test_unit_grouping_falls_back_to_facility_without_unit(tmp_path, monkeypatch):
+    import notify_batch
+    hc = facility_homecare(tmp_path, monkeypatch, unit=False)
+    assert notify_batch.residency_group(batch_cfg("unit"), 1, today="2025-01-10") == ("facility", 1)
+    hc.close()

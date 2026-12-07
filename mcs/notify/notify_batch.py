@@ -28,7 +28,53 @@ def settings(cfg) -> dict | None:
                 start = 22
             else:
                 end = 7
-    return {"window_s": window * 60, "night_start_hour": start, "night_end_hour": end}
+    grouping = batch.get("grouping", "patient")
+    if grouping not in ("patient", "facility", "unit"):
+        grouping = "patient"
+    return {"window_s": window * 60, "night_start_hour": start, "night_end_hour": end,
+            "grouping": grouping}
+
+
+def _open_homecare():
+    import os
+    import homecare_store
+    path = os.environ.get("MCS_HOMECARE_DB", os.path.expanduser("~/.mcs/data/homecare.db"))
+    if not os.path.exists(path):
+        return None
+    try:
+        return homecare_store.connect_readonly(path)
+    except Exception:
+        return None
+
+
+def residency_group(cfg, project_id: int, *, today: str) -> tuple[str, int] | None:
+    """The facility or unit grouping key of a project's residents on ``today``,
+    or None when no linked patient is resident. ``patient`` grouping never applies here."""
+    stg = settings(cfg)
+    if stg is None or stg["grouping"] == "patient" or not project_id:
+        return None
+    hc = _open_homecare()
+    if hc is None:
+        return None
+    try:
+        import homecare_links
+        patients = homecare_links.patients_of(hc, project_id)
+        if not patients:
+            return None
+        marks = ",".join("?" for _ in patients)
+        row = hc.execute(
+            "SELECT facility_id,unit_id FROM patient_residencies r WHERE r.patient_id IN (" + marks + ")"
+            " AND r.started_on<=? AND (r.ended_on IS NULL OR r.ended_on>=?)"
+            " ORDER BY r.residency_id LIMIT 1", (*patients, today, today)).fetchone()
+        if row is None:
+            return None
+        if stg["grouping"] == "unit":
+            if row["unit_id"]:
+                return ("unit", row["unit_id"])
+            return ("facility", row["facility_id"])
+        return ("facility", row["facility_id"])
+    finally:
+        hc.close()
 
 
 def _night_adjusted(end_ts: float, start_hour: int, end_hour: int) -> float:

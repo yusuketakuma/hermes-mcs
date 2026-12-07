@@ -377,11 +377,14 @@ def validate_notify(ntf: dict) -> list[str]:
         if not isinstance(batch, dict):
             errors.append("notify.batch: JSONオブジェクト（キーと値の組）を指定してください")
         else:
-            extra = sorted(set(batch) - {"enabled", "window_minutes", "night_start_hour", "night_end_hour"})
+            extra = sorted(set(batch) - {"enabled", "window_minutes", "night_start_hour", "night_end_hour", "grouping"})
             if extra:
                 errors.append(f"notify.batch: 使えない項目があります（{', '.join(extra)}）")
             if "enabled" in batch and type(batch["enabled"]) is not bool:
                 errors.append("notify.batch.enabled: true（有効）かfalse（無効）を指定してください")
+            if "grouping" in batch and batch["grouping"] not in ("patient", "facility", "unit"):
+                errors.append('notify.batch.grouping: "patient"（患者ごと・既定）、'
+                              '"facility"（施設ごと）、"unit"（ユニットごと）から選んでください')
             if "window_minutes" in batch:
                 err = _int_range(15, 720)(batch["window_minutes"])
                 if err:
