@@ -518,9 +518,20 @@ def _event_routes(db, cfg, row, frozen):
     default = notify_scope.default_route(cfg)
     group = frozen.get("group") if isinstance(frozen, dict) else None
     facility_batch = isinstance(group, list) and len(group) == 2 and group[0] in ("facility", "unit")
-    if row["kind"] != "new_messages" or not isinstance(frozen, dict) or facility_batch \
+    if row["kind"] != "new_messages" or not isinstance(frozen, dict) \
             or not positive(row["project_id"]) or notify_assignment.settings(cfg) is None:
         return [default] if default is not None else []
+    if facility_batch:
+        # A facility batch is shared-route delivery; the duty window still applies,
+        # since the on-call staff cover every patient of the office during their shift.
+        routes = [default] if default is not None else []
+        for duty_id in notify_assignment.duty_route_ids(cfg):
+            route = notify_scope.route_by_id(cfg, duty_id)
+            if route is not None and notify_scope.route_scope(route) is not None \
+                    and all(notify_scope.route_scope(route) != notify_scope.route_scope(seen)
+                            for seen in routes):
+                routes.append(route)
+        return routes
     import notify_levels
     ids = [m for m in (frozen.get("message_ids") or []) if positive(m)]
     always_pass = not ids or any(

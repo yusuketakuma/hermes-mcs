@@ -247,3 +247,26 @@ def test_ended_duty_window_stops_the_duty_copy(led, tmp_path, monkeypatch):
     assert outcome["dispatched"] is True and outcome["cards"] == 1
     hc.close()
 
+def test_facility_batch_reaches_the_duty_route_during_the_window(led, tmp_path, monkeypatch):
+    """A facility/unit batch is shared-route delivery, but the duty copy still applies."""
+    import notify_cards
+    hc = duty_homecare(tmp_path, monkeypatch, start_min=0, end_min=1439)
+    cfg = assign_cfg()
+    row = {"kind": "new_messages", "project_id": 1}
+    frozen = {"message_ids": [100], "group": ["facility", 1]}
+    routes = notify_cards._event_routes(led.db, cfg, row, frozen)
+    channels = sorted(r.get("channel_id") for r in routes)
+    assert channels == ["ch-assignee", "ch1"]
+    hc.close()
+
+
+def test_facility_batch_outside_the_window_stays_on_the_shared_route(led, tmp_path, monkeypatch):
+    import notify_cards
+    hc = duty_homecare(tmp_path, monkeypatch, start_min=1, end_min=2)
+    cfg = assign_cfg()
+    row = {"kind": "new_messages", "project_id": 1}
+    frozen = {"message_ids": [100], "group": ["unit", 1]}
+    routes = notify_cards._event_routes(led.db, cfg, row, frozen)
+    assert [r.get("channel_id") for r in routes] == ["ch1"]
+    hc.close()
+
