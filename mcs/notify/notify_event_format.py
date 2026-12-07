@@ -297,19 +297,25 @@ def format_event(ledger, ev, config) -> tuple[str, list[tuple[str, str]]]:
             # fixed (a partly sent one finishes: its remaining chunks do not depend on the schedule)
             raise semantic_send_gate.DeferredSend("periodic_summary_config_invalid")
         # like a patient's own notification (notify_flush._archive_dispatch), an archived patient's
-        # entries are not sent: a summary not yet started goes out without them (and says so); a
-        # partly sent one, or one queued by an older version with only its text, is held back whole
+        # entries are not sent: a summary not yet started is fixed without them (and says so) before
+        # its first part goes out, so a resumed send relays the same parts; a patient archived among
+        # those still listed after a part went out, or a summary queued by an older version with
+        # only its text, holds the rest back
         listed = payload.get("project_ids")
         if not isinstance(listed, list) or any(type(pid) is not int for pid in listed):
             raise ValueError("payload_invalid")
         archived = {pid for pid in listed if ledger.is_archived(pid)}
         if archived:
             import notify_periodic_summary
-            text = None if notify_flush._has_sent_progress(ev) else \
-                notify_periodic_summary.text_without_archived(ledger.db, payload, archived)
-            if text is None:
+            trimmed = None if notify_flush._has_sent_progress(ev) else \
+                notify_periodic_summary.payload_without_archived(ledger.db, payload, archived)
+            if trimmed is None:
                 raise semantic_send_gate.StaleSend("periodic_summary_archived")
-            return text, []
+            fixed = json.dumps(trimmed, ensure_ascii=False)
+            ledger.outbox_set_payload(ev["event_id"], fixed)
+            if isinstance(ev, dict):
+                ev["payload"] = fixed        # the flush's own snapshot follows the fixed payload
+            return trimmed["text"], []
     if ev["kind"] in ("task_reminder", "daily_digest", "periodic_summary"):
         # Frozen text like semantic_notice — sanitized at enqueue time
         # (mentions defused), the sender just relays it.

@@ -353,6 +353,21 @@ def maybe_issue(ledger, cfg, now=None) -> int:
     return 1
 
 
+def payload_without_archived(db, payload, archived) -> dict | None:
+    """The queued payload fixed without ``archived`` patients: its text re-rendered from the record,
+    those patients dropped from ``project_ids`` and kept in ``archived_project_ids`` (so a later trim
+    leaves them out too). None when the text cannot be re-rendered (see ``text_without_archived``)."""
+    earlier = payload.get("archived_project_ids")
+    omitted = set(archived) | {pid for pid in (earlier if isinstance(earlier, list) else [])
+                               if type(pid) is int}
+    text = text_without_archived(db, payload, omitted)
+    if text is None:
+        return None
+    return {**payload, "text": text,
+            "project_ids": [pid for pid in payload["project_ids"] if pid not in omitted],
+            "archived_project_ids": sorted(omitted)}
+
+
 def text_without_archived(db, payload, archived) -> str | None:
     """The queued summary's text again without the entries of ``archived`` patients and with a note
     saying so, or None when the event froze only its text (queued by an older version) or its record is gone."""

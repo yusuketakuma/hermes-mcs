@@ -101,6 +101,12 @@ class LedgerOutboxMixin:
               time.time(), event_id))
         self.db.commit()
 
+    def outbox_set_payload(self, event_id: int, payload: str):
+        """Fix an event's payload before its first part is sent, so a resumed send relays it unchanged."""
+        self.db.execute("UPDATE notify_outbox SET payload=?,updated_at=? WHERE event_id=?",
+                        (payload, time.time(), event_id))
+        self.db.commit()
+
     def outbox_hold(self, event_id: int, reason: str | None = None):
         """Quarantine an event whose partial-send receipt is unsafe;
         `reason` is a stable code recorded as progress.hold_reason."""

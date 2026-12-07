@@ -361,6 +361,74 @@ def test_a_queued_summary_drops_only_the_archived_patients_entries(led, monkeypa
         notify_flush._format_event(led, _events(led)[-1])
 
 
+def _three_patient_summary(led):
+    _patient(led, 1)
+    _patient(led, 2, name="合成 花子")
+    _patient(led, 3, name="合成 次郎")
+    _post(led, 100, T - 600, pid=1, facts={"summary": "合成薬Aの残薬確認", "meds": [{"name": "合成薬A"}]})
+    _post(led, 101, T - 500, pid=2, facts={"summary": "合成薬Cの飲み忘れ", "meds": [{"name": "合成薬C"}]})
+    _post(led, 102, T - 400, pid=3, facts={"summary": "合成薬Bの処方確認", "meds": [{"name": "合成薬B"}]})
+    assert summary.maybe_issue(led, ON, now=T) == 1
+
+
+def _split_flush(led, monkeypatch, tmp_path, *, fail_at):
+    """Flush the summary in short parts; the ``fail_at``-th send (1-based) is refused as not delivered."""
+    sent = []
+
+    def fake_send(argv, content, files=None, **kw):
+        if len(sent) + 1 == fail_at:
+            raise notify_sender.SendFailed("synthetic refusal")
+        sent.append(content)
+
+    monkeypatch.setattr(notify_flush, "_config", lambda: ON)
+    monkeypatch.setattr(notify_flush, "TEXT_CHUNK_WIDTH", 60)
+    monkeypatch.setattr(notify_flush.mcs_util, "hermes_exe", lambda cfg: "/bin/sh")
+    monkeypatch.setattr(notify_sender, "send_argv", lambda *args, kind=None: ["hermes"])
+    monkeypatch.setattr(notify_sender, "send", fake_send)
+    notify_flush.flush(led)
+    return sent
+
+
+def _retry_now(led):
+    led.db.execute("UPDATE notify_outbox SET next_try=0 WHERE kind='periodic_summary'")
+    led.db.commit()
+
+
+def test_a_trimmed_summary_resumes_with_the_parts_it_fixed_before_sending(led, monkeypatch, tmp_path):
+    """The archived patient is left out before the first part goes out; the resumed send relays
+    the same trimmed parts instead of holding the rest back."""
+    _three_patient_summary(led)
+    led.db.execute("UPDATE patients SET is_archived=1 WHERE project_id=1")
+    led.db.commit()
+    sent = _split_flush(led, monkeypatch, tmp_path, fail_at=2)
+    assert len(sent) == 1
+    [ev] = _events(led)
+    payload = json.loads(ev["payload"])
+    assert payload["project_ids"] == [2, 3] and payload["archived_project_ids"] == [1]
+    assert "合成薬Aの残薬確認" not in payload["text"] and "アーカイブした患者の1件は省きました" in payload["text"]
+    _retry_now(led)
+    sent += _split_flush(led, monkeypatch, tmp_path, fail_at=0)
+    [ev] = _events(led)
+    assert ev["state"] == "accepted", ev["progress"]
+    joined = "\n".join(sent)
+    assert "合成薬Aの残薬確認" not in joined
+    assert "合成薬Cの飲み忘れ" in joined and "合成薬Bの処方確認" in joined
+
+
+def test_a_patient_archived_after_a_part_went_out_holds_the_rest(led, monkeypatch, tmp_path):
+    _three_patient_summary(led)
+    led.db.execute("UPDATE patients SET is_archived=1 WHERE project_id=1")
+    led.db.commit()
+    sent = _split_flush(led, monkeypatch, tmp_path, fail_at=2)
+    assert len(sent) == 1
+    led.db.execute("UPDATE patients SET is_archived=1 WHERE project_id=3")
+    _retry_now(led)
+    assert _split_flush(led, monkeypatch, tmp_path, fail_at=0) == []
+    [ev] = _events(led)
+    assert ev["state"] == "failed" and ev["next_try"] is None
+    assert json.loads(ev["progress"])["hold_reason"] == "stale_after_partial"
+
+
 def test_an_archived_patients_counted_only_posts_leave_the_counts_too(led, monkeypatch):
     _patient(led, 1)
     _patient(led, 2, name="合成 花子")
