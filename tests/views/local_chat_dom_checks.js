@@ -1642,7 +1642,7 @@ async function checkTodayScreen() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
   const asked = [];
   run('hc.enabled = false; hc.todayKind = ""');
-  const item = {item_id: "a".repeat(32), kind: "task", project_id: 1, patient_name: "合成 花子", reason: "依頼の期限が近いか過ぎています", first_seen_at: 1793491200};
+  const item = {item_id: "a".repeat(32), kind: "task", project_id: 1, patient_name: "合成 花子", reason: "依頼の期限が近いか過ぎています", first_seen_at: 1793491200, last_seen_at: 1793491200};
   sandbox.api = async (kind, params) => {
     asked.push([kind, params.cursor || null]);
     if (!params.cursor) return {items: [item], next_cursor: "next", not_counted: [{project_id: 2, patient_name: "合成 太郎", fetch_state: "incomplete", fetch_reason_label: "合成の理由", history_floor: -1, last_complete_fetch: null}]};
@@ -1662,13 +1662,18 @@ async function checkTodayScreen() {
   await run("showToday()");
   assert.match(content(byId("panel-view")), /対応待ちの記録は見つかりませんでした。/);
   assert.doesNotMatch(content(byId("panel-view")), /流入を数えられていない|ありません/);
+  // A snapshot from before the follow-up table existed says the follow-ups are not computed yet, not "none".
+  sandbox.api = async () => ({items: [], next_cursor: null, computed: false, not_counted: []});
+  await run("showToday()");
+  assert.match(content(byId("panel-view")), /対応待ちはまだ集計されていません。/);
+  assert.doesNotMatch(content(byId("panel-view")), /見つかりませんでした/);
   // With the ledger on, marks that cannot be read are said so; marks that were read disable their button.
   run("hc.enabled = true");
   let marksFail = true;
   sandbox.api = async kind => {
     if (kind === "followups") return {items: [item], next_cursor: null, not_counted: []};
     if (marksFail) throw new Error("x");
-    return {items: [{item_id: item.item_id, action: "confirmed"}]};
+    return {items: [{item_id: item.item_id, action: "confirmed", marked_at: item.last_seen_at + 60}]};
   };
   await run("showToday()");
   assert.match(content(byId("panel-view")), /確認操作の記録を取得できませんでした。/);
@@ -1677,6 +1682,18 @@ async function checkTodayScreen() {
   const buttons = byId("panel-view").querySelectorAll("button").filter(node => /確認した/.test(node.textContent));
   assert.deepEqual(buttons.map(node => [node.textContent, node.disabled]), [["確認した済み", true]]);
   assert.doesNotMatch(content(byId("panel-view")), /取得できませんでした/);
+  // The item id survives a close and reopen: a mark made before the latest reopen leaves the button usable.
+  const reopened = {...item, last_seen_at: item.last_seen_at + 3600};
+  const posted = [], realPost = sandbox.hcPost;
+  sandbox.hcPost = async (op, body) => {posted.push([op, body.item, body.action]); return {};};
+  sandbox.api = async kind => kind === "followups" ? {items: [reopened], next_cursor: null, not_counted: []}
+    : {items: [{item_id: item.item_id, action: "confirmed", marked_at: item.last_seen_at + 60}]};
+  await run("showToday()");
+  const again = byId("panel-view").querySelectorAll("button").filter(node => /確認した/.test(node.textContent));
+  assert.deepEqual(again.map(node => [node.textContent, node.disabled]), [["確認した", false]]);
+  await again[0].onclick({stopPropagation() {}});
+  assert.deepEqual(posted[0], ["followup.mark", item.item_id, "confirmed"]);
+  sandbox.hcPost = realPost;
   run("hc.enabled = false");
 }
 async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkFacilityRounds();

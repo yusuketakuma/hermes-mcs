@@ -1222,7 +1222,10 @@ async function showToday() {
       if (hc.enabled && item.item_id) {
         const actions = el("div", null, "card-actions");
         for (const [action, label] of Object.entries(actionLabels)) {
-          const mark = marksByItem[item.item_id]?.[action];
+          // The item id survives a close and reopen, so a mark made before the item's latest (re)open is
+          // about the earlier occurrence: only a mark at or after ``last_seen_at`` counts as done now.
+          const recorded = marksByItem[item.item_id]?.[action];
+          const mark = recorded && !(recorded.marked_at < item.last_seen_at) ? recorded : null;
           const button = el("button", mark ? `${label}済み` : label, "button");
           button.disabled = Boolean(mark);
           button.onclick = async event => {
@@ -1244,7 +1247,9 @@ async function showToday() {
     if (cursor) params.cursor = cursor;
     const data = await api("followups", params);
     await appendItems(data);
-    if (!cursor && !data.items.length) list.append(el("p", "対応待ちの記録は見つかりませんでした。", "empty"));
+    // A snapshot from before the follow-up table existed has not computed them yet: that is not "none found".
+    if (!cursor && data.computed === false) list.append(el("p", "対応待ちはまだ集計されていません。次の更新の後に表示されます。", "empty"));
+    else if (!cursor && !data.items.length) list.append(el("p", "対応待ちの記録は見つかりませんでした。", "empty"));
     if (data.next_cursor) {
       const more = el("button", "さらに表示", "button");
       more.onclick = async () => {

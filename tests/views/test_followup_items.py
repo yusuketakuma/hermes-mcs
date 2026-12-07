@@ -309,3 +309,28 @@ def test_per_kind_counts_equal_the_daily_digest_sections(led):
     text = notify_render.parts_text(notify_digest.view(led.db, cfg, "", now=NOW)["parts"])
     assert inbox == _digest_counts(text)
     assert all(inbox.values()), inbox    # each kind is exercised, so equality is not 0 == 0
+
+
+def test_snapshot_without_followup_table_says_not_computed(tmp_path):
+    """A snapshot published by v1.3.6 has no follow-up table: the route says so instead of raising or claiming none."""
+    import local_chat_homecare as hc
+    path = tmp_path / "ledger.db"
+    store = ledger.Ledger(str(path))
+    try:
+        with store.db:
+            store.db.execute("INSERT INTO patients(project_id,patient_name,fetch_state,fetch_reason) "
+                             "VALUES(1,'試験 さくら','incomplete','cap')")
+            store.db.execute("DROP TABLE followup_items")
+        snapshot = ledger.publish_snapshot(str(path), str(tmp_path / "snapshots"))
+    finally:
+        store.close()
+    page = chat.response(snapshot, {1}, "followups", "")
+    assert page["computed"] is False and page["items"] == [] and page["next_cursor"] is None
+    assert [row["project_id"] for row in page["not_counted"]] == [1]
+    with pytest.raises(ValueError, match="bad_arguments"):
+        chat.response(snapshot, {1}, "followups", "kinds=nope")
+    assert hc.followup_item_ids(snapshot, {1}, ["a" * 32]) == {}
+
+
+def test_followups_page_says_computed_when_the_table_exists(inbox_snapshot):
+    assert chat.response(inbox_snapshot, {1}, "followups", "kinds=task")["computed"] is True
