@@ -68,9 +68,26 @@ def test_assigned_patient_reaches_assignee_and_shared_routes(led, tmp_path, monk
     hc.close()
 
 
-def test_unassigned_patient_uses_the_default_route_only(led, tmp_path, monkeypatch):
+def test_never_assigned_patient_is_every_pharmacists_by_default(led, tmp_path, monkeypatch):
+    """The office default: a patient with no care-team rows at all is every pharmacist's patient."""
     _seed_thread(led)
     hc = homecare(tmp_path, monkeypatch, assigned=False)
+    with hc:
+        hc.execute("INSERT INTO staff_identities(staff_id,kind,external_id,verified_by,verified_at) VALUES(?,?,?,?,?)",
+                   (1, "discord_user", "U100", 1, NOW))
+    ev = _intent(led, payload={"message_ids": [100]})
+    outcome = _dispatch(led, ev, cfg=assign_cfg(), now=NOW)
+    assert outcome["dispatched"] is True and outcome["cards"] == 2
+    assert sorted(card["channel_id"] for card in cards(led)) == ["ch-assignee", "ch1"]
+    hc.close()
+
+
+def test_deliberately_unassigned_patient_uses_the_default_route_only(led, tmp_path, monkeypatch):
+    _seed_thread(led)
+    hc = homecare(tmp_path, monkeypatch, assigned=False)
+    with hc:
+        hc.execute("INSERT INTO care_team(patient_id,staff_id,role,started_at,started_by,ended_at,ended_by) VALUES(?,?,?,?,?,?,?)",
+                   (1, 1, "pharmacy.pharmacist", NOW - 100, 1, NOW - 50, 1))
     ev = _intent(led, payload={"message_ids": [100]})
     outcome = _dispatch(led, ev, cfg=assign_cfg(), now=NOW)
     assert outcome["dispatched"] is True and outcome["cards"] == 1
@@ -210,6 +227,9 @@ def duty_homecare(tmp_path, monkeypatch, *, start_min, end_min):
                    (patient["patient_id"], 1, "link", me["staff_id"], NOW))
         hc.execute("INSERT INTO staff_identities(staff_id,kind,external_id,verified_by,verified_at) VALUES(?,?,?,?,?)",
                    (me["staff_id"], "discord_user", "U100", me["staff_id"], NOW))
+        # an ended assignment row: the patient is deliberately unassigned, not the office default
+        hc.execute("INSERT INTO care_team(patient_id,staff_id,role,started_at,started_by,ended_at,ended_by) VALUES(?,?,?,?,?,?,?)",
+                   (patient["patient_id"], me["staff_id"], "pharmacy.pharmacist", NOW - 100, me["staff_id"], NOW - 50, me["staff_id"]))
         hc.execute("INSERT INTO staff_duties(staff_id,start_min,end_min,created_by,created_at) VALUES(?,?,?,?,?)",
                    (me["staff_id"], start_min, end_min, me["staff_id"], NOW))
     monkeypatch.setattr(notify_assignment, "_open_homecare",

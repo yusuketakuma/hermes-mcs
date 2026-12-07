@@ -45,16 +45,29 @@ def _open_homecare():
 
 
 def assignee_staff_ids(hc, project_id) -> list:
-    """Active care-team staff of the patient(s) linked to this MCS project."""
+    """Active care-team staff of the patient(s) linked to this MCS project.
+
+    A patient with no care-team rows at all is every pharmacist's patient (the
+    office default); once any row exists — even ended — only the active rows count.
+    """
     import homecare_links
     patient_ids = homecare_links.patients_of(hc, project_id)
     if not patient_ids:
         return []
     marks = ",".join("?" for _ in patient_ids)
-    return [row[0] for row in hc.execute(
+    staff_ids = [row[0] for row in hc.execute(
         f"""SELECT DISTINCT t.staff_id FROM care_team t JOIN staff s USING(staff_id)
            WHERE t.patient_id IN ({marks}) AND t.ended_at IS NULL AND s.active=1
            ORDER BY t.staff_id""", patient_ids)]
+    if staff_ids:
+        return staff_ids
+    ever = hc.execute(
+        f"SELECT 1 FROM care_team WHERE patient_id IN ({marks}) LIMIT 1", patient_ids).fetchone()
+    if ever is not None:
+        return []
+    return [row[0] for row in hc.execute(
+        """SELECT DISTINCT q.staff_id FROM staff_qualifications q JOIN staff s USING(staff_id)
+           WHERE q.code='pharmacy.pharmacist' AND s.active=1 ORDER BY q.staff_id""")]
 
 
 def assigned_route_id(cfg, project_id) -> str | None:
