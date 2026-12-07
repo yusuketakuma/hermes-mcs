@@ -349,10 +349,12 @@ def _resolve_targets(db, ev, payload, *, cfg=None) -> list:
         ids = sorted({m for m in (payload.get("message_ids") or [])
                       if positive(m)})
         pid = ev["project_id"]
+        is_batch = payload.get("_patient_batch") is True
         rows = db.execute("SELECT message_id,project_id FROM messages WHERE message_id IN "
                           "(SELECT value FROM json_each(?)) AND (? IS NULL OR project_id=?) "
-                          "ORDER BY message_id", (json.dumps(ids), pid, pid))
-        rows = list(live_notification_rows(db, pid, rows))
+                          "ORDER BY message_id", (json.dumps(ids), None if is_batch else pid,
+                                                  None if is_batch else pid))
+        rows = list(live_notification_rows(db, None if is_batch else pid, rows))
         if payload.get("_patient_batch") is True:
             rows = [row for row in rows if positive(row["project_id"])]
             if not rows:
@@ -360,7 +362,12 @@ def _resolve_targets(db, ev, payload, *, cfg=None) -> list:
             pid = rows[0]["project_id"]
             coverage = sorted(row["message_id"] for row in rows)
             root_mid = _thread_root(db, coverage[0], pid)
-            return [{"card_key": f"v1|patient-batch|{pid}|{ev['event_id']}",
+            group = payload.get("group")
+            if isinstance(group, list) and len(group) == 2 and group[0] in ("facility", "unit"):
+                card_key = f"v1|{group[0]}-batch|{group[1]}|{ev['event_id']}"
+            else:
+                card_key = f"v1|patient-batch|{pid}|{ev['event_id']}"
+            return [{"card_key": card_key,
                      "kind": "thread", "project_id": pid,
                      "root_message_id": root_mid,
                      "coverage": coverage,
@@ -503,7 +510,9 @@ def _event_routes(db, cfg, row, frozen):
     copy the assignment config keeps (#546); the plain default route otherwise."""
     import notify_assignment
     default = notify_scope.default_route(cfg)
-    if row["kind"] != "new_messages" or not isinstance(frozen, dict) \
+    group = frozen.get("group") if isinstance(frozen, dict) else None
+    facility_batch = isinstance(group, list) and len(group) == 2 and group[0] in ("facility", "unit")
+    if row["kind"] != "new_messages" or not isinstance(frozen, dict) or facility_batch \
             or not positive(row["project_id"]) or notify_assignment.settings(cfg) is None:
         return [default] if default is not None else []
     import notify_levels

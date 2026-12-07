@@ -237,6 +237,10 @@ def facility_homecare(tmp_path, monkeypatch, *, unit=True):
         if unit:
             hc.execute("INSERT INTO facility_units(facility_id,name,created_at,updated_at) VALUES(1,'ユニット1','2024-01-01','2024-01-01')")
         hc.execute("INSERT INTO patient_mcs_links(patient_id,project_id,action,actor_staff_id,at) VALUES(1,1,'link',1,'2024-01-01')")
+        hc.execute("INSERT INTO patients(name,created_at,updated_at) VALUES('p2','2024-01-01','2024-01-01')")
+        hc.execute("INSERT INTO patient_mcs_links(patient_id,project_id,action,actor_staff_id,at) VALUES(2,2,'link',1,'2024-01-01')")
+        hc.execute("INSERT INTO patient_residencies(patient_id,facility_id,unit_id,started_on)"
+                   " VALUES(2,1,?,'2024-01-01')", (1 if unit else None,))
         hc.execute("INSERT INTO patient_residencies(patient_id,facility_id,unit_id,started_on)"
                    " VALUES(1,1,?,?)", (1 if unit else None, '2024-01-01'))
     monkeypatch.setattr(notify_batch, "_open_homecare",
@@ -266,3 +270,46 @@ def test_unit_grouping_falls_back_to_facility_without_unit(tmp_path, monkeypatch
     hc = facility_homecare(tmp_path, monkeypatch, unit=False)
     assert notify_batch.residency_group(batch_cfg("unit"), 1, today="2025-01-10") == ("facility", 1)
     hc.close()
+
+
+def test_facility_grouping_merges_residents_into_one_batch_event(led, tmp_path, monkeypatch):
+    hc = facility_homecare(tmp_path, monkeypatch)
+    stg = notify_batch.settings(batch_cfg("facility"))
+    with led.db:
+        led.db.execute("BEGIN IMMEDIATE")
+        first = notify_batch.merge_messages(led, led.db, 1, [100], NOW, stg, batch_cfg("facility"))
+        second = notify_batch.merge_messages(led, led.db, 2, [200], NOW + 1, stg, batch_cfg("facility"))
+    assert first == second
+    payload = json.loads(led.db.execute("SELECT payload FROM notify_outbox WHERE event_id=?", (first,)).fetchone()[0])
+    assert payload["group"] == ["facility", 1]
+    assert payload["groups"] == {"1": [100], "2": [200]}
+    assert sorted(payload["message_ids"]) == [100, 200]
+    hc.close()
+
+
+def test_patient_grouping_keeps_separate_batch_events(led, tmp_path, monkeypatch):
+    hc = facility_homecare(tmp_path, monkeypatch)
+    stg = notify_batch.settings(batch_cfg())
+    with led.db:
+        led.db.execute("BEGIN IMMEDIATE")
+        first = notify_batch.merge_messages(led, led.db, 1, [100], NOW, stg, batch_cfg())
+        second = notify_batch.merge_messages(led, led.db, 2, [200], NOW + 1, stg, batch_cfg())
+    assert first != second
+    hc.close()
+
+
+def test_facility_batch_dispatches_one_card_across_projects(led):
+    from notify_testkit import _msg, _patient
+    _seed_thread(led)
+    _patient(led, 2, name="患者B")
+    _msg(led, 200, pid=2, body="別の入居者")
+    _llm_extract(led, 100, {"urgency": "routine", "requests": []})
+    _llm_extract(led, 200, {"urgency": "routine", "requests": []}, pid=2)
+    ev = _intent(led, payload={"message_ids": [100, 200], "_patient_batch": True,
+                               "group": ["facility", 1], "groups": {"1": [100], "2": [200]}})
+    outcome = _dispatch(led, ev, cfg=batch_cfg("facility"), now=NOW)
+    assert outcome["dispatched"] is True and outcome["cards"] == 1
+    card = led.db.execute("SELECT * FROM notification_cards").fetchone()
+    assert card["card_key"].startswith("v1|facility-batch|1|")
+    coverage = sorted(json.loads(led.db.execute("SELECT coverage FROM notification_intent_cards").fetchone()[0]))
+    assert coverage == [100, 200]

@@ -20,14 +20,18 @@
 - Slack画面例: docs/screenshots/slack-gallery 合成例追加 + generate_slack_gallery.py --check
 - changes/<id>.json 追加
 
-## 未決定
-- A: バッチカードの project_id 取り扱い (coverage/完了判定が project 前提)
-- B: 施設バッチイベントのルーティング (複数患者の担当が混在。施設route > default。患者担当振分は施設バッチでは使わない)
-- C: プライバシー項目ごとの施設名/部屋表示 (lockscreenルール準拠)
+## 決定 (unit2設計 2026-12-07)
+- A: バッチイベントは notify_outbox 1行。payload に "group": ["facility"|"unit"|"patient", id] と "groups": [{"project_id":n,"message_ids":[...]}] を持つ。project_id列は窓を開いたprojectのまま(参照用)。カードのproject_idはgroups先頭project。coverageは全id。
+- 統一機構: grouping=patient も同じ group キー機構で扱う ("patient", project_id)。既存の単一projectペイロードは groups なし後方互換。
+- _active_batch/pending_message_ids: unsealed batch を全体走査 (LIMIT 100, 窓は少数) し group キー/payloadのgroupsで絞る。facility grouping時は project 問わず走査。
+- B: 施設バッチはdefault routeへ。担当振分は患者単位バッチのみ (施設route設定は後続)。
+- C: 文面は unit4 で対応。
+- merge_messages シグネチャ: group解決は呼出側ではなくmerge内で residency_group(cfg,project_id,today)。todayはJSTの当日。
+- 呼出元: merge_messages を呼ぶのはどこか → grepで要確認 (ingest/semantic側か)
 
 ## 進捗
 - [x] 計画作成
 - [x] unit1: config検証 + grouping解決 (patient/facility/unit) + テスト — commit pending, residency_group() in notify_batch.py
-- [ ] unit2: merge/apply/release/pending のグルーピング鍵対応
+- [x] unit2: merge/apply/release/pending のグルーピング鍵対応 + cross-project dispatch解決 + 施設バッチはdefault route固定 — テスト19件通過
 - [ ] unit3: cross-project card解決・render・tasks
 - [ ] unit4: 文面 (施設名/件数/入居者行) + 画面例 + changes fragment
