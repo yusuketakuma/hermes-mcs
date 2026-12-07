@@ -230,6 +230,83 @@ def test_a_steady_item_is_not_rewritten(tmp_path):
         led.close()
 
 
+def _task_item(led, due):
+    with led.db:
+        led.db.execute("INSERT INTO requests(project_id,source_message_id,source_hash,title,due_date,status,"
+                       "revision,created_at,updated_at) VALUES(1,1,?,'合成依頼',?,'open',1,1,1)", ("0" * 64, due))
+
+
+def test_a_priority_change_keeps_the_open_time_and_a_reopen_moves_it(tmp_path):
+    """A due date passing raises the priority and moves last_seen_at, but the open episode is the
+    same, so a mark made in it still counts; closing and reopening starts a new episode."""
+    day = 86400
+    today = datetime(2026, 10, 1, 12) - timedelta(hours=9)          # 12:00 JST
+    now = (today - datetime(1970, 1, 1)).total_seconds()
+    led = make_ledger(tmp_path)
+    try:
+        with led.db:
+            led.db.execute("INSERT INTO patients(project_id,patient_name) VALUES(1,'試験 さくら')")
+        _task_item(led, "2026-10-01")
+        with led.db:
+            followup_items.sync(led.db, {}, now=now)
+        row = led.db.execute("SELECT priority,last_seen_at,opened_at FROM followup_items").fetchone()
+        assert row[:] == (6, now, now)
+        with led.db:
+            changed = followup_items.sync(led.db, {}, now=now + day)      # the due date has passed
+        assert changed["changed"] == 1
+        row = led.db.execute("SELECT priority,last_seen_at,opened_at FROM followup_items").fetchone()
+        assert row[:] == (4, now + day, now)
+        with led.db:
+            led.db.execute("UPDATE requests SET status='done'")
+            assert followup_items.sync(led.db, {}, now=now + 2 * day)["closed"] == 1
+            led.db.execute("UPDATE requests SET status='open'")
+            assert followup_items.sync(led.db, {}, now=now + 3 * day)["reopened"] == 1
+        assert led.db.execute("SELECT opened_at FROM followup_items").fetchone()[0] == now + 3 * day
+    finally:
+        led.close()
+
+
+def test_page_reports_the_open_time_and_reads_snapshots_without_it(tmp_path):
+    path = tmp_path / "ledger.db"
+    store = ledger.Ledger(str(path))
+    try:
+        with store.db:
+            store.db.execute("INSERT INTO patients(project_id,patient_name) VALUES(1,'試験 さくら')")
+            store.db.execute("INSERT INTO followup_items(item_id,source_key,kind,project_id,priority,first_seen_at,"
+                             "last_seen_at,closed_at,opened_at) VALUES(?,?,?,?,?,?,?,NULL,?)",
+                             ("a" * 32, "task:1", "task", 1, 4, 1000.0, 3000.0, 2000.0))
+            _item(store.db, 2, 1)                                     # a row written before opened_at
+        snap = ledger.publish_snapshot(str(path), str(tmp_path / "snapshots"))
+        items = {i["item_id"]: i for i in chat.response(snap, None, "followups", "")["items"]}
+        assert items["a" * 32]["opened_at"] == 2000.0 and items["a" * 32]["last_seen_at"] == 3000.0
+        assert items[f"{2:032x}"]["opened_at"] == items[f"{2:032x}"]["last_seen_at"]
+        # a snapshot published before the column existed is still read, with last_seen_at as the open time
+        old = sqlite3.connect(snap)
+        old.execute("ALTER TABLE followup_items DROP COLUMN opened_at")
+        old.commit()
+        old.close()
+        items = {i["item_id"]: i for i in chat.response(snap, None, "followups", "")["items"]}
+        assert items["a" * 32]["opened_at"] == 3000.0
+    finally:
+        store.close()
+
+
+def test_existing_ledgers_gain_the_open_time_column(tmp_path):
+    path = tmp_path / "ledger.db"
+    store = ledger.Ledger(str(path))
+    with store.db:
+        store.db.execute("ALTER TABLE followup_items DROP COLUMN opened_at")
+        store.db.execute("INSERT INTO patients(project_id,patient_name) VALUES(1,'試験 さくら')")
+        _item(store.db, 1, 1)
+    store.close()
+    store = ledger.Ledger(str(path))
+    try:
+        assert "opened_at" in {r[1] for r in store.db.execute("PRAGMA table_info(followup_items)")}
+        assert store.db.execute("SELECT opened_at FROM followup_items").fetchone()[0] is None
+    finally:
+        store.close()
+
+
 def test_retention_follows_the_setting(tmp_path):
     assert followup_items.retention_s({}) == 180 * 86400
     assert followup_items.retention_s({"followup_items": {"retention_days": 7}}) == 7 * 86400
@@ -312,6 +389,32 @@ def test_per_kind_counts_equal_the_daily_digest_sections(led):
     text = notify_render.parts_text(notify_digest.view(led.db, cfg, "", now=NOW)["parts"])
     assert inbox == _digest_counts(text)
     assert all(inbox.values()), inbox    # each kind is exercised, so equality is not 0 == 0
+
+
+def test_snapshot_without_followup_table_says_not_computed(tmp_path):
+    """A snapshot published by v1.3.6 has no follow-up table: the route says so instead of raising or claiming none."""
+    import local_chat_homecare as hc
+    path = tmp_path / "ledger.db"
+    store = ledger.Ledger(str(path))
+    try:
+        with store.db:
+            store.db.execute("INSERT INTO patients(project_id,patient_name,fetch_state,fetch_reason) "
+                             "VALUES(1,'試験 さくら','incomplete','cap')")
+            store.db.execute("DROP TABLE followup_items")
+        snapshot = ledger.publish_snapshot(str(path), str(tmp_path / "snapshots"))
+    finally:
+        store.close()
+    page = chat.response(snapshot, {1}, "followups", "")
+    assert page["computed"] is False and page["items"] == [] and page["next_cursor"] is None
+    assert [row["project_id"] for row in page["not_counted"]] == [1]
+    with pytest.raises(ValueError, match="bad_arguments"):
+        chat.response(snapshot, {1}, "followups", "kinds=nope")
+    assert hc.followup_item_ids(snapshot, {1}, ["a" * 32]) == {}
+
+
+def test_followups_page_says_computed_when_the_table_exists(inbox_snapshot):
+    assert chat.response(inbox_snapshot, {1}, "followups", "kinds=task")["computed"] is True
+
 
 def test_due_notify_level_review_surfaces_and_clears(tmp_path):
     """A patient whose notification level review is due gets an inbox item; re-setting the level closes it."""

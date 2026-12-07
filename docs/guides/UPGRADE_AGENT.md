@@ -23,6 +23,12 @@ Hermes経由の導入・更新にはuvが必要です。Hermesのディレクト
 
 Hermesの固定版はMCS companionのcommit `2c08ca7ade8f867d07e4bff6581be54405b0c9d0` です。認識済みの旧固定版は `--reinstall` で移行します。変更のないPython 3.14対応の独自checkoutを使い続ける場合は、`plan` と `apply` の両方に `--keep-hermes-checkout <40桁のcommit>` を指定してください。checkoutの変更やcommitの不一致があれば計画の段階で停止します。
 
+### v1.4.0 へ更新するとき
+
+- 更新後に、使っている Hermes gateway（standalone では常駐処理）、LINE WORKS を使う場合は LINE WORKS アダプター、常駐のローカルチャット（`ai.mcs.local-chat`）を再起動します。再起動までは旧版のコードが通知の経路・まとめのカード・担当振分を処理します。
+- ローカルチャットは新しい版で在宅台帳（`data/homecare.db`）を初めて開いたときに、台帳の構造を新しい形（core migration 0005〜0013）へ移行します。移行した台帳は旧版では開けません。旧版へ戻すときは、更新前に取った在宅台帳のバックアップ（日次のローカルバックアップか更新前のコピー）から戻す必要があります。移行前の台帳のままでも通知は止まらず、施設まとめ・担当振分は台帳を読めないときと同じ扱い（患者ごと・共有経路）になります。
+- 台帳（ledger）を 1.3.6 へ戻すときは、1.4.0 が追加したトリガー `patient_signal_stats_artifacts_insert`・`patient_signal_stats_artifacts_update`・`patient_signal_stats_artifacts_delete` の3つを削除してから旧版で開きます。削除は§7の巻戻し・復元の手順の中で、承認を得て行ってください。
+
 > **この文書は AI エージェント（Claude Code / Codex / Devin 等）が読み込み、
 > 既存の MCS 導入を過去版（v1.0.0〜）から新しい版へ、データ移行を含めて
 > 更新するための実行手順書です。** 新規導入は [SETUP_AGENT.md](SETUP_AGENT.md)、
@@ -94,7 +100,7 @@ git -C "$REPO" show "${TAG}:scripts/mcs_upgrade.py" > "$WORK/mcs_upgrade.py"   #
 | `blockers` | 解消が必要なエラートークン |
 | `reinstall` | `install_sh_changed`（install.sh 変更）・`standalone_requirements_changed`（独立モード SDK 固定版の変更）・`ocr_requirements_changed`（前回 `--with-yomitoku` を選択し、OCR の依存一覧・固定版一覧・導入スクリプト・モデルの定義のいずれかが変わった場合） |
 | `schema_bump` | DB の版変更。あれば事前バックアップからの復元が巻戻しに含まれる |
-| `restarts` | 更新後に必要な再起動（`gateway`・`lineworks_adapter`） |
+| `restarts` | 更新後に必要な再起動（`gateway`・`lineworks_adapter`・`local_chat`） |
 | `recovery_tool_changed` | 復旧 watchdog の変更。`reinstall` 経路なら自動で反映（`--no-recovery` を付けた場合を除く）。`apply` 経路では適用後に、承認を得て `./install.sh <opt-out> --no-services` を再実行する |
 | `install_args` | 前回の導入で省略した項目。設定の集約後は `~/.mcs/config.json` から読み取る。移行前だけ旧 `data/install_options.json` と照合する。`null` は未記録、読取不能、形式不正、または移行前の記録の不一致 |
 | `notes` | 現在版より新しく移行先までの各版の「更新時の注意」（CHANGELOG） |
@@ -287,10 +293,11 @@ SlackカードとSlackのテキスト通知のどちらも、通常の更新経�
 
 1. `restarts` に `gateway` があり Hermes モードなら、apply は再起動を依頼します。`data/gateway_restart.json` が `supervisor_restart_verified` になるまでは再起動未完了として扱い、`hermes gateway status` で稼働も確認してください。`requested`・`failed`・`unknown` は反映の証拠ではありません。Hermes の版によっては、実行中の処理を理由に再起動を拒否しません。再起動を確認できない間は、旧 worker が新しい通知形式を処理する可能性があります。処理状況を確認し、安全に再起動できる時点で管理担当者が対応してください。
 2. `lineworks_adapter` があれば、[LINEWORKS.md](LINEWORKS.md) の手順で独立アダプターを再起動し `python -m lineworks_adapter check`。1.0.15では自動更新・巻戻し・復旧後の再起動を追加しましたが、この版への初回更新後も明示的な再起動と反映確認を行います。
-3. `notes` にある追加操作（承認済みのもの）を実行する。`apply` 経路で `recovery_tool_changed` が true なら §2 の表のとおり install.sh を再実行する。
-4. 使用中のgatewayまたは独立host・通知アダプターと抽出ワーカー3本について、更新後に起動したプロセスであることと稼働状態を確認します。古いworkerが新しい通知形式を保留している場合、保存ファイルを削除して再送させず、更新したworkerで通常の配送を再開します。
+3. `local_chat` があれば、他の端末から使う患者ワークスペース（`ai.mcs.local-chat`）のプログラムが変わっています。apply の services 段階が読み込み直します。`launchctl print gui/$(id -u)/ai.mcs.local-chat` で更新後に起動したプロセスであることを確かめ、services が「読み込み直しを待っています」と出した場合は以前の処理の終了後に読み込み直されたことを確認します。
+4. `notes` にある追加操作（承認済みのもの）を実行する。`apply` 経路で `recovery_tool_changed` が true なら §2 の表のとおり install.sh を再実行する。
+5. 使用中のgatewayまたは独立host・通知アダプターと抽出ワーカー3本について、更新後に起動したプロセスであることと稼働状態を確認します。古いworkerが新しい通知形式を保留している場合、保存ファイルを削除して再送させず、更新したworkerで通常の配送を再開します。
    Hermes の Slack では、カードを送るのは plugin settings の `slack_profile` の profile だけです。複数 profile の gateway で他の profile の接続が見送られた場合は、イベントログ `hermes.plugin.mcs_slack` に `worker_disabled`（`reason=profile_mismatch`）が出ます。これは正常な動作です。`channel_not_found` だけを根拠に再送しません。成否不明（`unknown`）や再送上限（`resend_exhausted`）の配送を、保存データの書換えや強制再送で解除しません。
-5. 検証:
+6. 検証:
 
 以下は公開タグの確認例です。§2-Aの未公開候補では、`git -C "$REPO" rev-parse HEAD` と `status` の `current_sha`・`state.applied[-1].sha` が候補SHAに一致し、`state.applied[-1].target_kind=local_candidate`、`state.applying=null` であることを確認します。
 再planでは `--to "$TAG"` の代わりに `--candidate-sha "$CANDIDATE_SHA" --base-sha <適用後HEADの40桁SHA>` を指定します。更新前の `BASE_SHA` を再利用すると `base_sha_mismatch` で止まるため、その結果だけで更新失敗と判断せず、適用後のHEADで再計画してください。

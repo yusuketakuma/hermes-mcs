@@ -37,6 +37,12 @@ def _write(db, op, body):
     return homecare_api.write(db, op, body, registry=REGISTRY, allowed=None, mcs_patients=list)
 
 
+def _cancel(db, actor, absence_id):
+    digest = homecare_api.read(db, "absence-visits", {"absence": str(absence_id)}, registry=REGISTRY,
+                               mcs_patients=list)["digest"]
+    return _write(db, "absence.cancel-visits", {"actor": actor, "id": absence_id, "expected_digest": digest})
+
+
 def _place(db, actor):
     facility = _write(db, "facility.create", {"values": {"name": "合成施設"}, "actor": actor})["record"]
     unit = _write(db, "facility-unit.create", {"values": {"facility_id": facility["facility_id"], "name": "北棟"},
@@ -112,6 +118,31 @@ def test_residency_write_path_validates_audits_and_keeps_one_residency_at_a_time
     kinds = [row[0] for row in db.execute("SELECT kind FROM audit_events WHERE kind LIKE 'residency.%' ORDER BY event_id")]
     assert kinds == ["residency.start", "residency.update", "residency.end", "residency.start"]
     assert homecare_api.error_body(homecare_store.Conflict("already_resident")) == {"error": "already_resident"}
+
+
+def test_a_closed_stays_start_day_is_checked_against_its_own_days_only(db):
+    """Moving a closed stay's first day is refused only when its own [start, end] really overlaps another stay."""
+    actor = _actor(db)
+    facility, _unit = _place(db, actor)
+    elsewhere = _write(db, "facility.create", {"values": {"name": "合成施設2"}, "actor": actor})["record"]["facility_id"]
+    patient = _patient(db, actor, "合成 入居")
+    first = _start(db, actor, patient, facility, "2026-03-01")
+    _write(db, "residency.end", {"id": first["residency_id"], "ended_on": "2026-04-30", "expected_version": 1,
+                                 "actor": actor})
+    later = _start(db, actor, patient, elsewhere, "2026-05-01")  # still open
+    moved = _write(db, "residency.update", {"id": first["residency_id"], "expected_version": 2,
+                                            "values": {"started_on": "2026-02-01"}, "actor": actor})["record"]
+    assert (moved["started_on"], moved["ended_on"], moved["version"]) == ("2026-02-01", "2026-04-30", 3)
+    # The open stay's own start still may not reach back into the closed stay's days.
+    with pytest.raises(homecare_store.Conflict, match="already_resident"):
+        _write(db, "residency.update", {"id": later["residency_id"], "expected_version": 1,
+                                        "values": {"started_on": "2026-04-30"}, "actor": actor})
+    assert _write(db, "residency.update", {"id": later["residency_id"], "expected_version": 1,
+                                           "values": {"started_on": "2026-05-02"}, "actor": actor})["record"]["version"] == 2
+    # A closed stay moved past its own last day is an input error, not a conflict.
+    with pytest.raises(records.InvalidFields):
+        _write(db, "residency.update", {"id": first["residency_id"], "expected_version": 3,
+                                        "values": {"started_on": "2026-05-01"}, "actor": actor})
 
 
 def test_the_table_refuses_impossible_dates_and_two_open_residencies(db):
@@ -350,13 +381,13 @@ def test_absence_cancels_only_planned_visits_inside_its_period(db):
     absence = _write(db, "absence.start", {"actor": actor, "values": {"patient_id": patient, "kind": "hospital",
                                                                       "started_on": "2026-06-15"}})["record"]
     _write(db, "absence.end", {"actor": actor, "id": absence["absence_id"], "ended_on": "2026-06-18", "expected_version": 1})
-    result = _write(db, "absence.cancel-visits", {"actor": actor, "id": absence["absence_id"]})["record"]
+    result = _cancel(db, actor, absence["absence_id"])["record"]
     assert [row["visit_id"] for row in result["visits"]] == [inside["visit_id"]]
     statuses = {row["visit_id"]: row["status"] for row in db.execute("SELECT visit_id,status FROM visits")}
     assert statuses == {inside["visit_id"]: "cancelled", outside["visit_id"]: "planned"}
     assert db.execute("SELECT count(*) FROM visit_batches WHERE kind='core.absence'").fetchone()[0] == 1
     assert db.execute("SELECT count(*) FROM visit_batch_items").fetchone()[0] == 1
-    again = _write(db, "absence.cancel-visits", {"actor": actor, "id": absence["absence_id"]})["record"]
+    again = _cancel(db, actor, absence["absence_id"])["record"]
     assert again["visits"] == []
     assert db.execute("SELECT version FROM visits WHERE visit_id=?", (inside["visit_id"],)).fetchone()[0] == 2
     assert db.execute("SELECT count(*) FROM visit_batches").fetchone()[0] == 1

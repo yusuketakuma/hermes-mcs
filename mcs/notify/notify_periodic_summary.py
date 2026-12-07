@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import json
 import re
-import sqlite3
 import time
 from datetime import datetime
 
@@ -153,6 +152,16 @@ def _waiting(db, row, now) -> bool:
         and mcs_queries.current_message_facts(db, row["message_id"]) is None
 
 
+COUNTED = ("other", "attachment_only", "unfetched")   # buckets the text counts without listing
+
+
+def record_project_ids(record) -> list[int]:
+    """Every room the record lists or counts, so archiving any of them reaches the queued text."""
+    ids = {e["project_id"] for e in record["entries"]}
+    ids.update(int(pid) for pid in (record.get("project_counts") or {}))
+    return sorted(ids)
+
+
 def collect(db, cfg, since: float, now: float) -> dict | None:
     """The record for posts first seen from ``since``: the window ends at ``now`` or just before
     the first post still waiting for extraction. None when only waiting posts exist so far."""
@@ -164,19 +173,27 @@ def collect(db, cfg, since: float, now: float) -> dict | None:
     sig_cfg = (cfg or {}).get("signals")
     own_names = self_identity.self_sets(sig_cfg, db)[0]
     target_words = own_target_words(sig_cfg, db)
-    record = {"since": since, "until": until, "total": len(rows), "other": 0, "attachment_only": 0, "unfetched": 0,
-              "own": own_names[0] if own_names else None, "entries": []}
+    # project_counts keeps each room's share of the counted-only buckets, so a room archived
+    # before the send leaves the counts as well as the entries (text_without_archived)
+    record = {"since": since, "until": until, "total": len(rows), **dict.fromkeys(COUNTED, 0),
+              "own": own_names[0] if own_names else None, "entries": [], "project_counts": {}}
+
+    def count(row, bucket):
+        record[bucket] += 1
+        room = record["project_counts"].setdefault(str(row["project_id"]), dict.fromkeys(COUNTED, 0))
+        room[bucket] += 1
+
     for row in rows:
         facts = mcs_queries.current_message_facts(db, row["message_id"])
         if not (row["body_text"] or "").strip():
             # an empty fetched body is an attachment-only post (attachments are not read here);
             # an empty body not yet fetched is said to be not fetched, never "attachment only"
-            record["attachment_only" if row["body_state"] == "full" else "unfetched"] += 1
+            count(row, "attachment_only" if row["body_state"] == "full" else "unfetched")
             continue
         summary = _summary(db, row["message_id"], facts) if isinstance(facts, dict) else None
         section = "unsummarized" if not isinstance(facts, dict) else _section(facts, row, own_names, summary, target_words)
         if section == "other":
-            record["other"] += 1
+            count(row, "other")
             continue
         entry = {"section": section, "project_id": row["project_id"], "message_id": row["message_id"],
                  "posted_at": row["posted_at_ts"] or row["first_seen"], "summary": summary}
@@ -235,7 +252,7 @@ def render_text(db, record, *, subtext: bool = False, places=None, privacy="full
         counts.append(f"その他 {record['other']}")
     lines = [markup.title(f"🗒 MCS まとめ配信　{slot.month}/{slot.day}（{'月火水木金土日'[slot.weekday()]}）{slot:%H:%M}"),
              f"新着 {record['total']}件" + ("　｜　" + "　".join(counts) if counts else "")
-             if record["total"] else "新しい投稿はありません。"]
+             if record["total"] else "記録された新しい投稿はありません。"]
     for key, entries in grouped.items():
         for entry in entries:
             who = plain_notice(project_display_name(db, entry["project_id"]), 40) or f"project {entry['project_id']}"
@@ -257,6 +274,8 @@ def render_text(db, record, *, subtext: bool = False, places=None, privacy="full
         notes.append(f"本文未取得 {record['unfetched']}件（内容は未確認）")
     if record.get("homecare_unread") and privacy != "minimal":  # minimal shows no place, so nothing is missing
         notes.append("施設・居室の情報は読めませんでした")
+    if record.get("archived_omitted"):
+        notes.append(f"アーカイブした患者の{record['archived_omitted']}件は省きました")
     if record.get("skipped"):
         notes.append(f"24時間より前の{record['skipped']}件は対象外")
     if record.get("upcoming"):
@@ -273,21 +292,18 @@ def _homecare_places(record, now):
     No ledger file means the feature is not in use: no context and nothing to say. A locked ledger, an
     older or foreign schema or any read error gives no context and a note, never a lost summary.
     """
-    import mcs_util
-    import homecare_store
-    path = homecare_store.default_path(mcs_util.HOME)
-    if not path.exists():
-        return {}, False
+    import notify_homecare
     on_date = datetime.fromtimestamp(now, JST).date().isoformat()
+    homecare, state = notify_homecare.open_readonly()
+    if homecare is None:
+        return {}, state == "unreadable"
     try:
-        homecare = homecare_store.connect_readonly(path)
-        try:
-            return homecare_mcs_context.projects(
-                homecare, {entry["project_id"] for entry in record["entries"]}, on_date=on_date), False
-        finally:
-            homecare.close()
-    except (sqlite3.Error, RuntimeError, OSError):
+        return homecare_mcs_context.projects(
+            homecare, {entry["project_id"] for entry in record["entries"]}, on_date=on_date), False
+    except notify_homecare.READ_ERRORS:
         return {}, True
+    finally:
+        homecare.close()
 
 
 def maybe_issue(ledger, cfg, now=None) -> int:
@@ -320,15 +336,66 @@ def maybe_issue(ledger, cfg, now=None) -> int:
     if unread:
         record["homecare_unread"] = True
     target = notify_sender.target(cfg or {}, KIND)
-    text = render_text(db, record, subtext=(target or "").startswith("discord:"), places=places,
-                       privacy=preview_privacy(cfg))
+    render = {"subtext": (target or "").startswith("discord:"), "privacy": preview_privacy(cfg),
+              "places": {str(pid): place for pid, place in places.items()}}
+    text = render_text(db, record, subtext=render["subtext"], places=places, privacy=render["privacy"])
     with db:
         db.execute("BEGIN IMMEDIATE")
         if mcs_queries.latest_artifact(db, KIND)[0] != last_id:
             return 0
-        ledger.artifact_add_tx(KIND, json.dumps(record, ensure_ascii=False))
+        record_id = ledger.artifact_add_tx(KIND, json.dumps(record, ensure_ascii=False))
         if target is not None:
-            # the listed patients travel with the text: one archived before the send holds it back
+            # the listed patients travel with the text; the record and its render inputs let the
+            # send drop a patient archived meanwhile (text_without_archived) instead of the whole text
             ledger.outbox_add_tx(KIND, None, {"text": text, "slot": record["slot"],
-                                              "project_ids": sorted({e["project_id"] for e in record["entries"]})})
+                                              "project_ids": record_project_ids(record),
+                                              "record_id": record_id, "render": render})
     return 1
+
+
+def payload_without_archived(db, payload, archived) -> dict | None:
+    """The queued payload fixed without ``archived`` patients: its text re-rendered from the record,
+    those patients dropped from ``project_ids`` and kept in ``archived_project_ids`` (so a later trim
+    leaves them out too). None when the text cannot be re-rendered (see ``text_without_archived``)."""
+    earlier = payload.get("archived_project_ids")
+    omitted = set(archived) | {pid for pid in (earlier if isinstance(earlier, list) else [])
+                               if type(pid) is int}
+    text = text_without_archived(db, payload, omitted)
+    if text is None:
+        return None
+    return {**payload, "text": text,
+            "project_ids": [pid for pid in payload["project_ids"] if pid not in omitted],
+            "archived_project_ids": sorted(omitted)}
+
+
+def text_without_archived(db, payload, archived) -> str | None:
+    """The queued summary's text again without the entries of ``archived`` patients and with a note
+    saying so, or None when the event froze only its text (queued by an older version) or its record is gone."""
+    render = payload.get("render")
+    record_id = payload.get("record_id")
+    if not isinstance(render, dict) or type(record_id) is not int:
+        return None
+    row = db.execute("SELECT content FROM artifacts WHERE artifact_id=? AND kind=?", (record_id, KIND)).fetchone()
+    try:
+        record = json.loads(row["content"]) if row is not None else None
+        places = {int(pid): place for pid, place in (render.get("places") or {}).items()}
+    except (ValueError, TypeError, AttributeError, RecursionError):
+        return None
+    if not isinstance(record, dict) or not isinstance(record.get("entries"), list):
+        return None
+    kept = [entry for entry in record["entries"] if entry.get("project_id") not in archived]
+    omitted = len(record["entries"]) - len(kept)
+    rooms = record.get("project_counts")
+    rooms = rooms if isinstance(rooms, dict) else {}
+    for pid in archived:
+        room = rooms.get(str(pid))
+        if not isinstance(room, dict):
+            continue
+        for bucket in COUNTED:
+            n = room.get(bucket)
+            if type(n) is int and 0 < n <= record.get(bucket, 0):
+                record[bucket] -= n
+                omitted += n
+    record.update(entries=kept, total=record["total"] - omitted, archived_omitted=omitted)
+    return render_text(db, record, subtext=render.get("subtext") is True, places=places,
+                       privacy=render.get("privacy", "full"))

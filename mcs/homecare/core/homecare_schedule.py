@@ -40,6 +40,10 @@ def _clean(db, registry, values, *, held_kind=None, held_staff=None):
         row[field] = values.get(field) or None
         if row[field] is not None and (not isinstance(row[field], str) or not _TIME.fullmatch(row[field])):
             bad.append(field)
+    # Two well-formed times whose end comes before the start describe an event running past midnight.
+    crosses_midnight = (not row["all_day"] and "start_time" not in bad and "end_time" not in bad
+                        and row["start_time"] is not None and row["end_time"] is not None
+                        and row["end_time"] < row["start_time"])
     if row["all_day"]:
         if row["start_time"] is not None or row["end_time"] is not None:
             bad.extend(("start_time", "end_time"))
@@ -50,8 +54,17 @@ def _clean(db, registry, values, *, held_kind=None, held_staff=None):
             (row["staff_id"], held_staff)).fetchone() is None:
         bad.append("staff_id")
     if bad:
+        if crosses_midnight and set(bad) == {"start_time", "end_time"}:
+            raise _crosses_midnight()
         raise records.InvalidFields(bad)
     return row
+
+
+def _crosses_midnight():
+    """One row holds one day: an event past midnight is entered as two rows, up to 23:59 and from 00:00 next day."""
+    refused = ValueError("event_crosses_midnight")
+    refused.fields = ["end_time", "start_time"]
+    return refused
 
 
 def create_tx(db, registry, values, *, actor):

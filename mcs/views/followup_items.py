@@ -4,6 +4,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 import signal_store
+from snapshot_access import table_exists
 
 RETENTION_DAYS = 180
 JST = timezone(timedelta(hours=9))
@@ -78,7 +79,8 @@ def _desired(db, now):
 def sync(db, cfg, now=None):
     """Open, update or close follow-up rows against their current sources; unchanged rows are not written.
 
-    ``last_seen_at`` is the time a row was opened, reopened or changed, so a steady row costs no write per tick."""
+    ``last_seen_at`` is the time a row was opened, reopened or changed, so a steady row costs no write per tick;
+    ``opened_at`` is the start of the current open episode (open or reopen only), which a priority change keeps."""
     now = time.time() if now is None else now
     desired = _desired(db, now)
     current = {r["source_key"]: dict(r) for r in db.execute(
@@ -91,13 +93,15 @@ def sync(db, cfg, now=None):
         if old is None:
             db.execute(
                 "INSERT INTO followup_items(item_id,source_key,kind,project_id,message_id,signal_key,priority,"
-                "first_seen_at,last_seen_at,closed_at) VALUES(?,?,?,?,?,?,?,?,?,NULL)",
-                (_new_id(ids), source_key, *values, now, now))
+                "first_seen_at,last_seen_at,closed_at,opened_at) VALUES(?,?,?,?,?,?,?,?,?,NULL,?)",
+                (_new_id(ids), source_key, *values, now, now, now))
             opened += 1
         elif old["closed_at"] is not None or values != tuple(old[k] for k in _VALUE_COLUMNS):
+            # a row from before opened_at existed keeps last_seen_at as its open time until it reopens
             db.execute(
                 "UPDATE followup_items SET kind=?,project_id=?,message_id=?,signal_key=?,priority=?,last_seen_at=?,"
-                "closed_at=NULL WHERE item_id=?", (*values, now, old["item_id"]))
+                "opened_at=CASE WHEN closed_at IS NOT NULL THEN ? ELSE COALESCE(opened_at,last_seen_at) END,"
+                "closed_at=NULL WHERE item_id=?", (*values, now, now, old["item_id"]))
             reopened += old["closed_at"] is not None
             changed += old["closed_at"] is None
     for source_key, old in current.items():
@@ -124,17 +128,24 @@ def page(view, allowed, *, cursor=None, kinds=None, now=None):
     """One keyset page of open items in the caller's scope: priority, then the longest waiting, then item id.
 
     The order uses only values fixed at first sight, so later syncs neither skip nor repeat rows; the
-    cursor is bound to the snapshot generation, the scope and the kinds through ``view._page``."""
+    cursor is bound to the snapshot generation, the scope and the kinds through ``view._page``.
+    A snapshot published before this table existed answers ``computed: False``, never an empty "none found".
+    ``opened_at`` is when the current open episode began; a snapshot or row without it reads ``last_seen_at``."""
     now = time.time() if now is None else now
-    params = []
-    sql = ("SELECT f.item_id,f.kind,f.project_id,f.message_id,f.signal_key,f.priority,f.first_seen_at,"
-           "f.last_seen_at,p.patient_name,COALESCE(p.is_archived,0) AS is_archived,f.priority AS _rank,f.first_seen_at AS _seen,"
-           "f.item_id AS _key FROM followup_items f JOIN patients p ON p.project_id=f.project_id "
-           "WHERE f.closed_at IS NULL")
     if kinds is not None:
         kinds = sorted(set(kinds))
         if not kinds or any(kind not in KIND_TITLES for kind in kinds):
             raise ValueError("bad_arguments")
+    if not table_exists(view.db, "followup_items"):
+        return {"items": [], "next_cursor": None, "computed": False}
+    params = []
+    has_opened = any(row[1] == "opened_at" for row in view.db.execute("PRAGMA table_info(followup_items)"))
+    opened = "COALESCE(f.opened_at,f.last_seen_at)" if has_opened else "f.last_seen_at"
+    sql = ("SELECT f.item_id,f.kind,f.project_id,f.message_id,f.signal_key,f.priority,f.first_seen_at,"
+           f"f.last_seen_at,{opened} AS opened_at,p.patient_name,COALESCE(p.is_archived,0) AS is_archived,f.priority AS _rank,f.first_seen_at AS _seen,"
+           "f.item_id AS _key FROM followup_items f JOIN patients p ON p.project_id=f.project_id "
+           "WHERE f.closed_at IS NULL")
+    if kinds is not None:
         sql += " AND f.kind IN (" + ",".join("?" for _ in kinds) + ")"
         params.extend(kinds)
     scope = None if allowed is None else sorted(allowed)
@@ -147,13 +158,13 @@ def page(view, allowed, *, cursor=None, kinds=None, now=None):
     for row in result["items"]:
         title, reason = KIND_TITLES[row["kind"]]
         row.update(title=title, reason=reason, age_s=max(0, now - row["first_seen_at"]), due=None, state="open")
-    return result
+    return {**result, "computed": True}
 
 
 def item_projects(view, allowed, item_ids):
     """``{item_id: project_id}`` of the listed items that this snapshot holds inside the caller's scope."""
     ids = list(dict.fromkeys(item_ids))[:200]
-    if not ids:
+    if not ids or not table_exists(view.db, "followup_items"):
         return {}
     rows = view.db.execute("SELECT item_id,project_id FROM followup_items WHERE item_id IN ("
                            + ",".join("?" for _ in ids) + ")", ids)

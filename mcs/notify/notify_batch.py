@@ -5,6 +5,7 @@ import json
 from datetime import datetime, timedelta
 
 from mcs_queries import JST
+import notify_homecare
 import notify_levels
 
 MARKER = "_patient_batch"
@@ -35,29 +36,13 @@ def settings(cfg) -> dict | None:
             "grouping": grouping}
 
 
-def _open_homecare():
-    import sqlite3
-    import mcs_util
-    import homecare_store
-    path = homecare_store.default_path(mcs_util.HOME)
-    if not path.exists():
-        return None
-    try:
-        return homecare_store.connect_readonly(path)
-    except (sqlite3.Error, RuntimeError, OSError):
-        return None
-
-
 def residency_group(cfg, project_id: int, *, today: str) -> tuple[str, int] | None:
-    """The facility or unit grouping key of a project's residents on ``today``,
-    or None when no linked patient is resident. ``patient`` grouping never applies here."""
+    """The facility or unit grouping key of a project's residents on ``today``, or None
+    when no linked patient is resident or the ledger cannot answer; ``patient`` grouping never applies."""
     stg = settings(cfg)
     if stg is None or stg["grouping"] == "patient" or not project_id:
         return None
-    hc = _open_homecare()
-    if hc is None:
-        return None
-    try:
+    def query(hc):
         import homecare_links
         patients = homecare_links.patients_of(hc, project_id)
         if not patients:
@@ -69,13 +54,13 @@ def residency_group(cfg, project_id: int, *, today: str) -> tuple[str, int] | No
             " ORDER BY r.residency_id LIMIT 1", (*patients, today, today)).fetchone()
         if row is None:
             return None
-        if stg["grouping"] == "unit":
-            if row["unit_id"]:
-                return ("unit", row["unit_id"])
-            return ("facility", row["facility_id"])
+        if stg["grouping"] == "unit" and row["unit_id"]:
+            return ("unit", row["unit_id"])
         return ("facility", row["facility_id"])
-    finally:
-        hc.close()
+
+    # An older ledger (no link kinds yet) or an unreadable one groups by patient:
+    # this runs inside the outbox claim transaction and must never fail the tick.
+    return notify_homecare.read(query)
 
 
 def _night_adjusted(end_ts: float, start_hour: int, end_hour: int) -> float:
@@ -161,21 +146,31 @@ def _today_jst(now: float) -> str:
     return datetime.fromtimestamp(now, JST).strftime("%Y-%m-%d")
 
 
+def _routes_to_own_assignee(cfg, project_id: int) -> bool:
+    """Whether the patient's routine posts must leave the facility batch for their assignee.
+
+    A facility batch delivers to the shared and on-duty routes only. With ``shared=replace``
+    routine posts never reach the shared route once any assignee route resolves, the office
+    default (no care team: every pharmacist) included, so all such patients stay patient-keyed.
+    With ``shared=keep`` only an explicit care team leaves: office-default patients stay grouped,
+    since the shared route keeps their copy anyway."""
+    import notify_assignment
+    stg = notify_assignment.settings(cfg)
+    if stg is None:
+        return False
+    office_default = stg["shared"] == "replace"
+    return notify_assignment.assigned_route_id(cfg, project_id, office_default=office_default) is not None
+
+
 def merge_messages(ledger, db, project_id: int, message_ids: list[int], now: float, stg: dict,
                    cfg=None) -> int:
     """Merge ids into the grouping key's scheduled batch event atomically with the caller.
-    Patient-level posts stay patient-keyed; a facility or unit grouping key shares one
-    event across the residents' projects."""
+    Patient-level posts and patients routed to their own assignee stay patient-keyed; a facility
+    or unit grouping key shares one event across the other residents' projects."""
     ids = sorted(set(message_ids))
     group = residency_group(cfg, project_id, today=_today_jst(now)) if cfg is not None else None
-    if group is not None and cfg is not None:
-        import notify_assignment
-        stg_a = notify_assignment.settings(cfg)
-        if stg_a is not None and stg_a["shared"] == "replace" \
-                and notify_assignment.assigned_route_id(cfg, project_id) is not None:
-            # The facility batch delivers to the shared route; a replace-mode
-            # assignee-only patient must keep their own patient-keyed batch.
-            group = None
+    if group is not None and _routes_to_own_assignee(cfg, project_id):
+        group = None
     group_key = group or ("patient", project_id)
     row, payload = _active_batch(db, group_key)
     if row is not None:
@@ -226,11 +221,14 @@ def release_immediate(ledger, cfg, now: float) -> int:
 
     Reclassification and level changes are rare, so one bounded sweep at the
     start of a flush is enough; removal and the immediate replacement event
-    land in one transaction, keeping exclusion atomic.
+    land in one transaction, keeping exclusion atomic. With batching turned
+    off, every post still waiting in a batch is released at once instead of
+    staying hidden from ordinary cards until its window ends.
     """
-    if settings(cfg) is None:
-        return 0
     db = ledger.db
+    off = settings(cfg) is None
+    if off and not _unsealed_batches(db, limit=1):
+        return 0
     released = 0
     with db:
         db.execute("BEGIN IMMEDIATE")
@@ -248,7 +246,7 @@ def release_immediate(ledger, cfg, now: float) -> int:
             groups = payload_groups(payload, row["project_id"])
             immediate_by_pid, batchable_groups = {}, {}
             for pid, gids in groups.items():
-                immediate, batchable = split_immediate(db, pid, gids, cfg)
+                immediate, batchable = (gids, []) if off else split_immediate(db, pid, gids, cfg)
                 if immediate:
                     immediate_by_pid[pid] = sorted(immediate)
                 if batchable:

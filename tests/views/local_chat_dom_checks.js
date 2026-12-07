@@ -924,7 +924,7 @@ async function checkAbsenceCancelAndUndo() {
   const run = code => vm.runInContext(code, sandbox), errors = document.getElementById("error");
   run('hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"; hc.meta = {qualifications: {}, roles: {}, visit_kinds: {}}; hc.staff = []');
   const absence = {absence_id: 3, kind: "hospital", started_on: "2026-12-10", ended_on: null, version: 4, note: ""};
-  let preview = {count: 2, first_date: "2026-12-11", last_date: "2026-12-20", open_ended: true}, batches = {items: [{batch_id: 9, at: 1793491200, item_count: 2, status: "confirmed"}]};
+  let preview = {count: 2, first_date: "2026-12-11", last_date: "2026-12-20", open_ended: true, digest: "d".repeat(64)}, batches = {items: [{batch_id: 9, at: 1793491200, item_count: 2, status: "confirmed"}]};
   const plan = {items: [{visit_id: 1, revertible: true, visit_date: "2026-12-11"}, {visit_id: 2, revertible: false, skip_reason: "round_not_planned", visit_date: "2026-12-12"}]};
   const asked = [];
   sandbox.api = async (kind, params) => {
@@ -946,8 +946,21 @@ async function checkAbsenceCancelAndUndo() {
   await button(body, "期間内の予定を取り消す").onclick();
   assert.match(question, /2件（.*〜.*）の訪問予定を取り消します/);
   assert.match(question, /以降のすべての予定済みの訪問が対象/);
-  assert.deepEqual(posted[0], ["api/hc/absence.cancel-visits", {id: 3, actor: 1}]);
+  // The confirm sends back the preview's digest, so visits planned after the question are not cancelled unseen.
+  assert.deepEqual(posted[0], ["api/hc/absence.cancel-visits", {id: 3, expected_digest: "d".repeat(64), actor: 1}]);
   assert.match(content(body), /2件取り消しました。/, "the result survives the section reload");
+  // A refused confirm (the plan changed, or the preview it sent back is not accepted) asks to confirm again.
+  for (const code of ["batch_stale", "invalid_fields"]) {
+    errors.textContent = ""; errors.hidden = true;
+    sandbox.fetch = async () => reply({error: code, fields: code === "invalid_fields" ? ["expected_digest"] : []}, false, 409);
+    await button(body, "期間内の予定を取り消す").onclick();
+    assert.match(errors.textContent, /読み直してから、もう一度確かめてください/, code);
+  }
+  errors.textContent = ""; errors.hidden = true;
+  sandbox.fetch = async () => reply({error: "invalid_fields", fields: ["id"]}, false, 400);
+  await button(body, "期間内の予定を取り消す").onclick();
+  assert.match(errors.textContent, /入力を確認してください/, "another refused field is not reported as a stale preview");
+  sandbox.fetch = async (route, options) => {posted.push([route, JSON.parse(options.body)]); return reply(route.endsWith("absence.cancel-visits") ? {record: {count: 2}} : {record: {reverted: [{}], skipped: [{}]}});};
   // Nothing to cancel: no question and no write, and the screen says so.
   preview = {count: 0, first_date: null, last_date: null, open_ended: true}; question = null; posted = [];
   await button(body, "期間内の予定を取り消す").onclick();
@@ -1083,6 +1096,11 @@ async function checkDayScheduleAndOutput() {
   notice.querySelectorAll("button").find(node => node.textContent === "閉じる").onclick();
   await run('showDay("2026-06-16")');
   assert.equal(page().querySelector(".hc-notice"), null);
+  // An overnight event is refused with a message that says how to enter it: two rows split at midnight.
+  sandbox.fetch = async () => reply({error: "event_crosses_midnight", fields: ["end_time", "start_time"]}, false);
+  const overnight = run('staffEventForm("2026-06-16", null, () => {})');
+  await overnight.onsubmit({preventDefault() {}}); await settle();
+  assert.match(content(overnight), /日付をまたぐ予定は1件では登録できません。その日の23:59までの予定と、翌日の00:00からの予定の2件に分けて登録してください。/);
   // eventCard deletes at the version it shows, after confirmation.
   sandbox.window = {confirm: () => true, print: () => printed++};
   let printed = 0;
@@ -1162,7 +1180,8 @@ async function checkFacilityRounds() {
       {residency_id: 1, version: 2, patient_id: 11, name: "合成 花子", birth_date: "1940-01-02", unit_id: 5, started_on: "2026-01-01", ended_on: null, room_label: "201", absence_kind: "hospital"},
       {residency_id: 2, version: 1, patient_id: 13, name: "合成 花子", birth_date: "1942-03-04", unit_id: 6, started_on: "2026-01-01", ended_on: null, room_label: "301", absence_kind: null},
       {residency_id: 3, version: 1, patient_id: 12, name: "合成 太郎", birth_date: null, unit_id: 5, started_on: "2026-01-01", ended_on: null, room_label: "202", absence_kind: null}]};
-  const residents = {5: [{patient_id: 11, name: "合成 花子", birth_date: "1940-01-02", room_label: "201", absence_kind: "hospital"}, {patient_id: 12, name: "合成 太郎", room_label: "202", absence_kind: null}],
+  const residents = {5: [{patient_id: 11, name: "合成 花子", birth_date: "1940-01-02", room_label: "201", absence_kind: "hospital"}, {patient_id: 12, name: "合成 太郎", room_label: "202", absence_kind: null},
+                         {patient_id: 14, name: "合成 次郎", room_label: "203", absence_kind: null, patient_status: "ended"}],
                      6: [{patient_id: 13, name: "合成 花子", birth_date: "1942-03-04", room_label: "301", absence_kind: null}]};
   sandbox.fetch = answer(url => {const unit = new URLSearchParams(url.split("?")[1]).get("unit"); return {ok: true, status: 200, json: async () => ({items: residents[unit]})};});
   const form = run("roundForm(facility)");
@@ -1170,8 +1189,12 @@ async function checkFacilityRounds() {
   const unitPick = form.querySelector("select");
   assert.deepEqual(unitPick.options.map(node => node.textContent), ["北棟", "南棟"], "an ended unit is not offered");
   const checks = () => form.querySelectorAll("input").filter(node => node.type === "checkbox").map(node => [node.value, node.checked]);
-  assert.deepEqual(checks(), [["11", false], ["12", true]]);
+  // A resident whose service has ended starts unticked and says so, as the default round leaves them out.
+  assert.deepEqual(checks(), [["11", false], ["12", true], ["14", false]]);
   assert.match(content(form), /合成 花子・201[\s\S]*入院中/);
+  assert.match(content(form), /合成 次郎・203\s*利用終了/);
+  assert.equal(run('roundNotes({record: {skipped: [{name: "合成 花子", absence_kind: "hospital", patient_status: "active"}, {name: "合成 次郎", absence_kind: null, patient_status: "ended"}]}})'),
+    "入院・外泊・休止中の1名は含めていません（合成 花子・入院）。利用が休止・終了の1名は含めていません（合成 次郎・終了）。");
   unitPick.value = "6"; unitPick.listeners.change(); await tick();
   assert.deepEqual(checks(), [["13", true]]);
   sandbox.fetch = answer({ok: false, status: 503, json: async () => ({error: "storage_unavailable"})});
@@ -1627,14 +1650,14 @@ async function checkSummaryScreen() {
     // Older slots join the rail; the arrow keys move the pick, and an empty slot says nothing arrived.
     await find(panel, cls("load-more")).onclick();
     assert.deepEqual(asked, [["summaries", null], ["summaries", "2"]]);
-    assert.deepEqual(slots().map(node => node.children[1].textContent), ["7件", "新着なし"]);
+    assert.deepEqual(slots().map(node => node.children[1].textContent), ["7件", "新着の記録なし"]);
     assert.equal(rows().length, 4, "loading more keeps the picked slot");
     // The arrows start from the slot that holds the focus, which Tab can move away from the picked one.
     find(panel, cls("summary-slots")).onkeydown({key: "ArrowUp", target: slots()[1], preventDefault() {}});
     assert.equal(document.activeElement, slots()[0]); assert.equal(rows().length, 4);
     find(panel, cls("summary-slots")).onkeydown({key: "ArrowDown", preventDefault() {}});
     assert.equal(document.activeElement, slots()[1]);
-    assert.match(content(panel), /13:00 のまとめ[\s\S]*この時間帯に新しい投稿はありませんでした。/);
+    assert.match(content(panel), /13:00 のまとめ[\s\S]*この時間帯に記録された新しい投稿はありません。/);
     assert.equal(count("新着").tagName, "span"); assert.equal(rows().length, 0);
   } finally {sandbox.openMcs = realOpen;}
 }
@@ -1642,7 +1665,7 @@ async function checkTodayScreen() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
   const asked = [];
   run('hc.enabled = false; hc.todayKind = ""');
-  const item = {item_id: "a".repeat(32), kind: "task", project_id: 1, patient_name: "合成 花子", reason: "依頼の期限が近いか過ぎています", first_seen_at: 1793491200};
+  const item = {item_id: "a".repeat(32), kind: "task", project_id: 1, patient_name: "合成 花子", reason: "依頼の期限が近いか過ぎています", first_seen_at: 1793491200, last_seen_at: 1793491200, opened_at: 1793491200};
   sandbox.api = async (kind, params) => {
     asked.push([kind, params.cursor || null]);
     if (!params.cursor) return {items: [item], next_cursor: "next", not_counted: [{project_id: 2, patient_name: "合成 太郎", fetch_state: "incomplete", fetch_reason_label: "合成の理由", history_floor: -1, last_complete_fetch: null}]};
@@ -1662,13 +1685,18 @@ async function checkTodayScreen() {
   await run("showToday()");
   assert.match(content(byId("panel-view")), /対応待ちの記録は見つかりませんでした。/);
   assert.doesNotMatch(content(byId("panel-view")), /流入を数えられていない|ありません/);
+  // A snapshot from before the follow-up table existed says the follow-ups are not computed yet, not "none".
+  sandbox.api = async () => ({items: [], next_cursor: null, computed: false, not_counted: []});
+  await run("showToday()");
+  assert.match(content(byId("panel-view")), /対応待ちはまだ集計されていません。/);
+  assert.doesNotMatch(content(byId("panel-view")), /見つかりませんでした/);
   // With the ledger on, marks that cannot be read are said so; marks that were read disable their button.
   run("hc.enabled = true");
   let marksFail = true;
   sandbox.api = async kind => {
     if (kind === "followups") return {items: [item], next_cursor: null, not_counted: []};
     if (marksFail) throw new Error("x");
-    return {items: [{item_id: item.item_id, action: "confirmed"}]};
+    return {items: [{item_id: item.item_id, action: "confirmed", marked_at: item.last_seen_at + 60}]};
   };
   await run("showToday()");
   assert.match(content(byId("panel-view")), /確認操作の記録を取得できませんでした。/);
@@ -1677,6 +1705,25 @@ async function checkTodayScreen() {
   const buttons = byId("panel-view").querySelectorAll("button").filter(node => /確認した/.test(node.textContent));
   assert.deepEqual(buttons.map(node => [node.textContent, node.disabled]), [["確認した済み", true]]);
   assert.doesNotMatch(content(byId("panel-view")), /取得できませんでした/);
+  // A priority change (a due date passing) moves last_seen_at but not opened_at: the mark still counts.
+  sandbox.api = async kind => kind === "followups"
+    ? {items: [{...item, last_seen_at: item.last_seen_at + 86400}], next_cursor: null, not_counted: []}
+    : {items: [{item_id: item.item_id, action: "confirmed", marked_at: item.last_seen_at + 60}]};
+  await run("showToday()");
+  const kept = byId("panel-view").querySelectorAll("button").filter(node => /確認した/.test(node.textContent));
+  assert.deepEqual(kept.map(node => [node.textContent, node.disabled]), [["確認した済み", true]]);
+  // The item id survives a close and reopen: a mark made before the latest reopen leaves the button usable.
+  const reopened = {...item, last_seen_at: item.last_seen_at + 3600, opened_at: item.opened_at + 3600};
+  const posted = [], realPost = sandbox.hcPost;
+  sandbox.hcPost = async (op, body) => {posted.push([op, body.item, body.action]); return {};};
+  sandbox.api = async kind => kind === "followups" ? {items: [reopened], next_cursor: null, not_counted: []}
+    : {items: [{item_id: item.item_id, action: "confirmed", marked_at: item.last_seen_at + 60}]};
+  await run("showToday()");
+  const again = byId("panel-view").querySelectorAll("button").filter(node => /確認した/.test(node.textContent));
+  assert.deepEqual(again.map(node => [node.textContent, node.disabled]), [["確認した", false]]);
+  await again[0].onclick({stopPropagation() {}});
+  assert.deepEqual(posted[0], ["followup.mark", item.item_id, "confirmed"]);
+  sandbox.hcPost = realPost;
   run("hc.enabled = false");
 }
 async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkFacilityRounds();

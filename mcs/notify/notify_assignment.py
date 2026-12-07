@@ -7,8 +7,7 @@ copy while ``shared`` is ``keep`` (default), and always-pass posts keep one eith
 """
 from __future__ import annotations
 
-import sqlite3
-
+import notify_homecare
 import notify_scope
 
 _SHARED = ("keep", "replace")
@@ -32,25 +31,14 @@ def settings(cfg) -> dict | None:
     return {"routes": mapping, "shared": shared if shared in _SHARED else "keep"}
 
 
-def _open_homecare():
-    import mcs_util
-    import homecare_store
-    path = homecare_store.default_path(mcs_util.HOME)
-    if not path.exists():
-        return None
-    try:
-        return homecare_store.connect_readonly(path)
-    except (sqlite3.Error, RuntimeError, OSError):
-        return None
-
-
-def assignee_staff_ids(hc, project_id) -> list:
+def assignee_staff_ids(hc, project_id, *, office_default: bool = True) -> list:
     """Active care-team staff of the patient(s) linked to this MCS project.
 
     A patient with no care-team rows at all is every pharmacist's patient (the
     office default); once any row exists — even ended — only the active rows count.
     The default applies per patient: one resident's ended assignment never strips
-    a never-assigned roommate of the default.
+    a never-assigned roommate of the default. ``office_default=False`` leaves that
+    default out and returns only explicit active care-team rows.
     """
     import homecare_links
     patient_ids = homecare_links.patients_of(hc, project_id)
@@ -69,7 +57,7 @@ def assignee_staff_ids(hc, project_id) -> list:
         for row in rows:
             if row[1] is None and row[0] not in out:
                 out.append(row[0])
-    if defaulted:
+    if defaulted and office_default:
         for row in hc.execute(
                 """SELECT DISTINCT q.staff_id FROM staff_qualifications q JOIN staff s USING(staff_id)
                    WHERE q.code='pharmacy.pharmacist' AND s.active=1 ORDER BY q.staff_id"""):
@@ -78,24 +66,23 @@ def assignee_staff_ids(hc, project_id) -> list:
     return sorted(out)
 
 
-def assigned_route_id(cfg, project_id) -> str | None:
-    """The route id of the first care-team assignee reachable for this project, or None."""
+def assigned_route_id(cfg, project_id, *, office_default: bool = True) -> str | None:
+    """The route id of the first care-team assignee reachable for this project, or None.
+
+    ``office_default=False`` counts only an explicit care team, not the office default
+    that makes an unassigned patient every pharmacist's patient."""
     stg = settings(cfg)
     if stg is None or not stg["routes"] or not isinstance(project_id, int) or project_id <= 0:
         return None
-    hc = _open_homecare()
-    if hc is None:
-        return None
-    try:
-        staff_ids = assignee_staff_ids(hc, project_id)
+
+    def query(hc):
+        staff_ids = assignee_staff_ids(hc, project_id, office_default=office_default)
         if not staff_ids:
             return None
         routes = _route_for_staff(hc, stg, staff_ids)
         return routes[0] if routes else None
-    except (sqlite3.Error, RuntimeError, OSError):
-        return None
-    finally:
-        hc.close()
+
+    return notify_homecare.read(query, None)
 
 
 def _route_for_staff(hc, stg, staff_ids) -> list[str]:
@@ -128,10 +115,8 @@ def duty_route_ids(cfg, now=None) -> list[str]:
     stg = settings(cfg)
     if stg is None or not stg["routes"]:
         return []
-    hc = _open_homecare()
-    if hc is None:
-        return []
-    try:
+
+    def query(hc):
         import time as time_mod
         from mcs_queries import JST
         import homecare_duties
@@ -139,10 +124,8 @@ def duty_route_ids(cfg, now=None) -> list[str]:
         local = datetime.datetime.fromtimestamp(now if now is not None else time_mod.time(), tz=JST)
         staff_ids = homecare_duties.duty_staff_ids(hc, local.hour * 60 + local.minute)
         return _route_for_staff(hc, stg, staff_ids)
-    except (sqlite3.Error, RuntimeError, OSError):
-        return []
-    finally:
-        hc.close()
+
+    return notify_homecare.read(query, [])
 
 
 def audience_route_ids(cfg, project_id, *, now=None) -> list[str] | None:
@@ -155,10 +138,8 @@ def audience_route_ids(cfg, project_id, *, now=None) -> list[str] | None:
     stg = settings(cfg)
     if stg is None or not stg["routes"]:
         return None
-    hc = _open_homecare()
-    if hc is None:
-        return None
-    try:
+
+    def query(hc):
         import time as time_mod
         import datetime
         from mcs_queries import JST
@@ -171,10 +152,8 @@ def audience_route_ids(cfg, project_id, *, now=None) -> list[str] | None:
         for route_id in _route_for_staff(hc, stg, homecare_duties.duty_staff_ids(hc, minute)):
             ids.add(route_id)
         return sorted(ids)
-    except (sqlite3.Error, RuntimeError, OSError):
-        return None
-    finally:
-        hc.close()
+
+    return notify_homecare.read(query, None)
 
 
 def card_may_update(cfg, card) -> bool:
@@ -204,20 +183,16 @@ def _assignee_routes(cfg, project_id) -> list[dict]:
     stg = settings(cfg)
     if stg is None or not stg["routes"] or not isinstance(project_id, int) or project_id <= 0:
         return []
-    hc = _open_homecare()
-    if hc is None:
-        return []
-    try:
+
+    def query(hc):
         out = []
         for route_id in _route_for_staff(hc, stg, assignee_staff_ids(hc, project_id)):
             route = notify_scope.route_by_id(cfg, route_id)
             if route is not None:
                 out.append(route)
         return out
-    except (sqlite3.Error, RuntimeError, OSError):
-        return []
-    finally:
-        hc.close()
+
+    return notify_homecare.read(query, [])
 
 
 def routes_for_event(cfg, project_id, *, always_pass: bool) -> list[dict]:

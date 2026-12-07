@@ -1,7 +1,11 @@
 """Assignment routing fans patient posts out to the care-team assignee's route (#546)."""
+import json
+
 import mcs_config
-import notify_assignment
-from notify_testkit import CFG, NOW, _dispatch, _intent, _seed_thread, led
+import notify_actions
+import notify_cards
+import notify_homecare
+from notify_testkit import CFG, NOW, ORIGIN, _dispatch, _intent, _seed_thread, led
 
 __all__ = ["led"]
 
@@ -34,8 +38,8 @@ def homecare(tmp_path, monkeypatch, *, assigned=True):
                        (patient["patient_id"], me["staff_id"], "pharmacy.pharmacist", NOW, me["staff_id"]))
             hc.execute("INSERT INTO staff_identities(staff_id,kind,external_id,verified_by,verified_at) VALUES(?,?,?,?,?)",
                        (me["staff_id"], "discord_user", "U100", me["staff_id"], NOW))
-    monkeypatch.setattr(notify_assignment, "_open_homecare",
-                        lambda: homecare_store.connect_readonly(tmp_path / "homecare.db"))
+    monkeypatch.setattr(notify_homecare, "open_readonly",
+                        lambda: (homecare_store.connect_readonly(tmp_path / "homecare.db"), "ok"))
     return hc
 
 
@@ -232,8 +236,8 @@ def duty_homecare(tmp_path, monkeypatch, *, start_min, end_min):
                    (patient["patient_id"], me["staff_id"], "pharmacy.pharmacist", NOW - 100, me["staff_id"], NOW - 50, me["staff_id"]))
         hc.execute("INSERT INTO staff_duties(staff_id,start_min,end_min,created_by,created_at) VALUES(?,?,?,?,?)",
                    (me["staff_id"], start_min, end_min, me["staff_id"], NOW))
-    monkeypatch.setattr(notify_assignment, "_open_homecare",
-                        lambda: homecare_store.connect_readonly(tmp_path / "homecare.db"))
+    monkeypatch.setattr(notify_homecare, "open_readonly",
+                        lambda: (homecare_store.connect_readonly(tmp_path / "homecare.db"), "ok"))
     return hc
 
 
@@ -401,3 +405,231 @@ def test_ended_assignment_on_one_patient_does_not_strip_a_roommates_default(led,
     assert rows, "the never-assigned patient keeps the all-pharmacist default"
     hc.close()
 
+
+
+def test_office_default_does_not_count_as_an_explicit_assignee(tmp_path, monkeypatch):
+    """Facility batching keeps office-default patients grouped: only an explicit care
+    team takes a resident out of the facility batch to reach their own assignee."""
+    import notify_assignment
+    hc = homecare(tmp_path, monkeypatch, assigned=False)
+    with hc:
+        hc.execute("INSERT INTO staff_identities(staff_id,kind,external_id,verified_by,verified_at) VALUES(?,?,?,?,?)",
+                   (1, "discord_user", "U100", 1, NOW))
+    cfg = assign_cfg()
+    assert notify_assignment.assigned_route_id(cfg, 1) == "assignee1"
+    assert notify_assignment.assigned_route_id(cfg, 1, office_default=False) is None
+    with hc:
+        hc.execute("INSERT INTO care_team(patient_id,staff_id,role,started_at,started_by) VALUES(?,?,?,?,?)",
+                   (1, 1, "pharmacy.pharmacist", NOW, 1))
+    assert notify_assignment.assigned_route_id(cfg, 1, office_default=False) == "assignee1"
+    hc.close()
+
+
+def _assignee_card_spec(led, tmp_path, monkeypatch):
+    _seed_thread(led)
+    hc = homecare(tmp_path, monkeypatch)
+    cfg = assign_cfg()
+    assert _dispatch(led, _intent(led, payload={"message_ids": [100]}), cfg=cfg, now=NOW)["dispatched"] is True
+    card = dict(_card_row(led, "ch-assignee"))
+    spec = json.loads(led.db.execute(
+        "SELECT spec_json FROM notification_renders WHERE card_id=? ORDER BY render_rev DESC LIMIT 1",
+        (card["card_id"],)).fetchone()[0])
+    return hc, cfg, card, spec
+
+
+def _click_on(led, cfg, card, token):
+    origin = {**ORIGIN, "channel_id": card["channel_id"], "message_id": card["message_id"]}
+    req = {"version": 1, "op": "notification", "command_id": f"{token}:{'cd' * 8}",
+           "actor": "U100", "token": token, "origin": origin}
+    return notify_actions.apply_notification(led, req, cfg, now=NOW)
+
+
+def test_frozen_card_carries_no_buttons_and_refuses_earlier_ones(led, tmp_path, monkeypatch):
+    hc, cfg, card, spec = _assignee_card_spec(led, tmp_path, monkeypatch)
+    tokens = {b["id"]: b.get("token") for row in spec["parts"]["action_rows"] for b in row}
+    assert tokens.get("summary") and tokens.get("search")
+    hc.execute("UPDATE care_team SET ended_at=?, ended_by=1", (NOW,))
+    hc.commit()
+    minted = led.db.execute("SELECT COUNT(*) FROM notification_action_tokens").fetchone()[0]
+    emitted = []
+    with led.db:
+        notify_cards.issue_render(led.db, card["card_id"], cfg, NOW + 1, emitted, force=True)
+    frozen, = emitted
+    assert frozen["parts"]["action_rows"] == []
+    assert led.db.execute("SELECT COUNT(*) FROM notification_action_tokens").fetchone()[0] == minted
+    # a button minted while the route was in the audience no longer opens the patient
+    for action in ("summary", "search", "body", "ack"):
+        out = _click_on(led, cfg, card, tokens[action])
+        assert out["outcome"] == "rejected" and out["error"] == "card_stopped", action
+    from adapters.common.text import ERR_JA
+    assert "患者" not in ERR_JA["card_stopped"]
+    hc.close()
+
+
+def test_in_audience_card_buttons_still_answer(led, tmp_path, monkeypatch):
+    hc, cfg, card, spec = _assignee_card_spec(led, tmp_path, monkeypatch)
+    token = next(b["token"] for row in spec["parts"]["action_rows"] for b in row if b["id"] == "body")
+    assert _click_on(led, cfg, card, token).get("error") != "card_stopped"
+    hc.close()
+
+
+def test_one_render_reads_the_route_audience_once(led, tmp_path, monkeypatch):
+    hc, cfg, card, _spec = _assignee_card_spec(led, tmp_path, monkeypatch)
+    import notify_assignment
+    calls = []
+    real = notify_assignment.audience_route_ids
+    monkeypatch.setattr(notify_assignment, "audience_route_ids",
+                        lambda *a, **k: calls.append(1) or real(*a, **k))
+    hc.execute("UPDATE care_team SET ended_at=?, ended_by=1", (NOW,))
+    hc.commit()
+    with led.db:
+        notify_cards.issue_render(led.db, card["card_id"], cfg, NOW + 1, [], force=True)
+    assert len(calls) == 1
+    hc.close()
+
+
+_LAND_SEQ = iter(range(900, 10_000))
+
+
+def _land(led, cfg, card_id):
+    """The card's latest render and its parts land on the card's own route."""
+    import notify_transport
+    from notify_testkit import _uuid
+    render = led.db.execute("SELECT * FROM notification_renders WHERE card_id=? "
+                            "ORDER BY render_rev DESC LIMIT 1", (card_id,)).fetchone()
+    spec = json.loads(render["spec_json"])
+    n = next(_LAND_SEQ)
+    identity = {"version": 1, "delivery_id": render["delivery_id"], "render_rev": render["render_rev"],
+                "payload_hash": render["payload_hash"], "route_epoch": spec["delivery"]["route_epoch"],
+                **{k: spec["delivery"][k] for k in ("profile", "application_id", "guild_id", "channel_id")}}
+    assert notify_transport.apply_transport_begin(led, {
+        **identity, "op": "transport_begin", "command_id": _uuid(n), "attempt_id": f"{n:016x}",
+        "worker_id": "bb" * 8}, cfg, now=NOW)["granted"]
+    assert notify_transport.apply_transport_receipt(led, {
+        **identity, "op": "transport_receipt", "command_id": _uuid(n + 50_000), "attempt_id": f"{n:016x}",
+        "correlation": render["correlation"], "result": "delivered",
+        "message_id": f"m-{card_id}"}, cfg, now=NOW)["applied"]
+    led.db.execute("UPDATE notification_render_parts SET state='delivered',remote_id=COALESCE(remote_id,'r-'||part_id) "
+                   "WHERE delivery_id=? AND state='pending'", (render["delivery_id"],))
+    led.db.commit()
+    return spec
+
+
+def _intent_state(led, event_id, card_id):
+    return led.db.execute("SELECT state FROM notification_intent_cards WHERE event_id=? AND card_id=?",
+                          (event_id, card_id)).fetchone()[0]
+
+
+def _outbox_state(led, event_id):
+    return led.db.execute("SELECT state FROM notify_outbox WHERE event_id=?", (event_id,)).fetchone()[0]
+
+
+def _reply_waiting_at_the_freeze(led, tmp_path, monkeypatch, shared):
+    """A delivered assignee card whose new reply is still unsent when the assignment ends."""
+    from notify_testkit import _msg
+    from test_notify_batch import routine
+    _seed_thread(led, mids=(100,))
+    routine(led, 100)
+    hc = homecare(tmp_path, monkeypatch)
+    cfg = assign_cfg(shared)
+    assert _dispatch(led, _intent(led, payload={"message_ids": [100]}), cfg=cfg, now=NOW)["dispatched"] is True
+    for card in cards(led):
+        _land(led, cfg, card["card_id"])
+    _msg(led, 102, parent=100, body="合成の新しい返信")
+    routine(led, 102)
+    event = _intent(led, payload={"message_ids": [102]})
+    assert _dispatch(led, event, cfg=cfg, now=NOW + 1)["dispatched"] is True
+    hc.execute("UPDATE care_team SET ended_at=?, ended_by=1", (NOW,))
+    hc.commit()
+    return hc, cfg, event["event_id"], _card_row(led, "ch-assignee")["card_id"]
+
+
+def _render_now(led, cfg, card_id, now):
+    emitted = []
+    with led.db:
+        notify_cards.issue_render(led.db, card_id, cfg, now, emitted)
+    return emitted
+
+
+def _announces(spec, text="新しい返信をカードに追加しました"):
+    return any(text in part for part in spec["parts"].get("thread_body_parts", []))
+
+
+def test_frozen_display_hands_a_waiting_reply_to_the_shared_card(led, tmp_path, monkeypatch):
+    import notify_urgent
+    hc, cfg, event_id, card_id = _reply_waiting_at_the_freeze(led, tmp_path, monkeypatch, "keep")
+    frozen, = _render_now(led, cfg, card_id, NOW + 2)
+    assert frozen["parts"]["preview_text"] == "MCS: スレッドの更新を止めています"
+    assert frozen["delivery"]["intent_event_ids"] == [] and "合成の新しい返信" not in json.dumps(frozen, ensure_ascii=False)
+    # the shared-route card carries the reply, so the stopped route no longer owes it
+    assert _intent_state(led, event_id, card_id) == "suppressed"
+    _land(led, cfg, card_id)
+    # nor does the terminal display call for another frozen render on a later sweep
+    assert _render_now(led, cfg, card_id, NOW + 3) == []
+    assert led.db.execute("SELECT COUNT(*) FROM notification_renders WHERE card_id=? AND render_rev>?",
+                          (card_id, frozen["render_rev"])).fetchone()[0] == 0
+    assert _outbox_state(led, event_id) == "pending"
+    shared = _card_row(led, "ch1")["card_id"]
+    assert _announces(_land(led, cfg, shared))
+    assert _intent_state(led, event_id, shared) == "delivered"
+    # accepted on the shared delivery alone: the urgent re-notice can count from it
+    assert _outbox_state(led, event_id) == "accepted"
+    base, _initial = notify_urgent._base(led.db, {"project_id": 1, "message_id": 102, "content_hash": None},
+                                         NOW + 10)
+    assert base is not None and base["event_id"] == event_id
+    hc.close()
+
+
+def test_replace_mode_reply_waiting_at_the_freeze_is_not_accepted_unseen(led, tmp_path, monkeypatch):
+    """Replace mode sends a routine reply to the assignee only: a frozen display must not
+    accept it, or the reply would reach no card at all."""
+    hc, cfg, event_id, card_id = _reply_waiting_at_the_freeze(led, tmp_path, monkeypatch, "replace")
+    assert [card["channel_id"] for card in cards(led)] == ["ch-assignee"]
+    _render_now(led, cfg, card_id, NOW + 2)
+    _land(led, cfg, card_id)
+    assert _intent_state(led, event_id, card_id) == "pending"
+    assert _outbox_state(led, event_id) == "pending"
+    hc.execute("UPDATE care_team SET ended_at=NULL, ended_by=NULL")
+    hc.commit()
+    resumed, = _render_now(led, cfg, card_id, NOW + 3)
+    assert _announces(resumed)
+    _land(led, cfg, card_id)
+    assert _outbox_state(led, event_id) == "accepted"
+    hc.close()
+
+
+def test_a_reply_after_the_freeze_is_not_held_for_the_stopped_card(led, tmp_path, monkeypatch):
+    from notify_testkit import _msg
+    from test_notify_batch import routine
+    hc, cfg, first, card_id = _reply_waiting_at_the_freeze(led, tmp_path, monkeypatch, "keep")
+    _render_now(led, cfg, card_id, NOW + 2)
+    _land(led, cfg, card_id)
+    _msg(led, 103, parent=100, body="合成の次の返信")
+    routine(led, 103)
+    event = _intent(led, payload={"message_ids": [103]})
+    assert _dispatch(led, event, cfg=cfg, now=NOW + 3)["dispatched"] is True
+    # the stopped route is no longer a destination: nothing is held for it
+    assert led.db.execute("SELECT 1 FROM notification_intent_cards WHERE event_id=? AND card_id=?",
+                          (event["event_id"], card_id)).fetchone() is None
+    shared = _card_row(led, "ch1")["card_id"]
+    _land(led, cfg, shared)
+    assert _outbox_state(led, event["event_id"]) == "accepted"
+    hc.close()
+
+
+def test_shared_delivery_before_the_freeze_keeps_its_own_acceptance_time(led, tmp_path, monkeypatch):
+    """The urgent escalation and re-notice count from the shared card's delivery, not the freeze."""
+    import notify_urgent
+    hc, cfg, event_id, card_id = _reply_waiting_at_the_freeze(led, tmp_path, monkeypatch, "keep")
+    shared = _card_row(led, "ch1")["card_id"]
+    _render_now(led, cfg, shared, NOW + 2)
+    _land(led, cfg, shared)           # receipts land at NOW
+    assert _outbox_state(led, event_id) == "pending"
+    _render_now(led, cfg, card_id, NOW + 50)
+    assert _intent_state(led, event_id, card_id) == "suppressed"
+    accepted_at = led.db.execute("SELECT updated_at FROM notify_outbox WHERE event_id=?", (event_id,)).fetchone()[0]
+    assert _outbox_state(led, event_id) == "accepted" and accepted_at == NOW
+    base, _initial = notify_urgent._base(led.db, {"project_id": 1, "message_id": 102, "content_hash": None},
+                                         NOW + 60)
+    assert base["event_id"] == event_id and base["updated_at"] == NOW
+    hc.close()

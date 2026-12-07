@@ -67,17 +67,19 @@ def _migrate_body(db, cols, old_version: int):
         "SELECT sql FROM sqlite_schema WHERE type='table' AND name='followup_items'").fetchone()
     if followup_table is not None and followup_table[0] and "notify_review" not in followup_table[0]:
         # CHECK constraints cannot be altered: rebuild so the new kind fits existing ledgers.
+        kept = ("item_id,source_key,kind,project_id,message_id,signal_key,priority,"
+                "first_seen_at,last_seen_at,closed_at"
+                + (",opened_at" if "opened_at" in cols("followup_items") else ""))
         db.execute("ALTER TABLE followup_items RENAME TO followup_items_v_pre_review")
         db.execute("DROP INDEX IF EXISTS idx_followup_items_open")
         _script(db, FOLLOWUP_ITEMS_SCHEMA)
-        db.execute("""INSERT INTO followup_items(
-            item_id,source_key,kind,project_id,message_id,signal_key,priority,
-            first_seen_at,last_seen_at,closed_at)
-            SELECT item_id,source_key,kind,project_id,message_id,signal_key,priority,
-                   first_seen_at,last_seen_at,closed_at FROM followup_items_v_pre_review""")
+        db.execute(f"INSERT INTO followup_items({kept}) SELECT {kept} FROM followup_items_v_pre_review")
         db.execute("DROP TABLE followup_items_v_pre_review")
     else:
         _script(db, FOLLOWUP_ITEMS_SCHEMA)
+    if "opened_at" not in cols("followup_items"):
+        # additive: rows without it read their open time as last_seen_at (followup_items.page)
+        db.execute("ALTER TABLE followup_items ADD COLUMN opened_at REAL")
     if old_version < 11 and db.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' "
             "AND name='notification_render_parts'").fetchone():

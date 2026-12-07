@@ -214,8 +214,8 @@ def sync_remote_access(subs, cfg, manifest, note, dry, *, paths: ServicePaths) -
     if not remote_access(cfg):
         return retire_agents({label}, note, dry, paths=paths)
     template = Path(paths.checkout, 'deployment', 'launchagents', label + '.plist').read_text(encoding='utf-8')
-    # The agent reads its settings, and the route file's content, only at start: their digest in the plist
-    # makes a change to either reload it.
+    # The agent reads its settings, the route file's content and its code only at start: their digest in the
+    # plist makes a change to any of them (an update, a rollback) reload it.
     settings = remote_access(cfg)
     digest = hashlib.sha256(json.dumps(settings, sort_keys=True).encode())
     if settings.get('route_settings'):
@@ -223,6 +223,7 @@ def sync_remote_access(subs, cfg, manifest, note, dry, *, paths: ServicePaths) -
             digest.update(Path(settings['route_settings']).read_bytes())
         except OSError:
             pass
+    _sources_digest(digest, paths.checkout, mcs_runtime.LOCAL_CHAT_SOURCE_DIRS)
     settings = digest.hexdigest()[:16]
 
     def runs_other_settings():
@@ -238,6 +239,21 @@ def sync_remote_access(subs, cfg, manifest, note, dry, *, paths: ServicePaths) -
              '（次の services でも確かめます）')
         manifest['agents'][-1]['loaded'] = False
     return status
+
+
+def _sources_digest(digest, checkout, dirs) -> None:
+    """Fold every file under ``dirs`` (path and content; caches and dotfiles skipped) into ``digest``."""
+    for source in dirs:
+        top = os.path.join(checkout, source)
+        for base, subdirs, files in os.walk(top):
+            subdirs[:] = sorted(d for d in subdirs if d != '__pycache__' and not d.startswith('.'))
+            for name in sorted(f for f in files if not f.startswith('.')):
+                path = os.path.join(base, name)
+                digest.update(os.path.relpath(path, checkout).encode() + b'\0')
+                try:
+                    digest.update(Path(path).read_bytes())
+                except OSError:
+                    digest.update(b'\0unreadable')
 
 
 def loaded_remote_settings(*, paths: ServicePaths) -> str | None:

@@ -3,6 +3,7 @@ import json
 
 import mcs_config
 import notify_batch
+import notify_homecare
 from notify_testkit import CFG, NOW, _dispatch, _intent, _seed_thread, _llm_extract, led
 
 __all__ = ["led"]
@@ -243,8 +244,8 @@ def facility_homecare(tmp_path, monkeypatch, *, unit=True):
                    " VALUES(2,1,?,'2024-01-01')", (1 if unit else None,))
         hc.execute("INSERT INTO patient_residencies(patient_id,facility_id,unit_id,started_on)"
                    " VALUES(1,1,?,?)", (1 if unit else None, '2024-01-01'))
-    monkeypatch.setattr(notify_batch, "_open_homecare",
-                        lambda: homecare_store.connect_readonly(tmp_path / "homecare.db"))
+    monkeypatch.setattr(notify_homecare, "open_readonly",
+                        lambda: (homecare_store.connect_readonly(tmp_path / "homecare.db"), "ok"))
     return hc
 
 
@@ -332,7 +333,7 @@ def test_replace_mode_assignee_batch_stays_patient_keyed(led, tmp_path, monkeypa
     cfg["notify"]["routes"] = [{"route_id": "assignee1", "transport": "discord", "profile": "mcs",
                                 "application_id": "app1", "guild_id": "g1", "channel_id": "ch-a"}]
     cfg["notify"]["assignment"] = {"enabled": True, "shared": "replace", "routes": {"discord:U100": "assignee1"}}
-    monkeypatch.setattr(notify_assignment, "assigned_route_id", lambda c, pid: "assignee1")
+    monkeypatch.setattr(notify_assignment, "assigned_route_id", lambda c, pid, **kw: "assignee1")
     stg = notify_batch.settings(cfg)
     with led.db:
         led.db.execute("BEGIN IMMEDIATE")
@@ -342,18 +343,155 @@ def test_replace_mode_assignee_batch_stays_patient_keyed(led, tmp_path, monkeypa
     hc.close()
 
 
-def test_keep_mode_assignee_joins_the_facility_batch(led, tmp_path, monkeypatch):
+def test_keep_mode_assignee_keeps_a_patient_batch_that_reaches_the_assignee(led, tmp_path, monkeypatch):
+    """A facility batch goes to the shared route only; with ``shared=keep`` the assignee
+    must still receive their patient's batched posts, so the patient stays patient-keyed."""
     import notify_assignment
+    import notify_cards
     hc = facility_homecare(tmp_path, monkeypatch)
     cfg = batch_cfg("facility")
     cfg["notify"]["routes"] = [{"route_id": "assignee1", "transport": "discord", "profile": "mcs",
                                 "application_id": "app1", "guild_id": "g1", "channel_id": "ch-a"}]
     cfg["notify"]["assignment"] = {"enabled": True, "shared": "keep", "routes": {"discord:U100": "assignee1"}}
-    monkeypatch.setattr(notify_assignment, "assigned_route_id", lambda c, pid: "assignee1")
+    monkeypatch.setattr(notify_assignment, "assigned_route_id",
+                        lambda c, pid, **kw: "assignee1" if pid == 1 else None)
+    import notify_scope
+    monkeypatch.setattr(notify_assignment, "_assignee_routes",
+                        lambda c, pid: [notify_scope.route_by_id(c, "assignee1")] if pid == 1 else [])
+    stg = notify_batch.settings(cfg)
+    with led.db:
+        led.db.execute("BEGIN IMMEDIATE")
+        event = notify_batch.merge_messages(led, led.db, 1, [100], NOW, stg, cfg)
+        other = notify_batch.merge_messages(led, led.db, 2, [200], NOW, stg, cfg)
+    row = led.db.execute("SELECT * FROM notify_outbox WHERE event_id=?", (event,)).fetchone()
+    payload = json.loads(row["payload"])
+    assert payload["group"] == ["patient", 1]
+    assert json.loads(led.db.execute("SELECT payload FROM notify_outbox WHERE event_id=?",
+                                     (other,)).fetchone()[0])["group"] == ["facility", 1]
+    routes = [route["route_id"] for route in notify_cards._event_routes(led.db, cfg, row, payload)]
+    assert routes == ["assignee1", "default"]
+    hc.close()
+
+
+def _office_default_pharmacist(hc):
+    """Staff 1 becomes a reachable pharmacist; patients 1 and 2 have no care team (office default)."""
+    with hc:
+        hc.execute("INSERT INTO staff_qualifications(staff_id,code) VALUES(1,'pharmacy.pharmacist')")
+        hc.execute("INSERT INTO staff_identities(staff_id,kind,external_id,verified_by,verified_at)"
+                   " VALUES(1,'discord_user','U100',1,?)", (NOW,))
+
+
+def _assignment_batch_cfg(shared):
+    cfg = batch_cfg("facility")
+    cfg["notify"]["routes"] = [{"route_id": "assignee1", "transport": "discord", "profile": "mcs",
+                                "application_id": "app1", "guild_id": "g1", "channel_id": "ch-a"}]
+    cfg["notify"]["assignment"] = {"enabled": True, "shared": shared, "routes": {"discord:U100": "assignee1"}}
+    return cfg
+
+
+def test_replace_mode_office_default_patient_stays_out_of_the_shared_facility_batch(led, tmp_path, monkeypatch):
+    """With ``shared=replace`` an office-default patient's routine posts go to every pharmacist's
+    route only; a facility batch would carry them to the shared route, so they stay patient-keyed."""
+    import notify_cards
+    _seed_thread(led)
+    routine(led, 100)
+    hc = facility_homecare(tmp_path, monkeypatch)
+    _office_default_pharmacist(hc)
+    cfg = _assignment_batch_cfg("replace")
+    stg = notify_batch.settings(cfg)
+    with led.db:
+        led.db.execute("BEGIN IMMEDIATE")
+        event = notify_batch.merge_messages(led, led.db, 1, [100], NOW, stg, cfg)
+    row = led.db.execute("SELECT * FROM notify_outbox WHERE event_id=?", (event,)).fetchone()
+    payload = json.loads(row["payload"])
+    assert payload["group"] == ["patient", 1]
+    routes = [route["route_id"] for route in notify_cards._event_routes(led.db, cfg, row, payload)]
+    assert "default" not in routes and routes == ["assignee1"]
+    hc.close()
+
+
+def test_keep_mode_office_default_patients_stay_in_the_facility_batch(led, tmp_path, monkeypatch):
+    import notify_cards
+    hc = facility_homecare(tmp_path, monkeypatch)
+    _office_default_pharmacist(hc)
+    cfg = _assignment_batch_cfg("keep")
+    stg = notify_batch.settings(cfg)
+    with led.db:
+        led.db.execute("BEGIN IMMEDIATE")
+        first = notify_batch.merge_messages(led, led.db, 1, [100], NOW, stg, cfg)
+        second = notify_batch.merge_messages(led, led.db, 2, [200], NOW, stg, cfg)
+    assert first == second
+    row = led.db.execute("SELECT * FROM notify_outbox WHERE event_id=?", (first,)).fetchone()
+    payload = json.loads(row["payload"])
+    assert payload["group"] == ["facility", 1]
+    routes = [route["route_id"] for route in notify_cards._event_routes(led.db, cfg, row, payload)]
+    assert routes[0] == "default"
+    hc.close()
+
+
+def _ledger_before_link_kinds(path):
+    """A synthetic home-care ledger at core migration 0011 (the v1.3.x shape: residencies, no link kinds)."""
+    import dataclasses
+    import shutil
+    import homecare_modules
+    import homecare_store
+    folder = path.parent / "migrations-0011"
+    folder.mkdir(parents=True)
+    for source in sorted(homecare_modules.CORE.migrations.glob("00*.sql"))[:11]:
+        shutil.copy(source, folder / source.name)
+    db = homecare_store.connect(path, [dataclasses.replace(homecare_modules.CORE, migrations=folder)])
+    with db:
+        db.execute("INSERT INTO staff(name,created_at,updated_at) VALUES('s','2024-01-01','2024-01-01')")
+        db.execute("INSERT INTO patients(name,created_at,updated_at) VALUES('p','2024-01-01','2024-01-01')")
+        db.execute("INSERT INTO facilities(name,created_at,updated_at) VALUES('施設A','2024-01-01','2024-01-01')")
+        db.execute("INSERT INTO patient_mcs_links(patient_id,project_id,action,reason,actor_staff_id,at)"
+                   " VALUES(1,1,'link','',1,'2024-01-01')")
+        db.execute("INSERT INTO patient_residencies(patient_id,facility_id,started_on) VALUES(1,1,'2024-01-01')")
+    db.close()
+
+
+def test_an_unmigrated_homecare_ledger_falls_back_to_patient_batches(led, tmp_path, monkeypatch):
+    """connect_readonly never migrates: a 1.3.x ledger must not fail the outbox claim transaction."""
+    import mcs_util
+    import notify_render
+    from notify_testkit import _msg, _patient
+    monkeypatch.setattr(mcs_util, "HOME", str(tmp_path / "site"))
+    _ledger_before_link_kinds(tmp_path / "site" / "data" / "homecare.db")
+    cfg = batch_cfg("facility")
+    assert notify_batch.residency_group(cfg, 1, today="2025-01-10") is None
     stg = notify_batch.settings(cfg)
     with led.db:
         led.db.execute("BEGIN IMMEDIATE")
         event = notify_batch.merge_messages(led, led.db, 1, [100], NOW, stg, cfg)
     payload = json.loads(led.db.execute("SELECT payload FROM notify_outbox WHERE event_id=?", (event,)).fetchone()[0])
-    assert payload["group"] == ["facility", 1]
-    hc.close()
+    assert payload["group"] == ["patient", 1]
+    _seed_thread(led)
+    _patient(led, 2, name="患者B")
+    _msg(led, 200, pid=2, body="別の入居者")
+    _llm_extract(led, 100, {"urgency": "routine", "requests": []})
+    _llm_extract(led, 200, {"urgency": "routine", "requests": []}, pid=2)
+    ev = _intent(led, payload={"message_ids": [100, 200], "_patient_batch": True,
+                               "group": ["facility", 1], "groups": {"1": [100], "2": [200]}})
+    assert _dispatch(led, ev, cfg=cfg, now=NOW)["dispatched"] is True
+    card = dict(led.db.execute("SELECT * FROM notification_cards").fetchone())
+    assert notify_render.batch_residency_names(led.db, card) == (None, None, 2)
+
+
+def test_turning_batching_off_releases_pending_batches_at_once(led):
+    _seed_thread(led)
+    routine(led, 100, 101)
+    level(led)
+    _dispatch(led, _intent(led), cfg=batch_cfg(), now=NOW)
+    batch = batch_events(led)[0]
+    assert notify_batch.pending_message_ids(led.db, 1) == {100, 101}
+    off = {"notify": {**CFG["notify"]}, "signals": dict(CFG["signals"])}
+    assert notify_batch.release_immediate(led, off, NOW + 30) == 2
+    closed = outbox(led, batch["event_id"])
+    assert closed["state"] == "accepted" and closed["accepted_ref"].startswith("patient_batch_release:")
+    assert notify_batch.pending_message_ids(led.db, 1) == set()
+    released = led.db.execute(
+        "SELECT * FROM notify_outbox WHERE kind='new_messages' AND event_id>? AND state='pending'",
+        (batch["event_id"],)).fetchall()
+    assert [json.loads(row["payload"])["message_ids"] for row in released] == [[100, 101]]
+    assert released[0]["next_try"] == NOW + 30
+    assert notify_batch.release_immediate(led, off, NOW + 60) == 0
