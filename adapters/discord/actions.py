@@ -223,7 +223,7 @@ class Actions:
         epoch = self._settings.get("route_epoch")
         return paths.route_open(flags, "discord", epoch,
                                 check_epoch=epoch is not None,
-                                default_transport="discord")
+                                default_transport="discord", scope=self._settings)
 
     def _deny_reason(self, interaction, denial: str) -> None:
         """The user only sees 「権限がありません。」— the reason stays

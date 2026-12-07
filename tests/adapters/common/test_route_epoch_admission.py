@@ -313,3 +313,54 @@ def test_bad_config_boolean_keeps_the_existing_epoch_normalization(tmp_path):
     assert notify_spool.publish_flags(cfg, str(tmp_path))
     flags = json.loads((tmp_path / "flags/notify.json").read_text())
     assert type(flags["route_epoch"]) is int and flags["route_epoch"] == 1
+
+
+def test_route_open_scopes_multi_route_flags_to_the_exact_delivery_scope():
+    base = {"profile": "mcs", "application_id": "A", "team_id": "T"}
+    flags = {
+        "interactive": True,
+        "transport": "slack",
+        "route_epoch": 7,
+        "routes": [
+            {"route_id": "default", "transport": "slack", **base, "channel_id": "C1"},
+            {"route_id": "team", "transport": "slack", **base, "channel_id": "C2"},
+        ],
+        "route_epochs": {"default": 7, "team": 3},
+    }
+    first = {**base, "channel_id": "C1"}
+    second = {**base, "channel_id": "C2"}
+    assert paths.route_open(flags, "slack", 7, scope=first)
+    assert paths.route_open(flags, "slack", 3, scope=second)
+    assert not paths.route_open(flags, "slack", 7, scope=second)
+    assert not paths.route_open(flags, "slack", 3, scope=first)
+    assert not paths.route_open(flags, "slack", 3, scope={**second, "channel_id": "C3"})
+    assert not paths.route_open(flags, "discord", 3, scope=second)
+
+
+def test_route_open_fails_closed_when_two_routes_share_a_destination():
+    base = {"profile": "mcs", "application_id": "A", "team_id": "T", "channel_id": "C1"}
+    flags = {
+        "interactive": True,
+        "transport": "slack",
+        "route_epoch": 7,
+        "routes": [
+            {"route_id": "default", "transport": "slack", **base},
+            {"route_id": "copy", "transport": "slack", **base},
+        ],
+        "route_epochs": {"copy": 3},
+    }
+    assert not paths.route_open(flags, "slack", 7, scope=base)
+    assert not paths.route_open(flags, "slack", 3, scope=base)
+
+
+def test_route_open_accepts_a_correct_lineworks_delivery_scope():
+    scope = {"transport": "lineworks", "profile": "mcs", "application_id": "123",
+             "team_id": "456", "channel_id": "room"}
+    flags = {
+        "interactive": True,
+        "transport": "lineworks",
+        "route_epoch": 2,
+        "routes": [{"route_id": "default", **scope}],
+        "route_epochs": {},
+    }
+    assert paths.route_open(flags, "lineworks", 2, scope=scope)

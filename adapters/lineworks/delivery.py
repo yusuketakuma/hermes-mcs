@@ -218,7 +218,7 @@ class Sender:
     def route_current(self, spec):
         flags = paths.read_flags(self.root)
         return paths.route_open(flags, "lineworks",
-                                spec["delivery"]["route_epoch"])
+                                spec["delivery"]["route_epoch"], scope=self.settings)
 
     async def perform(self, spec, *, retry_allowed=None):
         if any(spec["delivery"].get(key) != self.settings[key] for key in SCOPE_KEYS) \

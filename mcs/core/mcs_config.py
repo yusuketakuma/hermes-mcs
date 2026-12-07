@@ -324,7 +324,7 @@ def _project_scope_errors(transport: str, scope: dict) -> list[str]:
 
 
 # Objects whose keys are data (an ID mapped to a value), not setting names; validate_notify checks their shape.
-DATA_KEYED_OBJECTS = frozenset({"notify.lineworks.user_names"})
+DATA_KEYED_OBJECTS = frozenset({"notify.lineworks.user_names", "notify.route_epochs"})
 
 
 def validate_notify(ntf: dict) -> list[str]:
@@ -348,6 +348,30 @@ def validate_notify(ntf: dict) -> list[str]:
             err = _int_range(1, 10 ** 9)(ntf[key])
             if err:
                 errors.append(f"notify.{key}: {err}")
+    if "route_epochs" in ntf:
+        epochs = ntf["route_epochs"]
+        if not isinstance(epochs, dict):
+            errors.append("notify.route_epochs: 経路名をキーにしたJSONオブジェクトを指定してください")
+        else:
+            known = {"default"}
+            entries = ntf.get("routes", [])
+            if isinstance(entries, list):
+                for entry in entries:
+                    if isinstance(entry, dict) and isinstance(entry.get("route_id"), str):
+                        route_id = entry["route_id"].strip()
+                        if route_id and len(route_id) <= 100 and not any(ord(char) < 32 for char in entry["route_id"]):
+                            known.add(route_id)
+            for route_id, epoch in epochs.items():
+                valid_name = isinstance(route_id, str) and bool(route_id.strip()) \
+                    and len(route_id.strip()) <= 100 and not any(ord(char) < 32 for char in route_id)
+                if not valid_name or route_id != route_id.strip():
+                    errors.append("notify.route_epochs: 経路名は前後に空白のない100字以内の空でない文字列を指定してください")
+                elif route_id == "default":
+                    errors.append("notify.route_epochs.default: defaultの世代はnotify.route_epochで指定してください")
+                elif route_id.strip() not in known:
+                    errors.append(f"notify.route_epochs.{route_id}: 設定にある経路名を指定してください")
+                if type(epoch) is not int or not 1 <= epoch <= 10 ** 9:
+                    errors.append(f"notify.route_epochs.{route_id}: 1以上10億以下の整数を指定してください")
     if "operator" in ntf:
         err = _nonempty_str(ntf["operator"])
         if err:
@@ -396,6 +420,64 @@ def validate_notify(ntf: dict) -> list[str]:
                         for k, v in names.items())):
                     errors.append("notify.lineworks.user_names: {userId: 表示名(40字以内)}の形式で指定してください")
                 errors.extend(_project_scope_errors("lineworks", d))
+    if "routes" in ntf:
+        entries = ntf["routes"]
+        if not isinstance(entries, list):
+            errors.append("notify.routes: 通知経路のリストを指定してください")
+        else:
+            seen = set()
+            destinations = {}
+            active = ntf.get("interactive")
+            active_tenant = ({"discord": "guild_id", "slack": "team_id", "lineworks": "team_id"}.get(active)
+                             if isinstance(active, str) else None)
+            active_scope = ntf.get(active) if active_tenant else None
+            if isinstance(active_scope, dict):
+                values = tuple(active_scope.get(key).strip()
+                               for key in ("profile", "application_id", active_tenant, "channel_id")
+                               if isinstance(active_scope.get(key), str))
+                if len(values) == 4:
+                    destinations[(active,) + values] = "default"
+            for index, entry in enumerate(entries):
+                prefix = f"notify.routes[{index}]"
+                if not isinstance(entry, dict):
+                    errors.append(f"{prefix}: JSONオブジェクト（キーと値の組）を指定してください")
+                    continue
+                route_id = entry.get("route_id")
+                if not isinstance(route_id, str) or not route_id.strip() or len(route_id.strip()) > 100 \
+                        or route_id != route_id.strip() or any(ord(char) < 32 for char in route_id):
+                    errors.append(f"{prefix}.route_id: 前後に空白のない100字以内の空でない文字列を指定してください")
+                else:
+                    normalized = route_id.strip()
+                    if normalized == "default" or normalized in seen:
+                        errors.append(f"{prefix}.route_id: 既存のdefaultと重ならない一意な名前を指定してください")
+                    seen.add(normalized)
+                transport = entry.get("transport")
+                tenant = ({"discord": "guild_id", "slack": "team_id", "lineworks": "team_id"}.get(transport)
+                          if isinstance(transport, str) else None)
+                if tenant is None:
+                    errors.append(f'{prefix}.transport: "discord"、"slack"、"lineworks"から選んでください')
+                    continue
+                required = ("profile", "application_id", tenant, "channel_id")
+                allowed = {"route_id", "transport", *required}
+                extra = sorted(set(entry) - allowed
+                               - ({"guild_id"} if transport in ("slack", "lineworks") else set()))
+                if extra:
+                    errors.append(f"{prefix}: 使えない項目があります（{', '.join(extra)}）")
+                errors.extend(
+                    f"{prefix}.{key}: 空でない文字列を指定してください"
+                    for key in required
+                    if not isinstance(entry.get(key), str) or not entry[key].strip())
+                if transport in ("slack", "lineworks") and "guild_id" in entry:
+                    errors.append(f"{prefix}.guild_id: この項目は使えません（{transport}ではteam_idを指定してください）")
+                values = tuple(entry.get(key).strip()
+                               for key in required
+                               if isinstance(entry.get(key), str))
+                if len(values) == 4:
+                    destination = (transport,) + values
+                    if destination in destinations:
+                        errors.append(f"{prefix}: 同じ宛先の経路は1件だけにしてください")
+                    else:
+                        destinations[destination] = route_id.strip() if isinstance(route_id, str) else str(index)
     return errors
 
 

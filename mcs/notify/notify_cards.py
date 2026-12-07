@@ -210,8 +210,8 @@ def _card_for(db, target, scope, now) -> int:
              card_key,kind,project_id,root_message_id,anchor_key,
              profile,application_id,guild_id,channel_id,
              transport,team_id,
-             ui_state,created_at,updated_at,layout)
-           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+             ui_state,created_at,updated_at,layout,route_id)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (key, target["kind"], target.get("project_id"),
          target.get("root_message_id"),
          json.dumps(target["anchor"], ensure_ascii=False,
@@ -221,7 +221,7 @@ def _card_for(db, target, scope, now) -> int:
          scope.get("transport", "discord"), scope.get("team_id"),
          "{}", now, now,
          min(CARD_LAYOUT, REPLY_LAYOUT if target.get("reply_layout") or target["kind"] == "patient_history"
-             else FACE_LAYOUT)))
+             else FACE_LAYOUT), target.get("route_id", "default")))
     return cur.lastrowid
 
 

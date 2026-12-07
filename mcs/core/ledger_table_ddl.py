@@ -231,7 +231,8 @@ CREATE TABLE IF NOT EXISTS notification_cards(
   last_delivery_error TEXT,
   revoked_at REAL,
   created_at REAL NOT NULL, updated_at REAL NOT NULL,
-  layout INTEGER NOT NULL DEFAULT 1);
+  layout INTEGER NOT NULL DEFAULT 1,
+  route_id TEXT NOT NULL DEFAULT 'default');
 CREATE INDEX IF NOT EXISTS idx_ncards_state
   ON notification_cards(delivery_state);
 CREATE TABLE IF NOT EXISTS notification_intent_batches(
@@ -273,6 +274,7 @@ CREATE TABLE IF NOT EXISTS notification_renders(
                     'unknown','held','cancelled')),
   parts_state TEXT NOT NULL DEFAULT 'none',
   created_at REAL NOT NULL, updated_at REAL NOT NULL,
+  route_id TEXT NOT NULL DEFAULT 'default',
   UNIQUE(card_id, render_rev));
 CREATE INDEX IF NOT EXISTS idx_nrenders_card
   ON notification_renders(card_id);
