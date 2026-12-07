@@ -22,7 +22,7 @@ def test_review_due_reads_only_the_current_row(led):
     led.db.execute("INSERT INTO patient_notify_levels(project_id,level,actor,reason,changed_at,review_after) "
                    "VALUES(2,'digest_only','actor','合成',10,30)")
     led.db.commit()
-    assert notify_levels.review_due(led.db, 31) == [2]
+    assert notify_levels.review_due(led.db, 31) == [(2, 30)]
     assert notify_levels.review_due(led.db, 29) == []
 
 

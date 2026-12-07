@@ -124,7 +124,7 @@ def _records(path: Path) -> Records:
         tables = [r[0] for r in db.execute(
             "SELECT name FROM sqlite_master WHERE type='table' "
             "AND name NOT LIKE 'sqlite_%' AND name NOT GLOB 'messages_fts_*' "
-            "AND name != 'snapshot_meta' ORDER BY name")]
+            "AND name != 'snapshot_meta' AND name != 'ledger_relation_recount' ORDER BY name")]
         return {
             table: (
                 tuple(r[1] for r in db.execute(f"PRAGMA table_info({table})")),

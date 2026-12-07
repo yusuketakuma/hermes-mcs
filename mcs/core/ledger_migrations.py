@@ -65,20 +65,29 @@ def _migrate_body(db, cols, old_version: int):
         db.execute("DROP INDEX idx_followup_items_open")
     followup_table = db.execute(
         "SELECT sql FROM sqlite_schema WHERE type='table' AND name='followup_items'").fetchone()
-    if followup_table is not None and followup_table[0] and "'loop'" not in followup_table[0]:
-        # CHECK constraints cannot be altered. Rebuild once, preserving every durable row.
-        db.execute("ALTER TABLE followup_items RENAME TO followup_items_preloop")
+    needs_followup_rebuild = (
+        followup_table is not None and followup_table[0]
+        and ("'loop'" not in followup_table[0] or "notify_review" not in followup_table[0]))
+    if needs_followup_rebuild:
+        # CHECK constraints cannot be altered. Rebuild once, preserving every durable row;
+        # opened_at is carried only when the pre-rebuild table already has it.
+        existing = cols("followup_items")
+        kept = ["item_id", "source_key", "kind", "project_id", "message_id", "signal_key", "priority",
+                "first_seen_at", "last_seen_at", "closed_at"]
+        if "opened_at" in existing:
+            kept.append("opened_at")
+        columns = ",".join(kept)
+        db.execute("ALTER TABLE followup_items RENAME TO followup_items_pre_kinds")
         db.execute("DROP INDEX IF EXISTS idx_followup_items_open")
         db.execute("DROP INDEX IF EXISTS idx_followup_items_project")
         _script(db, FOLLOWUP_ITEMS_SCHEMA)
-        db.execute("""INSERT INTO followup_items
-            (item_id,source_key,kind,project_id,message_id,signal_key,priority,
-             first_seen_at,last_seen_at,closed_at)
-            SELECT item_id,source_key,kind,project_id,message_id,signal_key,priority,
-                   first_seen_at,last_seen_at,closed_at FROM followup_items_preloop""")
-        db.execute("DROP TABLE followup_items_preloop")
+        db.execute(f"INSERT INTO followup_items({columns}) SELECT {columns} FROM followup_items_pre_kinds")
+        db.execute("DROP TABLE followup_items_pre_kinds")
     else:
         _script(db, FOLLOWUP_ITEMS_SCHEMA)
+    if "opened_at" not in cols("followup_items"):
+        # additive: rows without it read their open time as last_seen_at (followup_items.page)
+        db.execute("ALTER TABLE followup_items ADD COLUMN opened_at REAL")
     if old_version < 11 and db.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' "
             "AND name='notification_render_parts'").fetchone():

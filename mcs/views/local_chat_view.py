@@ -278,7 +278,8 @@ def followups(view, allowed, *, cursor=None, kinds=None):
     """One page of open machine-computed follow-up rows in the caller's scope, with the uncounted patients.
 
     The first page also lists the in-scope patients whose fetch is not complete, labelled like the patient
-    list, because their follow-ups may simply not have been read yet."""
+    list, because their follow-ups may simply not have been read yet. ``computed`` is False on a snapshot
+    published before the follow-up table existed, so the screen says "not computed yet" rather than "none"."""
     import followup_items
     page = followup_items.page(view, allowed, cursor=cursor, kinds=kinds)
     uncounted = []

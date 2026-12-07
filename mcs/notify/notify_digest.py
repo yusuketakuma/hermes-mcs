@@ -26,6 +26,7 @@ import _mcs_path  # noqa: F401,E402  CLI entry: registers every subdir
 from local_chat_vocabulary import ACQUISITION_STATES  # noqa: E402
 
 import signal_store  # noqa: E402
+import notify_homecare
 import self_identity
 import signal_policy  # noqa: E402
 import structured_view  # noqa: E402
@@ -142,43 +143,24 @@ def _scope_label(flt, name, meta=None) -> str:
     return label
 
 
-def _open_homecare():
-    """Read-only home-care ledger connection, or ``(None, missing|unreadable)``."""
-    import mcs_util
-    import homecare_store
-    path = homecare_store.default_path(mcs_util.HOME)
-    if not path.exists():
-        return None, "missing"
-    try:
-        return homecare_store.connect_readonly(path), "ok"
-    except (sqlite3.Error, RuntimeError, OSError):
-        return None, "unreadable"
-
-
 def _staff_details_for_actor(actor):
     """Verified active home-care staff ``(id, name)`` for a chat actor, or None."""
+    return _staff_lookup(actor)[0]
+
+
+def _staff_lookup(actor):
+    """``(details, ledger_state)``: the staff ``(id, name)`` or None, and how the ledger read."""
     if not actor:
-        return None
-    hc, _state = _open_homecare()
-    if hc is None:
-        return None
-    try:
+        return None, "ok"
+    def query(hc):
         import homecare_identities
         staff_id = homecare_identities.staff_for_actor(hc, actor)
         if staff_id is None:
             return None
         row = hc.execute("SELECT name FROM staff WHERE staff_id=?", (staff_id,)).fetchone()
         return None if row is None else (staff_id, row["name"])
-    except (sqlite3.Error, RuntimeError, OSError):
-        return None
-    finally:
-        hc.close()
 
-
-def _staff_for_actor(actor):
-    """The verified home-care staff id for a chat actor, or None when unavailable."""
-    details = _staff_details_for_actor(actor)
-    return None if details is None else details[0]
+    return notify_homecare.read_with_state(query)
 
 
 def scope_projects(db, flt, name=None, allowed=None, *, scope_meta=None, actor=None) -> set | None:
@@ -191,8 +173,12 @@ def scope_projects(db, flt, name=None, allowed=None, *, scope_meta=None, actor=N
         keep = set(ids) if keep is None else keep & set(ids)
 
     if flt["mine"]:
-        staff_id = _staff_for_actor(actor)
+        details, ledger_state = _staff_lookup(actor)
+        staff_id = None if details is None else details[0]
         if staff_id is None:
+            if ledger_state == "unreadable" and scope_meta is not None:
+                # the identity could not be checked: say so rather than pass the name scope off as the caseload
+                scope_meta["homecare_state"] = ledger_state
             # Before an identity is registered, keep the legacy display-name task scope.
             mine = {r["project_id"] for r in db.execute(
                 "SELECT project_id, assignee FROM requests "
@@ -202,18 +188,21 @@ def scope_projects(db, flt, name=None, allowed=None, *, scope_meta=None, actor=N
             mine = set()
             if scope_meta is not None:
                 scope_meta["mine_authoritative"] = True
-            hc, state = _open_homecare()
+            candidates = keep if keep is not None else {
+                row[0] for row in db.execute("SELECT project_id FROM patients")}
+            hc, state = notify_homecare.open_readonly()
             if hc is not None:
                 try:
                     import homecare_scope
-                    candidates = keep if keep is not None else {
-                        row[0] for row in db.execute("SELECT project_id FROM patients")}
                     mine = set(homecare_scope.scope_projects(
                         hc, "mine", actor=staff_id, mcs_projects=candidates)["projects"])
-                except (sqlite3.Error, RuntimeError, OSError):
-                    pass
+                except notify_homecare.READ_ERRORS:
+                    state = "unreadable"
                 finally:
                     hc.close()
+            if state != "ok" and scope_meta is not None:
+                # an unread ledger is not "no patients of mine": say so, as the home-care scope does
+                scope_meta["homecare_state"] = state
         narrow(mine)
     if flt["stations"]:
         narrow(r["project_id"] for r in db.execute(
@@ -222,7 +211,7 @@ def scope_projects(db, flt, name=None, allowed=None, *, scope_meta=None, actor=N
     if flt["projects"]:
         narrow(flt["projects"])
     if flt.get("homecare"):
-        hc, state = _open_homecare()
+        hc, state = notify_homecare.open_readonly()
         if hc is None:
             narrow([])
             if scope_meta is not None:
@@ -235,14 +224,16 @@ def scope_projects(db, flt, name=None, allowed=None, *, scope_meta=None, actor=N
                 try:
                     resolved = homecare_scope.scope_projects(
                         hc, flt["homecare"][0], mcs_projects=candidates)
-                except (sqlite3.Error, RuntimeError, OSError):
+                except notify_homecare.READ_ERRORS:
                     narrow([])
                     if scope_meta is not None:
                         scope_meta["homecare_state"] = "unreadable"
                 else:
                     narrow(resolved["projects"])
                     if scope_meta is not None:
-                        scope_meta.update(unlinked_mcs=resolved["unlinked_mcs"], homecare_state="ok")
+                        # a staff lookup that could not read the ledger (mine) stays reported
+                        scope_meta["unlinked_mcs"] = resolved["unlinked_mcs"]
+                        scope_meta.setdefault("homecare_state", "ok")
             finally:
                 hc.close()
     return keep
@@ -512,6 +503,15 @@ def build(db, cfg, since: float, until: float, flt=None, *,
         section(f"反応がない自分の投稿（直近{OWN_POST_DAYS}日）",
                 _own_unreacted(db, until, ok, room, self_id), fold=True)
 
+    import notify_levels
+    try:
+        due_review = [pid for pid, _deadline in notify_levels.review_due(db, until) if ok(pid)]
+    except sqlite3.OperationalError:
+        # pre-v13 snapshots carry no patient_notify_levels table — the section is simply absent
+        due_review = []
+    section(f"通知レベルの見直し {len(due_review)}件", [
+        (f"・{room(pid)}", {pid}) for pid in due_review], fold=True)
+
     # 連携サマリー (#21): artifacts stored in the window that change an
     # earlier stored summary (a room's first fetch/backfill is not an
     # update) into a registered one; the comment never leaves the ledger
@@ -737,7 +737,6 @@ def main(argv=None) -> int:
     """CLI: print the summary for a scope (plain text, no names unless
     --names) — ``notify_digest.py --print [--names] [scope ...]``."""
     import argparse
-    import sqlite3
     from pathlib import Path
 
     from mcs_util import DB, load_config

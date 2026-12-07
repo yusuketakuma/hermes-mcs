@@ -32,6 +32,7 @@ from notify_render_layout import (
 
 
 import json
+import notify_homecare
 import mcs_queries
 import initial_import_state
 
@@ -104,22 +105,20 @@ def _card_created(card):
 
 def batch_residency_names(db, card) -> tuple[str | None, str | None, int]:
     """(facility name, unit name, resident project count) a batch card spans —
-    (None, None, 0) for an ordinary thread or when the homecare ledger has no placement."""
+    (None, None, 0) for an ordinary thread; no names when the homecare ledger has no
+    placement or cannot answer (missing, unreadable, older schema)."""
     from notify_card_identity import batch_groups
     groups = batch_groups(card)
     if not groups:
         return None, None, 0
-    import notify_batch
-    hc = notify_batch._open_homecare()
-    if hc is None:
-        return None, None, len(groups)
-    try:
+
+    def query(hc):
         import homecare_links
         patients = []
         for project_id in groups:
             patients += homecare_links.patients_of(hc, project_id)
         if not patients:
-            return None, None, len(groups)
+            return None, None
         from datetime import datetime
         from mcs_queries import JST
         today = datetime.now(JST).strftime("%Y-%m-%d")
@@ -140,9 +139,10 @@ def batch_residency_names(db, card) -> tuple[str | None, str | None, int]:
             row = hc.execute("SELECT name FROM facility_units WHERE unit_id=?",
                              (next(iter(units)),)).fetchone()
             unit = row["name"] if row else None
-        return facility, unit, len(groups)
-    finally:
-        hc.close()
+        return facility, unit
+
+    facility, unit = notify_homecare.read(query, (None, None))
+    return facility, unit, len(groups)
 
 
 def thread_heading(db, card) -> str:
@@ -673,18 +673,23 @@ def _thread_message_rows(db, card, *, legacy_scope=False):
          card["project_id"], only, only, card["root_message_id"]))]
 
 def card_content(db, card, *, cfg=None, waiting=frozenset(), visible_providers=None,
-                 _provider_version=4) -> dict:
-    """Build a deterministic card display on one bounded current-document snapshot."""
+                 audience_open=None, _provider_version=4) -> dict:
+    """Build a deterministic card display on one bounded current-document snapshot.
+
+    ``audience_open`` lets a caller that builds several displays of one card
+    pass the route-audience answer it already read; None reads it here."""
     with mcs_queries.current_message_read_scope(db):
         return _card_content(db, card, cfg=cfg, waiting=waiting,
                              visible_providers=visible_providers,
+                             audience_open=audience_open,
                              _provider_version=_provider_version)
 
 
 def _terminal_content(db, card) -> dict:
     """The final display of a thread card whose route left the patient's audience:
-    no patient facts, no post contents — only why the updates stopped.
-    The source fingerprint is the live one so the pre-send seal check passes."""
+    no patient facts, no post contents, no buttons — only why the updates stopped.
+    The source fingerprint is the live one so the pre-send seal check passes;
+    ``frozen`` tells the render path to drop the action rows and thread bodies."""
     return {"containers": [{"type": "heading", "text": "💬 更新を止めています"},
                            {"type": "text", "text": "担当・当番の変更により、このスレッドの新しい返信は"
                             "このカードに表示されません。担当が戻ると更新を再開します。"}],
@@ -693,11 +698,11 @@ def _terminal_content(db, card) -> dict:
             "toggles": {"acked": False, "assigned": False, "has_tasks": False},
             "actor_fp": payload_hash([]),
             "urgent": False, "card_state": None,
-            "preview_text": "MCS: スレッドの更新を止めています"}
+            "preview_text": "MCS: スレッドの更新を止めています", "frozen": True}
 
 
 def _card_content(db, card, *, cfg=None, waiting=frozenset(), visible_providers=None,
-                 _provider_version=4) -> dict:
+                 audience_open=None, _provider_version=4) -> dict:
     """The deterministic display model for a card at its current page:
     containers + footer + shown-set + pages. Tokens/buttons are added
     per-render and are NOT part of the content fingerprint."""
@@ -713,8 +718,10 @@ def _card_content(db, card, *, cfg=None, waiting=frozenset(), visible_providers=
     legacy_scope = _provider_version < 4
     if kind == "thread":
         if isinstance(cfg, dict):
-            import notify_assignment
-            if not notify_assignment.card_may_update(cfg, card):
+            if audience_open is None:
+                import notify_assignment
+                audience_open = notify_assignment.card_may_update(cfg, card)
+            if not audience_open:
                 return _terminal_content(db, card)
         import processing_route
         if visible_providers is None:

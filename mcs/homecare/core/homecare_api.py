@@ -30,7 +30,7 @@ ERRORS = frozenset({"version_conflict", "already_linked", "not_linked", "already
                     "too_many_stops", "bad_request", "bad_scope", "already_resident", "already_absent", "round_not_planned", "round_has_done_visits",
                     "round_already_planned", "round_has_no_visits", "unit_in_use", "facility_in_use",
                     "output_unknown", "output_unencodable", "batch_stale", "batch_already_reverted", "batch_revert_not_allowed",
-                    "batch_nothing_to_revert", "identity_already_linked"})
+                    "batch_nothing_to_revert", "identity_already_linked", "event_crosses_midnight"})
 
 
 def _no_items(_ids):
@@ -263,7 +263,8 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
         return {"record": homecare_absences.end(db, _id(body.get("id")), body.get("ended_on"),
                                                 expected_version=body.get("expected_version"), actor=actor)}
     if op == "absence.cancel-visits":
-        return {"record": homecare_absences.cancel_visits(db, registry, _id(body.get("id")), actor=actor)}
+        return {"record": homecare_absences.cancel_visits(
+            db, registry, _id(body.get("id")), expected_digest=body.get("expected_digest"), actor=actor)}
     if op == "visit-batch.revert":
         return {"record": homecare_visit_batches.revert(db, registry, _id(body.get("id")), actor=actor)}
     if op == "residency.start":

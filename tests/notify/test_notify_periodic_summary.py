@@ -88,6 +88,50 @@ def test_the_summary_channel_must_differ_from_the_patient_and_ops_channels():
         assert any(e.startswith("periodic_summary.target:") for e in errors)
 
 
+_ROUTE = {"route_id": "r1", "transport": "discord", "profile": "mcs", "application_id": "1",
+          "guild_id": "9", "channel_id": "0042"}
+
+
+@pytest.mark.parametrize("cfg,target", [
+    # a thread of the patient channel is the patient channel
+    ({"notify_target": "slack:C00000002:1700000000.000100"}, "slack:C00000002"),
+    ({"notify_system_target": " slack:C00000002 "}, "slack:C00000002"),
+    # a Discord id with a leading zero is the same channel
+    ({"notify_target": "discord:02"}, "discord:2"),
+    # a notify.routes channel, compared as an integer
+    ({"notify": {"routes": [_ROUTE]}}, "discord:42"),
+    # the LINE WORKS card room
+    ({"notify": {"interactive": "lineworks", "lineworks": {"channel_id": "room-1"}}}, "lineworks:room-1"),
+])
+def test_the_summary_target_never_shares_a_patient_destination_however_it_is_written(cfg, target):
+    cfg = {**cfg, "periodic_summary": {"enabled": True, "target": target}}
+    errors, _warnings = mcs_config.validate_config(cfg)
+    assert any(e.startswith("periodic_summary.target:") for e in errors), errors
+    # at send time it is refused, never sent to the patient channel instead
+    assert summary_schedule.target(cfg) is None
+    assert notify_sender.target(cfg, "periodic_summary") is None
+
+
+def test_a_distinct_summary_target_is_kept():
+    cfg = {"notify_target": "discord:1", "notify": {"routes": [_ROUTE]},
+           "periodic_summary": {"enabled": True, "target": "discord:43"}}
+    assert summary_schedule.target(cfg) == "discord:43"
+
+
+def test_two_routes_to_one_channel_are_rejected_whatever_profile_reaches_it():
+    base = {"interactive": "discord", "discord": {"profile": "mcs", "application_id": "1",
+                                                  "guild_id": "9", "channel_id": "42"}}
+    other = {**_ROUTE, "route_id": "r2", "profile": "other", "application_id": "2", "channel_id": "100"}
+    assert not [e for e in mcs_config.validate_notify({**base, "routes": [other]}) if "同じ宛先" in e]
+    # the implicit default route
+    errors = mcs_config.validate_notify({**base, "routes": [_ROUTE]})
+    assert any(e.startswith("notify.routes[0]:") and "同じ宛先" in e for e in errors), errors
+    # two explicit routes, one spelled with a leading zero and another profile
+    errors = mcs_config.validate_notify({**base, "routes": [other, {**other, "route_id": "r3", "profile": "p3",
+                                                                    "channel_id": " 0100 "}]})
+    assert any(e.startswith("notify.routes[1]:") and "同じ宛先" in e for e in errors), errors
+
+
 def test_a_disabled_summary_keeps_no_destination():
     cfg = {"notify_target": "slack:C00000001", "notify_system_target": "slack:C00000002",
            "periodic_summary": {"enabled": False, "target": "slack:C00000003"}}
@@ -124,7 +168,7 @@ def test_once_per_slot_into_the_dedicated_channel_only(led):
     assert (record["since"], record["until"]) == (T - 3600, T)
     [ev] = _events(led)
     assert ev["route"] == "text" and ev["project_id"] is None
-    assert "新しい投稿はありません。" in _text(led)
+    assert "記録された新しい投稿はありません。" in _text(led)
     assert "12:03以降は次回（13:00）" in _text(led)
     assert notify_sender.target(ON, "periodic_summary") == "discord:2"
     assert notify_sender.target(ON, "new_messages") == "discord:1"
@@ -287,28 +331,123 @@ def test_medication_status_needs_a_stated_detail_about_the_patient(led):
     assert lines[2].startswith("📋 **患者A** 11:48") and lines[3].startswith("📋 **患者A** 11:49")
 
 
-def test_a_queued_summary_is_held_back_once_a_listed_patient_is_archived(led, monkeypatch):
+def test_a_queued_summary_drops_only_the_archived_patients_entries(led, monkeypatch):
     _patient(led, 1)
     _patient(led, 2, name="合成 花子")
+    _patient(led, 3, name="合成 次郎")
     _post(led, 100, T - 600, pid=1, facts={"summary": "合成薬Aの残薬確認", "meds": [{"name": "合成薬A"}]})
     _post(led, 101, T - 500, pid=2, facts={"summary": "世間話"})            # counted only: not named in the text
+    _post(led, 102, T - 400, pid=3, facts={"summary": "合成薬Bの処方確認", "meds": [{"name": "合成薬B"}]})
     assert summary.maybe_issue(led, ON, now=T) == 1
     [ev] = _events(led)
-    assert json.loads(ev["payload"])["project_ids"] == [1]
+    assert json.loads(ev["payload"])["project_ids"] == [1, 2, 3]       # counted rooms too
     monkeypatch.setattr(notify_flush, "_config", lambda: ON)
-    led.db.execute("UPDATE patients SET is_archived=1 WHERE project_id=2")
-    assert "合成薬Aの残薬確認" in notify_flush._format_event(led, ev)[0]     # patient 2 is not in the text
     led.db.execute("UPDATE patients SET is_archived=1 WHERE project_id=1")
-    with pytest.raises(StaleSend, match="periodic_summary_archived"):
-        notify_flush._format_event(led, ev)
-    # the rest of a partly sent summary is not sent either: an archived patient's text never reaches the chat
+    text = notify_flush._format_event(led, ev)[0]
+    assert "合成薬Aの残薬確認" not in text and "患者A" not in text
+    assert "合成薬Bの処方確認" in text and "合成 次郎" in text
+    assert "新着 2件" in text and "その他 1" in text and "アーカイブした患者の1件は省きました" in text
+    # the rest of a partly sent summary is not sent: its remaining chunks were cut from the full text
     started = {**dict(ev), "progress": json.dumps({"next": 1, "sent": ["1"]})}
     with pytest.raises(StaleSend, match="periodic_summary_archived"):
         notify_flush._format_event(led, started)
+    # a summary queued by an older version froze only its text, so it is held back whole
+    led.outbox_add("periodic_summary", None, {"text": "x", "slot": "y", "project_ids": [1]})
+    with pytest.raises(StaleSend, match="periodic_summary_archived"):
+        notify_flush._format_event(led, _events(led)[-1])
     # a payload that does not say whom it names is never sent
     led.outbox_add("periodic_summary", None, {"text": "x", "slot": "y"})
     with pytest.raises(ValueError, match="payload_invalid"):
         notify_flush._format_event(led, _events(led)[-1])
+
+
+def _three_patient_summary(led):
+    _patient(led, 1)
+    _patient(led, 2, name="合成 花子")
+    _patient(led, 3, name="合成 次郎")
+    _post(led, 100, T - 600, pid=1, facts={"summary": "合成薬Aの残薬確認", "meds": [{"name": "合成薬A"}]})
+    _post(led, 101, T - 500, pid=2, facts={"summary": "合成薬Cの飲み忘れ", "meds": [{"name": "合成薬C"}]})
+    _post(led, 102, T - 400, pid=3, facts={"summary": "合成薬Bの処方確認", "meds": [{"name": "合成薬B"}]})
+    assert summary.maybe_issue(led, ON, now=T) == 1
+
+
+def _split_flush(led, monkeypatch, tmp_path, *, fail_at):
+    """Flush the summary in short parts; the ``fail_at``-th send (1-based) is refused as not delivered."""
+    sent = []
+
+    def fake_send(argv, content, files=None, **kw):
+        if len(sent) + 1 == fail_at:
+            raise notify_sender.SendFailed("synthetic refusal")
+        sent.append(content)
+
+    monkeypatch.setattr(notify_flush, "_config", lambda: ON)
+    monkeypatch.setattr(notify_flush, "TEXT_CHUNK_WIDTH", 60)
+    monkeypatch.setattr(notify_flush.mcs_util, "hermes_exe", lambda cfg: "/bin/sh")
+    monkeypatch.setattr(notify_sender, "send_argv", lambda *args, kind=None: ["hermes"])
+    monkeypatch.setattr(notify_sender, "send", fake_send)
+    notify_flush.flush(led)
+    return sent
+
+
+def _retry_now(led):
+    led.db.execute("UPDATE notify_outbox SET next_try=0 WHERE kind='periodic_summary'")
+    led.db.commit()
+
+
+def test_a_trimmed_summary_resumes_with_the_parts_it_fixed_before_sending(led, monkeypatch, tmp_path):
+    """The archived patient is left out before the first part goes out; the resumed send relays
+    the same trimmed parts instead of holding the rest back."""
+    _three_patient_summary(led)
+    led.db.execute("UPDATE patients SET is_archived=1 WHERE project_id=1")
+    led.db.commit()
+    sent = _split_flush(led, monkeypatch, tmp_path, fail_at=2)
+    assert len(sent) == 1
+    [ev] = _events(led)
+    payload = json.loads(ev["payload"])
+    assert payload["project_ids"] == [2, 3] and payload["archived_project_ids"] == [1]
+    assert "合成薬Aの残薬確認" not in payload["text"] and "アーカイブした患者の1件は省きました" in payload["text"]
+    _retry_now(led)
+    sent += _split_flush(led, monkeypatch, tmp_path, fail_at=0)
+    [ev] = _events(led)
+    assert ev["state"] == "accepted", ev["progress"]
+    joined = "\n".join(sent)
+    assert "合成薬Aの残薬確認" not in joined
+    assert "合成薬Cの飲み忘れ" in joined and "合成薬Bの処方確認" in joined
+
+
+def test_a_patient_archived_after_a_part_went_out_holds_the_rest(led, monkeypatch, tmp_path):
+    _three_patient_summary(led)
+    led.db.execute("UPDATE patients SET is_archived=1 WHERE project_id=1")
+    led.db.commit()
+    sent = _split_flush(led, monkeypatch, tmp_path, fail_at=2)
+    assert len(sent) == 1
+    led.db.execute("UPDATE patients SET is_archived=1 WHERE project_id=3")
+    _retry_now(led)
+    assert _split_flush(led, monkeypatch, tmp_path, fail_at=0) == []
+    [ev] = _events(led)
+    assert ev["state"] == "failed" and ev["next_try"] is None
+    assert json.loads(ev["progress"])["hold_reason"] == "stale_after_partial"
+
+
+def test_an_archived_patients_counted_only_posts_leave_the_counts_too(led, monkeypatch):
+    _patient(led, 1)
+    _patient(led, 2, name="合成 花子")
+    _patient(led, 3, name="合成 次郎")
+    _post(led, 100, T - 600, pid=1, facts={"summary": "合成薬Aの残薬確認", "meds": [{"name": "合成薬A"}]})
+    _post(led, 101, T - 500, pid=2, facts={"summary": "世間話"})            # 花子's only post: その他
+    _post(led, 102, T - 450, pid=3, body="")                                # 次郎: attachment only
+    _post(led, 103, T - 400, pid=3, facts={"summary": "天気の話"})          # 次郎: その他
+    assert summary.maybe_issue(led, ON, now=T) == 1
+    [ev] = _events(led)
+    assert "新着 4件" in _text(led) and "その他 2" in _text(led) and "添付のみ 1件" in _text(led)
+    monkeypatch.setattr(notify_flush, "_config", lambda: ON)
+    led.db.execute("UPDATE patients SET is_archived=1 WHERE project_id=2")
+    text = notify_flush._format_event(led, ev)[0]
+    assert "新着 3件" in text and "その他 1" in text and "アーカイブした患者の1件は省きました" in text
+    led.db.execute("UPDATE patients SET is_archived=1 WHERE project_id=3")
+    text = notify_flush._format_event(led, ev)[0]
+    assert "新着 1件" in text and "その他" not in text and "添付のみ" not in text
+    assert "アーカイブした患者の3件は省きました" in text and "合成薬Aの残薬確認" in text
 
 
 def test_posts_the_patient_notification_leaves_out_are_left_out(led):
@@ -390,7 +529,7 @@ def test_tick_hook_and_text_relay(led, monkeypatch):
     [ev] = _events(led)
     monkeypatch.setattr(notify_flush, "_config", lambda: ON)
     text, files = notify_flush._format_event(led, ev)
-    assert text.startswith("## 🗒 MCS まとめ配信　10/1（木）12:00\n新しい投稿はありません。") and files == []
+    assert text.startswith("## 🗒 MCS まとめ配信　10/1（木）12:00\n記録された新しい投稿はありません。") and files == []
     # an older summary is still sent after a newer one was issued: each covers different posts
     led.outbox_add("periodic_summary", None, {"text": "newer", "slot": "x", "project_ids": []})
     assert notify_flush._format_event(led, ev)[0] == text

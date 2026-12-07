@@ -108,6 +108,51 @@ def test_services_install_and_retire_the_resident_agent_beside_either_runtime(mo
     assert retired == [{"ai.mcs.local-chat"}]
 
 
+def test_a_code_change_under_the_loaded_sources_reloads_the_resident_agent(tmp_path, monkeypatch):
+    import service_management
+
+    # An update or rollback changes the code the running workspace imported at start, settings unchanged.
+    checkout = tmp_path / "checkout"
+    (checkout / "deployment/launchagents").mkdir(parents=True)
+    shutil.copy(REPO / "deployment/launchagents" / f"{service_contract.REMOTE_ACCESS_LABEL}.plist",
+                checkout / "deployment/launchagents")
+    module = checkout / "mcs/ops/mcs_local_chat.py"
+    module.parent.mkdir(parents=True)
+    module.write_text("VERSION = 1\n")
+    (checkout / "mcs/ops/__pycache__").mkdir()
+    agents = tmp_path / "agents"
+    agents.mkdir()
+    paths = SimpleNamespace(platform="darwin", agents_dir=str(agents), checkout=str(checkout), uid=501)
+    converged = []
+    monkeypatch.setattr(service_launchd, "agent_loaded", lambda label, *, paths: True)
+    monkeypatch.setattr(service_launchd, "agent_reconcile",
+                        lambda label, dst, note, dry, *, paths: converged.append(label) or True)
+    monkeypatch.setattr(service_management, "loaded_remote_settings",
+                        lambda *, paths: (agents / "ai.mcs.local-chat.plist").exists() and plistlib.loads(
+                            (agents / "ai.mcs.local-chat.plist").read_bytes())["EnvironmentVariables"][
+                            "MCS_REMOTE_ACCESS_SETTINGS"] or None)
+    subs = {"PYTHON": "/venv/python3", "REPO": str(checkout), "DATA": str(tmp_path / "data"), "RUN_LOG_HELPER": "/h.py"}
+    cfg = {"runtime_mode": "hermes", "remote_access": {"tailnet_host": HOST}}
+
+    def sync():
+        assert service_management.sync_remote_access(subs, cfg, {"agents": []}, lambda _m: None, False,
+                                                     paths=paths) == 0
+
+    sync()
+    assert converged == ["ai.mcs.local-chat"]
+    # Bytecode caches the process writes itself are not a code change.
+    (checkout / "mcs/ops/__pycache__/mcs_local_chat.cpython-314.pyc").write_bytes(b"cache")
+    sync()
+    assert converged == ["ai.mcs.local-chat"]
+    module.write_text("VERSION = 2\n")
+    sync()
+    assert converged == ["ai.mcs.local-chat"] * 2
+    (checkout / "mcs/views/local_chat").mkdir(parents=True)
+    (checkout / "mcs/views/local_chat/homecare.js").write_text("// new route\n")
+    sync()
+    assert converged == ["ai.mcs.local-chat"] * 3
+
+
 def test_a_reload_left_to_the_waiter_stays_pending_until_the_loaded_job_runs_the_saved_settings(tmp_path, monkeypatch):
     import service_management
 

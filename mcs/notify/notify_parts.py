@@ -135,15 +135,6 @@ def _announced_ids(db, card, *, event_ids=None, body_only=False) -> set:
     return covered
 
 
-def _card_open_for_updates(cfg, card) -> bool:
-    """Whether this card's route still belongs to the patient's audience."""
-    try:
-        import notify_assignment
-        return notify_assignment.card_may_update(cfg, card)
-    except (ImportError, RuntimeError):
-        return True
-
-
 def _thread_plan_ids(db, card, shown, waiting=frozenset()) -> list:
     """Messages whose bodies a thread-bound render carries: the face's
     shown page plus every message a still-pending intent announces on
@@ -508,7 +499,7 @@ def build_manifest(db, card, spec, content, in_thread_body, *, cfg=None,
                      "index": idx, "name": tname,
                      "sha256": text_sha256(tname)})
     idx += 1
-    if isinstance(cfg, dict) and not _card_open_for_updates(cfg, card):
+    if content.get("frozen"):
         # frozen thread card: the face is the terminal display and no patient
         # content — new or edited — may flow to this route anymore
         planned = []

@@ -642,6 +642,9 @@ def _dispatch_intent_tx(ledger, ev, cfg, now, specs) -> dict:
                 if card is None or card["delivery_state"] == "revoked" \
                         or card["thread_state"] != "created" or not card["thread_id"]:
                     return {"error": "attachment_thread_unavailable"}
+                import notify_assignment
+                if not notify_assignment.card_may_update(cfg, card):
+                    continue   # a frozen card binds no intent; the file waits for the resumed card
                 issue_render(db, pending[0], cfg, now, specs, force=True)
             outcome["dispatched"] = len(specs) > spec_start
         # sealed already — a flush re-entry repairs + completes

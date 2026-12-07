@@ -1,0 +1,28 @@
+{
+  "category": "fixed",
+  "title": "在宅ケアの今日の対応・巡回・入居・不在の取消し・職員の予定の不具合を修正",
+  "summary": "今日の対応画面が旧版の公開データで落ちず「まだ集計されていません」と表示し、再び開いた項目の「確認した」等を押せます。巡回は既定で利用休止・終了の入居者を外して名前を示します。終了済みの入居の開始日は実際に重なるときだけ断ります。不在期間の予定の一括取消しは確認で示した予定だけを取り消し、その後に予定が変われば何もせず読み直しを求めます。日付をまたぐ職員の予定は2件に分ける入れ方を示します。",
+  "upgrade": "ローカルチャット（local chat）の再起動で反映されます。設定の変更は不要です。MCS 台帳の対応待ち項目の表には、更新後に台帳を開いたときに列が1つ自動で追加されます（既存の記録は変わりません）。旧い画面のまま不在期間の予定を一括で取り消すと入力の誤りとして断られるため、再起動後に画面を読み直してください。",
+  "details": [
+    "followup_items 表のない公開データでは api の followups が computed=false を返し、画面は「見つかりませんでした」と言いません。followup_items に今の対応期間の開始（開始・再開の時刻）を持つ opened_at 列を追加し（既存の台帳には次に開いたときに列を足し、値のない行と列のない公開データは last_seen_at で読みます）、api の followups が opened_at を返します。画面はそれより前の「確認した」等の記録を現在の対応として数えません。期限を過ぎて優先度が変わっただけでは記録は有効なままです。",
+    "巡回を入居者の指定なしで作ると、利用中で不在でない入居者だけを入れ、外した人を skipped に absence_kind と patient_status を付けて返します。入居者選び（round-candidates）も patient_status を返し、画面は利用休止・終了の人を最初はチェックしません。",
+    "入居の開始日の訂正は、その入居自身の開始〜最終日（未定なら無期限）がほかの入居と重なるときだけ already_resident で断ります。新規入居と施設候補の取込も同じ判定です。",
+    "api/hc/absence-visits は対象の訪問と版の digest を返し、absence.cancel-visits は expected_digest を必須とし、違えば batch_stale で何も書きません。",
+    "staff-event.create・staff-event.update は、終了が開始より前の時刻だけが問題のとき event_crosses_midnight で断ります。表の定義は変えていません。"
+  ],
+  "refs": [
+    "4ac387e5",
+    "fc08df58",
+    "0fa5f6fd",
+    "mcs/views/followup_items.py",
+    "mcs/core/ledger_table_ddl.py",
+    "mcs/core/ledger_migrations.py",
+    "mcs/homecare/core/homecare_rounds.py",
+    "mcs/homecare/core/homecare_facilities.py",
+    "mcs/homecare/core/homecare_absences.py",
+    "mcs/homecare/core/homecare_schedule.py",
+    "mcs/views/local_chat/homecare.js",
+    "docs/specs/homecare-facilities.md",
+    "docs/specs/homecare-staff-events.md"
+  ]
+}

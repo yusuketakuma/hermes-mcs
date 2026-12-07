@@ -281,6 +281,7 @@ def test_impact_summary(updater, tmp_path):
     ("adapters/slack/actions.py", True, False),
     ("adapters/discord/delivery.py", True, False),
     ("adapters/lineworks/actions.py", False, True),
+    ("adapters/sdc/storage.py", True, True),
     ("lineworks_adapter/__main__.py", False, True),
     ("adapters/README.md", False, False),
 ])
@@ -302,6 +303,44 @@ def test_impact_summary_distinguishes_gateway_and_independent_adapter(
     monkeypatch.setattr(mcs_util, 'load_config', lambda: {})
     impact = updater.impact_summary("synthetic-before", "v1.1.0")
     assert not any("LINE WORKS" in line for line in impact)
+
+
+@pytest.mark.parametrize("changed,cfg,expected", [
+    # Hermes gateway: hermes_plugin/ is not the only code it runs in-process.
+    ("mcs/notify/notify_render.py", {}, ["gateway"]),
+    ("adapters/common/summary.py", {}, ["gateway"]),
+    ("adapters/sdc/storage.py", {}, ["gateway"]),
+    ("adapters/lineworks/cards.py", {}, []),
+    ("mcs_standalone/config.py", {}, []),
+    ("docs/guides/UPGRADE_AGENT.md", {}, []),
+    # The standalone host and the LINE WORKS adapter restart on every change of the tree.
+    ("docs/guides/UPGRADE_AGENT.md", {"runtime_mode": "standalone"}, ["gateway"]),
+    ("adapters/lineworks/cards.py", {"notify": {"interactive": "lineworks"}}, ["lineworks_adapter"]),
+    # The resident patient workspace loads mcs/ only, and only where remote access is set up.
+    ("mcs/homecare/core/homecare_store.py", {"remote_access": {"tailnet_host": "mac.example-tailnet.ts.net"}},
+     ["gateway", "local_chat"]),
+    ("mcs/views/local_chat/homecare.js", {"runtime_mode": "standalone",
+                                          "remote_access": {"tailnet_host": "mac.example-tailnet.ts.net"}},
+     ["gateway", "local_chat"]),
+    ("adapters/common/summary.py", {"remote_access": {"tailnet_host": "mac.example-tailnet.ts.net"}}, ["gateway"]),
+])
+def test_planned_restarts_follow_the_sources_each_resident_process_loads(monkeypatch, changed, cfg, expected):
+    monkeypatch.setattr(update_planning.sys, "platform", "darwin")
+
+    def diff(args, **_kw):
+        dirs = args[args.index("--") + 1:]
+        return changed + "\0" if any(changed.startswith(d + "/") for d in dirs) else ""
+
+    monkeypatch.setattr(update_planning, "_git_out", diff)
+    assert update_planning.planned_restarts("v9.9.9", cfg) == expected
+
+
+def test_planned_restarts_name_no_patient_workspace_off_a_mac(monkeypatch):
+    # services syncs the workspace LaunchAgent only on darwin; elsewhere nothing reloads it.
+    monkeypatch.setattr(update_planning.sys, "platform", "linux")
+    monkeypatch.setattr(update_planning, "_git_out", lambda *_a, **_kw: "mcs/views/local_chat_view.py\0")
+    cfg = {"remote_access": {"tailnet_host": "mac.example-tailnet.ts.net"}}
+    assert update_planning.planned_restarts("v9.9.9", cfg) == ["gateway"]
 
 
 # ------------------------------------------------------- protected paths
