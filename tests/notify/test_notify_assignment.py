@@ -1,6 +1,5 @@
 """Assignment routing fans patient posts out to the care-team assignee's route (#546)."""
 import mcs_config
-import notify_assignment
 import notify_homecare
 from notify_testkit import CFG, NOW, _dispatch, _intent, _seed_thread, led
 
