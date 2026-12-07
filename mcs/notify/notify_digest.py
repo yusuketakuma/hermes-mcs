@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import sys
 import time
 import unicodedata
@@ -714,7 +715,6 @@ def main(argv=None) -> int:
     """CLI: print the summary for a scope (plain text, no names unless
     --names) — ``notify_digest.py --print [--names] [scope ...]``."""
     import argparse
-    import sqlite3
     from pathlib import Path
 
     from mcs_util import DB, load_config

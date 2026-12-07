@@ -657,3 +657,11 @@ def test_mine_scope_includes_verified_chat_actor_care_team(led, tmp_path, monkey
     text = json.dumps(got["parts"], ensure_ascii=False)
     assert "未完了タスク 1件" in text and "未完了タスク 2件" not in text
     assert "※ 担当: 在宅台帳の受け持ち患者" in text
+
+
+def test_snapshot_without_notify_levels_table_has_no_review_section(led):
+    """A pre-v13 snapshot has no patient_notify_levels table: the summary still builds."""
+    led.db.execute("DROP TABLE patient_notify_levels")
+    flt = notify_digest.parse_scope("")
+    parts = notify_digest.build(led.db, {}, T - 100, T, flt, private=True)
+    assert "見直し" not in notify_digest.parts_text(parts, "plain")
