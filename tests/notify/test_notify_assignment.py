@@ -12,7 +12,8 @@ def assign_cfg(shared="keep"):
                         "application_id": "app1", "guild_id": "g1", "channel_id": "ch-assignee"}],
             "assignment": {"enabled": True, "shared": shared,
                            "routes": {"discord:U100": "assignee1"}}},
-            "signals": dict(CFG["signals"])}
+            "signals": dict(CFG["signals"]),
+            "notify_target": "discord:ch1"}
 
 
 def homecare(tmp_path, monkeypatch, *, assigned=True):

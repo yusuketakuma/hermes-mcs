@@ -677,6 +677,23 @@ def _dispatch_intent_tx(ledger, ev, cfg, now, specs) -> dict:
                                                          default_scope)]
                 return (shared or candidates)[:1]
 
+            # Assignment may have changed since the original post: copies on a
+            # route that is no longer in the audience (a previous assignee) must
+            # not receive the attachment. Re-resolve the audience for this post.
+            import notify_assignment
+            stg = notify_assignment.settings(cfg)
+            if stg is not None and positive(row["project_id"]):
+                import notify_levels
+                mid = frozen.get("message_id")
+                always = positive(mid) and notify_levels.must_deliver_immediately(db, mid, cfg)
+                allowed = {route["route_id"]
+                           for route in notify_assignment.routes_for_event(cfg, row["project_id"],
+                                                                           always_pass=bool(always))}
+                targets = [target for target in targets
+                           if notify_scope.card_row(db, target["card_id"]) is not None
+                           and notify_scope.card_row(db, target["card_id"])["route_id"] in allowed]
+                if not targets:
+                    return {"error": "attachment_thread_unavailable"}
             # A copy with a working thread wins over the shared copy whose thread
             # creation failed; the attachment follows wherever it can actually land.
             created = [target for target in targets if not target["text_fallback"]]

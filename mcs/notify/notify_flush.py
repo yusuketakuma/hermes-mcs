@@ -391,7 +391,19 @@ def _text_fallback_in_audience(cfg, ev, db) -> bool:
     if not ids:
         return False
     import notify_levels
-    return any(notify_levels.must_deliver_immediately(db, mid, cfg) for mid in ids)
+    if not any(notify_levels.must_deliver_immediately(db, mid, cfg) for mid in ids):
+        return False
+    # The fallback sends to the legacy patient target, not the route itself — the
+    # audience check only holds when that target is the shared route's own channel.
+    import notify_scope
+    import notify_sender
+    scope = notify_scope.delivery_scope(cfg)
+    target = notify_sender.target(cfg, ev["kind"])
+    if scope is None or not isinstance(target, str):
+        return False
+    transport, _, channel = target.partition(":")
+    return transport == notify_scope.active_transport(cfg) \
+        and channel.strip() == scope["channel_id"]
 
 def _record_dispatch_outcome(ledger, ev, res, outcome):
     if outcome.get("parked"):
