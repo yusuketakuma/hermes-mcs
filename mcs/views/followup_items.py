@@ -66,6 +66,10 @@ def _desired(db, now):
     for post in followup_queue.own_unreacted_rows(db, now, known, self_id)["rows"]:
         rows[f"own_unreacted:{post['message_id']}"] = dict(
             kind="own_unreacted", project_id=post["project_id"], message_id=post["message_id"], priority=20)
+    import notify_levels
+    for pid in notify_levels.review_due(db, now):
+        if known(pid):
+            rows[f"notify_review:{pid}"] = dict(kind="notify_review", project_id=pid, priority=15)
     return rows
 
 
@@ -110,6 +114,7 @@ KIND_TITLES = {
     "task": ("期限のある作業", "依頼の期限が近いか過ぎています"),
     "rx_period": ("処方期間", "処方期間の終了が近いか過ぎています"),
     "own_unreacted": ("自分の投稿の反応", "自分の投稿に反応の記録が見つかりません"),
+    "notify_review": ("通知レベルの見直し", "通知を控える設定の見直し時期を過ぎています"),
 }
 
 

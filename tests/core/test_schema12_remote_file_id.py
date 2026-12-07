@@ -49,7 +49,7 @@ def test_upgrade_preserves_all_thirteen_columns_and_remote_id(tmp_path, version)
     with closing(sqlite3.connect(path)) as db:
         before = db.execute(f"SELECT {COLUMNS} FROM notification_render_parts ORDER BY delivery_id,part_id").fetchall()
     with closing(ledger.Ledger(str(path))) as store:
-        assert store.db.execute("PRAGMA user_version").fetchone()[0] == 12
+        assert store.db.execute("PRAGMA user_version").fetchone()[0] == ledger.SCHEMA_VERSION
         after = [tuple(row) for row in store.db.execute(
             "SELECT * FROM notification_render_parts ORDER BY delivery_id,part_id")]
         assert after == [(*row, None, None) for row in before]
@@ -91,12 +91,12 @@ def test_alter_failure_rolls_back_whole_upgrade_and_version(tmp_path, version):
 
 
 def test_old_writer_rejects_v12_before_any_migration(tmp_path, monkeypatch):
-    path = tmp_path / "synthetic-v12.db"
+    path = tmp_path / "synthetic-v13.db"
     ledger.Ledger(str(path)).close()
     before = _records(path)
-    monkeypatch.setattr(ledger, "SCHEMA_VERSION", 11)
+    monkeypatch.setattr(ledger, "SCHEMA_VERSION", 12)
     monkeypatch.setattr(ledger_schema, "initialize", lambda *_a, **_k: pytest.fail("old writer reached migration"))
-    with pytest.raises(ledger_migrations.MigrationError, match="unsupported schema version 12"):
+    with pytest.raises(ledger_migrations.MigrationError, match="unsupported schema version 13"):
         ledger.Ledger(str(path))
     assert _records(path) == before
     with closing(sqlite3.connect(path)) as db:

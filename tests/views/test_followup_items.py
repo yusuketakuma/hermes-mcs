@@ -262,6 +262,7 @@ def _digest_counts(text):
         "signal": number(r"・アラート (\d+)件"),
         "rx_period": sum(line.startswith("・") for line in rx.splitlines()),
         "own_unreacted": number(r"反応なし (\d+)投稿"),
+        "notify_review": number(r"■ 通知レベルの見直し (\d+)件"),
     }
 
 
@@ -299,6 +300,8 @@ def test_per_kind_counts_equal_the_daily_digest_sections(led):
     _extract(led, 100, {"urgency": "high", "urgency_evidence": [CLINICAL_BODY]}, kind="extract_llm")
     _signal_row(led, "asked", pid=1, mids=[101], stype="pharmacist_request_unanswered")
     led.db.commit()
+    led.db.execute("INSERT INTO patient_notify_levels(project_id,level,actor,reason,changed_at,review_after) "
+                   "VALUES(1,'digest_only','合成職員','合成の理由',?,?)", (NOW - 1000, NOW - 1))
     cfg = {"signals": {"notify": True}, "metadata_refresh_publish": True}
     with led.db:
         followup_items.sync(led.db, cfg, now=NOW)
@@ -309,3 +312,31 @@ def test_per_kind_counts_equal_the_daily_digest_sections(led):
     text = notify_render.parts_text(notify_digest.view(led.db, cfg, "", now=NOW)["parts"])
     assert inbox == _digest_counts(text)
     assert all(inbox.values()), inbox    # each kind is exercised, so equality is not 0 == 0
+
+def test_due_notify_level_review_surfaces_and_clears(tmp_path):
+    """A patient whose notification level review is due gets an inbox item; re-setting the level closes it."""
+    led = make_ledger(tmp_path)
+    try:
+        with led.db:
+            led.db.execute("INSERT INTO patients(project_id,patient_name) VALUES(1,'合成患者')")
+            led.db.execute("INSERT INTO patient_notify_levels(project_id,level,actor,reason,changed_at,review_after) "
+                           "VALUES(1,'digest_only','合成職員','合成の理由',1000,2000)")
+        first = followup_items.sync(led.db, {}, now=2500)
+        assert first["opened"] == 1
+        row = led.db.execute("SELECT * FROM followup_items WHERE kind='notify_review'").fetchone()
+        assert row is not None and row["project_id"] == 1
+        # not yet due -> closes; a fresh review extends the deadline
+        with led.db:
+            led.db.execute("INSERT INTO patient_notify_levels(project_id,level,actor,reason,changed_at,review_after) "
+                           "VALUES(1,'digest_only','合成職員','見直し済み',2600,90000)")
+        second = followup_items.sync(led.db, {}, now=3000)
+        assert second["closed"] == 1
+        # level back to 'all' never surfaces
+        with led.db:
+            led.db.execute("INSERT INTO patient_notify_levels(project_id,level,actor,reason,changed_at,review_after) "
+                           "VALUES(1,'all','合成職員','通知を戻す',91000,92000)")
+        followup_items.sync(led.db, {}, now=93000)
+        assert led.db.execute("SELECT COUNT(*) FROM followup_items WHERE kind='notify_review' AND closed_at IS NULL").fetchone()[0] == 0
+    finally:
+        led.close()
+
