@@ -49,25 +49,33 @@ def assignee_staff_ids(hc, project_id) -> list:
 
     A patient with no care-team rows at all is every pharmacist's patient (the
     office default); once any row exists — even ended — only the active rows count.
+    The default applies per patient: one resident's ended assignment never strips
+    a never-assigned roommate of the default.
     """
     import homecare_links
     patient_ids = homecare_links.patients_of(hc, project_id)
     if not patient_ids:
         return []
-    marks = ",".join("?" for _ in patient_ids)
-    staff_ids = [row[0] for row in hc.execute(
-        f"""SELECT DISTINCT t.staff_id FROM care_team t JOIN staff s USING(staff_id)
-           WHERE t.patient_id IN ({marks}) AND t.ended_at IS NULL AND s.active=1
-           ORDER BY t.staff_id""", patient_ids)]
-    if staff_ids:
-        return staff_ids
-    ever = hc.execute(
-        f"SELECT 1 FROM care_team WHERE patient_id IN ({marks}) LIMIT 1", patient_ids).fetchone()
-    if ever is not None:
-        return []
-    return [row[0] for row in hc.execute(
-        """SELECT DISTINCT q.staff_id FROM staff_qualifications q JOIN staff s USING(staff_id)
-           WHERE q.code='pharmacy.pharmacist' AND s.active=1 ORDER BY q.staff_id""")]
+    out = []
+    defaulted = False
+    for patient_id in patient_ids:
+        rows = hc.execute(
+            """SELECT t.staff_id, t.ended_at FROM care_team t JOIN staff s USING(staff_id)
+               WHERE t.patient_id=? AND s.active=1""", (patient_id,)).fetchall()
+        if not rows and hc.execute(
+                "SELECT 1 FROM care_team WHERE patient_id=? LIMIT 1", (patient_id,)).fetchone() is None:
+            defaulted = True
+            continue
+        for row in rows:
+            if row[1] is None and row[0] not in out:
+                out.append(row[0])
+    if defaulted:
+        for row in hc.execute(
+                """SELECT DISTINCT q.staff_id FROM staff_qualifications q JOIN staff s USING(staff_id)
+                   WHERE q.code='pharmacy.pharmacist' AND s.active=1 ORDER BY q.staff_id"""):
+            if row[0] not in out:
+                out.append(row[0])
+    return sorted(out)
 
 
 def assigned_route_id(cfg, project_id) -> str | None:
@@ -191,23 +199,43 @@ def card_may_update(cfg, card) -> bool:
     return route_id in audience
 
 
+def _assignee_routes(cfg, project_id) -> list[dict]:
+    """Every route the patient's current assignees can be reached on, in order."""
+    stg = settings(cfg)
+    if stg is None or not stg["routes"] or not isinstance(project_id, int) or project_id <= 0:
+        return []
+    hc = _open_homecare()
+    if hc is None:
+        return []
+    try:
+        out = []
+        for route_id in _route_for_staff(hc, stg, assignee_staff_ids(hc, project_id)):
+            route = notify_scope.route_by_id(cfg, route_id)
+            if route is not None:
+                out.append(route)
+        return out
+    except (sqlite3.Error, RuntimeError, OSError):
+        return []
+    finally:
+        hc.close()
+
+
 def routes_for_event(cfg, project_id, *, always_pass: bool) -> list[dict]:
     """Canonical routes this event fans out to, default route first.
 
-    Assignee present: the assignee route leads; the default route stays as a copy while
+    Assignees present: their routes lead; the default route stays as a copy while
     ``shared`` is ``keep`` or the post must always pass. Unassigned or unresolved: the
-    default route only. Duplicates collapse because both entries can be the same route.
+    default route only. Duplicates collapse because several entries can share a scope.
     """
     default = notify_scope.default_route(cfg)
-    route_id = assigned_route_id(cfg, project_id)
-    assignee = notify_scope.route_by_id(cfg, route_id) if route_id else None
     stg = settings(cfg)
     out = []
-    if assignee is not None and stg is not None:
-        out.append(assignee)
+    assignees = _assignee_routes(cfg, project_id) if stg is not None else []
+    if assignees:
+        out.extend(assignees)
         if always_pass or stg["shared"] == "keep":
-            if default is not None \
-                    and notify_scope.route_scope(default) != notify_scope.route_scope(assignee):
+            if default is not None and all(
+                    notify_scope.route_scope(default) != notify_scope.route_scope(seen) for seen in out):
                 out.append(default)
     elif default is not None:
         out.append(default)
