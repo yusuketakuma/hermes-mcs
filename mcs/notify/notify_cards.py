@@ -597,6 +597,11 @@ def _dispatch_intent_tx(ledger, ev, cfg, now, specs) -> dict:
                 "WHERE event_id=?",
                 ("payload_invalid", now, event_id))
             return {"error": "payload_invalid"}
+        import notify_batch
+        frozen, fully_batched = notify_batch.apply(ledger, db, row, frozen, cfg, now)
+        if fully_batched:
+            mark_snapshot_dirty(db)
+            return {"batched": True}
         targets = _resolve_targets(db, row, frozen, cfg=cfg)
         if row["kind"] == "new_messages":
             targets = _split_reply_targets(db, targets, scope, cfg)

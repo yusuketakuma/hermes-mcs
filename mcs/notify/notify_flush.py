@@ -386,6 +386,8 @@ def _record_dispatch_outcome(ledger, ev, res, outcome):
             ledger.outbox_mark(ev["event_id"], "failed",
                                retry_in=3600)
         res["failed"] += 1
+    elif outcome.get("batched"):
+        res["batched"] += 1
     elif outcome.get("suppressed"):
         res["suppressed"] += 1
     elif not outcome.get("skipped"):
@@ -815,7 +817,7 @@ def _archive_close_unsent(ledger, ev) -> bool:
 
 def flush(ledger, limit: int = 10, deadline: float | None = None, *, arrivals_after: int | None = None) -> dict:
     cfg = _config()
-    res = {"sent": 0, "failed": 0, "skipped": 0, "suppressed": 0,
+    res = {"sent": 0, "failed": 0, "skipped": 0, "suppressed": 0, "batched": 0,
            "parked": 0}
     if arrivals_after is None and (deadline is None or time.monotonic() < deadline):
         from private_previsit import dispatch_due, prepare_night

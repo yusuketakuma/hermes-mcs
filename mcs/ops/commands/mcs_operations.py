@@ -634,6 +634,21 @@ def _apply_refstat_approve_tx(db, req: dict, now: float,
                   "name": name, "file_hash": file_hash}
 
 
+
+def _apply_patient_notify_level_tx(db, req: dict, now: float) -> tuple[str | None, dict]:
+    """Append the patient's notification level change; the latest row wins."""
+    if not _project_exists(db, req["project_id"]):
+        return "project_not_found", {}
+    level = req["level"]
+    days = req.get("review_after_days", 30)
+    review_after = now + days * 86400 if level != "all" else None
+    cur = db.execute(
+        """INSERT INTO patient_notify_levels(project_id,level,actor,reason,changed_at,review_after)
+           VALUES(?,?,?,?,?,?)""",
+        (req["project_id"], level, req["actor"], req["reason"], now, review_after))
+    return None, {"notify_level": level, "notify_level_change_id": cur.lastrowid,
+                  "review_after": review_after}
+
 def prepare_update_pins(req: dict) -> dict:
     """Resolve update pin fields (target_sha via ls-remote, base_sha via
     HEAD) BEFORE the write transaction — network I/O must never run
@@ -782,6 +797,8 @@ def apply_tx(db, req: dict, now: float | None = None, *,
     if req["cmd"] == "ops.settings_apply":
         from settings_ops import apply_tx as settings_apply_tx
         return settings_apply_tx(db, req, filesystem_changes)
+    if req["cmd"] == "ops.patient_notify_level_set":
+        return _apply_patient_notify_level_tx(db, req, current)
     if req["cmd"] == "ops.scan":
         return _apply_scan_tx(db, req, current)
     if req["cmd"] == "ops.retry":

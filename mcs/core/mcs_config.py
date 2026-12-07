@@ -372,6 +372,25 @@ def validate_notify(ntf: dict) -> list[str]:
                     errors.append(f"notify.route_epochs.{route_id}: 設定にある経路名を指定してください")
                 if type(epoch) is not int or not 1 <= epoch <= 10 ** 9:
                     errors.append(f"notify.route_epochs.{route_id}: 1以上10億以下の整数を指定してください")
+    if "batch" in ntf:
+        batch = ntf["batch"]
+        if not isinstance(batch, dict):
+            errors.append("notify.batch: JSONオブジェクト（キーと値の組）を指定してください")
+        else:
+            extra = sorted(set(batch) - {"enabled", "window_minutes", "night_start_hour", "night_end_hour"})
+            if extra:
+                errors.append(f"notify.batch: 使えない項目があります（{', '.join(extra)}）")
+            if "enabled" in batch and type(batch["enabled"]) is not bool:
+                errors.append("notify.batch.enabled: true（有効）かfalse（無効）を指定してください")
+            if "window_minutes" in batch:
+                err = _int_range(15, 720)(batch["window_minutes"])
+                if err:
+                    errors.append(f"notify.batch.window_minutes: {err}")
+            for key in ("night_start_hour", "night_end_hour"):
+                if key in batch:
+                    err = _int_range(0, 23)(batch[key])
+                    if err:
+                        errors.append(f"notify.batch.{key}: {err}")
     if "operator" in ntf:
         err = _nonempty_str(ntf["operator"])
         if err:

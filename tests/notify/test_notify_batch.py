@@ -1,0 +1,127 @@
+"""Patient-level batching coalesces routine posts without delaying urgent ones."""
+import json
+
+import mcs_config
+import notify_batch
+from notify_testkit import CFG, NOW, _dispatch, _intent, _seed_thread, _llm_extract, led
+
+__all__ = ["led"]
+
+
+def batch_cfg():
+    cfg = {"notify": {**CFG["notify"], "batch": {"enabled": True, "window_minutes": 120}},
+           "signals": dict(CFG["signals"])}
+    return cfg
+
+
+def level(led, value="digest_only", pid=1):
+    led.db.execute(
+        "INSERT INTO patient_notify_levels(project_id,level,actor,reason,changed_at) "
+        "VALUES(?,?,?,?,?)", (pid, value, "actor", "合成", NOW))
+    led.db.commit()
+
+
+def routine(led, *mids):
+    for mid in mids:
+        _llm_extract(led, mid, {"urgency": "routine", "requests": []})
+
+
+def outbox(led, event_id):
+    return led.db.execute("SELECT * FROM notify_outbox WHERE event_id=?", (event_id,)).fetchone()
+
+
+def batch_events(led, pid=1):
+    rows = led.db.execute(
+        "SELECT * FROM notify_outbox WHERE kind='new_messages' AND project_id=? ORDER BY event_id",
+        (pid,)).fetchall()
+    return [row for row in rows
+            if isinstance(json.loads(row["payload"]), dict)
+            and json.loads(row["payload"]).get("_patient_batch") is True]
+
+
+def test_validation_rejects_bad_batch_settings():
+    errors = mcs_config.validate_notify({"batch": {"enabled": "yes"}})
+    assert any("batch.enabled" in error for error in errors)
+    errors = mcs_config.validate_notify({"batch": {"window_minutes": 3}})
+    assert any("batch.window_minutes" in error for error in errors)
+    errors = mcs_config.validate_notify({"batch": {"unknown": True}})
+    assert any("使えない項目" in error for error in errors)
+    assert not mcs_config.validate_notify({"batch": {"enabled": True, "window_minutes": 120}})
+
+
+def test_routine_posts_are_delayed_into_one_scheduled_patient_batch(led):
+    _seed_thread(led)
+    routine(led, 100, 101)
+    level(led)
+    ev = _intent(led)
+    outcome = _dispatch(led, ev, cfg=batch_cfg(), now=NOW)
+    assert outcome == {"batched": True}
+    original = outbox(led, ev["event_id"])
+    assert original["state"] == "accepted"
+    assert json.loads(original["progress"])["batched"] is True
+    assert led.db.execute("SELECT count(*) FROM notification_cards").fetchone()[0] == 0
+    batches = batch_events(led)
+    assert len(batches) == 1
+    payload = json.loads(batches[0]["payload"])
+    assert payload["message_ids"] == [100, 101]
+    assert batches[0]["next_try"] == payload["batch_window_end"]
+
+
+def test_a_second_routine_event_merges_without_resetting_the_window(led):
+    _seed_thread(led)
+    routine(led, 100, 101)
+    level(led)
+    first = _intent(led)
+    _dispatch(led, first, cfg=batch_cfg(), now=NOW)
+    batch = batch_events(led)[0]
+    second = _intent(led, payload={"message_ids": [101]})
+    assert _dispatch(led, second, cfg=batch_cfg(), now=NOW + 10) == {"batched": True}
+    batches = batch_events(led)
+    assert len(batches) == 1
+    assert json.loads(batches[0]["payload"])["message_ids"] == [100, 101]
+    assert batches[0]["next_try"] == batch["next_try"]
+
+
+def test_the_scheduled_batch_renders_as_one_normal_thread_card(led):
+    _seed_thread(led)
+    routine(led, 100, 101)
+    level(led)
+    _dispatch(led, _intent(led), cfg=batch_cfg(), now=NOW)
+    batch = batch_events(led)[0]
+    outcome = _dispatch(led, batch, cfg=batch_cfg(), now=json.loads(batch["payload"])["batch_window_end"])
+    assert outcome["dispatched"] is True
+    assert led.db.execute("SELECT count(*) FROM notification_cards").fetchone()[0] == 1
+    coverage = led.db.execute("SELECT coverage FROM notification_intent_cards").fetchone()[0]
+    assert sorted(json.loads(coverage)) == [100, 101]
+
+
+def test_urgent_posts_stay_immediate_and_routine_posts_split_into_the_batch(led):
+    _seed_thread(led)
+    _llm_extract(led, 100, {"urgency": "high", "urgency_evidence": ["至急"]})
+    routine(led, 101)
+    level(led)
+    outcome = _dispatch(led, _intent(led), cfg=batch_cfg(), now=NOW)
+    assert outcome["dispatched"] is True
+    coverage = led.db.execute("SELECT coverage FROM notification_intent_cards").fetchone()[0]
+    assert sorted(json.loads(coverage)) == [100]
+    batches = batch_events(led)
+    assert len(batches) == 1
+    assert json.loads(batches[0]["payload"])["message_ids"] == [101]
+
+
+def test_default_off_and_all_level_do_not_batch(led):
+    _seed_thread(led)
+    routine(led, 100, 101)
+    level(led)
+    outcome = _dispatch(led, _intent(led), cfg=CFG, now=NOW)
+    assert outcome["dispatched"] is True and not batch_events(led)
+    level(led, "all")
+    outcome = _dispatch(led, _intent(led), cfg=batch_cfg(), now=NOW)
+    assert outcome["dispatched"] is True and not batch_events(led)
+
+
+def test_night_window_end_moves_to_the_morning(monkeypatch):
+    end = notify_batch._night_adjusted(NOW + 7200, 22, 7)
+    from datetime import datetime
+    from mcs_queries import JST
+    assert datetime.fromtimestamp(end, JST).hour == 7
