@@ -255,8 +255,14 @@ def _apply_notification_tx(db, req, cfg, now, specs, replay=None, measurement=No
     if action == "report" and "extract_ref" in tok_params:
         import attachment_feedback
         ref = tok_params["extract_ref"]
+        pid = card["project_id"]
+        if isinstance(ref, dict) and positive(ref.get("message_id")):
+            prow = db.execute("SELECT project_id FROM messages WHERE message_id=?",
+                              (ref["message_id"],)).fetchone()
+            if prow is not None:
+                pid = prow[0]
         if (not isinstance(ref, dict) or attachment_feedback.target(
-                db, {"project_id": card["project_id"], **ref}, cfg=cfg) is None):
+                db, {"project_id": pid, **ref}, cfg=cfg) is None):
             return {**base, "outcome": "rejected", "error": "extraction_changed"}
     if action in ("dismiss", "report"):
         return {**base, "outcome": "applied", "action": action,
