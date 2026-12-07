@@ -1661,7 +1661,7 @@ async function checkTodayScreen() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
   const asked = [];
   run('hc.enabled = false; hc.todayKind = ""');
-  const item = {item_id: "a".repeat(32), kind: "task", project_id: 1, patient_name: "合成 花子", reason: "依頼の期限が近いか過ぎています", first_seen_at: 1793491200, last_seen_at: 1793491200};
+  const item = {item_id: "a".repeat(32), kind: "task", project_id: 1, patient_name: "合成 花子", reason: "依頼の期限が近いか過ぎています", first_seen_at: 1793491200, last_seen_at: 1793491200, opened_at: 1793491200};
   sandbox.api = async (kind, params) => {
     asked.push([kind, params.cursor || null]);
     if (!params.cursor) return {items: [item], next_cursor: "next", not_counted: [{project_id: 2, patient_name: "合成 太郎", fetch_state: "incomplete", fetch_reason_label: "合成の理由", history_floor: -1, last_complete_fetch: null}]};
@@ -1701,8 +1701,15 @@ async function checkTodayScreen() {
   const buttons = byId("panel-view").querySelectorAll("button").filter(node => /確認した/.test(node.textContent));
   assert.deepEqual(buttons.map(node => [node.textContent, node.disabled]), [["確認した済み", true]]);
   assert.doesNotMatch(content(byId("panel-view")), /取得できませんでした/);
+  // A priority change (a due date passing) moves last_seen_at but not opened_at: the mark still counts.
+  sandbox.api = async kind => kind === "followups"
+    ? {items: [{...item, last_seen_at: item.last_seen_at + 86400}], next_cursor: null, not_counted: []}
+    : {items: [{item_id: item.item_id, action: "confirmed", marked_at: item.last_seen_at + 60}]};
+  await run("showToday()");
+  const kept = byId("panel-view").querySelectorAll("button").filter(node => /確認した/.test(node.textContent));
+  assert.deepEqual(kept.map(node => [node.textContent, node.disabled]), [["確認した済み", true]]);
   // The item id survives a close and reopen: a mark made before the latest reopen leaves the button usable.
-  const reopened = {...item, last_seen_at: item.last_seen_at + 3600};
+  const reopened = {...item, last_seen_at: item.last_seen_at + 3600, opened_at: item.opened_at + 3600};
   const posted = [], realPost = sandbox.hcPost;
   sandbox.hcPost = async (op, body) => {posted.push([op, body.item, body.action]); return {};};
   sandbox.api = async kind => kind === "followups" ? {items: [reopened], next_cursor: null, not_counted: []}

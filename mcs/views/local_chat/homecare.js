@@ -1294,9 +1294,11 @@ async function showToday() {
         const actions = el("div", null, "card-actions");
         for (const [action, label] of Object.entries(actionLabels)) {
           // The item id survives a close and reopen, so a mark made before the item's latest (re)open is
-          // about the earlier occurrence: only a mark at or after ``last_seen_at`` counts as done now.
+          // about the earlier occurrence: only a mark at or after ``opened_at`` counts as done now. A priority
+          // change (a due date passing) moves last_seen_at but not opened_at, so it keeps the mark.
           const recorded = marksByItem[item.item_id]?.[action];
-          const mark = recorded && !(recorded.marked_at < item.last_seen_at) ? recorded : null;
+          const opened = item.opened_at ?? item.last_seen_at;
+          const mark = recorded && !(recorded.marked_at < opened) ? recorded : null;
           const button = el("button", mark ? `${label}済み` : label, "button");
           button.disabled = Boolean(mark);
           button.onclick = async event => {

@@ -64,6 +64,9 @@ def _migrate_body(db, cols, old_version: int):
     if followup_index is not None and followup_index[0] and "first_seen_at" not in followup_index[0]:
         db.execute("DROP INDEX idx_followup_items_open")
     _script(db, FOLLOWUP_ITEMS_SCHEMA)
+    if "opened_at" not in cols("followup_items"):
+        # additive: rows without it read their open time as last_seen_at (followup_items.page)
+        db.execute("ALTER TABLE followup_items ADD COLUMN opened_at REAL")
     if old_version < 11 and db.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' "
             "AND name='notification_render_parts'").fetchone():
