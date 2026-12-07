@@ -1638,6 +1638,80 @@ async function checkSummaryScreen() {
     assert.equal(count("新着").tagName, "span"); assert.equal(rows().length, 0);
   } finally {sandbox.openMcs = realOpen;}
 }
+async function checkFivePlaceDisplayConditions() {
+  const run = code => vm.runInContext(code, sandbox), core = '["today", "patients", "facilities", "visits", "office"]';
+  sandbox.api = async () => ({items: [], next_cursor: null, not_counted: []});
+  run('hc.enabled = false; hc.summary = false; hc.mode = "patients"; hc.patientView = "mcs"');
+  assert.equal(run('!!hcScreens.definition("today")'), true, "today is part of the core reading even without the ledger");
+  assert.equal(run('!!hcScreens.definition("patients")'), true, "patients are always available");
+  for (const key of ["facilities", "visits", "office"]) assert.equal(run(`!!hcScreens.definition("${key}")`), false, `${key} waits for the home-care ledger`);
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(hcScreens.visible().map(row => row.key).filter(key => ${core}.includes(key)))`)), ["today", "patients"]);
+
+  sandbox.location.hash = "#screen=visits";
+  await run("restoreScreenFromHash()");
+  assert.equal(run("hc.mode"), "today", "a hash for a hidden place falls back without an error");
+
+  run('hc.enabled = true');
+  for (const key of ["today", "patients", "facilities", "visits", "office"]) assert.equal(run(`!!hcScreens.definition("${key}")`), true);
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(hcScreens.visible().map(row => row.key).filter(key => ${core}.includes(key)))`)), ["today", "patients", "facilities", "visits", "office"]);
+  run("renderScreenNav()");
+  const navCore = document.getElementById("hc-modes").children.filter(node => ["today", "patients", "facilities", "visits", "office"].includes(node.screenKey));
+  assert.deepEqual(navCore.map(node => node.textContent), ["今日", "患者", "施設", "訪問", "事業所"]);
+  sandbox.location.hash = "";
+  run('hc.enabled = false');
+}
+
+function checkSharedItemRow() {
+  const itemRow = vm.runInContext("itemRow", sandbox), itemDetail = vm.runInContext("itemDetail", sandbox);
+  const chip = vm.runInContext("chip", sandbox), el = vm.runInContext("el", sandbox);
+  let opens = 0, actionClicks = 0, prevented = false;
+  const makeAction = () => {
+    const action = el("button", "確認した", "text-button");
+    action.type = "button"; action.onclick = () => {actionClicks += 1;};
+    return action;
+  };
+  const base = {patient_name: "架装 一号", place: "施設記号A-01 / ユニット記号A-1", reason: "確認の記録が無い依頼", first_seen_at: 1793491200};
+  const makeRow = (kind, id) => itemRow({...base, item_id: id, kind}, {
+    title: kind === "task" ? "期限のある作業" : "返信の確認",
+    place: base.place,
+    reason: base.reason,
+    time: base.first_seen_at,
+    badges: [chip(kind === "task" ? "作業" : "連絡", "warn")],
+    actions: [makeAction()],
+    onOpen: () => {opens += 1;},
+  });
+  const taskRow = makeRow("task", "demo-task"), mentionRow = makeRow("mention", "demo-mention");
+  const shape = row => [row.tagName, row.className, ...row.children.map(child => child.className)];
+  assert.deepEqual(shape(mentionRow), shape(taskRow), "work and communication rows share the same component shape");
+  assert.equal(taskRow.dataset.item, "demo-task");
+  assert.equal(taskRow.tabIndex, 0);
+  assert.equal(taskRow.querySelectorAll("time").length, 1);
+  assert.match(content(taskRow), /架装 一号[\s\S]*施設記号A-01 \/ ユニット記号A-1[\s\S]*確認の記録が無い依頼/);
+
+  taskRow.onclick({target: taskRow});
+  assert.equal(opens, 1);
+  const nestedAction = taskRow.querySelectorAll("button")[0];
+  taskRow.onclick({target: nestedAction});
+  assert.equal(opens, 1, "nested row actions do not also open the detail");
+  nestedAction.onclick();
+  assert.equal(actionClicks, 1);
+  taskRow.onkeydown({key: "Enter", target: taskRow, preventDefault() {prevented = true;}});
+  assert.equal(opens, 2);
+  assert.equal(prevented, true);
+
+  const detailAction = makeAction();
+  const detail = itemDetail({patient_name: "架装 一号", project_id: 6201, reason: "確認の記録が無い依頼"}, {
+    title: "確認の記録が無い依頼",
+    rows: [["見つかっていないこと", "確認の記録"]],
+    evidence: [{text: "【合成依頼】処方変更の確認", source: "合成の根拠"}],
+    actions: [detailAction],
+  });
+  assert.equal(detail.className, "item-detail");
+  assert.match(content(detail), /架装 一号[\s\S]*MCS ID[\s\S]*6201[\s\S]*見つかっていないこと[\s\S]*確認の記録/);
+  assert.match(content(detail), /【合成依頼】処方変更の確認[\s\S]*合成の根拠/);
+  assert.equal(detail.querySelectorAll("button").length, 1);
+}
+
 async function checkTodayScreen() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
   const asked = [];
@@ -1765,7 +1839,7 @@ async function checkScopeBar() {
 
 async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkFacilityRounds();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
-  await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkOpenMcsMissingKeepsTarget(); await checkSummaryScreen(); await checkTodayScreen(); await checkSnapshotGenerationRefresh();
+  await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkOpenMcsMissingKeepsTarget(); await checkSummaryScreen(); await checkFivePlaceDisplayConditions(); checkSharedItemRow(); await checkTodayScreen(); await checkSnapshotGenerationRefresh();
   await checkGroupLinkScreens();
   await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); await checkScopeBar();
   assert.deepEqual(storageUses, [], "browser storage used");

@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import html
 import json
 from pathlib import Path
+import re
 import tempfile
 
 SEED = 20261205
@@ -568,21 +570,466 @@ def make_visit_schedule_dataset(individual_patients=40) -> dict:
     }
 
 
+SCREEN_EXAMPLES = [
+    ("01-today.svg", "今日"),
+    ("02-patient-board.svg", "患者ボード"),
+    ("03-facility-board.svg", "施設ボード"),
+    ("04-visits.svg", "訪問"),
+    ("05-office.svg", "事業所"),
+    ("06-smartphone-today.svg", "スマホ: 今日"),
+    ("07-smartphone-visits.svg", "スマホ: 訪問"),
+]
+BANNED_REALISTIC_NAMES = ("佐藤", "鈴木", "高橋", "田中", "山田", "渡辺", "伊藤", "中村", "小林", "加藤")
+
+
+def make_screen_demo_dataset() -> dict:
+    residents = make_residents()
+    staff = [
+        {"staff_id": "STF-SYN-PH1", "role": "pharmacist", "display_name": "職員記号P-01"},
+        {"staff_id": "STF-SYN-PH2", "role": "pharmacist", "display_name": "職員記号P-02"},
+        {"staff_id": "STF-SYN-PH4", "role": "office", "display_name": "職員記号P-04"},
+    ]
+    patients = []
+    for index in range(90):
+        number = index + 1
+        fetch_state = "fetched"
+        fetch_error = None
+        if number == 11:
+            fetch_state = "unfetched"
+        elif number == 12:
+            fetch_state = "failed"
+            fetch_error = "合成の取得失敗: 一時的な応答なし"
+        patients.append({
+            "patient_id": f"HC{number:03d}",
+            "project_id": 6100 + number,
+            "display_name": f"台帳記号 {number:03d}",
+            "kana": f"ダイチョウキゴウ {number:03d}",
+            "home_kind": "individual_home",
+            "facility_id": None,
+            "unit_id": None,
+            "room": None,
+            "resident_ref": None,
+            "status": "active",
+            "fetch_state": fetch_state,
+            "fetch_error": fetch_error,
+        })
+    for resident in residents:
+        number = int(resident["resident_id"][1:])
+        patients.append({
+            "patient_id": f"HCF{number:03d}",
+            "project_id": 6200 + number,
+            "display_name": resident["display_name"],
+            "kana": resident["kana"],
+            "home_kind": "facility",
+            "facility_id": resident["facility_id"],
+            "unit_id": resident["unit_id"],
+            "room": resident["room"],
+            "resident_ref": resident["resident_id"],
+            "status": "hospitalized" if resident["resident_id"] == "R005" else "active",
+            "fetch_state": "fetched",
+            "fetch_error": None,
+        })
+    posts = [
+        {
+            "post_id": "DEMO-P-RES-001",
+            "synthetic": True,
+            "occurred_on": day(5),
+            "room_ref": "facility_group:FAC-SYN-A",
+            "author_role": "facility_care_day",
+            "body": "【合成投稿D01】架装 一号さんの日中の様子を連絡します。",
+            "resident_refs": ["R001"],
+            "resolution": "resident",
+        },
+        {
+            "post_id": "DEMO-P-UNK-001",
+            "synthetic": True,
+            "occurred_on": day(6),
+            "room_ref": "facility_group:FAC-SYN-A",
+            "author_role": "facility_care_night",
+            "body": "【合成投稿D02】入居者名の書かれていない夜間連絡です。",
+            "resident_refs": [],
+            "resolution": "unknown_resident",
+        },
+        {
+            "post_id": "DEMO-P-HOSP-001",
+            "synthetic": True,
+            "occurred_on": day(6),
+            "room_ref": "facility_group:FAC-SYN-A",
+            "author_role": "facility_social_worker",
+            "body": "【合成投稿D03】検崎 五号さんは入院中のため本日の薬の確認を保留します。",
+            "resident_refs": ["R005"],
+            "resolution": "resident",
+        },
+    ]
+    requests = [
+        {
+            "request_id": "DEMO-REQ-001",
+            "synthetic": True,
+            "patient_id": "HCF001",
+            "title": "【合成依頼】処方変更の確認",
+            "requested_on": day(5),
+            "confirmation_record": None,
+            "state": "open",
+        },
+        {
+            "request_id": "DEMO-REQ-002",
+            "synthetic": True,
+            "patient_id": "HCF002",
+            "title": "【合成依頼】配薬時刻の確認",
+            "requested_on": day(5),
+            "confirmation_record": {"kind": "reply", "recorded_on": day(5)},
+            "state": "closed",
+        },
+    ]
+    today_items = [
+        {
+            "item_id": "DEMO-ITEM-001",
+            "kind": "request",
+            "patient_id": "HCF001",
+            "patient_name": "架装 一号",
+            "place": "施設記号A-01 / ユニット記号A-1 / A-101",
+            "title": "確認の記録が無い依頼",
+            "reason": "処方変更の確認依頼に返信も確認スタンプもありません",
+            "state": "open",
+            "evidence_ref": "DEMO-REQ-001",
+        },
+        {
+            "item_id": "DEMO-ITEM-002",
+            "kind": "unknown_resident_post",
+            "patient_id": None,
+            "patient_name": "入居者不明",
+            "place": "施設記号A-01",
+            "title": "入居者を特定できない投稿",
+            "reason": "施設グループの投稿に入居者名がありません",
+            "state": "open",
+            "evidence_ref": "DEMO-P-UNK-001",
+        },
+        {
+            "item_id": "DEMO-ITEM-003",
+            "kind": "fetch_failure",
+            "patient_id": "HC012",
+            "patient_name": "台帳記号 012",
+            "place": "個人宅",
+            "title": "取得失敗の患者",
+            "reason": "MCS の最新状態を取得できていません",
+            "state": "open",
+            "evidence_ref": "HC012",
+        },
+    ]
+    visits = [
+        {
+            "visit_id": "DEMO-VIS-001",
+            "date": day(6),
+            "patient_id": "HCF001",
+            "patient_name": "架装 一号",
+            "place": "施設記号A-01 / ユニット記号A-1",
+            "staff_id": "STF-SYN-PH1",
+            "status": "planned",
+        },
+        {
+            "visit_id": "DEMO-VIS-002",
+            "date": day(6),
+            "patient_id": "HC001",
+            "patient_name": "台帳記号 001",
+            "place": "個人宅",
+            "staff_id": "STF-SYN-PH2",
+            "status": "done",
+        },
+        {
+            "visit_id": "DEMO-VIS-003",
+            "date": day(6),
+            "patient_id": "HCF005",
+            "patient_name": "検崎 五号",
+            "place": "施設記号A-01 / ユニット記号A-2",
+            "staff_id": "STF-SYN-PH1",
+            "status": "hospitalized_hold",
+        },
+    ]
+    workdays = [
+        {"date": day(5), "close_record": {"closed_by": "STF-SYN-PH4", "closed_at": f"{day(5)}T18:30:00+09:00"}},
+        {"date": day(6), "close_record": None},
+    ]
+    return {
+        "schema": "hermes-mcs.v150-homecare-screen-demo.v1",
+        "synthetic": True,
+        "notice": NOTICE,
+        "seed": SEED,
+        "base_date": BASE_DATE,
+        "scale": {
+            "patients": 120,
+            "individual_home_patients": 90,
+            "facility_resident_patients": 30,
+            "facilities": 2,
+            "units_by_facility": [3, 2],
+            "staff": 3,
+        },
+        "composition_note": "施設・入居者名・ユニット構成は facility_synthetic.json / resident_matching_cases.json と同じ合成宇宙を使う。個人宅患者は visit_schedule_synthetic.json の台帳記号名を使う。",
+        "facilities": make_facility_dataset()["facilities"],
+        "staff": staff,
+        "patients": patients,
+        "posts": posts,
+        "requests": requests,
+        "today_items": today_items,
+        "visits": visits,
+        "workdays": workdays,
+        "required_states": {
+            "unfetched_patient": "HC011",
+            "fetch_failure": "HC012",
+            "hospitalized_resident": "HCF005",
+            "post_with_unknown_resident": "DEMO-P-UNK-001",
+            "request_without_confirmation_record": "DEMO-REQ-001",
+            "day_without_close_record": day(6),
+        },
+        "screen_examples": [{"file": name, "screen": label} for name, label in SCREEN_EXAMPLES],
+    }
+
+
+def strings_deep(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for child in value.values():
+            yield from strings_deep(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from strings_deep(child)
+
+
+def validate_screen_demo_dataset(data: dict) -> list[str]:
+    problems = []
+    if data.get("synthetic") is not True or "完全合成" not in data.get("notice", ""):
+        problems.append("demo data is not marked fully synthetic")
+    patients = data.get("patients", [])
+    if len(patients) != 120:
+        problems.append(f"demo patient count is {len(patients)}, not 120")
+    if sum(row["home_kind"] == "individual_home" for row in patients) != 90:
+        problems.append("individual-home patient count is not 90")
+    if sum(row["home_kind"] == "facility" for row in patients) != 30:
+        problems.append("facility patient count is not 30")
+    if [len(row["units"]) for row in data.get("facilities", [])] != [3, 2]:
+        problems.append("facility unit counts are not 3 and 2")
+    if len(data.get("staff", [])) != 3:
+        problems.append("staff count is not 3")
+    by_id = {row["patient_id"]: row for row in patients}
+    required = data.get("required_states", {})
+    if by_id.get(required.get("unfetched_patient"), {}).get("fetch_state") != "unfetched":
+        problems.append("unfetched patient state is missing")
+    if by_id.get(required.get("fetch_failure"), {}).get("fetch_state") != "failed":
+        problems.append("fetch failure state is missing")
+    if by_id.get(required.get("hospitalized_resident"), {}).get("status") != "hospitalized":
+        problems.append("hospitalized resident state is missing")
+    unknown_post = next((row for row in data.get("posts", []) if row["post_id"] == required.get("post_with_unknown_resident")), None)
+    if not unknown_post or unknown_post.get("resolution") != "unknown_resident" or unknown_post.get("resident_refs"):
+        problems.append("post with unknown resident is missing")
+    unconfirmed = next((row for row in data.get("requests", []) if row["request_id"] == required.get("request_without_confirmation_record")), None)
+    if not unconfirmed or unconfirmed.get("confirmation_record") is not None:
+        problems.append("request without confirmation record is missing")
+    if not any(row["date"] == required.get("day_without_close_record") and row.get("close_record") is None for row in data.get("workdays", [])):
+        problems.append("day without close record is missing")
+    family_names = "|".join(FAMILY_NAMES)
+    given_names = "|".join(GIVEN_NAMES + ("三子", "参子"))
+    facility_name = re.compile(rf"^(?:{family_names}) (?:{given_names})$")
+    for row in patients:
+        if row["home_kind"] == "individual_home" and not re.fullmatch(r"台帳記号 \d{3}", row["display_name"]):
+            problems.append(f"unexpected individual patient display name: {row['display_name']}")
+        if row["home_kind"] == "facility" and not facility_name.fullmatch(row["display_name"]):
+            problems.append(f"unexpected facility patient display name: {row['display_name']}")
+    if any(not row["display_name"].startswith("職員記号") for row in data.get("staff", [])):
+        problems.append("staff display name does not use the synthetic staff notation")
+    if any(not row["name"].startswith("施設記号") for row in data.get("facilities", [])):
+        problems.append("facility name does not use the synthetic facility notation")
+    if any(not row["body"].startswith("【合成投稿") for row in data.get("posts", [])):
+        problems.append("post body does not carry the synthetic post marker")
+    if any(not row["title"].startswith("【合成依頼") for row in data.get("requests", [])):
+        problems.append("request title does not carry the synthetic request marker")
+    for text in strings_deep(data):
+        if any(name in text for name in BANNED_REALISTIC_NAMES):
+            problems.append("realistic family-name token found in synthetic demo data")
+            break
+    return problems
+
+
+def esc(text) -> str:
+    return html.escape(str(text), quote=True)
+
+
+def svg_text(x, y, text, size=14, weight=400, fill="#243142", anchor="start"):
+    return f'<text x="{x}" y="{y}" font-size="{size}" font-weight="{weight}" fill="{fill}" text-anchor="{anchor}">{esc(text)}</text>'
+
+
+def svg_rect(x, y, width, height, fill="#fff", stroke="#d7dee8", radius=12, extra=""):
+    return f'<rect x="{x}" y="{y}" width="{width}" height="{height}" rx="{radius}" fill="{fill}" stroke="{stroke}" {extra}/>'
+
+
+def svg_pill(x, y, text, fill="#eef4ff", ink="#2451a6"):
+    width = max(54, 12 * len(text) + 18)
+    return svg_rect(x, y, width, 24, fill, fill, 12) + svg_text(x + width / 2, y + 16, text, 12, 650, ink, "middle")
+
+
+def svg_card(x, y, width, height, title, lines, note=None):
+    parts = [svg_rect(x, y, width, height), svg_text(x + 18, y + 30, title, 17, 700)]
+    cy = y + 58
+    for line in lines:
+        parts.append(svg_text(x + 18, cy, line, 13, 450, "#41536b"))
+        cy += 24
+    if note:
+        parts.append(svg_text(x + 18, y + height - 14, note, 11, 500, "#7a6a2f"))
+    return "".join(parts)
+
+
+def svg_item_row(x, y, width, title, patient, place, reason, state):
+    parts = ['<g data-component="item-row">', svg_rect(x, y, width, 74, "#ffffff", "#cbd5e1", 10)]
+    parts.append(svg_text(x + 14, y + 22, patient, 14, 700))
+    parts.append(svg_pill(x + width - 112, y + 10, state, "#fff3d6", "#795300"))
+    parts.append(svg_text(x + 14, y + 43, f"{title} — {place}", 12, 550, "#52627a"))
+    parts.append(svg_text(x + 14, y + 64, reason, 12, 400, "#6a7688"))
+    parts.append("</g>")
+    return "".join(parts)
+
+
+def svg_frame(filename, title, subtitle, width, height, body, mobile=False, active="today"):
+    labels = [("today", "今日"), ("patients", "患者"), ("facilities", "施設"), ("visits", "訪問"), ("office", "事業所")]
+    parts = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" font-family="Hiragino Sans, Yu Gothic, Noto Sans CJK JP, sans-serif">',
+        "<!-- fully synthetic schematic screen example; not an application screenshot -->",
+        svg_rect(0, 0, width, height, "#f4f7fb", "#f4f7fb", 0),
+        svg_text(24, 38, title, 22, 750),
+        svg_text(24, 60, subtitle, 12, 450, "#66758a"),
+    ]
+    if mobile:
+        tab_y = height - 58
+        parts.append(svg_rect(0, tab_y, width, 58, "#ffffff", "#d7dee8", 0))
+        step = width / 5
+        for index, (key, label) in enumerate(labels):
+            ink = "#2451a6" if key == active else "#6a7688"
+            parts.append(svg_text(step * index + step / 2, tab_y + 35, label, 11, 700 if key == active else 450, ink, "middle"))
+    else:
+        x = 24
+        for key, label in labels:
+            selected = key == active
+            parts.append(svg_rect(x, 82, 92, 32, "#e8f0ff" if selected else "#ffffff", "#c9d7ee" if selected else "#d7dee8", 16))
+            parts.append(svg_text(x + 46, 103, label, 13, 700 if selected else 500, "#2451a6" if selected else "#52627a", "middle"))
+            x += 102
+    parts.append(body)
+    footer_y = height - 66 if mobile else height - 14
+    parts.append(svg_text(width - 24, footer_y, filename + " / 完全合成の説明図", 10, 450, "#8a95a5", "end"))
+    parts.append("</svg>\n")
+    return "".join(parts)
+
+
+def make_screen_example_svgs(data: dict) -> dict[str, bytes]:
+    scale = data["scale"]
+    states = data["required_states"]
+    files = {}
+    rows = []
+    y = 132
+    for item in data["today_items"]:
+        rows.append(svg_item_row(250, y, 620, item["title"], item["patient_name"], item["place"], item["reason"], "開いています"))
+        y += 86
+    today_body = "".join(rows) + svg_card(892, 132, 276, 300, "右の詳細", [
+        "種類: 確認の記録が無い依頼",
+        "患者: 架装 一号（MCS ID 6201）",
+        "根拠: 【合成依頼】処方変更の確認",
+        "見つかっていないこと: 確認の記録",
+        "操作: MCSの外で対応済み / 確認した",
+    ], "未取得と区別する例")
+    files["01-today.svg"] = svg_frame("01-today.svg", "今日", f"患者{scale['patients']}人の事業所で、連絡と作業を同じ行部品で並べる例", 1200, 760, today_body, active="today").encode()
+
+    patient_lines = [
+        f"患者数: {scale['patients']}人（個人宅90人・施設入居者30人）",
+        "台帳記号 011 — 未取得（まだ取得していません）",
+        "台帳記号 012 — 取得失敗（合成の応答なし）",
+        "架装 一号 — 施設記号A-01 / ユニット記号A-1 / A-101",
+        "検崎 五号 — 入院中",
+        "患者ボードでは0件と未取得を分けて表示します",
+    ]
+    patient_body = svg_card(250, 132, 880, 500, "患者ボード", patient_lines, "120人規模でも検索・状態表示が崩れないかを見る合成例")
+    files["02-patient-board.svg"] = svg_frame("02-patient-board.svg", "患者ボード", "個人宅と施設入居者を同じ台帳で見る例", 1200, 760, patient_body, active="patients").encode()
+
+    facility_body = svg_card(250, 132, 420, 300, "施設記号A-01", [
+        "ユニット3つ（A-1 / A-2 / A-3）",
+        "入居者18人",
+        "検崎 五号: 入院中",
+        "入居者不明の投稿 1件",
+    ]) + svg_card(700, 132, 420, 300, "施設記号G-02", [
+        "ユニット2つ（G-1 / G-2）",
+        "入居者12人",
+        "夫婦部屋・部屋替えの合成例",
+        "巡回はユニット順",
+    ]) + svg_card(250, 462, 870, 150, "施設ボードで確かめる状態", [
+        "同姓・同音の入居者、部屋移動、ユニット移動を区別する",
+        "施設の投稿と患者台帳の入居者を二重に登録しない",
+    ])
+    files["03-facility-board.svg"] = svg_frame("03-facility-board.svg", "施設ボード", "2施設・ユニット3+2の施設在宅の見え方", 1200, 760, facility_body, active="facilities").encode()
+
+    visit_rows = []
+    y = 132
+    for visit in data["visits"]:
+        state = {"planned": "予定", "done": "実施済み", "hospitalized_hold": "入院中"}[visit["status"]]
+        visit_rows.append(svg_item_row(250, y, 690, visit["visit_id"], visit["patient_name"], visit["place"], f"{visit['date']} / 担当 {visit['staff_id']}", state))
+        y += 86
+    visit_body = "".join(visit_rows) + svg_card(960, 132, 190, 260, "日の締め", [
+        f"{day(5)}: 締め済み",
+        f"{states['day_without_close_record']}: 締めなし",
+        "締めの記録が無い日を",
+        "未実施と混同しない",
+    ])
+    files["04-visits.svg"] = svg_frame("04-visits.svg", "訪問", "訪問予定・実施・入院中の保留を1日単位で見る例", 1200, 760, visit_body, active="visits").encode()
+
+    office_body = svg_card(250, 132, 400, 280, "職員3人", [
+        "職員記号P-01 — 薬剤師",
+        "職員記号P-02 — 薬剤師",
+        "職員記号P-04 — 事務",
+        "当番と担当は職員記号だけを使う",
+    ]) + svg_card(680, 132, 440, 280, "事業所の状態", [
+        f"患者数: {scale['patients']}人",
+        f"{day(5)}: 職員記号P-04 が締め済み",
+        f"{states['day_without_close_record']}: 締めの記録なし",
+        "取得失敗・未取得の患者を件数に混ぜない",
+    ])
+    files["05-office.svg"] = svg_frame("05-office.svg", "事業所", "職員・当番・日の締めを見る例", 1200, 760, office_body, active="office").encode()
+
+    mobile_today_rows = []
+    y = 96
+    mobile_labels = {
+        "DEMO-ITEM-001": ("確認なし依頼", "施設記号A-01 / A-1", "確認の記録がありません"),
+        "DEMO-ITEM-002": ("入居者不明投稿", "施設記号A-01", "入居者名がありません"),
+    }
+    for item in data["today_items"][:2]:
+        title, place, reason = mobile_labels[item["item_id"]]
+        mobile_today_rows.append(svg_item_row(18, y, 354, title, item["patient_name"], place, reason, "開く"))
+        y += 86
+    mobile_today = "".join(mobile_today_rows) + svg_text(24, y + 20, "350〜430pxでは2段に折る行部品", 11, 500, "#66758a")
+    files["06-smartphone-today.svg"] = svg_frame("06-smartphone-today.svg", "今日", "スマホ幅の対応待ち", 390, 844, mobile_today, mobile=True, active="today").encode()
+
+    mobile_visit_rows = []
+    y = 96
+    for visit in data["visits"]:
+        unit = visit["place"].split(" / ")[-1].replace("ユニット記号", "") if "施設記号" in visit["place"] else "個人宅"
+        place = f"{visit['place'].split(' / ')[0]} / {unit}" if "施設記号" in visit["place"] else "個人宅"
+        state = {"planned": "予定", "done": "実施済み", "hospitalized_hold": "入院中"}[visit["status"]]
+        mobile_visit_rows.append(svg_item_row(18, y, 354, visit["visit_id"], visit["patient_name"], place, visit["date"], state))
+        y += 86
+    mobile_visits = "".join(mobile_visit_rows) + svg_text(24, y + 20, "下のタブで5つの場所を移動する例", 11, 500, "#66758a")
+    files["07-smartphone-visits.svg"] = svg_frame("07-smartphone-visits.svg", "訪問", "スマホ幅の訪問一覧", 390, 844, mobile_visits, mobile=True, active="visits").encode()
+    return files
+
+
 def make_import_files() -> dict[str, bytes]:
     normal = (
         "# completely synthetic generic import sample; not NSIPS\n"
-        "synthetic_patient_key,issued_on,drug_name,days\n"
+        "synthetic_patient_ref,issued_on,drug_name,days\n"
         "HC001,2028-01-03,合成薬001-01,14\n"
         "HC002,2028-01-03,合成薬002-01,28\n"
     )
     truncated = (
         "# completely synthetic generic import sample; not NSIPS\n"
-        "synthetic_patient_key,issued_on,drug_name,days\n"
+        "synthetic_patient_ref,issued_on,drug_name,days\n"
         "HC003,2028-01-04,合成薬003-01,"
     )
     unmatched = (
         "# completely synthetic generic import sample; not NSIPS\n"
-        "synthetic_patient_key,issued_on,drug_name,days\n"
+        "synthetic_patient_ref,issued_on,drug_name,days\n"
         "UNKNOWN-SYN-001,2028-01-05,合成薬999-01,7\n"
     )
     mojibake = normal.encode("cp932", errors="replace")[:-12] + b"\x82\xa0\x82"
@@ -595,19 +1042,40 @@ def make_import_files() -> dict[str, bytes]:
     }
 
 
-def write_all(output: Path, individual_patients=40) -> dict:
+def write_all(output: Path, individual_patients=40, screen_output: Path | None = None) -> dict:
     output.mkdir(parents=True, exist_ok=True)
     import_dir = output.parent / "v150_import_files"
     import_dir.mkdir(parents=True, exist_ok=True)
+    demo = make_screen_demo_dataset()
+    problems = validate_screen_demo_dataset(demo)
+    if problems:
+        raise ValueError("; ".join(problems))
+    demo_bytes = canonical(demo).encode("utf-8")
     artifacts = {
         "facility_synthetic.json": canonical(make_facility_dataset()).encode("utf-8"),
         "resident_matching_cases.json": canonical(make_matching_cases()).encode("utf-8"),
         "visit_schedule_synthetic.json": canonical(make_visit_schedule_dataset(individual_patients)).encode("utf-8"),
+        "demo_ui_data.json": demo_bytes,
     }
     for name, data in artifacts.items():
         (output / name).write_bytes(data)
     for name, data in make_import_files().items():
         (import_dir / name).write_bytes(data)
+    if screen_output is not None:
+        screen_output.mkdir(parents=True, exist_ok=True)
+        screens = make_screen_example_svgs(demo)
+        for name, data in screens.items():
+            (screen_output / name).write_bytes(data)
+        assets = {
+            "schema": "hermes-mcs.v150-homecare-screen-assets.v1",
+            "synthetic": True,
+            "notice": NOTICE,
+            "source": "evaluation/v150_homecare/demo_ui_data.json",
+            "source_sha256": sha256_bytes(demo_bytes),
+            "mapping": "synthetic schematic SVGs based on the local-chat screen structure; not application screenshots",
+            "files": {name: {"sha256": sha256_bytes(data), "bytes": len(data)} for name, data in sorted(screens.items())},
+        }
+        (screen_output / "assets.json").write_text(canonical(assets), encoding="utf-8")
     import_manifest = {
         "schema": "hermes-mcs.import-file-synthetic-manifest.v1",
         "synthetic": True,
@@ -638,6 +1106,32 @@ def write_all(output: Path, individual_patients=40) -> dict:
     return manifest
 
 
+def validate_screen_documentation(screen_dir: Path, guide_path: Path) -> list[str]:
+    problems = []
+    readme = screen_dir / "README.md"
+    if not readme.is_file():
+        problems.append("screen example README is missing")
+    if not guide_path.is_file():
+        problems.append("homecare demo screen guide is missing")
+        return problems
+    guide = guide_path.read_text(encoding="utf-8")
+    for name, _label in SCREEN_EXAMPLES:
+        path = screen_dir / name
+        if not path.is_file():
+            problems.append(f"screen example is missing: {name}")
+            continue
+        if name not in guide:
+            problems.append(f"screen example is not referenced from the guide: {name}")
+        text = path.read_text(encoding="utf-8")
+        if "not an application screenshot" not in text or "fully synthetic" not in text:
+            problems.append(f"screen example lacks the synthetic/non-screenshot marker: {name}")
+    if "アプリの実画面を撮影したものではありません" not in guide:
+        problems.append("guide does not state that the examples are not real application screenshots")
+    if "item-row" not in guide or "hcScreens" not in guide:
+        problems.append("guide does not map examples to the DOM structure precisely")
+    return problems
+
+
 def compare_trees(left: Path, right: Path) -> list[str]:
     problems = []
     derived = {Path("README.md"), Path("resident_matching_rules_baseline.json")}
@@ -652,22 +1146,31 @@ def compare_trees(left: Path, right: Path) -> list[str]:
 
 
 def main() -> int:
+    repo = Path(__file__).resolve().parents[3]
     parser = argparse.ArgumentParser()
-    parser.add_argument("--output", type=Path, default=Path(__file__).resolve().parents[3] / "evaluation" / "v150_homecare")
+    parser.add_argument("--output", type=Path, default=repo / "evaluation" / "v150_homecare")
+    parser.add_argument("--screens-output", type=Path, default=repo / "docs" / "screenshots" / "v150-homecare")
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--individual-patients", type=int, default=40,
                         help="scale of the generated business; the checked default is 40 individual-home patients")
     args = parser.parse_args()
     if args.individual_patients < 40:
         parser.error("--individual-patients must be at least 40 so the fixed edge cases remain present")
-    if not args.check:
-        write_all(args.output, individual_patients=args.individual_patients)
-        return 0
-    with tempfile.TemporaryDirectory() as tmp:
-        generated = Path(tmp) / "v150_homecare"
-        write_all(generated, individual_patients=args.individual_patients)
-        problems = compare_trees(generated, args.output)
-        problems += compare_trees(generated.parent / "v150_import_files", args.output.parent / "v150_import_files")
+    try:
+        if not args.check:
+            write_all(args.output, individual_patients=args.individual_patients, screen_output=args.screens_output)
+            return 0
+        with tempfile.TemporaryDirectory() as tmp:
+            generated = Path(tmp) / "v150_homecare"
+            generated_screens = Path(tmp) / "v150-homecare-screens"
+            write_all(generated, individual_patients=args.individual_patients, screen_output=generated_screens)
+            problems = compare_trees(generated, args.output)
+            problems += compare_trees(generated.parent / "v150_import_files", args.output.parent / "v150_import_files")
+            problems += compare_trees(generated_screens, args.screens_output)
+        problems += validate_screen_documentation(args.screens_output, repo / "docs" / "guides" / "HOMECARE_DEMO_SCREENS.md")
+    except ValueError as error:
+        print(error)
+        return 1
     if problems:
         for problem in problems:
             print(problem)
