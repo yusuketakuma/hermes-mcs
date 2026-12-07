@@ -347,7 +347,7 @@ Slack・Discordでは押した本人だけへの表示、LINE WORKSでは本人�
     `mcs-matome` を作って操作者を招待し、そのIDを送り先に保存します（表示名は作成後に Slack で「MCSまとめ配信」へ変えられます）。
     Discord・LINE WORKS ではチャンネル（トークルーム）「MCSまとめ配信」を作り、
     通知に使っている Bot を参加させて、`periodic_summary.target` に `discord:<チャンネルID>` などの形で指定します。
-    患者ごとの通知先（`notify_target`）へは送りません。`periodic_summary.target` が未設定のときは、チャットへは送らず記録だけ残します。
+    患者ごとの通知先（`notify_target`）・運用通知先・カードのチャンネル・通知経路（`notify.routes`）と同じチャンネルへは送りません（設定エラーになります）。`periodic_summary.target` が未設定のときは、チャットへは送らず記録だけ残します。
     Slack では、エラーや動作状況の通知先（`notify_system_target`）と同じチャンネルにはできません。
     setup では「まとめ配信」の項目で、使うかどうかと専用の送り先を選べます。
   - ローカルの患者ワークスペースでは、左上の切替の「まとめ配信」で、保存したまとめを時刻ごとに選んで読めます（`docs/guides/LOCAL_CHAT.md`）。

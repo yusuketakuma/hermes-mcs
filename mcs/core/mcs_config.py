@@ -7,6 +7,7 @@ import re
 
 from backup_config import validate_backup_config as _backup_config
 import bounded_http
+import chat_destination
 import install_options_contract
 from mcs_util import REPO
 from stats_math import finite_number
@@ -477,17 +478,8 @@ def validate_notify(ntf: dict) -> list[str]:
             errors.append("notify.routes: 通知経路のリストを指定してください")
         else:
             seen = set()
-            destinations = {}
-            active = ntf.get("interactive")
-            active_tenant = ({"discord": "guild_id", "slack": "team_id", "lineworks": "team_id"}.get(active)
-                             if isinstance(active, str) else None)
-            active_scope = ntf.get(active) if active_tenant else None
-            if isinstance(active_scope, dict):
-                values = tuple(active_scope.get(key).strip()
-                               for key in ("profile", "application_id", active_tenant, "channel_id")
-                               if isinstance(active_scope.get(key), str))
-                if len(values) == 4:
-                    destinations[(active,) + values] = "default"
+            default = chat_destination.default_identity(ntf)
+            destinations = {default: "default"} if default is not None else {}
             for index, entry in enumerate(entries):
                 prefix = f"notify.routes[{index}]"
                 if not isinstance(entry, dict):
@@ -520,13 +512,12 @@ def validate_notify(ntf: dict) -> list[str]:
                     if not isinstance(entry.get(key), str) or not entry[key].strip())
                 if transport in ("slack", "lineworks") and "guild_id" in entry:
                     errors.append(f"{prefix}.guild_id: この項目は使えません（{transport}ではteam_idを指定してください）")
-                values = tuple(entry.get(key).strip()
-                               for key in required
-                               if isinstance(entry.get(key), str))
-                if len(values) == 4:
-                    destination = (transport,) + values
+                # Same transport and channel is the same destination, whatever profile or app reaches it.
+                destination = chat_destination.identity(transport, entry.get("channel_id"))
+                if destination is not None:
                     if destination in destinations:
-                        errors.append(f"{prefix}: 同じ宛先の経路は1件だけにしてください")
+                        errors.append(f"{prefix}: 同じ宛先の経路は1件だけにしてください"
+                                      f"（{destinations[destination]} と同じチャンネルです）")
                     else:
                         destinations[destination] = route_id.strip() if isinstance(route_id, str) else str(index)
     return errors
@@ -697,8 +688,9 @@ def validate_config(cfg: dict) -> tuple[list[str], list[str]]:
         # "slack:new" asks for a channel of its own, so only a real ID can collide
         summary_target = cfg["periodic_summary"].get("target")
         if (isinstance(summary_target, str) and summary_target != "slack:new"
-                and summary_target in summary_schedule.patient_and_ops_targets(cfg)):
-            errors.append("periodic_summary.target: 患者ごとの通知先・カードのチャンネル・運用通知先とは別の専用チャンネルを指定してください")
+                and summary_schedule.shares_patient_destination(cfg, summary_target)):
+            errors.append("periodic_summary.target: 患者ごとの通知先・カードのチャンネル・通知経路（notify.routes）・"
+                          "運用通知先とは別の専用チャンネルを指定してください")
     if isinstance(cfg.get("notify"), dict):
         errors.extend(validate_notify(cfg["notify"]))
         # a scope block for the transport that is NOT active is stale —

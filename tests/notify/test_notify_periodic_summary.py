@@ -88,6 +88,50 @@ def test_the_summary_channel_must_differ_from_the_patient_and_ops_channels():
         assert any(e.startswith("periodic_summary.target:") for e in errors)
 
 
+_ROUTE = {"route_id": "r1", "transport": "discord", "profile": "mcs", "application_id": "1",
+          "guild_id": "9", "channel_id": "0042"}
+
+
+@pytest.mark.parametrize("cfg,target", [
+    # a thread of the patient channel is the patient channel
+    ({"notify_target": "slack:C00000002:1700000000.000100"}, "slack:C00000002"),
+    ({"notify_system_target": " slack:C00000002 "}, "slack:C00000002"),
+    # a Discord id with a leading zero is the same channel
+    ({"notify_target": "discord:02"}, "discord:2"),
+    # a notify.routes channel, compared as an integer
+    ({"notify": {"routes": [_ROUTE]}}, "discord:42"),
+    # the LINE WORKS card room
+    ({"notify": {"interactive": "lineworks", "lineworks": {"channel_id": "room-1"}}}, "lineworks:room-1"),
+])
+def test_the_summary_target_never_shares_a_patient_destination_however_it_is_written(cfg, target):
+    cfg = {**cfg, "periodic_summary": {"enabled": True, "target": target}}
+    errors, _warnings = mcs_config.validate_config(cfg)
+    assert any(e.startswith("periodic_summary.target:") for e in errors), errors
+    # at send time it is refused, never sent to the patient channel instead
+    assert summary_schedule.target(cfg) is None
+    assert notify_sender.target(cfg, "periodic_summary") is None
+
+
+def test_a_distinct_summary_target_is_kept():
+    cfg = {"notify_target": "discord:1", "notify": {"routes": [_ROUTE]},
+           "periodic_summary": {"enabled": True, "target": "discord:43"}}
+    assert summary_schedule.target(cfg) == "discord:43"
+
+
+def test_two_routes_to_one_channel_are_rejected_whatever_profile_reaches_it():
+    base = {"interactive": "discord", "discord": {"profile": "mcs", "application_id": "1",
+                                                  "guild_id": "9", "channel_id": "42"}}
+    other = {**_ROUTE, "route_id": "r2", "profile": "other", "application_id": "2", "channel_id": "100"}
+    assert not [e for e in mcs_config.validate_notify({**base, "routes": [other]}) if "同じ宛先" in e]
+    # the implicit default route
+    errors = mcs_config.validate_notify({**base, "routes": [_ROUTE]})
+    assert any(e.startswith("notify.routes[0]:") and "同じ宛先" in e for e in errors), errors
+    # two explicit routes, one spelled with a leading zero and another profile
+    errors = mcs_config.validate_notify({**base, "routes": [other, {**other, "route_id": "r3", "profile": "p3",
+                                                                    "channel_id": " 0100 "}]})
+    assert any(e.startswith("notify.routes[1]:") and "同じ宛先" in e for e in errors), errors
+
+
 def test_a_disabled_summary_keeps_no_destination():
     cfg = {"notify_target": "slack:C00000001", "notify_system_target": "slack:C00000002",
            "periodic_summary": {"enabled": False, "target": "slack:C00000003"}}
