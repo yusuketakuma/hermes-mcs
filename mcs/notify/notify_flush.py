@@ -358,6 +358,7 @@ def _dispatch_interactive(ledger, ev, cfg, res) -> bool:
     try:
         outcome = notify_cards.dispatch_intent(ledger, ev, cfg)
         if outcome.get("text_fallback") and not sealed and _send_never_began(ev) \
+                and _text_fallback_in_audience(cfg, ev) \
                 and notify_cards.revert_to_text(ledger, ev["event_id"], expected=ev):
             return False
         _record_dispatch_outcome(ledger, ev, res, outcome)
@@ -365,6 +366,19 @@ def _dispatch_interactive(ledger, ev, cfg, res) -> bool:
         _dispatch_raised(ledger, ev, res)
     return True
 
+
+
+def _text_fallback_in_audience(cfg, ev) -> bool:
+    """Plain-text fallback uses the global notification target — the shared audience.
+    An assignment-routed patient whose config removes the shared copy (shared=replace)
+    must never leak there; the event stays on the card path and retries instead."""
+    if ev["kind"] not in ("new_messages", "attachment_followup") or not ev["project_id"]:
+        return True
+    import notify_assignment
+    stg = notify_assignment.settings(cfg)
+    if stg is None or stg["shared"] != "replace":
+        return True
+    return notify_assignment.assigned_route_id(cfg, ev["project_id"]) is None
 
 def _record_dispatch_outcome(ledger, ev, res, outcome):
     if outcome.get("parked"):

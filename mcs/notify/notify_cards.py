@@ -189,7 +189,7 @@ def _card_for(db, target, scope, now, *, force_scoped_key=False) -> int:
                                        ensure_ascii=False), now, found))
             return found
     key = _scoped_card_key(target["card_key"], scope, force=force_scoped_key)
-    row = db.execute("SELECT card_id,project_id,delivery_state "
+    row = db.execute("SELECT card_id,project_id,delivery_state,route_id "
                      "FROM notification_cards WHERE card_key=?",
                      (key,)).fetchone()
     if row is not None and row["delivery_state"] == "revoked" and not (
@@ -204,6 +204,12 @@ def _card_for(db, target, scope, now, *, force_scoped_key=False) -> int:
                    (row["card_id"],))
         row = None
     if row is not None:
+        wanted_route = target.get("route_id", "default")
+        # A route renamed with its destination unchanged reuses the card (the key
+        # is scope-hashed); re-bind it to the live route id so renders can resolve it.
+        if row["route_id"] != wanted_route:
+            db.execute("UPDATE notification_cards SET route_id=?,updated_at=? WHERE card_id=?",
+                       (wanted_route, now, row["card_id"]))
         return row["card_id"]
     cur = db.execute(
         """INSERT INTO notification_cards(
@@ -655,13 +661,19 @@ def _dispatch_intent_tx(ledger, ev, cfg, now, specs) -> dict:
                 return {"suppressed": True}
             if not notify_parts.late_attachment_thread(cfg):
                 return {"error": "attachment_thread_unavailable"}
-            # The original post may have been fanned out to several route copies;
-            # the attachment follows every live copy in a currently configured route.
+            # The original post may have been fanned out to several route copies.
+            # The followup stays single-target (one attachment plan per event): the
+            # shared-route copy when there is one, else the first live configured copy.
             valid_scopes = [notify_scope.route_scope(route) for route in notify_scope.routes(cfg)]
             targets = [target for target in targets
                        if any(notify_scope.scope_matches(notify_scope.card_row(db, target["card_id"]), valid)
                               for valid in valid_scopes if valid is not None)]
-            if not targets:
+            default_scope = notify_scope.delivery_scope(cfg)
+            shared = [target for target in targets
+                      if default_scope is not None
+                      and notify_scope.scope_matches(notify_scope.card_row(db, target["card_id"]), default_scope)]
+            targets = shared[:1] or targets[:1]
+            if len(targets) != 1:
                 return {"error": "attachment_thread_unavailable"}
             if targets[0]["text_fallback"]:
                 return {"error": "attachment_thread_unavailable", "text_fallback": True}

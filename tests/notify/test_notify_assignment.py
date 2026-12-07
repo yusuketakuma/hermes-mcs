@@ -144,3 +144,35 @@ def test_validation_tolerates_non_string_route_entries():
            "assignment": {"routes": {"discord:U100": "assignee1"}}}
     errors = mcs_config.validate_notify(bad)
     assert isinstance(errors, list)
+
+
+def test_route_rename_with_same_destination_rebinds_the_existing_card(led, tmp_path, monkeypatch):
+    _seed_thread(led)
+    hc = homecare(tmp_path, monkeypatch)
+    first = _intent(led, payload={"message_ids": [100]})
+    assert _dispatch(led, first, cfg=assign_cfg(), now=NOW)["dispatched"] is True
+    assignee_card = [card for card in cards(led) if card["channel_id"] == "ch-assignee"][0]
+    assert assignee_card["route_id"] == "assignee1"
+    renamed = assign_cfg()
+    renamed["notify"]["routes"] = [{"route_id": "assignee2", "transport": "discord", "profile": "mcs",
+                                    "application_id": "app1", "guild_id": "g1", "channel_id": "ch-assignee"}]
+    renamed["notify"]["assignment"]["routes"] = {"discord:U100": "assignee2"}
+    from notify_testkit import _msg
+    _msg(led, 102, pid=1, parent=100)
+    second = _intent(led, payload={"message_ids": [102]})
+    assert _dispatch(led, second, cfg=renamed, now=NOW + 1)["dispatched"] is True
+    after = [card for card in cards(led) if card["channel_id"] == "ch-assignee"]
+    assert len(after) == 1 and after[0]["card_id"] == assignee_card["card_id"]
+    assert after[0]["route_id"] == "assignee2"
+    hc.close()
+
+
+def test_text_fallback_guard_blocks_replace_mode_assignee_leak(tmp_path, monkeypatch):
+    import notify_flush
+    hc = homecare(tmp_path, monkeypatch)
+    ev = {"kind": "attachment_followup", "project_id": 1}
+    assert notify_flush._text_fallback_in_audience(assign_cfg(shared="keep"), ev) is True
+    assert notify_flush._text_fallback_in_audience(assign_cfg(shared="replace"), ev) is False
+    unassigned_cfg = assign_cfg(shared="replace")
+    assert notify_flush._text_fallback_in_audience(unassigned_cfg, {**ev, "project_id": 999}) is True
+    hc.close()
