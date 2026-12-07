@@ -1690,6 +1690,35 @@ async function checkTodayScreen() {
   assert.doesNotMatch(content(byId("panel-view")), /取得できませんでした/);
   run("hc.enabled = false");
 }
+async function checkSnapshotGenerationRefresh() {
+  const run = code => vm.runInContext(code, sandbox), panel = document.getElementById("panel-view");
+  panel.replaceChildren();
+  const input = new Element("input");
+  input.defaultValue = "初期値"; input.value = "編集中"; input.dataset.snapshotDirty = "1";
+  panel.append(input);
+  const originalQuery = document.querySelectorAll;
+  document.querySelectorAll = selector => selector.startsWith("#panel-view") ? panel.querySelectorAll("input") : [];
+  const calls = [];
+  sandbox.fetch = async (url, options) => {
+    calls.push([url, options.headers["If-None-Match"]]);
+    return {status: 200, ok: true, json: async () => ({generation_id: "g2", generated_at: 2})};
+  };
+  let patientReads = 0;
+  sandbox.api = async kind => {if (kind === "patients") patientReads += 1; return {items: [], next_cursor: null};};
+  run('hc.enabled = false; state.generation = "g1"; state.project = null; state.patients = []; state.patientPage = {q: "", sort: "activity", filter: "", station: "", cursor: null}');
+  await run("checkSnapshotGeneration()");
+  assert.equal(patientReads, 0, "in-progress input blocks the generation refresh");
+  assert.equal(document.getElementById("snapshot-update").hidden, false);
+  input.value = "初期値";
+  await run("checkSnapshotGeneration()");
+  assert.equal(patientReads, 1, "reverting the input releases the pending generation refresh");
+  assert.equal(document.getElementById("snapshot-update").hidden, true);
+  assert.equal(vm.runInContext("state.generation", sandbox), "g2");
+  assert.deepEqual(calls, [["api/generation", "\"g1\""]]);
+  document.querySelectorAll = originalQuery;
+  input.remove();
+}
+
 async function checkScopeBar() {
   const run = code => vm.runInContext(code, sandbox);
   run('hc.enabled = true; hc.actor = 3; hc.user = null; hc.scope = "all"; hc.scopeResolved = null; hc.mode = "today"');
@@ -1720,7 +1749,7 @@ async function checkScopeBar() {
 
 async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkFacilityRounds();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
-  await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkOpenMcsMissingKeepsTarget(); await checkSummaryScreen(); await checkTodayScreen();
+  await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkOpenMcsMissingKeepsTarget(); await checkSummaryScreen(); await checkTodayScreen(); await checkSnapshotGenerationRefresh();
   await checkGroupLinkScreens();
   await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); await checkScopeBar();
   assert.deepEqual(storageUses, [], "browser storage used");
