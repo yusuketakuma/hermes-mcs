@@ -76,7 +76,7 @@ def patients(view, allowed, *, query="", cursor=None, sort="activity", filters=N
     if sort not in ("activity", "waiting", "name"):
         raise ValueError("bad_arguments")
     filters = set(filters or ())
-    if not filters <= {"waiting", "summary_missing", "summary_stale"} or len(station) > 120:
+    if not filters <= {"waiting", "mine", "unlinked", "summary_missing", "summary_stale"} or len(station) > 120:
         raise ValueError("bad_arguments")
     settings = _settings()
     columns = {row[1] for row in view.db.execute("PRAGMA table_info(patients)")}
@@ -94,6 +94,8 @@ def patients(view, allowed, *, query="", cursor=None, sort="activity", filters=N
     if "reply-stats-table" not in store:
         store["reply-stats-table"] = table_exists(view.db, "patient_list_stats")
     stats_joins = ""
+    summary_seen_sql = "0"
+    summary_current_sql = "0"
     # A count is known only from a row the patient's own heading counts would also read (``_replies``
     # and ``_signal_counts``); anything else stays NULL, so it never sorts as a confirmed 0.
     reply_sources = []
@@ -116,6 +118,8 @@ def patients(view, allowed, *, query="", cursor=None, sort="activity", filters=N
         LEFT JOIN artifacts proof ON proof.artifact_id=ls.rollup_artifact_id
           AND proof.project_id=p.project_id AND {proof}"""
         reply_sources.append("WHEN proof.artifact_id IS NOT NULL THEN ls.not_found+ls.unknown")
+        summary_seen_sql = "CASE WHEN ls.project_id IS NOT NULL THEN 1 ELSE 0 END"
+        summary_current_sql = "CASE WHEN proof.artifact_id IS NOT NULL THEN 1 ELSE 0 END"
     if sort == "waiting" and _reply_counts_expire(view):
         params.append(now)
         stats_joins += """
@@ -145,8 +149,8 @@ def patients(view, allowed, *, query="", cursor=None, sort="activity", filters=N
         {count_sql} AS message_count,
         {latest_sql} AS latest_at,
         {waiting_sql} AS _waiting,
-        CASE WHEN ls.project_id IS NOT NULL THEN 1 ELSE 0 END AS _summary_seen,
-        CASE WHEN proof.artifact_id IS NOT NULL THEN 1 ELSE 0 END AS _summary_current,
+        {summary_seen_sql} AS _summary_seen,
+        {summary_current_sql} AS _summary_current,
         COALESCE(mcs_fold(p.patient_name),'') AS _name_key
         FROM patients p{message_join}{stats_joins}
         WHERE 1=1"""
