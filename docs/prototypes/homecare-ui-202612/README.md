@@ -43,4 +43,4 @@
 
 HTML を headless Chrome で撮りました（幅 1400〜1640px、スマホの2台は 1040px、倍率2）。撮った後に256色へ減色しています。フォントは撮影の環境の Noto Sans CJK JP で、製品は端末のフォントを使います。
 
-`proposal.css` の末尾にある「1件」の行（#586）の規則は、PR #775 の `style.css` にあるものの写しです。PR #775 が main に入ったら、その段を消します。
+共通の「1件」の行（#586）の規則は製品の `mcs/views/local_chat/style.css` から読み、`proposal.css` にはモック固有の色と選択状態だけを残しています。

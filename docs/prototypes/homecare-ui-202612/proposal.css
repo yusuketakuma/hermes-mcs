@@ -259,13 +259,3 @@ tr.away td { color: var(--muted); }
 .lg-row { display: grid; grid-template-columns: 158px 1fr; gap: 10px; align-items: baseline; padding: 5px 0; border-top: 1px solid var(--line); font-size: 13px; }
 .lg-row:first-of-type { border-top: 0; }
 .lg-row span.d { color: var(--ink-2); }
-
-/* 共通の「1件」の行（#586）。この規則は PR #775 の style.css にあり、main に入ったらこの段を消す。 */
-.item-row { padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius); cursor: pointer; }
-.item-row-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.item-patient { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.item-place { flex-shrink: 1; min-width: 0; overflow: hidden; color: var(--muted); font-size: var(--fs-xs); text-overflow: ellipsis; white-space: nowrap; }
-.item-time { margin-left: auto; flex-shrink: 0; color: var(--muted); font-size: var(--fs-xs); }
-.item-reason { margin: 8px 0 0; line-height: 1.55; }
-.item-meta { margin: 5px 0 0; color: var(--muted); font-size: var(--fs-xs); }
-.item-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 10px; }
