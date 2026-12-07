@@ -102,6 +102,34 @@ def test_patients_filters_are_scoped_cursorable_and_do_not_treat_unknown_waiting
         view.close()
 
 
+def test_external_preview_payload_pins_the_current_signal_generation(tmp_path):
+    from types import SimpleNamespace
+    from ops.local_chat import local_chat_requests
+    path = tmp_path / "ledger.db"
+    store = ledger.Ledger(str(path))
+    try:
+        with store.db:
+            store.db.execute("INSERT INTO patients(project_id,patient_name,fetch_state) VALUES(1,'合成 花子','incomplete')")
+            artifact_id = store.artifact_add_tx("signal_v1", '{"state":"open"}', project_id=1,
+                                                meta={"key": "synthetic-signal"})
+            store.db.execute("INSERT INTO followup_items(item_id,source_key,kind,project_id,signal_key,priority,first_seen_at,last_seen_at) "
+                             "VALUES('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','signal:synthetic-signal','signal',1,'synthetic-signal',5,1,1)")
+        snapshot_path = ledger.publish_snapshot(str(path), str(tmp_path / "snapshots"))
+    finally:
+        store.close()
+    handler = SimpleNamespace(server=SimpleNamespace(allowed=None), user={"staff_id": 7})
+    view = mcs_view.View(snapshot_path)
+    try:
+        payload = local_chat_requests._external_payload(handler, view, {
+            "item": "a" * 32, "channel": "phone", "reason": "電話で確認", "note": "合成メモ"})
+        assert payload["cmd"] == "ops.handled_outside"
+        assert payload["expected_signal_artifact_id"] == artifact_id
+        assert payload["actor"] == "homecare:7"
+        assert local_chat_requests.verify_external_state(payload, view) is None
+    finally:
+        view.close()
+
+
 def test_summary_filters_distinguish_missing_from_stale_rollups(tmp_path):
     path = tmp_path / "ledger.db"
     store = ledger.Ledger(str(path))
