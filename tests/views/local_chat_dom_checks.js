@@ -1642,7 +1642,7 @@ async function checkTodayScreen() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
   const asked = [];
   run('hc.enabled = false; hc.todayKind = ""');
-  const item = {item_id: "a".repeat(32), kind: "task", project_id: 1, patient_name: "合成 花子", reason: "依頼の期限が近いか過ぎています", first_seen_at: 1793491200};
+  const item = {item_id: "a".repeat(32), kind: "task", project_id: 1, patient_name: "合成 花子", reason: "依頼の期限が近いか過ぎています", first_seen_at: 1793491200, external_target: {target_kind: "task", request_id: 12, expected_revision: 3}};
   sandbox.api = async (kind, params) => {
     asked.push([kind, params.cursor || null]);
     if (kind === "item") return {item: {...item, title: "期限のある作業", state: "open", facts: {request_title: "合成の依頼", assignee: "合成 三郎", due_date: "2026-12-07"}, missing: [], evidence: [{text: "合成の根拠本文", source: "根拠の投稿", sender_name: "合成 花子", posted_at: 1793491200}]}};
@@ -1672,7 +1672,7 @@ async function checkTodayScreen() {
   assert.match(content(byId("panel-view")), /対応待ちの記録は見つかりませんでした。/);
   assert.doesNotMatch(content(byId("panel-view")), /流入を数えられていない|ありません/);
   // With the ledger on, marks that cannot be read are said so; marks that were read disable their button.
-  run("hc.enabled = true");
+  run('hc.enabled = true; hc.resident = true; hc.user = {staff_id: 1, name: "合成 職員"}');
   let marksFail = true;
   sandbox.api = async kind => {
     if (kind === "followups") return {items: [item], next_cursor: null, not_counted: []};
@@ -1686,8 +1686,18 @@ async function checkTodayScreen() {
   await run("showToday()");
   const buttons = byId("panel-view").querySelectorAll("button").filter(node => /確認した/.test(node.textContent));
   assert.deepEqual(buttons.map(node => [node.textContent, node.disabled]), [["確認した済み", true]]);
+  assert.ok([...byId("panel-view").querySelectorAll("button")].some(node => node.textContent === "MCSの外で対応済み"), "supported task rows offer the external-handling operation");
   assert.match(content(byId("panel-view")), /合成施設 \/ 北棟 \/ 101/);
   assert.doesNotMatch(content(byId("panel-view")), /取得できませんでした/);
+  const mention = {...item, kind: "mention"};
+  delete mention.external_target;
+  sandbox.api = async kind => {
+    if (kind === "followups") return {items: [mention], next_cursor: null, not_counted: []};
+    if (kind === "hc/mcs-context") return {projects: {}};
+    return {items: []};
+  };
+  await run("showToday()");
+  assert.ok(![...byId("panel-view").querySelectorAll("button")].some(node => node.textContent === "MCSの外で対応済み"), "unsupported mention rows do not offer a dead button");
   run("hc.enabled = false");
 }
 async function checkSnapshotGenerationRefresh() {

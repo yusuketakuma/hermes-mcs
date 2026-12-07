@@ -455,6 +455,9 @@ def _apply_handled_outside_tx(db, req: dict, now: float) -> tuple[str | None, di
             return "loop_not_found", details
         if row["project_id"] != req["project_id"]:
             return "project_mismatch", details
+        from request_loops import current_eligible_loop
+        if current_eligible_loop(db, req["project_id"], req["loop_artifact_id"]) is None:
+            return "loop_not_current", details
         message_id = row["message_id"]
         details["loop_artifact_id"] = row["artifact_id"]
         target_ref = {"loop_artifact_id": row["artifact_id"]}

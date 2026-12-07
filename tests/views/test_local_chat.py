@@ -110,6 +110,8 @@ def test_external_preview_payload_pins_the_current_signal_generation(tmp_path):
     try:
         with store.db:
             store.db.execute("INSERT INTO patients(project_id,patient_name,fetch_state) VALUES(1,'合成 花子','incomplete')")
+            old_artifact_id = store.artifact_add_tx("signal_v1", '{"state":"open"}', project_id=1,
+                                                    meta={"key": "synthetic-signal"})
             artifact_id = store.artifact_add_tx("signal_v1", '{"state":"open"}', project_id=1,
                                                 meta={"key": "synthetic-signal"})
             store.db.execute("INSERT INTO followup_items(item_id,source_key,kind,project_id,signal_key,priority,first_seen_at,last_seen_at) "
@@ -120,12 +122,77 @@ def test_external_preview_payload_pins_the_current_signal_generation(tmp_path):
     handler = SimpleNamespace(server=SimpleNamespace(allowed=None), user={"staff_id": 7})
     view = mcs_view.View(snapshot_path)
     try:
+        with pytest.raises(ValueError, match="signal_changed"):
+            local_chat_requests._external_payload(handler, view, {
+                "item": "a" * 32, "channel": "phone", "reason": "電話で確認",
+                "target_kind": "signal", "signal_key": "synthetic-signal",
+                "expected_signal_artifact_id": old_artifact_id})
         payload = local_chat_requests._external_payload(handler, view, {
-            "item": "a" * 32, "channel": "phone", "reason": "電話で確認", "note": "合成メモ"})
+            "item": "a" * 32, "channel": "phone", "reason": "電話で確認", "note": "合成メモ",
+            "target_kind": "signal", "signal_key": "synthetic-signal",
+            "expected_signal_artifact_id": artifact_id})
         assert payload["cmd"] == "ops.handled_outside"
         assert payload["expected_signal_artifact_id"] == artifact_id
         assert payload["actor"] == "homecare:7"
         assert local_chat_requests.verify_external_state(payload, view) is None
+    finally:
+        view.close()
+
+
+def test_external_preview_uses_the_displayed_task_revision(tmp_path):
+    from types import SimpleNamespace
+    from ops.local_chat import local_chat_requests
+    path = tmp_path / "ledger.db"
+    store = ledger.Ledger(str(path))
+    try:
+        with store.db:
+            store.db.execute("INSERT INTO patients(project_id,patient_name,fetch_state) VALUES(1,'合成 花子','incomplete')")
+            cur = store.db.execute("INSERT INTO requests(project_id,source_message_id,source_hash,title,status,revision,created_at,updated_at) "
+                                   "VALUES(1,1,'h','合成作業','open',2,1,1)")
+            request_id = cur.lastrowid
+            store.db.execute("INSERT INTO followup_items(item_id,source_key,kind,project_id,priority,first_seen_at,last_seen_at) "
+                             "VALUES('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',?,'task',1,4,1,1)", (f"task:{request_id}",))
+        snapshot_path = ledger.publish_snapshot(str(path), str(tmp_path / "snapshots"))
+    finally:
+        store.close()
+    handler = SimpleNamespace(server=SimpleNamespace(allowed=None), user={"staff_id": 7})
+    view = mcs_view.View(snapshot_path)
+    try:
+        body = {"item": "a" * 32, "channel": "fax", "reason": "FAXで回答",
+                "target_kind": "task", "request_id": request_id, "expected_revision": 1}
+        with pytest.raises(ValueError, match="request_changed"):
+            local_chat_requests._external_payload(handler, view, body)
+        body["expected_revision"] = 2
+        payload = local_chat_requests._external_payload(handler, view, body)
+        assert payload["expected_revision"] == 2
+        assert local_chat_requests.verify_external_state(payload, view) is None
+    finally:
+        view.close()
+
+
+def test_external_preview_and_confirm_reject_an_inactive_loop_candidate(tmp_path):
+    from types import SimpleNamespace
+    from ops.local_chat import local_chat_requests
+    path = tmp_path / "ledger.db"
+    store = ledger.Ledger(str(path))
+    try:
+        with store.db:
+            store.db.execute("INSERT INTO patients(project_id,patient_name,fetch_state) VALUES(1,'合成 花子','incomplete')")
+            loop_id = store.artifact_add_tx("loop_candidate", '{"state":"PROPOSED"}', project_id=1, meta={})
+            store.db.execute("INSERT INTO followup_items(item_id,source_key,kind,project_id,priority,first_seen_at,last_seen_at) "
+                             "VALUES('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',?,'loop',1,8,1,1)", (f"loop:{loop_id}",))
+        snapshot_path = ledger.publish_snapshot(str(path), str(tmp_path / "snapshots"))
+    finally:
+        store.close()
+    handler = SimpleNamespace(server=SimpleNamespace(allowed=None), user={"staff_id": 7})
+    view = mcs_view.View(snapshot_path)
+    try:
+        body = {"item": "a" * 32, "channel": "phone", "reason": "電話で確認",
+                "target_kind": "loop", "loop_artifact_id": loop_id}
+        with pytest.raises(ValueError, match="loop_not_current"):
+            local_chat_requests._external_payload(handler, view, body)
+        payload = {"cmd": "ops.handled_outside", "project_id": 1, "target_kind": "loop", "loop_artifact_id": loop_id}
+        assert local_chat_requests.verify_external_state(payload, view) == "loop_not_current"
     finally:
         view.close()
 

@@ -84,7 +84,8 @@ def _build(handler, view, body):
                                      source_hash=current["current_source_hash"],
                                      revision=current["revision"], loop_ref_value=ref), candidate, None
 
-EXTERNAL_KEYS = frozenset({"item", "channel", "reason", "note", "command_id"})
+EXTERNAL_KEYS = frozenset({"item", "channel", "reason", "note", "command_id", "target_kind", "signal_key",
+                            "expected_signal_artifact_id", "loop_artifact_id", "request_id", "expected_revision"})
 EXTERNAL_CHANNELS = frozenset({"phone", "fax", "in_person", "other"})
 
 
@@ -109,35 +110,46 @@ def _external_payload(handler, view, body):
     if body.get("note") is not None:
         fields["note"] = body.get("note")
     if row["kind"] in ("signal", "rx_period"):
-        if not row["signal_key"]:
-            raise ValueError("unsupported_target")
+        if not row["signal_key"] or body.get("target_kind") != "signal" \
+                or body.get("signal_key") != row["signal_key"] \
+                or not positive(body.get("expected_signal_artifact_id")):
+            raise ValueError("bad_target")
         latest = view.db.execute(
             "SELECT artifact_id,content FROM artifacts WHERE kind='signal_v1' AND json_valid(meta) "
             "AND json_extract(meta,'$.key')=? ORDER BY artifact_id DESC LIMIT 1",
             (row["signal_key"],)).fetchone()
         if latest is None:
             raise ValueError("signal_not_found")
+        if latest["artifact_id"] != body["expected_signal_artifact_id"]:
+            raise ValueError("signal_changed")
         fields.update(target_kind="signal", signal_key=row["signal_key"],
-                      expected_signal_artifact_id=latest["artifact_id"])
+                      expected_signal_artifact_id=body["expected_signal_artifact_id"])
     elif row["kind"] == "task":
         try:
             request_id = int((row["source_key"] or "").split(":", 1)[1])
         except (ValueError, IndexError, TypeError):
             raise ValueError("unsupported_target") from None
+        if body.get("target_kind") != "task" or body.get("request_id") != request_id \
+                or not positive(body.get("expected_revision")):
+            raise ValueError("bad_target")
         current = view.db.execute("SELECT revision FROM requests WHERE request_id=? AND project_id=?",
                                   (request_id, row["project_id"])).fetchone()
         if current is None:
             raise ValueError("request_not_found")
-        fields.update(target_kind="task", request_id=request_id, expected_revision=current["revision"])
+        if current["revision"] != body["expected_revision"]:
+            raise ValueError("request_changed")
+        fields.update(target_kind="task", request_id=request_id,
+                      expected_revision=body["expected_revision"])
     elif row["kind"] == "loop":
         try:
             loop_id = int((row["source_key"] or "").split(":", 1)[1])
         except (ValueError, IndexError, TypeError):
             raise ValueError("unsupported_target") from None
-        current = view.db.execute("SELECT artifact_id FROM artifacts WHERE artifact_id=? AND project_id=? "
-                                  "AND kind='loop_candidate'", (loop_id, row["project_id"])).fetchone()
-        if current is None:
-            raise ValueError("loop_not_found")
+        if body.get("target_kind") != "loop" or body.get("loop_artifact_id") != loop_id:
+            raise ValueError("bad_target")
+        from request_loops import current_eligible_loop
+        if current_eligible_loop(view.db, row["project_id"], loop_id) is None:
+            raise ValueError("loop_not_current")
         fields.update(target_kind="loop", loop_artifact_id=loop_id)
     else:
         raise ValueError("unsupported_target")
@@ -198,9 +210,8 @@ def verify_external_state(payload, view) -> str | None:
         if row["status"] not in ("open", "in_progress"):
             return "request_not_open"
         return None if row["revision"] == payload["expected_revision"] else "request_changed"
-    row = view.db.execute("SELECT 1 FROM artifacts WHERE artifact_id=? AND project_id=? AND kind='loop_candidate'",
-                          (payload["loop_artifact_id"], project_id)).fetchone()
-    return None if row else "loop_not_found"
+    from request_loops import current_eligible_loop
+    return None if current_eligible_loop(view.db, project_id, payload["loop_artifact_id"]) else "loop_not_current"
 
 
 def preview(handler, body):

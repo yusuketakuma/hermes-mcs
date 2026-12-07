@@ -1295,7 +1295,7 @@ async function showToday() {
       const actions = [];
       if (hc.enabled && item.item_id) {
         for (const [action, label] of Object.entries(actionLabels)) {
-          if (action === "external_done" && (!hc.resident || !hc.user)) continue;
+          if (action === "external_done" && (!hc.resident || !hc.user || !item.external_target)) continue;
           const mark = marksByItem[item.item_id]?.[action];
           const button = el("button", mark ? `${label}済み` : label, "button");
           button.disabled = Boolean(mark);
@@ -1314,7 +1314,7 @@ async function showToday() {
               if (reason === null) {for (const node of nodes) node.disabled = false; return;}
               if (!reason.trim()) {globalThis.alert("理由は必須です。"); for (const node of nodes) node.disabled = false; return;}
               try {
-                const preview = await opsPost("api/ops/external.preview", {item: item.item_id, channel, reason: reason.trim()});
+                const preview = await opsPost("api/ops/external.preview", {item: item.item_id, channel, reason: reason.trim(), ...item.external_target});
                 const target = preview.payload.target_kind === "signal" ? "シグナル" : preview.payload.target_kind === "task" ? "期限のある作業" : "Loop候補";
                 if (!globalThis.confirm(`${target}をMCSの外で対応済みとして記録します。\n手段: ${channelInput.trim()}\n理由: ${reason.trim()}\n\nこの内容で送信しますか？`)) {
                   for (const node of nodes) node.disabled = false;

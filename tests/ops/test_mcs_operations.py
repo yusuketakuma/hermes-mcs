@@ -1488,6 +1488,33 @@ def test_handled_outside_task_requires_the_displayed_revision(tmp_path):
         db.close()
 
 
+def test_handled_outside_loop_requires_the_current_effective_candidate(tmp_path):
+    import semantic_policy
+    import semantic_store
+    import semantic_loops
+    from semantic_testkit import _cfg, _message, _pending_fact, _seeded
+    db = _seeded(tmp_path)
+    try:
+        config, _ = semantic_policy.semantic_config(_cfg())
+        db.artifact_add("semantic_policy", semantic_policy.policy_fingerprint(config))
+        bundle = semantic_store.thread_bundle(db.db, 1, 1, [1])
+        semantic_loops.update_loops(
+            db, 1, bundle, {1: _pending_fact(bundle["members"][0])},
+            None, config, time.monotonic() + 30)
+        loop_id = db.artifacts("loop_candidate", project_id=1)[0]["artifact_id"]
+        valid = _command("ops.handled_outside", target_kind="loop", loop_artifact_id=loop_id,
+                         channel="in_person", reason="対面で確認した")
+        assert mcs_requests.apply_command(db, valid)["outcome"] == "applied"
+        db.save_messages([_message(1, body="合成の依頼を訂正します。まだ未対応です。")])
+        stale = _command("ops.handled_outside", target_kind="loop", loop_artifact_id=loop_id,
+                         channel="in_person", reason="対面で確認した")
+        receipt = mcs_requests.apply_command(db, stale)
+        assert receipt["outcome"] == "rejected" and receipt["error"] == "loop_not_current"
+        assert len(db.artifacts("external_handling_v1", project_id=1)) == 1
+    finally:
+        db.close()
+
+
 def test_handled_outside_contract_rejects_unknown_or_missing_target_fields(tmp_path):
     db = Ledger(str(tmp_path / "ledger.db"))
     try:

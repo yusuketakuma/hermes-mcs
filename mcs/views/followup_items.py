@@ -33,9 +33,9 @@ def _external_handled(db):
     The record is not a dismissal. It suppresses only the exact target generation it
     names: a newer signal transition or task revision starts a new follow-up row.
     Unreadable records are ignored rather than suppressing work."""
-    signals, loops, tasks = set(), set(), set()
+    signals, loops, tasks = set(), set(), {}
     rows = db.execute("SELECT artifact_id,content FROM artifacts "
-                      "WHERE kind='external_handling_v1' AND json_valid(content)").fetchall()
+                      "WHERE kind='external_handling_v1' AND json_valid(content) ORDER BY artifact_id").fetchall()
     for row in rows:
         try:
             content = json.loads(row["content"])
@@ -53,8 +53,9 @@ def _external_handled(db):
                 signals.add(content["signal_key"])
         elif content.get("target_kind") == "loop" and type(content.get("loop_artifact_id")) is int:
             loops.add(content["loop_artifact_id"])
-        elif content.get("target_kind") == "task" and type(content.get("request_id")) is int:
-            tasks.add(content["request_id"])
+        elif content.get("target_kind") == "task" and type(content.get("request_id")) is int \
+                and type(content.get("expected_revision")) is int:
+            tasks[content["request_id"]] = content["expected_revision"]
     return signals, loops, tasks
 
 
@@ -94,7 +95,8 @@ def _desired(db, now, cfg=None):
     # The digest's calendar day, so 期限切れ・本日期限 agree with it on any host time zone.
     today = datetime.fromtimestamp(now, JST).date().isoformat()
     for task in followup_queue.task_due_rows(db, today, known):
-        if task["request_id"] in external_tasks:
+        handled_revision = external_tasks.get(task["request_id"])
+        if handled_revision is not None and task["revision"] == handled_revision + 1:
             continue
         if task["due_date"] and task["due_date"] <= today:
             rows[f"task:{task['request_id']}"] = dict(
@@ -169,6 +171,62 @@ KIND_TITLES = {
 }
 
 
+
+def _external_targets(view, items):
+    """Display-generation pins for the item kinds ops.handled_outside can record."""
+    signal_keys = sorted({row["signal_key"] for row in items
+                          if row["kind"] in ("signal", "rx_period") and row["signal_key"]})
+    signals = {}
+    if signal_keys:
+        marks = ",".join("?" for _ in signal_keys)
+        rows = view.db.execute(
+            "SELECT json_extract(meta,'$.key') AS key,MAX(artifact_id) AS artifact_id "
+            "FROM artifacts WHERE kind='signal_v1' AND json_valid(meta) "
+            f"AND json_extract(meta,'$.key') IN ({marks}) GROUP BY key", signal_keys).fetchall()
+        signals = {row["key"]: row["artifact_id"] for row in rows}
+    task_ids, loop_ids = [], []
+    for row in items:
+        try:
+            if row["kind"] == "task":
+                task_ids.append(int((row.get("source_key") or "").split(":", 1)[1]))
+            elif row["kind"] == "loop":
+                loop_ids.append(int((row.get("source_key") or "").split(":", 1)[1]))
+        except (TypeError, ValueError, IndexError):
+            pass
+    tasks = {}
+    if task_ids:
+        marks = ",".join("?" for _ in task_ids)
+        rows = view.db.execute(f"SELECT request_id,revision FROM requests WHERE request_id IN ({marks})",
+                               sorted(set(task_ids))).fetchall()
+        tasks = {row["request_id"]: row["revision"] for row in rows}
+    loops = set()
+    if loop_ids:
+        marks = ",".join("?" for _ in loop_ids)
+        rows = view.db.execute("SELECT artifact_id FROM artifacts WHERE kind='loop_candidate' "
+                               f"AND artifact_id IN ({marks})", sorted(set(loop_ids))).fetchall()
+        loops = {row["artifact_id"] for row in rows}
+    for row in items:
+        source_key = row.pop("source_key", None)
+        if row["kind"] in ("signal", "rx_period") and row["signal_key"] in signals:
+            row["external_target"] = {"target_kind": "signal", "signal_key": row["signal_key"],
+                                      "expected_signal_artifact_id": signals[row["signal_key"]]}
+        elif row["kind"] == "task":
+            try:
+                request_id = int((source_key or "").split(":", 1)[1])
+            except (TypeError, ValueError, IndexError):
+                continue
+            if request_id in tasks:
+                row["external_target"] = {"target_kind": "task", "request_id": request_id,
+                                          "expected_revision": tasks[request_id]}
+        elif row["kind"] == "loop":
+            try:
+                loop_id = int((source_key or "").split(":", 1)[1])
+            except (TypeError, ValueError, IndexError):
+                continue
+            if loop_id in loops:
+                row["external_target"] = {"target_kind": "loop", "loop_artifact_id": loop_id}
+
+
 def page(view, allowed, *, cursor=None, kinds=None, now=None):
     """One keyset page of open items in the caller's scope: priority, then the longest waiting, then item id.
 
@@ -176,7 +234,7 @@ def page(view, allowed, *, cursor=None, kinds=None, now=None):
     cursor is bound to the snapshot generation, the scope and the kinds through ``view._page``."""
     now = time.time() if now is None else now
     params = []
-    sql = ("SELECT f.item_id,f.kind,f.project_id,f.message_id,f.signal_key,f.priority,f.first_seen_at,"
+    sql = ("SELECT f.item_id,f.source_key,f.kind,f.project_id,f.message_id,f.signal_key,f.priority,f.first_seen_at,"
            "f.last_seen_at,p.patient_name,COALESCE(p.is_archived,0) AS is_archived,f.priority AS _rank,f.first_seen_at AS _seen,"
            "f.item_id AS _key FROM followup_items f JOIN patients p ON p.project_id=f.project_id "
            "WHERE f.closed_at IS NULL")
@@ -196,6 +254,7 @@ def page(view, allowed, *, cursor=None, kinds=None, now=None):
     for row in result["items"]:
         title, reason = KIND_TITLES[row["kind"]]
         row.update(title=title, reason=reason, age_s=max(0, now - row["first_seen_at"]), due=None, state="open")
+    _external_targets(view, result["items"])
     return result
 
 

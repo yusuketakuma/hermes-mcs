@@ -75,6 +75,28 @@ def test_external_handling_closes_only_the_recorded_signal_generation(tmp_path):
         led.close()
 
 
+def test_reopened_task_leaves_the_recorded_external_handling_generation(tmp_path):
+    led = make_ledger(tmp_path)
+    try:
+        with led.db:
+            led.db.execute("INSERT INTO patients(project_id,patient_name) VALUES(1,'合成患者')")
+            cur = led.db.execute("INSERT INTO requests(project_id,source_message_id,source_hash,title,due_date,status,revision,created_at,updated_at) "
+                                 "VALUES(1,1,'h','合成依頼','2000-01-01','done',3,1,1)")
+            request_id = cur.lastrowid
+            led.artifact_add_tx("external_handling_v1", json.dumps({
+                "type": "external_handling_v1", "target_kind": "task", "request_id": request_id,
+                "expected_revision": 2, "channel": "phone", "reason": "電話で確認した"}), project_id=1)
+        followup_items.sync(led.db, {}, now=1_790_000_000)
+        assert led.db.execute("SELECT count(*) FROM followup_items WHERE closed_at IS NULL").fetchone()[0] == 0
+        with led.db:
+            led.db.execute("UPDATE requests SET status='open',revision=4 WHERE request_id=?", (request_id,))
+        followup_items.sync(led.db, {}, now=1_790_000_100)
+        row = led.db.execute("SELECT kind,closed_at FROM followup_items WHERE source_key=?", (f"task:{request_id}",)).fetchone()
+        assert row["kind"] == "task" and row["closed_at"] is None
+    finally:
+        led.close()
+
+
 def test_closed_items_are_retained_then_deleted(tmp_path):
     led = make_ledger(tmp_path)
     try:
@@ -121,6 +143,41 @@ def inbox_snapshot(tmp_path):
         yield ledger.publish_snapshot(str(path), str(tmp_path / "snapshots"))
     finally:
         store.close()
+
+
+def test_followups_page_exposes_pins_only_for_supported_targets(tmp_path):
+    path = tmp_path / "ledger.db"
+    store = ledger.Ledger(str(path))
+    try:
+        with store.db:
+            store.db.execute("INSERT INTO patients(project_id,patient_name) VALUES(1,'合成患者')")
+            signal_id = store.artifact_add_tx("signal_v1", _signal(1, "open"), project_id=1,
+                                              meta={"key": "synthetic-key", "type": "med_followup"})
+            cur = store.db.execute("INSERT INTO requests(project_id,source_message_id,source_hash,title,status,revision,created_at,updated_at) "
+                                   "VALUES(1,1,'h','合成作業','open',3,1,1)")
+            request_id = cur.lastrowid
+            loop_id = store.artifact_add_tx("loop_candidate", '{"state":"PROPOSED"}', project_id=1, meta={})
+            rows = (
+                ("a" * 32, "signal:synthetic-key", "signal", "synthetic-key", 5),
+                ("b" * 32, f"task:{request_id}", "task", None, 4),
+                ("c" * 32, f"loop:{loop_id}", "loop", None, 8),
+                ("d" * 32, "mention:1", "mention", None, 2),
+            )
+            for item_id, source_key, kind, signal_key, priority in rows:
+                store.db.execute("INSERT INTO followup_items(item_id,source_key,kind,project_id,signal_key,priority,first_seen_at,last_seen_at) "
+                                 "VALUES(?,?,?,?,?,?,1,1)", (item_id, source_key, kind, 1, signal_key, priority))
+        snapshot = ledger.publish_snapshot(str(path), str(tmp_path / "snapshots"))
+    finally:
+        store.close()
+    answer = chat.response(snapshot, {1}, "followups", "")
+    by_kind = {item["kind"]: item for item in answer["items"]}
+    assert by_kind["signal"]["external_target"] == {
+        "target_kind": "signal", "signal_key": "synthetic-key", "expected_signal_artifact_id": signal_id}
+    assert by_kind["task"]["external_target"] == {
+        "target_kind": "task", "request_id": request_id, "expected_revision": 3}
+    assert by_kind["loop"]["external_target"] == {"target_kind": "loop", "loop_artifact_id": loop_id}
+    assert "external_target" not in by_kind["mention"]
+    assert all("source_key" not in item for item in answer["items"])
 
 
 def test_followups_route_pages_the_scope_and_lists_uncounted_patients(inbox_snapshot):
