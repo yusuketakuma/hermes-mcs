@@ -114,7 +114,7 @@ class SlackFileParts:
                 and (spec["op"] == "update" or spec["delivery"].get("thread_id"))
                 and ctx.get("history") is None):
             # File identity alone cannot bind a different source post.
-            ctx["history"] = await self._replies(thread_ts)
+            ctx["history"] = await self._replies(thread_ts, (spec["delivery"].get("channel_id") or self._settings["channel_id"]))
         if group_mode and part.get("prior_remote_id"):
             return await self._verify_private_fid(spec, part, ctx)
         if thread_ts and ((not scoped and (spec["op"] == "update" or spec["delivery"].get("thread_id"))) \
@@ -122,7 +122,8 @@ class SlackFileParts:
             # an identical file already remote in this thread binds the
             # part to its real file id (remote-verified) — post-seal
             # corruption locally cannot fake a match either way
-            rid = await self._file_remote_match(thread_ts, part, ctx, prior_only=scoped)
+            rid = await self._file_remote_match(thread_ts, part, ctx, prior_only=scoped,
+                                                    channel_id=(spec["delivery"].get("channel_id") or self._settings["channel_id"]))
             if rid is not None:
                 return {"result": "delivered", "remote_id": rid,
                         "attachment_origin": "remote_match"}
@@ -148,7 +149,7 @@ class SlackFileParts:
             else:
                 response = await call_native(
                     upload, retry=False,
-                    channel=self._settings["channel_id"],
+                    channel=(spec["delivery"].get("channel_id") or self._settings["channel_id"]),
                     thread_ts=thread_ts, file=blob,
                     filename=name, title=name, **extra)
         except asyncio.CancelledError:
@@ -231,7 +232,7 @@ class SlackFileParts:
         if len(set(fids)) != len(fids):
             return {"result": "not_sent", "error_code": "file_group_duplicate"}
         try:
-            response = await call_native(update, channel=self._settings["channel_id"],
+            response = await call_native(update, channel=(spec["delivery"].get("channel_id") or self._settings["channel_id"]),
                                          ts=ts, file_ids=fids)
         except asyncio.CancelledError:
             raise
@@ -239,12 +240,12 @@ class SlackFileParts:
             return _failed(exc, "file_group", ts)
         data = _payload(response)
         if (data.get("ok") is not True or data.get("ts") != ts
-                or data.get("channel") != self._settings["channel_id"]):
+                or data.get("channel") != (spec["delivery"].get("channel_id") or self._settings["channel_id"])):
             return {"result": "unknown", "error_code": "bad_slack_response"}
         return {"result": "delivered", "remote_id": ts}
 
     async def _file_remote_match(self, thread_ts: str, part: dict,
-                                 ctx: dict, *, prior_only=False):
+                                 ctx: dict, *, prior_only=False, channel_id=None):
         """Find an owned file by name and integer size, matching the sealed size when supplied.
 
         The sealed hash must match the remote hash, unless the remote hash is absent
@@ -252,7 +253,7 @@ class SlackFileParts:
         ID binds at most once; other users' files cannot satisfy a part.
         """
         if ctx.get("history") is None:
-            ctx["history"] = await self._replies(thread_ts)
+            ctx["history"] = await self._replies(thread_ts, channel_id)
         name = part.get("name") or "file"
         want_sha = part.get("sha256")
         for m in ctx["history"]:

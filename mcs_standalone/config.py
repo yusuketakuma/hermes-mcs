@@ -13,6 +13,7 @@ import safe_io
 from mcs_runtime import mode
 from mcs_config import validate_notify, validate_standalone_scope
 import summary_schedule
+import notify_scope
 
 TOKENS = {"discord": ("DISCORD_BOT_TOKEN",), "slack": ("SLACK_BOT_TOKEN",)}
 SOCKET_TOKEN = "SLACK_APP_TOKEN"
@@ -131,12 +132,21 @@ def connector_settings(root, transport, *, require_interactive=True, target=None
             raise ValueError(f"{transport}_destination_not_configured") from None
         if selected != transport:
             raise ValueError("standalone_destination_invalid")
+    tenant = "guild_id" if transport == "discord" else "team_id"
+    route_entries = [dict(route) for route in notify_scope.routes(cfg)
+                     if route["transport"] == transport
+                     and all(str(route.get(key) or "") == str(scope.get(key) or "")
+                             for key in ("profile", "application_id", tenant))]
+    route_epochs = {route["channel_id"]: notify_scope.route_epoch(cfg, route["route_id"])
+                    for route in route_entries}
+    route_channels = frozenset(route_epochs)
     return {**scope, "runtime_mode": "standalone", "transport": transport,
             "channel_id": channel_id,
+            "routes": route_entries, "route_epochs_by_channel": route_epochs,
             "data_root": str(root / "data"), "route_epoch": notify.get("route_epoch", 1),
             "snapshot": str(root / "data/snapshots/ledger-snapshot.db"),
             "inbox": str(root / "data/cmd"),
-            "allowed_chat_ids": frozenset(scope.get("allowed_chat_ids") or [scope["channel_id"]]),
+            "allowed_chat_ids": (frozenset(scope["allowed_chat_ids"]) if scope.get("allowed_chat_ids") else frozenset([scope["channel_id"]]) | route_channels),
             "allowed_user_ids": frozenset(users), "allowed_role_ids": frozenset(roles),
             "project_ids": frozenset(projects), "project_ids_auto": automatic}
 

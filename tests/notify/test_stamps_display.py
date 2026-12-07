@@ -629,8 +629,8 @@ def test_stamp_actor_names_reach_each_platform_without_pings(led, monkeypatch, p
         context = {"thread": SimpleNamespace(send=send)}
     else:
         worker = object.__new__(lineworks_delivery.DeliveryWorker)
-        worker._sender = SimpleNamespace(route_current=lambda _spec: True,
-                                         send=lambda content: calls.append((content["text"], {})))
+        worker._sender = SimpleNamespace(route_current=lambda _spec, **kwargs: True,
+                                         send=lambda content, **kwargs: calls.append((content["text"], kwargs)))
         context = {"card_message_id": "lw:" + "c" * 32}
     posts = {}
     if platform == "slack":

@@ -23,7 +23,7 @@ from typing import Any
 
 from adapters.common import projects
 from adapters.common.spec import MAX_BUTTONS
-from adapters.common import commands, confirm, envelopes, paths, registry, forms, text
+from adapters.common import commands, confirm, envelopes, paths, registry, forms, routes, text
 from .cards import ACTION_PREFIX, MENU_ID, _button_items, no_pings, thread_drug_view
 from . import views
 
@@ -216,14 +216,18 @@ class Actions:
                    or ()}
         return allowed & {str(r) for r in role_ids or ()}
 
-    async def _interactive(self) -> bool:
+    async def _interactive(self, channel_id=None) -> bool:
         """The runner flags still route interactive cards to Discord
         (as Slack ``_interactive`` and LINE WORKS ``_allowed``)."""
         flags = await self._offload(paths.read_flags, self._root)
+        scope = self._settings
         epoch = self._settings.get("route_epoch")
+        if channel_id in routes.channel_ids(self._settings, "discord"):
+            scope = {**self._settings, "channel_id": channel_id}
+            epoch = routes.epoch_for_channel(self._settings, channel_id)
         return paths.route_open(flags, "discord", epoch,
                                 check_epoch=epoch is not None,
-                                default_transport="discord", scope=self._settings)
+                                default_transport="discord", scope=scope)
 
     def _deny_reason(self, interaction, denial: str) -> None:
         """The user only sees 「権限がありません。」— the reason stays
@@ -660,7 +664,7 @@ class Actions:
                 "確認を開始した場所と送信元が一致しません。")
             return
         if suffix != "cancel" and scope_denial is None \
-                and not await self._interactive():
+                and not await self._interactive(str(interaction.channel_id)):
             scope_denial = "interactive_off"
         # decided before the publish await: a racing cancel sees in_flight
         taken = self._reg.take_confirm(confirm_id, suffix == "cancel",

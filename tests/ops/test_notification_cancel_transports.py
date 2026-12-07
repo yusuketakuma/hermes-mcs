@@ -90,10 +90,10 @@ def test_unknown_transport_stays_unsupported(case):
         cancel.build_plan(case.led.db, case.events)
 
 
-def _adapter_lock(case, transport="lineworks"):
+def _adapter_lock(case, transport="lineworks", name="send-synthetic.lock"):
     state = case.data / f"{transport}_state"
     state.mkdir(exist_ok=True)
-    path = state / "send-synthetic.lock"
+    path = state / name
     path.touch()
     return path
 
@@ -119,6 +119,20 @@ def test_lineworks_cancel_holds_the_adapter_scope_lock_throughout(case, monkeypa
     fd = cancel.acquire_run_lock(str(lock))  # released when apply returned
     assert fd is not None
     os.close(fd)
+
+
+def test_running_lineworks_app_lock_refuses(case):
+    _move_to(case, "lineworks")
+    adapter = cancel.acquire_run_lock(str(_adapter_lock(case, name="send-app-synthetic.lock")))
+    request = _request(case)
+    before = _snapshot(case.led.db)
+    try:
+        with pytest.raises(ValueError, match="worker_not_stopped"):
+            cancel.apply(case.root, request)
+    finally:
+        os.close(adapter)
+    assert _snapshot(case.led.db) == before
+    assert not (case.data / "notification_cancellations").exists()
 
 
 def test_running_lineworks_adapter_refuses(case):

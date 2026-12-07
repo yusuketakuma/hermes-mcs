@@ -6,6 +6,7 @@ from pathlib import Path
 
 from mcs_config import validate_notify
 import summary_schedule
+import notify_scope
 
 from .client import ClientError, Credentials, LineWorksClient, valid_protocol_text
 
@@ -22,8 +23,15 @@ def settings(root, *, require_interactive=True):
                 or validate_notify({**ntf, "interactive": "lineworks"}):
             raise ValueError("scope")
         scope = ntf["lineworks"]
+        route_entries = [dict(route) for route in notify_scope.routes(cfg)
+                         if route["transport"] == "lineworks"
+                         and all(str(route.get(key) or "") == str(scope.get(key) or "")
+                                 for key in ("profile", "application_id", "team_id"))]
+        route_epochs = {route["channel_id"]: notify_scope.route_epoch(cfg, route["route_id"])
+                        for route in route_entries}
         out = {**scope, "transport": "lineworks", "data_root": str(root / "data"),
                "route_epoch": ntf.get("route_epoch", 1),
+               "routes": route_entries, "route_epochs_by_channel": route_epochs,
                "allowed_user_ids": frozenset(scope["allowed_user_ids"]),
                "project_ids": frozenset(scope.get("project_ids") or []),
                "snapshot": str(root / "data" / "snapshots" / "ledger-snapshot.db"),

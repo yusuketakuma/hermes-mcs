@@ -11,7 +11,7 @@ import re
 import time
 import uuid
 
-from adapters.common import projects
+from adapters.common import projects, routes
 from adapters.common import commands, confirm, envelopes, paths, registry
 from adapters.common.forms import (MODAL_ACTIONS, MODAL_TITLES, VIEW_FORMS,
                                    digest_inputs, modal_fields, search_query)
@@ -178,9 +178,10 @@ def parse_action_origin(body, action, *, team_id, application_id, channel_id,
     else:
         token = action.get("value")
         expected = "mcs:a:" + str(token)
+    accepted_channels = set(channel_id) if isinstance(channel_id, (frozenset, set, list, tuple)) else {channel_id}
     if (team.get("id") != team_id
             or body.get("api_app_id") != application_id
-            or channel.get("id") != channel_id
+            or channel.get("id") not in accepted_channels
             or not isinstance(uid, str)
             or uid not in allowed_user_ids
             or not isinstance(ts, str) or not _TS.fullmatch(ts)
@@ -189,7 +190,7 @@ def parse_action_origin(body, action, *, team_id, application_id, channel_id,
         return None
     return {"transport": "slack", "team_id": team_id,
             "application_id": application_id, "profile": profile,
-            "channel_id": channel_id, "message_id": ts,
+            "channel_id": channel.get("id"), "message_id": ts,
             "actor": f"slack:{team_id}:{uid}", "token": token}
 
 
@@ -251,6 +252,7 @@ class Actions:
         self._settings = settings
         self._origin_scope = {key: settings[key] for key in (
             "team_id", "application_id", "channel_id", "profile")}
+        self._origin_scope["channel_id"] = routes.channel_ids(settings, "slack")
         self._origin_scope["allowed_user_ids"] = frozenset(settings["allowed_user_ids"])
         self._dirs = dirs
         self._reg = reg
@@ -281,12 +283,12 @@ class Actions:
         return (self._active and body.get("team_id") == self._settings["team_id"]
                 and body.get("api_app_id") == self._settings["application_id"]
                 and body.get("user_id") in self._settings["allowed_user_ids"]
-                and body.get("channel_id") == self._settings["channel_id"])
+                and body.get("channel_id") in routes.channel_ids(self._settings, "slack"))
 
-    async def _slash_current(self):
+    async def _slash_current(self, channel_id=None):
         """Live authority for a slash answer, re-read at every use."""
         return (self._native_command_current()
-                and await self._interactive(require_epoch=True))
+                and await self._interactive(require_epoch=True, channel_id=channel_id))
 
     def _allowed_pid(self, pid):
         return projects.project_allowed(self._settings, pid)
@@ -294,7 +296,7 @@ class Actions:
     async def _command(self, ack, body):
         try:
             await ack()
-            if not self._slash_scope_ok(body) or not await self._slash_current():
+            if not self._slash_scope_ok(body) or not await self._slash_current(body["channel_id"]):
                 return
             answer = await self._offload(
                 commands.answer, self._settings, body.get("text"),
@@ -302,7 +304,7 @@ class Actions:
                 authorized=self._native_command_current)
             for chunk in split_body(answer, max_chunks=None):
                 if not await self._say(body["channel_id"], body["user_id"], chunk,
-                                       authorized=self._slash_current):
+                                       authorized=lambda: self._slash_current(body["channel_id"])):
                     break
         except commands.NativeAdmissionClosed:
             await self._native_refused(body)
@@ -318,7 +320,8 @@ class Actions:
                 return
             channel = body["channel_id"]
             user = body["user_id"]
-            current = self._slash_current
+            def current():
+                return self._slash_current(channel)
             if not await current():
                 return
             snapshot = self._settings.get("snapshot")
@@ -382,15 +385,19 @@ class Actions:
                 and body.get("api_app_id") == self._settings["application_id"]
                 and user.get("id") in self._settings["allowed_user_ids"])
 
-    async def _interactive(self, *, require_epoch=False):
+    async def _interactive(self, *, require_epoch=False, channel_id=None):
         """The effective flags still route interactive cards to Slack."""
         flags = await self._offload(
             paths.read_flags, os.path.dirname(self._dirs["flags"]))
+        scope = self._settings
         epoch = self._settings.get("route_epoch")
+        if channel_id in routes.channel_ids(self._settings, "slack"):
+            scope = {**self._settings, "channel_id": channel_id}
+            epoch = routes.epoch_for_channel(self._settings, channel_id)
         return ((not require_epoch or type(epoch) is int)
                 and paths.route_open(flags, "slack", epoch,
                                      check_epoch=require_epoch or epoch is not None,
-                                     int_epoch=require_epoch, scope=self._settings))
+                                     int_epoch=require_epoch, scope=scope))
 
     def _client(self):
         # The adapter vends a send-safe snapshot of the shared native
@@ -488,7 +495,7 @@ class Actions:
         return (self._active and isinstance(uid, str)
                 and team.get("id") == self._settings["team_id"]
                 and body.get("api_app_id") == self._settings["application_id"]
-                and channel.get("id") == self._settings["channel_id"]
+                and channel.get("id") in routes.channel_ids(self._settings, "slack")
                 and uid not in self._settings["allowed_user_ids"])
 
     async def _wait_result(self, request_id, timeout):
@@ -512,7 +519,7 @@ class Actions:
             origin = parse_action_origin(body, action, **self._origin_scope)
             if origin is None:
                 if self._denied_member(body):
-                    await self._say(self._settings["channel_id"],
+                    await self._say(body["channel"]["id"],
                                     body["user"]["id"], "権限がありません。")
                 return
             token = origin.pop("token")
@@ -769,7 +776,7 @@ class Actions:
             self._reg.put_followup(payload["command_id"], {
                 "kind": "human", "origin": origin, "actor": actor,
                 "token": pending["token"], "user": user,
-                "route_epoch": self._settings.get("route_epoch"),
+                "route_epoch": routes.epoch_for_channel(self._settings, origin["channel_id"]),
                 "project_id": payload["project_id"]})
             if not await confirm.publish_confirmed(
                     self._reg, confirm_id,
@@ -801,8 +808,8 @@ class Actions:
             origin = rec["origin"]
             if (origin.get("transport") != "slack"
                     or any(origin.get(key) != self._settings[key]
-                           for key in ("profile", "application_id",
-                                       "team_id", "channel_id"))
+                           for key in ("profile", "application_id", "team_id"))
+                    or origin.get("channel_id") not in routes.channel_ids(self._settings, "slack")
                     or rec["user"] not in self._settings["allowed_user_ids"]
                     or rec["actor"] !=
                     f"slack:{self._settings['team_id']}:{rec['user']}"):
@@ -812,11 +819,11 @@ class Actions:
                 # the applied mutation re-renders (and prunes) its card
                 # before the receipt is swept — pin current authority
                 # instead of the retired button token
-                if interactive is None:
-                    interactive = await self._interactive()
+                channel = origin.get("channel_id")
+                epoch = routes.epoch_for_channel(self._settings, channel) if isinstance(channel, str) else None
+                interactive = await self._interactive(channel_id=channel)
                 allowed = (interactive
-                           and rec.get("route_epoch")
-                           == self._settings.get("route_epoch")
+                           and rec.get("route_epoch") == epoch
                            and self._allowed_pid(rec["project_id"]))
             else:
                 # followups saved before route_epoch/project_id were

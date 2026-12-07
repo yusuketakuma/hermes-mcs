@@ -33,7 +33,7 @@ def test_stop_during_unsent_wait_never_starts_the_next_wire_call(
             raise error
         return "synthetic-file-id"
 
-    worker._sender = SimpleNamespace(route_current=lambda spec: True,
+    worker._sender = SimpleNamespace(route_current=lambda spec, **kwargs: True,
                                      send=wire, attachment=wire)
 
     async def allowed(spec=None):
@@ -80,9 +80,9 @@ def test_primary_card_busy_wait_also_borrows_the_worker_stop_gate(monkeypatch, t
     sender = delivery.Sender(None, settings, "synthetic-unused-root")
     worker._sender = sender
     worker._ours = lambda scope: True
-    sender.route_current = lambda spec: True
+    sender.route_current = lambda spec, **kwargs: True
 
-    def rejected(content):
+    def rejected(content, **kwargs):
         calls.append(content)
         raise ClientError("sender_busy")
 

@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from socket import SHUT_RDWR
 
-from adapters.common import eventlog
+from adapters.common import eventlog, routes
 from adapters.common.paths import atomic_write, fsync_dir
 
 from .client import verify_signature
@@ -73,7 +73,7 @@ class CallbackInbox:
                     or user not in self.settings["allowed_user_ids"]:
                 return 403
             channel = source.get("channelId")
-            if channel is not None and channel != self.settings["channel_id"]:
+            if channel is not None and channel not in routes.channel_ids(self.settings, "lineworks"):
                 return 403
             issued = event.get("issuedTime")
             if not isinstance(issued, str) or len(issued) > 40:

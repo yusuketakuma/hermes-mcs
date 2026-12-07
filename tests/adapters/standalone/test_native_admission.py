@@ -191,7 +191,7 @@ def test_durable_publish_then_gate_close_keeps_confirm_and_receipt(tmp_path, mon
             raise OSError("synthetic after publish")
         return result
     monkeypatch.setattr(envelopes, 'publish_command', publish)
-    async def interactive(**kwargs):
+    async def interactive(*args, **kwargs):
         if boundary == "before":
             gate.close()
         return True

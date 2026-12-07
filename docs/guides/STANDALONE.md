@@ -136,6 +136,7 @@ LINE WORKSは[専用手順](LINEWORKS.md)で接続を設定します。カード
 `notify.lineworks.channel_id`と一致する通知先だけを使います。独立モードの復旧用コピーは
 LINE WORKSへ送信しません。Hermesモードの復旧用コピーは従来どおり`local`へ送ります。
 Hermes連携の通常送信・稼働監視も同じ条件で送り先を選びます。
+複数経路は `notify.routes` で設定し、standaloneのconnectorが同じBotアプリに属する経路集合を読みます。追加・変更後はstandaloneを再起動し、旧版へのrollback前に追加経路向けの未配送分を処理または破棄して単一経路設定へ戻してください。
 
 Slackカードとテキスト専用のどちらも、初期設定・更新時に患者情報用の`mcs`と運用情報用の`mcslog`を
 不足する分だけ非公開で準備します。既存の送り先と`interactive=off`は保持します。

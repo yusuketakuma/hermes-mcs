@@ -629,7 +629,7 @@ def test_full_synthetic_path_uses_real_schedule_view_provider_and_lineworks_wire
     monkeypatch.setattr(lineworks_provider, "load_credentials",
                         lambda root, current: (api, "synthetic-only"))
     route_epochs = []
-    monkeypatch.setattr(Sender, "route_current", lambda self, spec:
+    monkeypatch.setattr(Sender, "route_current", lambda self, spec, **kwargs:
                         route_epochs.append(spec["delivery"]["route_epoch"]) or True)
     monkeypatch.setattr(notify_spool, "restore_pending", lambda root: None)
     provider = lineworks_provider.PrivatePrevisitProvider(lineworks_root)

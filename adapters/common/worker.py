@@ -32,7 +32,7 @@ import os
 import time
 from typing import Any
 
-from . import envelopes, journal, paths, registry, worker_journal
+from . import envelopes, journal, paths, registry, routes, worker_journal
 from . import spec as spec_mod
 from .worker_parts import PartsMixin
 from contextlib import suppress
@@ -213,25 +213,52 @@ class DeliveryWorker(worker_journal.JournalMixin, PartsMixin):
         return d
 
     def acquire_scope_lock(self) -> bool:
-        """fcntl lock keyed on the delivery scope — one live sender per
-        scope, process-wide. Held for the worker's lifetime; released
-        only when all tasks have stopped."""
+        """fcntl lock keyed on the bound app — one live sender per app,
+        process-wide. Multi-route workers share that app across channels;
+        the channel is deliberately absent here so a duplicate supervisor
+        cannot claim the same route set from a second primary channel."""
         self._ensure_dirs()
-        path = os.path.join(self._dirs["state"],
-                            f"send-{registry.scope_key(self.scope())}.lock")
-        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        scope = self.scope()
+        legacy_path = os.path.join(self._dirs["state"],
+                                   f"send-{registry.scope_key(scope)}.lock")
+        fd = os.open(legacy_path, os.O_RDWR | os.O_CREAT, 0o600)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             os.close(fd)
             return False
+        app_scope = {key: value for key, value in scope.items()
+                     if key != "channel_id"}
+        app_path = os.path.join(self._dirs["state"],
+                                f"send-app-{registry.scope_key(app_scope)}.lock")
+        try:
+            app_fd = os.open(app_path, os.O_RDWR | os.O_CREAT, 0o600)
+        except OSError:
+            with suppress(OSError):
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+            return False
+        try:
+            fcntl.flock(app_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(app_fd)
+            with suppress(OSError):
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+            return False
         self._lock_fd = fd
+        self._app_lock_fd = app_fd
         return True
 
     def _ensure_dirs(self) -> None:
         paths.ensure_dirs(self._root, self._dirs)
 
     def release_scope_lock(self) -> None:
+        if getattr(self, "_app_lock_fd", None) is not None:
+            with suppress(OSError):
+                fcntl.flock(self._app_lock_fd, fcntl.LOCK_UN)
+            os.close(self._app_lock_fd)
+            self._app_lock_fd = None
         if self._lock_fd is not None:
             with suppress(OSError):
                 fcntl.flock(self._lock_fd, fcntl.LOCK_UN)
@@ -276,12 +303,8 @@ class DeliveryWorker(worker_journal.JournalMixin, PartsMixin):
         return spec_path + ".claimed"
 
     def _ours(self, delivery: dict) -> bool:
-        """Only claim specs addressed to this worker's exact scope."""
-        mine = self.scope()
-        for k in ("profile", "application_id", "channel_id"):
-            if str(delivery.get(k) or "") != str(mine.get(k) or ""):
-                return False
-        return not (mine.get("guild_id") and str(delivery.get("guild_id") or "") != str(mine["guild_id"]))
+        """Only claim specs addressed to one of this worker app's routes."""
+        return routes.owns(self._settings, self.transport, delivery)
 
     async def _claim_spec(self, spec_path: str, spec: dict) -> None:
         """Write the claim marker, journal it, register the claim and
@@ -448,7 +471,8 @@ class DeliveryWorker(worker_journal.JournalMixin, PartsMixin):
                     None if spec is None else spec["delivery"]["route_epoch"],
                     check_epoch=spec is not None, int_epoch=True,
                     default_transport="discord",
-                    scope=self.scope()))
+                    scope=(self.scope() if spec is None or not spec["delivery"].get("channel_id")
+                           else spec["delivery"])))
 
     def _retry_gate(self, spec):
         """Recheck live authority; a retry also needs the runner's live spec."""
@@ -787,8 +811,7 @@ class WorkspaceDeliveryWorker(DeliveryWorker):
         return {key: self._settings[key] for key in self.SCOPE_KEYS}
 
     def _ours(self, delivery: dict) -> bool:
-        return all(delivery.get(key) == value
-                   for key, value in self.scope().items())
+        return routes.owns(self._settings, self.transport, delivery)
 
     def _verify_grant(self, claim: dict, result: dict) -> bool:
         return (super()._verify_grant(claim, result)

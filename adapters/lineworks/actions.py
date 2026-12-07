@@ -7,7 +7,7 @@ import re
 import time
 
 from adapters.common import projects
-from adapters.common import confirm, envelopes, paths, forms, text
+from adapters.common import confirm, envelopes, paths, forms, routes, text
 
 from .cards import buttons
 from .client import ClientError
@@ -45,16 +45,23 @@ class Actions:
         self._sent = self._attempts = 0
         self._callback = False
 
-    def _allowed(self):
-        return self.sender.route_current({"delivery": {"route_epoch": self.settings["route_epoch"]}})
+    def _allowed(self, channel_id=None):
+        if channel_id is not None:
+            epoch = routes.epoch_for_channel(self.settings, channel_id)
+            return type(epoch) is int and self.sender.route_current(
+                {"delivery": {"route_epoch": epoch}}, channel_id=channel_id)
+        return any(self._allowed(channel)
+                   for channel in routes.channel_ids(self.settings, "lineworks"))
 
     def _pinned(self, token, actor):
         context = self.reg.token(token)
         if not context or not self._allowed():
             return None
-        if context.get("route_epoch") != self.settings["route_epoch"]:
+        channel = context.get("channel_id")
+        epoch = routes.epoch_for_channel(self.settings, channel) if isinstance(channel, str) else None
+        if context.get("route_epoch") != epoch:
             return None
-        if any(context.get(key) != self.settings[key] for key in SCOPE_KEYS):
+        if not routes.owns(self.settings, "lineworks", context):
             return None
         if not actor.startswith("lineworks:" + self.settings["team_id"] + ":"):
             return None
@@ -128,7 +135,7 @@ class Actions:
             if context is None:
                 await self._say(user, "この操作は無効です。最新のカードでやり直してください。")
                 return
-            if source.get("channelId") == self.settings["channel_id"]:
+            if source.get("channelId") in routes.channel_ids(self.settings, "lineworks"):
                 if context.get("action") == "more":
                     await self._more(user, context)
                     return
@@ -137,7 +144,7 @@ class Actions:
                           context.get("via_more") or (context.get("action") in ("meds", "summary", "search", "report", "body")
                                                      and context.get("ephemeral") is True)))):
                 return
-            origin = {key: self.settings[key] for key in SCOPE_KEYS}
+            origin = {key: context.get(key) for key in SCOPE_KEYS}
             origin["message_id"] = context["message_id"]
             kind = context["action"]
             name = self._own_name(user)
@@ -389,10 +396,12 @@ class Actions:
             if rec["kind"] == "human":
                 # The applied mutation can replace its card before the receipt arrives.
                 # Keep current authority pinned independently of the retired button.
-                allowed = (self._allowed()
-                           and rec.get("route_epoch") == self.settings["route_epoch"]
-                           and all((rec.get("origin") or {}).get(key) == self.settings[key]
-                                   for key in SCOPE_KEYS)
+                origin = rec.get("origin") or {}
+                channel = origin.get("channel_id")
+                epoch = routes.epoch_for_channel(self.settings, channel) if isinstance(channel, str) else None
+                allowed = (self._allowed(channel)
+                           and rec.get("route_epoch") == epoch
+                           and routes.owns(self.settings, "lineworks", origin)
                            and projects.project_allowed(self.settings, rec.get("project_id")))
             else:
                 allowed = bool(self._pinned(rec["token"], rec["actor"]))
@@ -454,7 +463,8 @@ class Actions:
             await self._say(user, text.ja(result))
             return
         token_ctx = result.get("token_ctx") or {}
-        self.reg.put_tokens({token: {**ctx, **rec["origin"], "route_epoch": self.settings["route_epoch"]}
+        epoch = routes.epoch_for_channel(self.settings, (rec.get("origin") or {}).get("channel_id"))
+        self.reg.put_tokens({token: {**ctx, **rec["origin"], "route_epoch": epoch}
                              for token, ctx in token_ctx.items()}, durable=True)
         navigation = [{"type": "message", "label": item["label"],
                        "postback": "mcs:a:" + item["token"]}
