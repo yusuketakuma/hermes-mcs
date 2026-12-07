@@ -284,6 +284,64 @@ def _patient_notice_targets(cfg: dict) -> frozenset:
     return frozenset(target for target in found if target is not None)
 
 
+def _pmset_value(output: str, key: str) -> int | None:
+    """Read one integer power setting from pmset output, never a subprocess detail."""
+    match = re.search(rf"^\s*{re.escape(key)}\s+(\d+)(?:\s|$)", output or "", re.M)
+    return int(match.group(1)) if match else None
+
+
+def bcp_power_warnings(run, *, platform: str) -> list[str]:
+    """Read-only macOS BCP checks for disk encryption, sleep prevention and restart.
+
+    Warnings are operator guidance only: unknown command results are never treated
+    as healthy, and Linux/other platforms are explicitly out of scope."""
+    if platform != "darwin":
+        return ["macOS以外のため、FileVaultと電源設定のBCP点検は対象外です"]
+    warnings = []
+    try:
+        vault = run(["/usr/bin/fdesetup", "status"], timeout=10)
+    except (OSError, TypeError, ValueError):
+        vault = None
+    vault_text = getattr(vault, "stdout", "") or ""
+    if getattr(vault, "returncode", 1) != 0 or not vault_text.strip():
+        warnings.append(
+            "FileVault（ディスクの暗号化）の状態を確認できません。要確認です。"
+            "FileVaultと自動ログインは両立しないため、端末の暗号化と無人再起動の方針を"
+            "システム設定で確認してください")
+    elif "FileVault is Off" in vault_text:
+        warnings.append(
+            "FileVault（ディスクの暗号化）がオフです。このMacの盗難・修理・廃棄のときに、"
+            "保存している患者の記録と認証情報をそのまま読み取られます。"
+            "システム設定の「プライバシーとセキュリティ」でFileVaultをオンにしてください。"
+            "FileVaultと自動ログインは両立しないため、無人再起動の運用もあわせて確認してください")
+    elif "FileVault is On" not in vault_text:
+        warnings.append(
+            "FileVault（ディスクの暗号化）の状態が不明です。要確認です。"
+            "FileVaultと自動ログインは両立しないため、端末の暗号化と無人再起動の方針を"
+            "システム設定で確認してください")
+    try:
+        power = run(["/usr/bin/pmset", "-g"], timeout=10)
+    except (OSError, TypeError, ValueError):
+        power = None
+    power_text = getattr(power, "stdout", "") or ""
+    if getattr(power, "returncode", 1) != 0 or not power_text.strip():
+        warnings.append(
+            "電源設定（pmset）を確認できません。スリープしない設定と停電後の自動再起動を"
+            "システム設定で確認してください")
+    else:
+        sleep = _pmset_value(power_text, "sleep")
+        if sleep != 0:
+            warnings.append(
+                "スリープ防止の設定がオフまたは不明です。収集と通知を止めないため、"
+                "pmsetのsleepが0になるよう端末の電源設定を確認してください")
+        restart = _pmset_value(power_text, "autorestart")
+        if restart != 1:
+            warnings.append(
+                "停電後の自動再起動がオフまたは不明です。停電復帰後に収集を再開するため、"
+                "pmsetのautorestartが1になるよう端末の電源設定を確認してください")
+    return warnings
+
+
 def check_environment(cfg: dict, *, paths: service_management.ServicePaths,
                       chrome_bin: str, credential_paths: tuple[str, ...],
                       agents_dir: str, deadline=None) -> tuple[list[str], list[str]]:
@@ -342,14 +400,7 @@ def check_environment(cfg: dict, *, paths: service_management.ServicePaths,
                         f"キーチェーンに'{KEYCHAIN_SERVICE}'はありますが、"
                         f"パスワードを読み取れません（終了コード={w.returncode}）。"
                         "`mcs_setup.py init`で再登録してください")
-        # The ledger, backups, attachments and the .env fallback are plaintext on this disk; disk
-        # encryption is what protects them when the Mac is stolen, repaired or disposed of.  Only a
-        # positive "Off" warns: an unreadable answer says nothing, and a warning never blocks an update.
-        if "FileVault is Off" in (run(["/usr/bin/fdesetup", "status"]).stdout or ""):
-            warnings.append(
-                "FileVault（ディスクの暗号化）がオフです。このMacの盗難・修理・廃棄のときに、"
-                "保存している患者の記録と認証情報をそのまま読み取られます。"
-                "システム設定の「プライバシーとセキュリティ」でFileVaultをオンにしてください")
+    warnings.extend(bcp_power_warnings(run, platform=paths.platform))
     if not os.path.exists(chrome_bin):
         errors.append(f"Chromeが見つかりません。インストール先を確認してください: {chrome_bin}")
     llm_errors, llm_warnings = check_llm(cfg, **probe_args)

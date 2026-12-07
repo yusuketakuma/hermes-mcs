@@ -1,0 +1,15 @@
+{
+  "category": "added",
+  "title": "端末のFileVaultと電源設定を診断で要確認にする",
+  "summary": "mcs setup checkとmcs doctorが、macOSのFileVault状態とpmset -gのスリープ防止・停電後自動再起動を読み取り、オフまたは不明なら注意として表示します。FileVaultと自動ログインが両立しないことも案内します。",
+  "upgrade": "追加操作は不要です。診断は読み取り専用で、端末設定は変更しません。注意が表示された場合はシステム設定と運用担当者の方針を確認してください。Linuxでは対象外と表示します。",
+  "details": [
+    "確認できないコマンド出力を正常扱いしません。",
+    "診断結果はFileVaultやpmsetの生出力・設定値を共有用診断へ転記しません。"
+  ],
+  "refs": [
+    "mcs/ops/diagnostics/environment_diagnostics.py",
+    "mcs/ops/setup/setup_doctor.py",
+    "docs/guides/EASY_SETUP.md"
+  ]
+}

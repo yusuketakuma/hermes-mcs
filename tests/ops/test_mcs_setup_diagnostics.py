@@ -364,8 +364,8 @@ def test_process_start_is_parsed_in_the_c_locale(monkeypatch):
     assert gateway["started_at"] == started and gateway["restart_required"] is True
 
 
-def test_check_environment_warns_only_when_disk_encryption_is_known_off(monkeypatch):
-    """The stores are plaintext on disk: FileVault off is named, as a warning that never blocks an update."""
+def test_check_environment_warns_when_disk_encryption_is_off_or_unknown(monkeypatch):
+    """The plaintext stores make FileVault off/unknown a warning that never blocks an update."""
     from types import SimpleNamespace
 
     monkeypatch.setattr(environment_diagnostics.sys, "platform", "darwin")
@@ -387,11 +387,14 @@ def test_check_environment_warns_only_when_disk_encryption_is_known_off(monkeypa
     errors, warnings = mcs_setup.check_environment({"notify_target": "slack"})
     assert ["/usr/bin/fdesetup", "status"] in probes
     assert [w for w in warnings if "FileVault" in w] and not any("FileVault" in e for e in errors)
-    # On, or an answer that cannot be read, says nothing.
-    for text, returncode in (("FileVault is On.\n", 0), ("", 1), ("", 127)):
+    monkeypatch.setattr(lifecycle_io.subprocess, "run", answering("FileVault is On.\n"))
+    errors, warnings = mcs_setup.check_environment({"notify_target": "slack"})
+    assert not any("FileVault" in line for line in errors + warnings)
+    for text, returncode in (("", 1), ("", 127)):
         monkeypatch.setattr(lifecycle_io.subprocess, "run", answering(text, returncode))
         errors, warnings = mcs_setup.check_environment({"notify_target": "slack"})
-        assert not any("FileVault" in line for line in errors + warnings), (text, returncode)
+        assert any("FileVault" in line and "確認できません" in line for line in warnings), (text, returncode)
+        assert not any("FileVault" in line for line in errors), (text, returncode)
 
 
 def test_check_environment_locked_keychain_with_env_fallback(monkeypatch):

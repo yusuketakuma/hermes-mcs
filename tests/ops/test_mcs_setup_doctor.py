@@ -33,6 +33,7 @@ def local_config(monkeypatch):
     monkeypatch.setattr(setup_doctor.sqlite3, "sqlite_version", "3.51.3")
     monkeypatch.setattr(environment_diagnostics, "env_value",
                         lambda *a, **k: pytest.fail("secret access"))
+    monkeypatch.setattr(environment_diagnostics, "bcp_power_warnings", lambda *a, **k: [])
     monkeypatch.setattr(setup_check_warnings, "_queue_warnings",
                         lambda *a, **k: pytest.fail("DB access"))
 
@@ -474,3 +475,13 @@ def test_check_uses_one_diagnostic_snapshot(monkeypatch, capsys):
     assert mcs_setup.cmd_check(None) == 0
     assert len(calls) == 1
     assert "設定確認: 正常" in capsys.readouterr().out
+
+
+def test_doctor_marks_bcp_warnings_without_echoing_command_output(local_config, monkeypatch, capsys):
+    monkeypatch.setattr(environment_diagnostics, "bcp_power_warnings",
+                        lambda *a, **k: ["synthetic-off", "synthetic-unknown"])
+    args = SimpleNamespace(json=True, share=False, probe=[])
+    assert mcs_setup.cmd_doctor(args) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["checks"]["bcp"] == {"status": "warning", "errors": 0, "warnings": 2}
+    assert "synthetic-off" not in json.dumps(report) and "synthetic-unknown" not in json.dumps(report)

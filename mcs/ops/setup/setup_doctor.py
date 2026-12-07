@@ -240,7 +240,7 @@ def cmd_doctor(args, *, home, agents_dir, checkout, service_paths, read_config, 
         legacy_unreadable = isinstance(error, _DiagnosticConfigUnreadable)
         checks = {scope: {"status": "not_checked", "errors": 0, "warnings": 0}
                   for scope in ("interpreter", "runtime", "recovery_runtime", "llm", "services",
-                                "credentials", "data", "card_worker", "restore_delivery")}
+                                "credentials", "data", "card_worker", "restore_delivery", "bcp")}
         checks["configuration"] = {"status": "blocked", "errors": 1, "warnings": 0}
         report = {"mode": "invalid", "python": sys.version.split()[0], "sqlite": sqlite3.sqlite_version,
                   "checks": checks, "collection": {"status": "not_checked", "counts": None, "stop": None},
@@ -292,7 +292,11 @@ def cmd_doctor(args, *, home, agents_dir, checkout, service_paths, read_config, 
     probes = frozenset(getattr(args, "probe", None) or [])
     for scope in ("llm", "services", "credentials", "data"):
         checks[scope] = {"status": "not_checked", "errors": 0, "warnings": 0}
+    checks["bcp"] = {"status": "not_checked", "errors": 0, "warnings": 0}
     if not config_errors and mode != "invalid":
+        bcp_warnings = environment_diagnostics.bcp_power_warnings(
+            lambda argv, **kwargs: lifecycle_io.run_bounded(argv, **kwargs), platform=sys.platform)
+        checks["bcp"] = _doctor_check([], bcp_warnings)
         if "llm" in probes:
             checks["llm"] = _doctor_check(*environment_diagnostics.check_llm(cfg))
         if "services" in probes:
@@ -376,7 +380,7 @@ def cmd_doctor(args, *, home, agents_dir, checkout, service_paths, read_config, 
             "runtime": "常駐処理の実行環境", "recovery_runtime": "復旧用の実行環境",
             "selected": "選択した実行環境", "recovery": "復旧用の実行環境",
             "llm": "ローカルAI", "services": "常駐処理", "credentials": "認証情報",
-            "data": "保存データ", "current": "現在の実行環境",
+            "data": "保存データ", "current": "現在の実行環境", "bcp": "端末のBCP設定",
         }
         print(f"動作診断: 実行方法={labels.get(mode, mode)}、Python={report['python']}、SQLite={report['sqlite']}")
         ntf = cfg.get("notify") if not config_errors else None
