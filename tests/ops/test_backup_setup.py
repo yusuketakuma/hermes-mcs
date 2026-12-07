@@ -46,6 +46,15 @@ def test_collect_and_write_policy_uses_existing_contract_with_synthetic_director
     assert "periodic_drill" not in json.loads(policy_path.read_text())
 
 
+def test_first_run_custody_question_is_a_responsibility_not_a_completed_copy(tmp_path):
+    values, *_ = _answers(tmp_path)
+    labels = []
+    backup_setup.collect_backup_plan(prompt=lambda label: labels.append(label) or next(values),
+                                     printout=lambda *_args: None)
+    custody = next(label for label in labels if "回復責任" in label)
+    assert "保管方法" in custody and "控えた" not in custody
+
+
 def test_cloud_destination_is_unavailable_and_writes_nothing(tmp_path):
     printed = []
     assert backup_setup.collect_backup_plan(prompt=lambda _label: "2", printout=printed.append) is None

@@ -95,7 +95,7 @@ def collect_backup_plan(*, prompt=None, printout=None) -> BackupSetupPlan | None
         raise BackupSetupError("policy JSONは新しいファイルを指定してください。既存ファイルは上書きしません")
 
     policy_id = _ask(prompt, "policy_id（患者情報を含まない英数字・_・-）: ")
-    key_custody = _ask_confirmed(prompt, "鍵を紙など端末外へ控え、回復責任とescrow手順を決めましたか？")
+    key_custody = _ask_confirmed(prompt, "鍵の端末外での保管方法と回復責任を決めましたか？")
     allow_openssl = _ask_confirmed(prompt, "macOS同梱の固定OpenSSLを使うことを承認しますか？")
     max_snapshots = _ask_int(prompt, "保存するbundle数の容量上限 max_snapshots（自動削除ではありません）: ")
     deletion = _ask(prompt, "削除方針 deletion（手動削除だけを確認して manual と入力）: ")
