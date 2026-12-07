@@ -44,7 +44,7 @@ def _interactive_settings(ctx, native=None) -> dict[str, Any] | None:
         return None
     # the guild id is the @everyone role — never a grant
     roles = frozenset(r for r in roles if str(r) != guild_id)
-    return {**settings, "data_root": data_root.strip(),
+    return {**settings, "transport": "discord", "data_root": data_root.strip(),
             "allowed_role_ids": roles,
             "profile": ctx.get_config("profile", None)
             or getattr(ctx, "profile_name", None) or "default",
@@ -67,6 +67,27 @@ def _standalone_owned(data_root) -> bool:
         return isinstance(flags, dict) and flags.get("runtime_mode") == "standalone"
     except Exception:
         return False
+
+
+def _attach_published_routes(settings, transport, flags) -> bool:
+    """Merge the runner-published routes for this bound app into worker settings.
+    An old runner without the list keeps the legacy one-route fallback."""
+    entries = flags.get("routes")
+    if not isinstance(entries, list):
+        return True
+    _ensure_repo_root()
+    from adapters.common import routes
+    if not routes.attach(settings, transport, entries,
+                         default_epoch=flags.get("route_epoch"),
+                         route_epochs=flags.get("route_epochs")):
+        return False
+    channels = routes.channel_ids(settings, transport)
+    if settings["channel_id"] not in channels:
+        return False
+    settings["route_epoch"] = routes.epoch_for_channel(settings, settings["channel_id"])
+    if transport == "discord":
+        settings["allowed_chat_ids"] = frozenset(settings.get("allowed_chat_ids") or ()) | channels
+    return True
 
 
 def _event_logger(name: str):
@@ -173,6 +194,10 @@ def make_discord_factory(ctx):
             _worker_witness(settings, "discord", "route_flags_unready")
             return None
         settings["route_epoch"] = epoch
+        if not _attach_published_routes(settings, "discord", flags):
+            _event_logger("mcs_discord")("worker_disabled", reason="route_binding_unmatched")
+            _worker_witness(settings, "discord", "route_binding_unmatched")
+            return None
         from adapters.discord.tasks import Supervisor
         supervisor = Supervisor(ctx=ctx, bot=native, settings=settings,
                                 log=_event_logger("mcs_discord"))
@@ -316,6 +341,10 @@ def make_slack_factory(ctx):
             return _SlackSetupOwner(bootstrap) if bootstrap is not None else None
         # /mcs commands gate on the published route epoch
         settings["route_epoch"] = flags.get("route_epoch")
+        if not _attach_published_routes(settings, "slack", flags):
+            _event_logger("mcs_slack")("worker_disabled", reason="route_binding_unmatched")
+            _worker_witness(settings, "slack", "route_binding_unmatched")
+            return _SlackSetupOwner(bootstrap) if bootstrap is not None else None
         from adapters.slack.tasks import Supervisor
         supervisor = Supervisor(ctx=ctx, app=native, adapter=adapter,
                                 settings=settings,

@@ -11,7 +11,7 @@ import json
 import time
 from collections.abc import Mapping
 
-from adapters.common import envelopes, eventlog
+from adapters.common import envelopes, eventlog, routes
 from adapters.common.spec import post_scoped, reply_card_key, token_map
 from adapters.common.worker import SendNotAdmitted, WorkspaceDeliveryWorker as _BaseWorker
 
@@ -100,7 +100,7 @@ class SlackCardAdapter:
     """An inert native-client adapter until explicitly bound and called."""
 
     def __init__(self, app, *, team_id, application_id, channel_id,
-                 profile, native_adapter=None, root=None):
+                 profile, native_adapter=None, root=None, settings=None):
         # Hermes keeps one native client per workspace; app.client is only
         # the first workspace's client when several bot tokens are connected.
         self._client = (native_adapter._get_client(channel_id, team_id=team_id)
@@ -110,6 +110,9 @@ class SlackCardAdapter:
         self._application_id = application_id
         self._channel_id = channel_id
         self._profile = profile
+        self._settings = settings or {"transport": "slack", "team_id": team_id,
+                                      "application_id": application_id,
+                                      "channel_id": channel_id, "profile": profile}
         self._bound = False
         self._bot_id = ""
         self._bot_user_id = ""
@@ -186,13 +189,9 @@ class SlackCardAdapter:
         return single_attempt(self._client)
 
     def _owns(self, delivery):
-        return (delivery.get("transport") == "slack"
-                and delivery.get("team_id") == self._team_id
-                and delivery.get("application_id") == self._application_id
-                and delivery.get("channel_id") == self._channel_id
-                and delivery.get("profile") == self._profile)
+        return routes.owns(self._settings, "slack", delivery)
 
-    async def verify_thread_root(self, thread_ts):
+    async def verify_thread_root(self, thread_ts, channel_id=None):
         """Verify the bound bot's root before certifying a thread."""
         if not self._bound or not isinstance(thread_ts, str) or not _TS.fullmatch(thread_ts):
             return "thread_scope_mismatch"
@@ -202,11 +201,11 @@ class SlackCardAdapter:
         try:
             history_call = getattr(sender, "conversations_history", None)
             if history_call is not None:
-                history = _payload(await history_call(channel=self._channel_id,
+                history = _payload(await history_call(channel=channel_id or self._channel_id,
                     oldest=thread_ts, latest=thread_ts, inclusive=True, limit=1))
             else:
                 history = _payload(await sender.conversations_replies(
-                    channel=self._channel_id, ts=thread_ts, limit=1))
+                    channel=channel_id or self._channel_id, ts=thread_ts, limit=1))
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -239,7 +238,7 @@ class SlackCardAdapter:
             if sender is None:
                 return {"result": "not_sent", "error_code": "retry_policy_unknown"}
             try:
-                response = await call_native(sender.chat_delete, channel=self._channel_id, ts=message_id)
+                response = await call_native(sender.chat_delete, channel=delivery["channel_id"], ts=message_id)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -262,7 +261,8 @@ class SlackCardAdapter:
             return {"result": "not_sent", "error_code": "retry_policy_unknown"}
         op = spec["op"]
         message_id = delivery.get("message_id")
-        kwargs = dict(channel=self._channel_id, text=text, blocks=blocks,
+        channel_id = delivery["channel_id"]
+        kwargs = dict(channel=channel_id, text=text, blocks=blocks,
                       parse="none", link_names=False)
         try:
             if op == "update":
@@ -279,7 +279,7 @@ class SlackCardAdapter:
                 if ((notice and (op != "notice" or thread_ts != message_id))
                         or not isinstance(thread_ts, str) or not _TS.fullmatch(thread_ts)):
                     return {"result": "not_sent", "error_code": "thread_scope_mismatch"}
-                error = await self.verify_thread_root(thread_ts)
+                error = await self.verify_thread_root(thread_ts, channel_id)
                 if error:
                     return {"result": "not_sent", "error_code": error}
                 if op != "update":
@@ -293,7 +293,7 @@ class SlackCardAdapter:
         if data.get("ok") is not True:
             return {"result": "unknown", "error_code": "bad_slack_response"}
         ts = data.get("ts")
-        if data.get("channel") != self._channel_id \
+        if data.get("channel") != channel_id \
                 or not isinstance(ts, str) or not _TS.fullmatch(ts):
             return {"result": "unknown", "error_code": "bad_slack_response"}
         if op == "update" and ts != message_id:
@@ -395,7 +395,7 @@ class DeliveryWorker(SlackFileParts, _BaseWorker):
             if (current and current.get("action") in ("meds", "drugsearch", "summary", "search")
                     and current.get("message_id") == message_id
                     and current.get("team_id") == self._settings["team_id"]
-                    and current.get("channel_id") == self._settings["channel_id"]):
+                    and current.get("channel_id") == spec["delivery"].get("channel_id")):
                 pins[token] = {key: value for key, value in current.items()
                                if key != "at"}
                 pins[token]["verified_thread_id"] = thread
@@ -427,7 +427,7 @@ class DeliveryWorker(SlackFileParts, _BaseWorker):
             if not mid:
                 return {"result": "not_sent",
                         "error_code": "thread_root_missing"}
-            error = await self._sender.verify_thread_root(mid)
+            error = await self._sender.verify_thread_root(mid, spec["delivery"]["channel_id"])
             if error:
                 return {"result": "not_sent", "error_code": error}
             return {"result": "delivered", "remote_id": mid}
@@ -465,25 +465,28 @@ class DeliveryWorker(SlackFileParts, _BaseWorker):
             return await self._edit_only_prior(spec, part, text, ctx, blocks=blocks)
         scoped = post_scoped(spec)
         if scoped and part and part.get("prior_remote_id"):
-            mid = await self._remote_match(thread_ts, text, ctx, prior=part["prior_remote_id"])
+            mid = await self._remote_match(thread_ts, text, ctx, prior=part["prior_remote_id"],
+                                                  channel_id=spec["delivery"]["channel_id"])
             if mid is not None:
                 return {"result": "delivered", "remote_id": mid}
             return await self._edit_only_prior(spec, part, text, ctx, blocks=blocks)
         if scoped and (spec["op"] == "update" or spec["delivery"].get("thread_id")) and ctx.get("history") is None:
             # Identical sibling posts are not evidence for this source post.
-            ctx["history"] = await self._replies(thread_ts)
+            ctx["history"] = await self._replies(thread_ts, spec["delivery"]["channel_id"])
         if not scoped and (spec["op"] == "update" or spec["delivery"].get("thread_id")):
             # writing into an existing thread — an identical reply
             # authored by this bot binds the part to its real ts
             # instead of posting a duplicate (remote-verified)
-            mid = await self._remote_match(thread_ts, text, ctx)
+            mid = await self._remote_match(thread_ts, text, ctx,
+                                                  channel_id=spec["delivery"]["channel_id"])
             if mid is not None:
                 return {"result": "delivered", "remote_id": mid}
             # the chunk's text changed since it was first posted (the
             # extraction arrived, a reply joined): rewrite that reply so
             # the thread keeps one post per chunk
             edited = await self._rewrite_prior(
-                thread_ts, (part or {}).get("prior_remote_id"), text, ctx, blocks=blocks)
+                thread_ts, (part or {}).get("prior_remote_id"), text, ctx, blocks=blocks,
+                channel_id=spec["delivery"]["channel_id"])
             if edited is not None:
                 return edited
         if len(text.encode("utf-8")) > BODY_WIRE_MAX:
@@ -495,7 +498,7 @@ class DeliveryWorker(SlackFileParts, _BaseWorker):
         try:
             response = await self._blocks_call(
                 sender.chat_postMessage, blocks, _metric_method="post",
-                channel=self._settings["channel_id"],
+                channel=spec["delivery"]["channel_id"],
                 thread_ts=thread_ts, text=text, link_names=False,
                 mrkdwn=False, unfurl_links=False, unfurl_media=False)
         except asyncio.CancelledError:
@@ -505,7 +508,7 @@ class DeliveryWorker(SlackFileParts, _BaseWorker):
         data = _payload(response)
         ts = data.get("ts")
         if data.get("ok") is not True \
-                or data.get("channel") != self._settings["channel_id"] \
+                or data.get("channel") != spec["delivery"]["channel_id"] \
                 or not isinstance(ts, str) or not _TS.fullmatch(ts):
             return {"result": "unknown",
                     "error_code": "bad_slack_response"}
@@ -567,13 +570,13 @@ class DeliveryWorker(SlackFileParts, _BaseWorker):
         missing_is_settled = not post_scoped(spec)
         thread_ts, prior = ctx.get("thread_id"), part.get("prior_remote_id")
         if (spec.get("op") != "update" or not isinstance(thread_ts, str) or thread_ts != spec["delivery"].get("thread_id")
-                or spec["delivery"].get("channel_id") != self._settings["channel_id"]
+                or not self._sender._owns(spec["delivery"])
                 or not isinstance(prior, str) or prior in ctx["consumed"]):
             self._log("edit_preflight_held", reason="edit_scope_unverified")
             return {"result": "unknown", "error_code": "edit_target_unverified"}
         if ctx.get("history") is None:
             try:
-                ctx["history"] = await self._replies(thread_ts)
+                ctx["history"] = await self._replies(thread_ts, spec["delivery"]["channel_id"])
             except (asyncio.CancelledError, SendNotAdmitted):
                 raise
             except Exception:
@@ -641,7 +644,7 @@ class DeliveryWorker(SlackFileParts, _BaseWorker):
             return {"result": "not_sent", "error_code": "body_part_wire_too_long"}
         try:
             response = await self._blocks_call(
-                sender.chat_update, blocks, _metric_method="update", channel=self._settings["channel_id"],
+                sender.chat_update, blocks, _metric_method="update", channel=spec["delivery"]["channel_id"],
                 ts=ts, text=text, parse="none", link_names=False, mrkdwn=False)
         except asyncio.CancelledError:
             raise
@@ -656,7 +659,7 @@ class DeliveryWorker(SlackFileParts, _BaseWorker):
             return ({"result": "delivered", "remote_id": prior} if missing_is_settled else
                     {"result": "unknown", "error_code": "edit_target_unverified"})
         if (data.get("ok") is not True or data.get("ts") != ts
-                or data.get("channel") not in (None, self._settings["channel_id"])):
+                or data.get("channel") not in (None, spec["delivery"]["channel_id"])):
             return {"result": "unknown", "error_code": "bad_slack_response"}
         ctx["consumed"].add(prior)
         outcome = {"result": "delivered", "remote_id": prior}
@@ -665,7 +668,7 @@ class DeliveryWorker(SlackFileParts, _BaseWorker):
         return outcome
 
     async def _rewrite_prior(self, thread_ts: str, prior, text: str,
-                             ctx: dict, blocks=None):
+                             ctx: dict, blocks=None, channel_id=None):
         """chat.update this bot's earlier reply of the same chunk and
         return the delivered outcome, or None so the caller posts fresh
         exactly as before (no prior, target gone, foreign or already
@@ -678,7 +681,7 @@ class DeliveryWorker(SlackFileParts, _BaseWorker):
                 or prior == thread_ts or prior in ctx["consumed"]:
             return None
         if ctx.get("history") is None:
-            ctx["history"] = await self._replies(thread_ts)
+            ctx["history"] = await self._replies(thread_ts, channel_id)
         target = next((m for m in ctx["history"]
                        if m.get("ts") == prior), None)
         if target is None:
@@ -693,7 +696,7 @@ class DeliveryWorker(SlackFileParts, _BaseWorker):
         try:
             response = await self._blocks_call(
                 sender.chat_update, blocks, _metric_method="update",
-                channel=self._settings["channel_id"], ts=prior, text=text,
+                channel=channel_id, ts=prior, text=text,
                 parse="none", link_names=False, mrkdwn=False)
         except asyncio.CancelledError:
             raise
@@ -713,7 +716,7 @@ class DeliveryWorker(SlackFileParts, _BaseWorker):
         return {"result": "delivered", "remote_id": prior}
 
 
-    async def _remote_match(self, thread_ts: str, text: str, ctx: dict, *, prior=None):
+    async def _remote_match(self, thread_ts: str, text: str, ctx: dict, *, prior=None, channel_id=None):
         """Bounded replies scan — a content match binds the part to the
         real reply ts (remote-verified delivery); a miss means send.
         Only replies provably authored by this bot/app may bind: a
@@ -721,7 +724,7 @@ class DeliveryWorker(SlackFileParts, _BaseWorker):
         impersonate a part. Each ts binds at most once, so identical
         chunks dedupe one-for-one instead of collapsing."""
         if ctx.get("history") is None:
-            ctx["history"] = await self._replies(thread_ts)
+            ctx["history"] = await self._replies(thread_ts, channel_id)
         candidates = []
         for m in ctx["history"]:
             mid = m.get("ts")
@@ -745,7 +748,7 @@ class DeliveryWorker(SlackFileParts, _BaseWorker):
                     return m["ts"]
         return None
 
-    async def _replies(self, thread_ts: str):
+    async def _replies(self, thread_ts: str, channel_id: str):
         """One bounded conversations.replies read through the send-safe
         client. Unverified history must not authorize a fresh post: the
         journaled part stays unknown instead of duplicating a reply."""
@@ -753,7 +756,7 @@ class DeliveryWorker(SlackFileParts, _BaseWorker):
         if sender is None:
             raise RuntimeError("reply_history_unverified")
         data = _payload(await sender.conversations_replies(
-            channel=self._settings["channel_id"], ts=thread_ts,
+            channel=channel_id, ts=thread_ts,
             limit=200))
         msgs = data.get("messages")
         if data.get("ok") is not True or not isinstance(msgs, list) \

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import fcntl
+import functools
 import hashlib
 import json
 import math
@@ -11,7 +12,7 @@ import re
 import time
 from contextlib import contextmanager
 
-from adapters.common import paths
+from adapters.common import paths, routes
 from adapters.common.spec import token_map
 from adapters.common.worker import WorkspaceDeliveryWorker as BaseWorker
 
@@ -196,11 +197,15 @@ class Sender:
     def __init__(self, client, settings, root):
         self.client, self.settings, self.root = client, settings, root
 
-    def send(self, content, *, user_id=None, verify_scope=None):
+    def send(self, content, *, user_id=None, channel_id=None, verify_scope=None, route_epoch=None):
         if user_id is not None and (not isinstance(user_id, str) or not user_id.strip()):
             raise ClientError("validation_invalid")
+        if channel_id is not None and channel_id not in routes.channel_ids(self.settings, "lineworks"):
+            raise ClientError("scope_mismatch")
         with api_lock(self.root):
-            if not self.route_current({"delivery": {"route_epoch": self.settings["route_epoch"]}}):
+            scope_channel = channel_id if user_id is None else None
+            if not self.route_current({"delivery": {"route_epoch": route_epoch or self.settings["route_epoch"]}},
+                                      channel_id=scope_channel):
                 raise ClientError("scope_mismatch")
             if verify_scope is not None:
                 try:
@@ -211,17 +216,23 @@ class Sender:
                     raise ClientError("scope_mismatch")
             result = self.client.send_message(
                 content, user_id=user_id,
-                channel_id=None if user_id else self.settings["channel_id"])
+                channel_id=None if user_id else channel_id or self.settings["channel_id"])
             if result != {"status": 201}:
                 raise ClientError("response_invalid")
 
-    def route_current(self, spec):
+    def route_current(self, spec, *, channel_id=None):
         flags = paths.read_flags(self.root)
+        scope = dict(self.settings)
+        delivery = spec.get("delivery") if isinstance(spec, dict) else None
+        if isinstance(delivery, dict) and delivery.get("channel_id"):
+            scope.update({key: delivery.get(key) for key in SCOPE_KEYS})
+        elif channel_id:
+            scope["channel_id"] = channel_id
         return paths.route_open(flags, "lineworks",
-                                spec["delivery"]["route_epoch"], scope=self.settings)
+                                spec["delivery"]["route_epoch"], scope=scope)
 
     async def perform(self, spec, *, retry_allowed=None):
-        if any(spec["delivery"].get(key) != self.settings[key] for key in SCOPE_KEYS) \
+        if not routes.owns(self.settings, "lineworks", spec["delivery"]) \
                 or not self.route_current(spec):
             return {"result": "not_sent", "error_code": "scope_mismatch"}
         reused = _card_prior(spec)
@@ -231,25 +242,29 @@ class Sender:
             content = ({"type": "text",
                         "text": "\n".join(filter(None, ("⛔ 取り下げ済み", cards.heading(spec))))}
                        if spec["op"] == "revoke" else cards.render(spec))
-            await locked(self.send, content, retry_allowed=retry_allowed)
+            await locked(functools.partial(self.send, content, channel_id=spec["delivery"].get("channel_id"),
+                                               route_epoch=spec["delivery"]["route_epoch"]),
+                             retry_allowed=retry_allowed)
         except ValueError:
             return {"result": "not_sent", "error_code": "bad_render"}
         except Exception as exc:
             return failure(exc)
         return {"result": "delivered", "message_id": cards.logical_message_id(spec)}
 
-    def attachment(self, blob, name):
+    def attachment(self, blob, name, *, channel_id=None, route_epoch=None):
+        if channel_id is not None and channel_id not in routes.channel_ids(self.settings, "lineworks"):
+            raise ClientError("scope_mismatch")
         with api_lock(self.root):
-            route = {"delivery": {"route_epoch": self.settings["route_epoch"]}}
-            if not self.route_current(route):
+            route = {"delivery": {"route_epoch": route_epoch or self.settings["route_epoch"]}}
+            if not self.route_current(route, channel_id=channel_id):
                 raise ClientError("scope_mismatch")
             # Same rule as notify_flush: client.valid_filename rejects / \\ " and controls.
             fid = self.client.upload_file(
                 blob, re.sub(r'[\x00-\x1f\x7f"\\/]', "_", os.path.basename(name or "")) or "file")
-            if not self.route_current(route):
+            if not self.route_current(route, channel_id=channel_id):
                 raise ClientError("scope_mismatch")
             result = self.client.send_message(
-                {"type": "file", "fileId": fid}, channel_id=self.settings["channel_id"])
+                {"type": "file", "fileId": fid}, channel_id=channel_id or self.settings["channel_id"])
             if result != {"status": 201}:
                 raise ClientError("response_invalid")
             return fid
@@ -280,7 +295,7 @@ class DeliveryWorker(BaseWorker):
             if _card_prior(spec):
                 return outcome  # keep the original token lifetime and confirmation state
             self._reg.retire_card_tokens(spec["card_key"])
-            tokens = {token: {**context, **self.scope(),
+            tokens = {token: {**context, **{key: spec["delivery"].get(key) for key in SCOPE_KEYS},
                               "route_epoch": spec["delivery"]["route_epoch"],
                               "message_id": outcome["message_id"]}
                       for token, context in token_map(spec).items()}
@@ -312,7 +327,9 @@ class DeliveryWorker(BaseWorker):
                 if not 0 <= index < len(chunks):
                     return {"result": "not_sent", "error_code": "body_part_missing"}
                 text = chunk_text(spec, part.get("name") or "", chunks[index])
-                await locked(self._sender.send, {"type": "text", "text": text},
+                await locked(functools.partial(self._sender.send, {"type": "text", "text": text},
+                                                         channel_id=spec["delivery"].get("channel_id"),
+                                                         route_epoch=spec["delivery"]["route_epoch"]),
                              wait_cooldown=True, busy_tries=None,
                              retry_allowed=self._retry_gate(spec))
                 rid = _part_remote_id(spec, part)
@@ -323,7 +340,9 @@ class DeliveryWorker(BaseWorker):
                     if part.get("prior_remote_id"):
                         # Its 取得失敗 line is already in the room — never repeat it.
                         return {"result": "delivered", "remote_id": part["prior_remote_id"]}
-                    await locked(self._sender.send, {"type": "text", "text": part["caption"]},
+                    await locked(functools.partial(self._sender.send, {"type": "text", "text": part["caption"]},
+                                                             channel_id=spec["delivery"].get("channel_id"),
+                                                             route_epoch=spec["delivery"]["route_epoch"]),
                                  wait_cooldown=True, busy_tries=None,
                                  retry_allowed=self._retry_gate(spec))
                     return {"result": "delivered", "remote_id": _part_remote_id(spec, part)}
@@ -333,7 +352,9 @@ class DeliveryWorker(BaseWorker):
                                                part.get("path"), part, self._root)
                 if blob is None:
                     return {"result": "not_sent", "error_code": "attachment_mismatch"}
-                rid = await locked(self._sender.attachment, blob, part.get("name") or "file",
+                rid = await locked(functools.partial(self._sender.attachment, blob, part.get("name") or "file",
+                                                                      channel_id=spec["delivery"].get("channel_id"),
+                                                                      route_epoch=spec["delivery"]["route_epoch"]),
                                    wait_cooldown=True, busy_tries=None,
                                    retry_allowed=self._retry_gate(spec))
             else:
