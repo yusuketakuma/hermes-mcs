@@ -108,6 +108,7 @@ def main() -> int:
     metrics["mode"] = "rules_plus_candidate_file" if args.candidates else "rules_only"
     text = json.dumps(metrics, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
     if args.output:
+        # codeql[py/clear-text-storage-sensitive-data] -- fully synthetic resident-matching metrics only
         args.output.write_text(text, encoding="utf-8")
     else:
         print(text, end="")

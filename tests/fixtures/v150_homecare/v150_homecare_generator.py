@@ -1058,13 +1058,16 @@ def write_all(output: Path, individual_patients=40, screen_output: Path | None =
         "demo_ui_data.json": demo_bytes,
     }
     for name, data in artifacts.items():
+        # codeql[py/clear-text-storage-sensitive-data] -- fully synthetic fixture data only
         (output / name).write_bytes(data)
     for name, data in make_import_files().items():
+        # codeql[py/clear-text-storage-sensitive-data] -- fully synthetic import fixture data only
         (import_dir / name).write_bytes(data)
     if screen_output is not None:
         screen_output.mkdir(parents=True, exist_ok=True)
         screens = make_screen_example_svgs(demo)
         for name, data in screens.items():
+            # codeql[py/clear-text-storage-sensitive-data] -- fully synthetic schematic screen data only
             (screen_output / name).write_bytes(data)
         assets = {
             "schema": "hermes-mcs.v150-homecare-screen-assets.v1",
@@ -1075,6 +1078,7 @@ def write_all(output: Path, individual_patients=40, screen_output: Path | None =
             "mapping": "synthetic schematic SVGs based on the local-chat screen structure; not application screenshots",
             "files": {name: {"sha256": sha256_bytes(data), "bytes": len(data)} for name, data in sorted(screens.items())},
         }
+        # codeql[py/clear-text-storage-sensitive-data] -- fully synthetic asset manifest only
         (screen_output / "assets.json").write_text(canonical(assets), encoding="utf-8")
     import_manifest = {
         "schema": "hermes-mcs.import-file-synthetic-manifest.v1",
@@ -1090,6 +1094,7 @@ def write_all(output: Path, individual_patients=40, screen_output: Path | None =
         },
     }
     manifest_data = canonical(import_manifest).encode("utf-8")
+    # codeql[py/clear-text-storage-sensitive-data] -- fully synthetic import manifest only
     (import_dir / "manifest.json").write_bytes(manifest_data)
     files = {}
     for path in sorted(output / name for name in artifacts) + sorted(import_dir.iterdir()):
@@ -1102,6 +1107,7 @@ def write_all(output: Path, individual_patients=40, screen_output: Path | None =
         "seed": SEED,
         "files": files,
     }
+    # codeql[py/clear-text-storage-sensitive-data] -- fully synthetic fixture manifest only
     (output / "manifest.json").write_text(canonical(manifest), encoding="utf-8")
     return manifest
 
