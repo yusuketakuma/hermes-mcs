@@ -1296,7 +1296,9 @@ async function showToday() {
       if (hc.enabled && item.item_id) {
         for (const [action, label] of Object.entries(actionLabels)) {
           if (action === "external_done" && (!hc.resident || !hc.user || !item.external_target)) continue;
-          const mark = marksByItem[item.item_id]?.[action];
+          const storedMark = marksByItem[item.item_id]?.[action];
+          const generationAt = item.last_seen_at ?? item.first_seen_at ?? 0;
+          const mark = storedMark && typeof storedMark.marked_at === "number" && storedMark.marked_at >= generationAt ? storedMark : null;
           const button = el("button", mark ? `${label}済み` : label, "button");
           button.disabled = Boolean(mark);
           button.dataset.followupAction = `${item.item_id}:${action}`;
