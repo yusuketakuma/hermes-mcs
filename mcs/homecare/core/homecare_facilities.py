@@ -415,8 +415,8 @@ def residents(db, *, today, facility_id=None, unit_id=None):
 
 
 def resident_rows(db, *, today, facility_id=None, unit_id=None):
-    """Residents on ``today`` in round order, with the room and unit placement used during facility work."""
-    sql, args = ("SELECT r.*, p.name,p.kana,p.birth_date FROM patient_residencies r JOIN patients p USING(patient_id) WHERE "
+    """Residents on ``today`` in round order, with the room and unit placement and the patient's service status."""
+    sql, args = ("SELECT r.*, p.name,p.kana,p.birth_date,p.status AS patient_status FROM patient_residencies r JOIN patients p USING(patient_id) WHERE "
                  + RESIDENT_ON), [today, today]
     for column, value in (("facility_id", facility_id), ("unit_id", unit_id)):
         if value is not None:

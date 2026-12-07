@@ -958,7 +958,10 @@ function roundFailure(error, names) {
 function roundNotes(data) {
   const record = data.record || {}, warnings = data.warnings || [], notes = [];
   const list = rows => rows.map(row => `${row.name}・${ABSENCE_KINDS[row.absence_kind] || "不在"}`).join("、");
-  if (record.skipped?.length) notes.push(`入院・外泊・休止中の${record.skipped.length}名は含めていません（${list(record.skipped)}）。`);
+  // A resident is left out for an absence or because the patient's service is suspended or ended.
+  const away = (record.skipped || []).filter(row => row.absence_kind), inactive = (record.skipped || []).filter(row => !row.absence_kind);
+  if (away.length) notes.push(`入院・外泊・休止中の${away.length}名は含めていません（${list(away)}）。`);
+  if (inactive.length) notes.push(`利用が休止・終了の${inactive.length}名は含めていません（${inactive.map(row => `${row.name}・${PATIENT_STATUS[row.patient_status] || row.patient_status}`).join("、")}）。`);
   if (record.absent?.length) notes.push(`入院・外泊・休止中の入居者を含めています（${list(record.absent)}）。訪問できるか確かめてください。`);
   const busy = [...new Set(warnings.filter(row => row.code === "patient_has_visit").map(row => row.patient_name))];
   if (busy.length) notes.push(`${busy.join("、")}には、この日にほかの訪問も登録されています。`);
@@ -1516,9 +1519,12 @@ function roundForm(facility) {
     const label = residentNamer(data.items);
     names = new Map(data.items.map(row => [row.patient_id, row.name]));
     choices.replaceChildren(...(data.items.length ? data.items.map(row => {
-      const item = el("label"), check = el("input"); check.type = "checkbox"; check.value = String(row.patient_id); check.checked = !row.absence_kind;
+      // Absent residents and those whose service is suspended or ended start unticked, as the default round leaves them out.
+      const inactive = row.patient_status && row.patient_status !== "active";
+      const item = el("label"), check = el("input"); check.type = "checkbox"; check.value = String(row.patient_id); check.checked = !row.absence_kind && !inactive;
       item.append(check, el("span", [label(row), row.room_label].filter(Boolean).join("・")));
       if (row.absence_kind) item.append(el("span", absentLabel(row.absence_kind), "visit-caution"));
+      if (inactive) item.append(el("span", `利用${PATIENT_STATUS[row.patient_status] || row.patient_status}`, "visit-caution"));
       return item;
     }) : [el("p", "この日にこの単位に入居している人はいません。", "hc-quiet")]));
     submit.disabled = !data.items.length;

@@ -124,13 +124,34 @@ def test_residents_are_chosen_per_unit_and_day_and_absences_are_reported(db):
     assert raised.value.fields == [f"patient:{south_ids[0]}", "patient_ids"]
     default = _round(db, actor, facility, north, start_time="10:00")["record"]
     assert [row["patient_id"] for row in default["visits"]] == [north_ids[0]]
-    assert default["skipped"] == [{"patient_id": north_ids[1], "name": "合成 北2", "absence_kind": "hospital"}]
+    assert default["skipped"] == [{"patient_id": north_ids[1], "name": "合成 北2", "absence_kind": "hospital",
+                                   "patient_status": "active"}]
     assert default["absent"] == []
     chosen = _round(db, actor, facility, north, start_time="14:00", patient_ids=north_ids)["record"]
     assert len(chosen["visits"]) == 2 and chosen["skipped"] == []
-    assert chosen["absent"] == [{"patient_id": north_ids[1], "name": "合成 北2", "absence_kind": "hospital"}]
+    assert chosen["absent"] == [{"patient_id": north_ids[1], "name": "合成 北2", "absence_kind": "hospital",
+                                 "patient_status": "active"}]
     day = _read(db, "rounds", {"date": DAY})["items"]
     assert [visit["absence_kind"] for visit in day[1]["visits"]] == [None, "hospital"]
+
+
+def test_a_default_round_leaves_out_residents_whose_service_is_not_active(db):
+    """A resident whose patient status is ended or suspended is left out by default and named like an absent one."""
+    actor = _staff(db)
+    facility, (unit,) = _facility(db, actor)
+    active, ended, paused = _residents(db, actor, facility, unit, 3)
+    db.execute("UPDATE patients SET status='ended' WHERE patient_id=?", (ended,))
+    db.execute("UPDATE patients SET status='suspended' WHERE patient_id=?", (paused,))
+    db.commit()
+    listed = _read(db, "round-candidates", {"facility": str(facility), "unit": str(unit), "date": DAY})["items"]
+    assert [row["patient_status"] for row in listed] == ["active", "ended", "suspended"]
+    made = _round(db, actor, facility, unit, start_time="10:00")["record"]
+    assert [row["patient_id"] for row in made["visits"]] == [active]
+    assert made["skipped"] == [
+        {"patient_id": ended, "name": "合成 入居2", "absence_kind": None, "patient_status": "ended"},
+        {"patient_id": paused, "name": "合成 入居3", "absence_kind": None, "patient_status": "suspended"}]
+    chosen = _round(db, actor, facility, unit, start_time="14:00", patient_ids=[active, ended])["record"]
+    assert [row["patient_id"] for row in chosen["visits"]] == [active, ended] and chosen["skipped"] == []
 
 
 def test_a_repeated_round_is_refused_and_overlapping_days_are_warned(db):
