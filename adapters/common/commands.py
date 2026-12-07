@@ -130,7 +130,7 @@ def answer(settings, raw, *, user, channel, authorized=None):
         if authorized is not None and authorized() is not True:
             return False
         flags = paths.read_flags(settings["data_root"])
-        return paths.route_open(flags, transport, settings.get("route_epoch"))
+        return paths.route_open(flags, transport, settings.get("route_epoch"), scope=settings)
 
     if not current():
         return deny("interactive_off")

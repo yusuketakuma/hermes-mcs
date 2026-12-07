@@ -324,6 +324,11 @@ def _migrate_body(db, cols, old_version: int):
         db.execute(
             "ALTER TABLE notification_cards ADD COLUMN layout INTEGER "
                 "NOT NULL DEFAULT 1")
+    # Delivery routes are additive: rows sealed before multiple routes remain
+    # on the legacy default route, and a rollback writer can ignore the column.
+    for table in ("notification_cards", "notification_renders"):
+        if "route_id" not in cols(table):
+            db.execute(f"ALTER TABLE {table} ADD COLUMN route_id TEXT NOT NULL DEFAULT 'default'")
     rebuilt_cards = _expand_card_kinds(db)
     # Durable per-part rollup (T7): 'none' marks renders planned
     # before the part ledger existed.

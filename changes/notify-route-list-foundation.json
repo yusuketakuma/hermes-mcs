@@ -1,0 +1,28 @@
+{
+  "category": "added",
+  "title": "通知経路を一覧で持てる内部基盤を追加する",
+  "summary": "通知設定に複数経路を表す内部の正規形を追加し、通知カードとrender行にも経路IDを保持するようにしました。経路ごとの世代も持てます。既存の通知先はdefault経路として今までどおり使われ、配送先の振り分け自体はまだ変わりません。",
+  "upgrade": "追加操作は不要です。既存の通知設定は変えずに使えます。台帳を開くと既存のカード・render行はdefault経路として移行されます。notify.routesやnotify.route_epochsを設定した場合は、経路名・接続種別・宛先・世代値が検査されます。",
+  "details": [
+    "既存のnotify.discord・notify.slack・notify.lineworksはroute_idがdefaultの経路として読みます。",
+    "追加経路はnotify.routesに一覧で持ち、route_idの重複や宛先項目の欠落を設定検査で拒否します。",
+    "通知カードとrender行はroute_idを保持します。既存行はdefaultとして移行し、render specのwire形式は変えません。",
+    "経路の世代はnotify.route_epochsに経路名ごとに持ちます。未指定の追加経路は1、defaultは従来のnotify.route_epochをそのまま使います。",
+    "runnerが公開する通知flagsに経路一覧と経路ごとの世代を載せ、接続側がDBを開かずに経路集合を読めるようにします。"
+  ],
+  "refs": [
+    "#543",
+    "mcs/notify/notify_scope.py",
+    "mcs/core/mcs_config.py",
+    "tests/notify/test_notify_routes.py",
+    "mcs/core/ledger_table_ddl.py",
+    "mcs/core/ledger_migrations.py",
+    "mcs/notify/notify_cards.py",
+    "mcs/notify/notify_card_renders.py",
+    "mcs/notify/notify_card_notices.py",
+    "adapters/common/spec.py",
+    "tests/core/test_initial_history_schema.py",
+    "mcs/notify/notify_transport.py",
+    "mcs/notify/notify_spool.py"
+  ]
+}

@@ -158,6 +158,14 @@ def test_secret_keys_nested_in_values_are_rejected(conf, tmp_path, changes):
     assert "synthetic-secret" not in conf.read_text()
 
 
+def test_route_epoch_route_ids_are_data_not_setting_keys():
+    epochs = {"token-renewal": 2, "secretary": 3}
+    assert settings_ops.validate_changes({"notify": {"route_epochs": epochs}}) is None
+    assert settings_ops.validate_changes({"notify.route_epochs": epochs}) is None
+    assert settings_ops.validate_changes(
+        {"notify": {"route_epochs": {"team": {"bot_token": "x"}}}}) == "settings_key_forbidden"
+
+
 def test_lineworks_user_ids_are_data_not_setting_keys():
     names = {"secretary@example.jp": "合成 秘書", "token-desk@example.jp": "合成 窓口"}
     assert settings_ops.validate_changes({"notify": {"lineworks": {"user_names": names}}}) is None

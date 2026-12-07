@@ -215,10 +215,11 @@ def _render_gates(db, card_id, cfg):
     card = notify_scope.card_row(db, card_id)
     if card is None:
         return None
-    if card["transport"] != notify_scope.active_transport(cfg):
+    route = notify_scope.route_by_id(cfg, card["route_id"])
+    if route is None or card["transport"] != route["transport"]:
         return None
     if card["transport"] in ("slack", "lineworks") \
-            and not notify_scope.scope_matches(card, notify_scope.delivery_scope(cfg) or {}):
+            and not notify_scope.scope_matches(card, notify_scope.route_scope(route)):
         return None
     if unsettled_attempt(db, card_id):
         return None
@@ -306,7 +307,7 @@ def _render_needed(db, card, latest, gens, cfg, now, force, waiting=frozenset())
     revoked owes Discord a delete (without this, archive-revoke left
     the message up forever), while an already-delivered revoke render
     must not re-issue."""
-    epoch_changed = latest is not None and latest["route_epoch"] != notify_scope.route_epoch(cfg)
+    epoch_changed = latest is not None and latest["route_epoch"] != notify_scope.route_epoch(cfg, card["route_id"])
     live = latest is not None and latest["state"] in LIVE_RENDER
     if live and latest["state"] in ("queued", "held") and (gens or epoch_changed):
         # a not-yet-sent render whose content is already stale is
@@ -320,7 +321,7 @@ def _render_needed(db, card, latest, gens, cfg, now, force, waiting=frozenset())
     # route_epoch bump (config changed) or fresh drift re-opens it
     suspended = (card["delivery_state"] == "update_failed"
                  and latest is not None
-                 and latest["route_epoch"] == notify_scope.route_epoch(cfg))
+                 and latest["route_epoch"] == notify_scope.route_epoch(cfg, card["route_id"]))
     unbound_intent = bool(_ready_intent_ids(db, card, unbound=True, waiting=waiting))
     if (card["kind"] == "patient_history" and latest is not None
             and now - latest["created_at"] < notify_history.UPDATE_SECONDS):
@@ -461,10 +462,11 @@ def _build_spec(db, card, content, op, rev, cfg, now, waiting=frozenset(), *,
          card["presentation_generation"], 1 if card["kind"] == "digest" else 0,
          json.dumps(content["shown"], ensure_ascii=False), now))
     content = {**content, "manifest_id": cur.lastrowid}
+    configured_scope = notify_scope.route_scope(notify_scope.route_by_id(cfg, card["route_id"])) or {}
     scope = (notify_scope.stored_scope(card)
              if card["transport"] in ("slack", "lineworks")
              or (card["message_id"] and card["channel_id"])
-             else (notify_scope.delivery_scope(cfg) or {}))
+             else configured_scope)
     event_ids = _ready_intent_ids(db, card, waiting=waiting)
     correlation = secrets.token_hex(16)
     spec = {
@@ -477,7 +479,7 @@ def _build_spec(db, card, content, op, rev, cfg, now, waiting=frozenset(), *,
         "presentation_generation": card["presentation_generation"],
         "ui_revision": card["ui_revision"],
         "delivery": {**scope, "intent_event_ids": event_ids,
-                     "route_epoch": notify_scope.route_epoch(cfg),
+                     "route_epoch": notify_scope.route_epoch(cfg, card["route_id"]),
                      "correlation": correlation},
     }
     # update/revoke target the bound Discord message — self-contained so
@@ -690,8 +692,8 @@ def _persist_render(db, card, spec, op, rev, now):
              profile,application_id,guild_id,channel_id,
              transport,team_id,
              spec_json,payload_hash,correlation,state,parts_state,
-             created_at,updated_at)
-           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'queued','pending',?,?)""",
+             created_at,updated_at,route_id)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'queued','pending',?,?,?)""",
         (spec["delivery_id"], card["card_id"], op, rev,
          spec["parts"]["manifest_id"],
          spec["delivery"]["route_epoch"],
@@ -701,7 +703,8 @@ def _persist_render(db, card, spec, op, rev, now):
          spec["delivery"].get("channel_id"),
          card["transport"], spec["delivery"].get("team_id"),
          canonical(spec).decode(),
-         payload_hash(spec), spec["delivery"]["correlation"], now, now))
+         payload_hash(spec), spec["delivery"]["correlation"], now, now,
+         card["route_id"]))
     notify_parts.seed_parts(db, spec, now)
     db.executemany(
         """UPDATE notification_intent_cards

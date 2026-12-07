@@ -73,15 +73,15 @@ def _persist_notice_render(db, spec, event_id, now) -> bool:
              route_epoch,profile,application_id,guild_id,
              channel_id,transport,team_id,spec_json,payload_hash,
              correlation,state,parts_state,intent_event_id,
-             created_at,updated_at)
+             created_at,updated_at,route_id)
            VALUES(?,NULL,'notice',?,NULL,?,?,?,?,?,?,?,?,?,?,
-                  'queued','pending',?,?,?)""",
+                  'queued','pending',?,?,?,?)""",
         (spec["delivery_id"], spec["render_rev"], delivery["route_epoch"],
          delivery.get("profile"), delivery.get("application_id"),
          delivery.get("guild_id"), delivery.get("channel_id"),
          delivery.get("transport", "discord"), delivery.get("team_id"),
          canonical(spec).decode(), payload_hash(spec), delivery["correlation"],
-         event_id, now, now))
+         event_id, now, now, delivery.get("route_id", "default")))
     notify_parts.seed_parts(db, spec, now)
     if any(not chunk.strip() for chunk in spec["parts"].get("thread_body_parts", [])):
         reason = "blank_part_unrepresentable"
@@ -149,9 +149,11 @@ def _cancel_moved_notices(db, event_id, renders, cfg, now) -> list:
 def _notice_route_moved(render, cfg) -> bool:
     """A queued notice aimed at a route the config no longer has (epoch,
     transport or destination changed) — begin would deny it forever."""
-    scope = notify_scope.delivery_scope(cfg) or {}
-    return (render["route_epoch"] != notify_scope.route_epoch(cfg)
-            or render["transport"] != notify_scope.active_transport(cfg)
+    route = notify_scope.route_by_id(cfg, render["route_id"])
+    scope = notify_scope.route_scope(route) or {}
+    return (route is None
+            or render["route_epoch"] != notify_scope.route_epoch(cfg, render["route_id"])
+            or render["transport"] != route["transport"]
             or any(render[k] != scope.get(k) for k in
                    ("application_id", "channel_id", "team_id", "guild_id")
                    if k in scope)
