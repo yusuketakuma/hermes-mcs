@@ -107,6 +107,48 @@ def split_immediate(db, project_id: int, message_ids: list[int], cfg) -> tuple[l
     return immediate, batchable
 
 
+
+def release_immediate(ledger, cfg, now: float) -> int:
+    """Move posts that became immediate out of every unsealed scheduled batch.
+
+    Reclassification and level changes are rare, so one bounded sweep at the
+    start of a flush is enough; removal and the immediate replacement event
+    land in one transaction, keeping exclusion atomic.
+    """
+    if settings(cfg) is None:
+        return 0
+    db = ledger.db
+    released = 0
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        rows = db.execute(
+            """SELECT o.event_id,o.project_id,o.payload FROM notify_outbox o
+               WHERE o.kind='new_messages' AND o.route='interactive'
+                 AND o.state IN ('pending','failed')
+                 AND NOT EXISTS(SELECT 1 FROM notification_intent_batches b
+                                WHERE b.event_id=o.event_id)
+               ORDER BY o.event_id LIMIT 100""").fetchall()
+        for row in rows:
+            payload = _batch_payload(row)
+            if payload is None:
+                continue
+            immediate, batchable = split_immediate(db, row["project_id"], payload["message_ids"], cfg)
+            if not immediate:
+                continue
+            replacement = ledger.outbox_add_tx(
+                "new_messages", row["project_id"], {"message_ids": sorted(immediate)},
+                next_try=now, route="interactive")
+            if batchable:
+                payload["message_ids"] = sorted(batchable)
+                db.execute("UPDATE notify_outbox SET payload=?,updated_at=? WHERE event_id=?",
+                           (json.dumps(payload, ensure_ascii=False), now, row["event_id"]))
+            else:
+                db.execute("""UPDATE notify_outbox SET state='accepted',next_try=NULL,
+                              accepted_ref=?,updated_at=? WHERE event_id=?""",
+                           (f"patient_batch_release:{replacement}", now, row["event_id"]))
+            released += len(immediate)
+    return released
+
 def apply(ledger, db, row, frozen: dict, cfg, now: float):
     """Delay batchable ids into one scheduled new_messages batch.
 

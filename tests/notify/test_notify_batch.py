@@ -125,3 +125,34 @@ def test_night_window_end_moves_to_the_morning(monkeypatch):
     from datetime import datetime
     from mcs_queries import JST
     assert datetime.fromtimestamp(end, JST).hour == 7
+
+
+def test_a_message_reclassified_urgent_leaves_the_batch_before_the_window(led):
+    _seed_thread(led)
+    routine(led, 100, 101)
+    level(led)
+    _dispatch(led, _intent(led), cfg=batch_cfg(), now=NOW)
+    batch = batch_events(led)[0]
+    _llm_extract(led, 101, {"urgency": "high", "urgency_evidence": ["至急"]})
+    assert notify_batch.release_immediate(led, batch_cfg(), NOW + 30) == 1
+    payload = json.loads(outbox(led, batch["event_id"])["payload"])
+    assert payload["message_ids"] == [100]
+    rows = led.db.execute(
+        "SELECT * FROM notify_outbox WHERE kind='new_messages' AND project_id=1 "
+        "AND event_id>? ORDER BY event_id DESC", (batch["event_id"],)).fetchall()
+    replacement = next(row for row in rows
+                       if json.loads(row["payload"]).get("message_ids") == [101])
+    assert replacement["state"] == "pending" and replacement["next_try"] == NOW + 30
+
+
+def test_returning_to_all_releases_everything_and_closes_the_batch(led):
+    _seed_thread(led)
+    routine(led, 100, 101)
+    level(led)
+    _dispatch(led, _intent(led), cfg=batch_cfg(), now=NOW)
+    batch = batch_events(led)[0]
+    level(led, "all")
+    assert notify_batch.release_immediate(led, batch_cfg(), NOW + 30) == 2
+    closed = outbox(led, batch["event_id"])
+    assert closed["state"] == "accepted" and closed["next_try"] is None
+    assert closed["accepted_ref"].startswith("patient_batch_release:")
