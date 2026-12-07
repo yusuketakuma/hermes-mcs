@@ -152,6 +152,16 @@ def _waiting(db, row, now) -> bool:
         and mcs_queries.current_message_facts(db, row["message_id"]) is None
 
 
+COUNTED = ("other", "attachment_only", "unfetched")   # buckets the text counts without listing
+
+
+def record_project_ids(record) -> list[int]:
+    """Every room the record lists or counts, so archiving any of them reaches the queued text."""
+    ids = {e["project_id"] for e in record["entries"]}
+    ids.update(int(pid) for pid in (record.get("project_counts") or {}))
+    return sorted(ids)
+
+
 def collect(db, cfg, since: float, now: float) -> dict | None:
     """The record for posts first seen from ``since``: the window ends at ``now`` or just before
     the first post still waiting for extraction. None when only waiting posts exist so far."""
@@ -163,19 +173,27 @@ def collect(db, cfg, since: float, now: float) -> dict | None:
     sig_cfg = (cfg or {}).get("signals")
     own_names = self_identity.self_sets(sig_cfg, db)[0]
     target_words = own_target_words(sig_cfg, db)
-    record = {"since": since, "until": until, "total": len(rows), "other": 0, "attachment_only": 0, "unfetched": 0,
-              "own": own_names[0] if own_names else None, "entries": []}
+    # project_counts keeps each room's share of the counted-only buckets, so a room archived
+    # before the send leaves the counts as well as the entries (text_without_archived)
+    record = {"since": since, "until": until, "total": len(rows), **dict.fromkeys(COUNTED, 0),
+              "own": own_names[0] if own_names else None, "entries": [], "project_counts": {}}
+
+    def count(row, bucket):
+        record[bucket] += 1
+        room = record["project_counts"].setdefault(str(row["project_id"]), dict.fromkeys(COUNTED, 0))
+        room[bucket] += 1
+
     for row in rows:
         facts = mcs_queries.current_message_facts(db, row["message_id"])
         if not (row["body_text"] or "").strip():
             # an empty fetched body is an attachment-only post (attachments are not read here);
             # an empty body not yet fetched is said to be not fetched, never "attachment only"
-            record["attachment_only" if row["body_state"] == "full" else "unfetched"] += 1
+            count(row, "attachment_only" if row["body_state"] == "full" else "unfetched")
             continue
         summary = _summary(db, row["message_id"], facts) if isinstance(facts, dict) else None
         section = "unsummarized" if not isinstance(facts, dict) else _section(facts, row, own_names, summary, target_words)
         if section == "other":
-            record["other"] += 1
+            count(row, "other")
             continue
         entry = {"section": section, "project_id": row["project_id"], "message_id": row["message_id"],
                  "posted_at": row["posted_at_ts"] or row["first_seen"], "summary": summary}
@@ -330,7 +348,7 @@ def maybe_issue(ledger, cfg, now=None) -> int:
             # the listed patients travel with the text; the record and its render inputs let the
             # send drop a patient archived meanwhile (text_without_archived) instead of the whole text
             ledger.outbox_add_tx(KIND, None, {"text": text, "slot": record["slot"],
-                                              "project_ids": sorted({e["project_id"] for e in record["entries"]}),
+                                              "project_ids": record_project_ids(record),
                                               "record_id": record_id, "render": render})
     return 1
 
@@ -352,6 +370,17 @@ def text_without_archived(db, payload, archived) -> str | None:
         return None
     kept = [entry for entry in record["entries"] if entry.get("project_id") not in archived]
     omitted = len(record["entries"]) - len(kept)
+    rooms = record.get("project_counts")
+    rooms = rooms if isinstance(rooms, dict) else {}
+    for pid in archived:
+        room = rooms.get(str(pid))
+        if not isinstance(room, dict):
+            continue
+        for bucket in COUNTED:
+            n = room.get(bucket)
+            if type(n) is int and 0 < n <= record.get(bucket, 0):
+                record[bucket] -= n
+                omitted += n
     record.update(entries=kept, total=record["total"] - omitted, archived_omitted=omitted)
     return render_text(db, record, subtext=render.get("subtext") is True, places=places,
                        privacy=render.get("privacy", "full"))
