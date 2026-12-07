@@ -81,18 +81,25 @@ def test_reopened_task_leaves_the_recorded_external_handling_generation(tmp_path
         with led.db:
             led.db.execute("INSERT INTO patients(project_id,patient_name) VALUES(1,'合成患者')")
             cur = led.db.execute("INSERT INTO requests(project_id,source_message_id,source_hash,title,due_date,status,revision,created_at,updated_at) "
-                                 "VALUES(1,1,'h','合成依頼','2000-01-01','done',3,1,1)")
+                                 "VALUES(1,1,'h','合成依頼','2000-01-01','open',2,1,1)")
             request_id = cur.lastrowid
+        followup_items.sync(led.db, {}, now=1_790_000_000)
+        source_key = f"task:{request_id}"
+        row = led.db.execute("SELECT first_seen_at,last_seen_at,closed_at FROM followup_items WHERE source_key=?", (source_key,)).fetchone()
+        assert row["first_seen_at"] == row["last_seen_at"] == 1_790_000_000 and row["closed_at"] is None
+        with led.db:
+            led.db.execute("UPDATE requests SET status='done',revision=3 WHERE request_id=?", (request_id,))
             led.artifact_add_tx("external_handling_v1", json.dumps({
                 "type": "external_handling_v1", "target_kind": "task", "request_id": request_id,
                 "expected_revision": 2, "channel": "phone", "reason": "電話で確認した"}), project_id=1)
-        followup_items.sync(led.db, {}, now=1_790_000_000)
+        followup_items.sync(led.db, {}, now=1_790_000_050)
         assert led.db.execute("SELECT count(*) FROM followup_items WHERE closed_at IS NULL").fetchone()[0] == 0
         with led.db:
             led.db.execute("UPDATE requests SET status='open',revision=4 WHERE request_id=?", (request_id,))
         followup_items.sync(led.db, {}, now=1_790_000_100)
-        row = led.db.execute("SELECT kind,closed_at FROM followup_items WHERE source_key=?", (f"task:{request_id}",)).fetchone()
+        row = led.db.execute("SELECT kind,first_seen_at,last_seen_at,closed_at FROM followup_items WHERE source_key=?", (source_key,)).fetchone()
         assert row["kind"] == "task" and row["closed_at"] is None
+        assert row["first_seen_at"] == 1_790_000_000 and row["last_seen_at"] == 1_790_000_100
     finally:
         led.close()
 
