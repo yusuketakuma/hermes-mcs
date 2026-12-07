@@ -173,7 +173,7 @@ def test_successful_key_fd_handoff_preserves_borrowed_descriptor(tmp_path, monke
 
     monkeypatch.setattr(backup.os, "dup", dup)
 
-    def offsite(snapshot, policy, read_key):
+    def offsite(snapshot, policy, read_key, *, homecare_snapshot=None, homecare_in_use=False):
         observed.append(read_key())
         return {"synthetic": "complete"}
 

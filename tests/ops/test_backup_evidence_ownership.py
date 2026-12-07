@@ -122,7 +122,7 @@ def test_cli_record_lock_spans_action_and_success_evidence(tmp_path, monkeypatch
         finally:
             os.close(fd)
 
-    def action(snapshot, actual_policy, read_key):
+    def action(snapshot, actual_policy, read_key, *, homecare_snapshot=None, homecare_in_use=False):
         locked()
         assert actual_policy is policy and read_key() == key
         calls.append("action")
