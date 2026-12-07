@@ -8,6 +8,8 @@ import support_diagnostics
 import setup_check_warnings
 import setup_doctor
 
+from ops_testkit import git_reads_or
+
 
 def observation(errors):
     return {"observed_at": 1000,
@@ -123,7 +125,8 @@ def test_doctor_share_cli_does_not_add_probes_or_change_exit(monkeypatch, capsys
         "python": "3.14.8", "sqlite": "3.51.3", "packages": {}})
     monkeypatch.setattr(setup_doctor.sqlite3, "sqlite_version_info", (3, 50, 4) if blocked else (3, 51, 3))
     monkeypatch.setattr(environment_diagnostics, "env_value", lambda *_a, **_k: pytest.fail("secret read"))
-    monkeypatch.setattr(lifecycle_io, "run_bounded", lambda *_a, **_k: pytest.fail("service probe"))
+    monkeypatch.setattr(lifecycle_io, "run_bounded",
+                        git_reads_or(lambda *_a, **_k: pytest.fail("service probe")))
     monkeypatch.setattr(local_llm, "bounded_request", lambda *_a, **_k: pytest.fail("network"))
     monkeypatch.setattr(setup_check_warnings, "_queue_warnings", lambda *_a, **_k: pytest.fail("database probe"))
     monkeypatch.setattr(environment_diagnostics, "source_status", lambda *_a, **_k: {
