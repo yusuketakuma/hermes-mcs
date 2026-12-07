@@ -8,6 +8,7 @@ import sqlite3
 import time
 import uuid
 
+import notify_assignment
 import notify_cards as cards
 import notify_scope
 import notify_spool
@@ -204,6 +205,10 @@ def _apply_notification_tx(db, req, cfg, now, specs, replay=None, measurement=No
         return {**base, "outcome": "rejected", "error": "interactive_off"}
     if card["delivery_state"] == "revoked":
         return {**base, "outcome": "rejected", "error": "card_revoked"}
+    if card["kind"] == "thread" and not notify_assignment.card_may_update(cfg, card):
+        # the route left the patient's audience: the card shows the stopped
+        # display, and a button minted before that reveals nothing more
+        return {**base, "outcome": "rejected", "error": "card_stopped"}
     if action in tokens.WRITE_ACTIONS - {"stamp", "stamp_press"} and (
             (tok["need_source_gen"] is not None
              and tok["need_source_gen"] != card["source_generation"])

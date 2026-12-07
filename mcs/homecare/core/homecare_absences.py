@@ -1,4 +1,6 @@
 """入院・外泊・短期入所など、訪問を一時的に考え直す期間を患者ごとに記録する。"""
+import hashlib
+import json
 import time
 
 import homecare_records as records
@@ -118,21 +120,35 @@ def _planned(db, row):
         (row["patient_id"], row["started_on"], row["ended_on"], row["ended_on"])).fetchall()
 
 
+def _digest(planned):
+    # The previewed visits and their versions: any visit added, cancelled or edited since changes it.
+    pairs = [[visit["visit_id"], visit["version"]] for visit in planned]
+    return hashlib.sha256(json.dumps(pairs, separators=(",", ":")).encode()).hexdigest()
+
+
 def planned_visits(db, absence_id):
-    """What a cancel of one absence would touch now: the number of its planned visits and their first and last day."""
+    """What a cancel of one absence would touch now: the number of its planned visits, their first and last day,
+    and the ``digest`` of exactly those visits that the cancel must send back."""
     row = absence(db, absence_id)
     planned = _planned(db, row)
     return {"absence": row, "count": len(planned), "open_ended": row["ended_on"] is None,
             "first_date": planned[0]["visit_date"] if planned else None,
-            "last_date": planned[-1]["visit_date"] if planned else None}
+            "last_date": planned[-1]["visit_date"] if planned else None, "digest": _digest(planned)}
 
 
-def cancel_visits(db, registry, absence_id, *, actor):
-    """Cancel every still-planned visit inside one absence in one transaction, in batches of at most 200 visits."""
+def cancel_visits(db, registry, absence_id, *, expected_digest, actor):
+    """Cancel the still-planned visits of one absence that the preview showed, in one transaction and batches of 200.
+
+    ``expected_digest`` is the preview's ``digest``; when the planned visits changed since, nothing is written
+    and ``batch_stale`` asks for a fresh preview."""
+    if not isinstance(expected_digest, str) or not expected_digest:
+        raise records.InvalidFields(["expected_digest"])
     with homecare_store.transaction(db):
         records.require_actor(db, actor)
         row = absence(db, absence_id)
         planned = _planned(db, row)
+        if _digest(planned) != expected_digest:
+            raise homecare_store.Conflict("batch_stale")
         updated, batch_ids = [], []
         # No request key: each cancel reads the visits planned now, so a repeat finds nothing left to cancel.
         for start in range(0, len(planned), visit_batches.MAX_OPERATIONS):

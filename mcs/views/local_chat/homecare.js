@@ -29,6 +29,7 @@ const HC_ERRORS = {version_conflict: "ほかの人が先に更新しました。
   already_assigned: "この職員はすでにこの役割の担当です。", admin_required: "この操作は管理者だけができます。",
   not_qualified: "この役割に必要な資格を持つ在籍中の職員を選んでください。", role_not_allowed: "この役割は今は使えません。", still_assigned: "担当を持っています。先に担当を交代するか外してください。", team_changed: "ほかの人が先に担当を変えました。最新のケアチームを読み直しました。",
   visit_not_qualified: "この種類の訪問を「実施」にできるのは、必要な資格を持つ職員だけです。記録する人と訪問した職員を確かめてください。",
+  event_crosses_midnight: "日付をまたぐ予定は1件では登録できません。その日の23:59までの予定と、翌日の00:00からの予定の2件に分けて登録してください。",
   actor_required: "操作者を選んでください。", invalid_fields: "入力を確認してください。", not_found: "記録が見つかりません。",
   project_not_allowed: "この MCS の患者は閲覧範囲の外です。",
   bad_request: "この操作は受け付けられませんでした。画面を読み直してから、もう一度やり直してください。", bad_scope: "この範囲は選べません。",
@@ -726,10 +727,14 @@ async function patientAbsences(box, patientId, reload, current) {
       const open = preview.open_ended ? `最終日が未定のため、${dayLabel(absence.started_on)}以降のすべての予定済みの訪問が対象です。` : "";
       if (!confirm(`${span}${open}よろしいですか？`)) return;
       try {
-        const {record} = await hcPost("absence.cancel-visits", {id: absence.absence_id});
+        const {record} = await hcPost("absence.cancel-visits", {id: absence.absence_id, expected_digest: preview.digest});
         await refreshAfterWrite(reload);
         box.prepend(el("p", `${record.count}件取り消しました。`, "hc-note"));
-      } catch (error) {fail(error);}
+      } catch (error) {
+        // a refused preview digest means confirming again; any other refused field keeps its own message
+        const stale = error.code === "invalid_fields" && (error.fields || []).includes("expected_digest");
+        fail(stale ? Object.assign(new Error(HC_ERRORS.batch_stale), {code: error.code}) : error);
+      }
     };
     const fix = el("button", "訂正", "text-button"); fix.type = "button"; fix.onclick = () => {edit.hidden = !edit.hidden;};
     row.append(cancel, fix);
@@ -1022,7 +1027,10 @@ function roundFailure(error, names) {
 function roundNotes(data) {
   const record = data.record || {}, warnings = data.warnings || [], notes = [];
   const list = rows => rows.map(row => `${row.name}・${ABSENCE_KINDS[row.absence_kind] || "不在"}`).join("、");
-  if (record.skipped?.length) notes.push(`入院・外泊・休止中の${record.skipped.length}名は含めていません（${list(record.skipped)}）。`);
+  // A resident is left out for an absence or because the patient's service is suspended or ended.
+  const away = (record.skipped || []).filter(row => row.absence_kind), inactive = (record.skipped || []).filter(row => !row.absence_kind);
+  if (away.length) notes.push(`入院・外泊・休止中の${away.length}名は含めていません（${list(away)}）。`);
+  if (inactive.length) notes.push(`利用が休止・終了の${inactive.length}名は含めていません（${inactive.map(row => `${row.name}・${PATIENT_STATUS[row.patient_status] || row.patient_status}`).join("、")}）。`);
   if (record.absent?.length) notes.push(`入院・外泊・休止中の入居者を含めています（${list(record.absent)}）。訪問できるか確かめてください。`);
   const busy = [...new Set(warnings.filter(row => row.code === "patient_has_visit").map(row => row.patient_name))];
   if (busy.length) notes.push(`${busy.join("、")}には、この日にほかの訪問も登録されています。`);
@@ -1286,7 +1294,12 @@ async function showToday() {
       if (hc.enabled && item.item_id) {
         const actions = el("div", null, "card-actions");
         for (const [action, label] of Object.entries(actionLabels)) {
-          const mark = marksByItem[item.item_id]?.[action];
+          // The item id survives a close and reopen, so a mark made before the item's latest (re)open is
+          // about the earlier occurrence: only a mark at or after ``opened_at`` counts as done now. A priority
+          // change (a due date passing) moves last_seen_at but not opened_at, so it keeps the mark.
+          const recorded = marksByItem[item.item_id]?.[action];
+          const opened = item.opened_at ?? item.last_seen_at;
+          const mark = recorded && !(recorded.marked_at < opened) ? recorded : null;
           const button = el("button", mark ? `${label}済み` : label, "button");
           button.disabled = Boolean(mark);
           button.onclick = async event => {
@@ -1308,7 +1321,9 @@ async function showToday() {
     if (cursor) params.cursor = cursor;
     const data = await api("followups", params);
     await appendItems(data);
-    if (!cursor && !data.items.length) list.append(el("p", "対応待ちの記録は見つかりませんでした。", "empty"));
+    // A snapshot from before the follow-up table existed has not computed them yet: that is not "none found".
+    if (!cursor && data.computed === false) list.append(el("p", "対応待ちはまだ集計されていません。次の更新の後に表示されます。", "empty"));
+    else if (!cursor && !data.items.length) list.append(el("p", "対応待ちの記録は見つかりませんでした。", "empty"));
     if (data.next_cursor) {
       const more = el("button", "さらに表示", "button");
       more.onclick = async () => {
@@ -1575,9 +1590,12 @@ function roundForm(facility) {
     const label = residentNamer(data.items);
     names = new Map(data.items.map(row => [row.patient_id, row.name]));
     choices.replaceChildren(...(data.items.length ? data.items.map(row => {
-      const item = el("label"), check = el("input"); check.type = "checkbox"; check.value = String(row.patient_id); check.checked = !row.absence_kind;
+      // Absent residents and those whose service is suspended or ended start unticked, as the default round leaves them out.
+      const inactive = row.patient_status && row.patient_status !== "active";
+      const item = el("label"), check = el("input"); check.type = "checkbox"; check.value = String(row.patient_id); check.checked = !row.absence_kind && !inactive;
       item.append(check, el("span", [label(row), row.room_label].filter(Boolean).join("・")));
       if (row.absence_kind) item.append(el("span", absentLabel(row.absence_kind), "visit-caution"));
+      if (inactive) item.append(el("span", `利用${PATIENT_STATUS[row.patient_status] || row.patient_status}`, "visit-caution"));
       return item;
     }) : [el("p", "この日にこの単位に入居している人はいません。", "hc-quiet")]));
     submit.disabled = !data.items.length;

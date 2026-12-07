@@ -40,6 +40,12 @@ def _read(db, route, params):
     return homecare_api.read(db, route, params, registry=REGISTRY, mcs_patients=list)
 
 
+def _cancel(db, actor, absence_id):
+    """Cancel an absence's planned visits the way the screen does: preview first, then send its digest back."""
+    digest = _read(db, "absence-visits", {"absence": str(absence_id)})["digest"]
+    return _write(db, "absence.cancel-visits", {"actor": actor, "id": absence_id, "expected_digest": digest})
+
+
 def _visit(db, actor, patient, day):
     return _write(db, "visit.create", {"actor": actor, "values": {"patient_id": patient, "kind": KIND,
                                                                   "visit_date": day}})["record"]
@@ -140,20 +146,56 @@ def test_a_second_cancel_cancels_a_newly_planned_visit_and_works_again_after_a_r
     patient = _patient(db, actor, "合成 三郎")
     first = _visit(db, actor, patient, "2026-06-16")
     absence = _absence(db, actor, patient, TODAY, "2026-06-30")
-    done = _write(db, "absence.cancel-visits", {"actor": actor, "id": absence["absence_id"]})["record"]
+    done = _cancel(db, actor, absence["absence_id"])["record"]
     assert done["count"] == 1 and len(done["batch_ids"]) == 1
     added = _visit(db, actor, patient, "2026-06-20")  # planned inside the period after the first cancel
-    again = _write(db, "absence.cancel-visits", {"actor": actor, "id": absence["absence_id"]})["record"]
+    again = _cancel(db, actor, absence["absence_id"])["record"]
     assert [row["visit_id"] for row in again["visits"]] == [added["visit_id"]]
     assert _status(db, added["visit_id"]) == "cancelled"
     _write(db, "visit-batch.revert", {"actor": actor, "id": done["batch_ids"][0]})
     assert _status(db, first["visit_id"]) == "planned"
-    third = _write(db, "absence.cancel-visits", {"actor": actor, "id": absence["absence_id"]})["record"]
+    third = _cancel(db, actor, absence["absence_id"])["record"]
     assert [row["visit_id"] for row in third["visits"]] == [first["visit_id"]]
     assert _status(db, first["visit_id"]) == "cancelled"
-    nothing = _write(db, "absence.cancel-visits", {"actor": actor, "id": absence["absence_id"]})["record"]
+    nothing = _cancel(db, actor, absence["absence_id"])["record"]
     assert nothing["count"] == 0 and nothing["batch_ids"] == []
     assert db.execute("SELECT count(*) FROM visit_batches WHERE kind='core.absence'").fetchone()[0] == 3
+
+
+def test_a_cancel_refuses_when_the_planned_visits_changed_after_the_preview(db):
+    """The confirm cancels what the preview showed: a visit added or edited since makes it batch_stale."""
+    actor = _actor(db)
+    patient = _patient(db, actor, "合成 確認後")
+    shown = _visit(db, actor, patient, "2026-06-16")
+    absence = _absence(db, actor, patient, TODAY, "2026-06-30")
+    preview = _read(db, "absence-visits", {"absence": str(absence["absence_id"])})
+    added = _visit(db, actor, patient, "2026-06-20")  # planned by someone else while the dialog was open
+    with pytest.raises(homecare_store.Conflict, match="batch_stale"):
+        _write(db, "absence.cancel-visits", {"actor": actor, "id": absence["absence_id"],
+                                             "expected_digest": preview["digest"]})
+    assert _status(db, shown["visit_id"]) == "planned" and _status(db, added["visit_id"]) == "planned"
+    assert db.execute("SELECT count(*) FROM visit_batches").fetchone()[0] == 0
+    assert db.execute("SELECT count(*) FROM visit_batch_items").fetchone()[0] == 0
+    # an edit of a previewed visit (its version moves) is stale too, and writes nothing either
+    edited = _read(db, "absence-visits", {"absence": str(absence["absence_id"])})
+    version = db.execute("SELECT version FROM visits WHERE visit_id=?", (shown["visit_id"],)).fetchone()[0]
+    _write(db, "visit.update", {"actor": actor, "id": shown["visit_id"], "values": {"note": "確認後の修正"},
+                                "expected_version": version})
+    events = db.execute("SELECT count(*) FROM audit_events").fetchone()[0]
+    with pytest.raises(homecare_store.Conflict, match="batch_stale"):
+        _write(db, "absence.cancel-visits", {"actor": actor, "id": absence["absence_id"],
+                                             "expected_digest": edited["digest"]})
+    assert _status(db, shown["visit_id"]) == "planned"
+    assert db.execute("SELECT count(*) FROM visit_batch_items").fetchone()[0] == 0
+    assert db.execute("SELECT count(*) FROM audit_events").fetchone()[0] == events
+    with pytest.raises(records.InvalidFields):
+        _write(db, "absence.cancel-visits", {"actor": actor, "id": absence["absence_id"]})
+    assert homecare_api.error_body(homecare_store.Conflict("batch_stale")) == {"error": "batch_stale"}
+    fresh = _read(db, "absence-visits", {"absence": str(absence["absence_id"])})
+    assert fresh["count"] == 2 and fresh["digest"] != preview["digest"]
+    done = _write(db, "absence.cancel-visits", {"actor": actor, "id": absence["absence_id"],
+                                                "expected_digest": fresh["digest"]})["record"]
+    assert [row["visit_id"] for row in done["visits"]] == [shown["visit_id"], added["visit_id"]]
 
 
 def test_more_than_200_planned_visits_are_cancelled_in_chunks_of_one_transaction(db):
@@ -166,7 +208,7 @@ def test_more_than_200_planned_visits_are_cancelled_in_chunks_of_one_transaction
             "patient_id": patient, "kind": KIND, "visit_date": day}} for day in chunk], actor=actor)
     absence = _absence(db, actor, patient, days[0])
     assert _read(db, "absence-visits", {"absence": str(absence["absence_id"])})["count"] == 201
-    result = _write(db, "absence.cancel-visits", {"actor": actor, "id": absence["absence_id"]})["record"]
+    result = _cancel(db, actor, absence["absence_id"])["record"]
     assert result["count"] == 201 and len(result["batch_ids"]) == 2
     assert db.execute("SELECT count(*) FROM visits WHERE status='planned'").fetchone()[0] == 0
     listed = _read(db, "visit-batches", {"absence": str(absence["absence_id"])})["items"]
@@ -193,7 +235,7 @@ def test_a_cancel_that_fails_part_way_leaves_every_chunk_unwritten(db, monkeypat
 
     monkeypatch.setattr(visit_batches, "apply_tx", second_fails)
     with pytest.raises(homecare_store.Conflict):
-        _write(db, "absence.cancel-visits", {"actor": actor, "id": absence["absence_id"]})
+        _cancel(db, actor, absence["absence_id"])
     assert db.execute("SELECT count(*) FROM visits WHERE status='cancelled'").fetchone()[0] == 0
     assert db.execute("SELECT count(*) FROM visit_batches WHERE kind='core.absence'").fetchone()[0] == 0
 
@@ -207,7 +249,7 @@ def test_batch_routes_list_filter_plan_and_revert_with_their_error_codes(db):
     inside = _visit(db, actor, patient, "2026-06-16")
     elsewhere = _visit(db, actor, other, "2026-06-17")
     absence = _absence(db, actor, patient, TODAY, "2026-06-30")
-    cancel = _write(db, "absence.cancel-visits", {"actor": actor, "id": absence["absence_id"]})["record"]
+    cancel = _cancel(db, actor, absence["absence_id"])["record"]
     reassign = visit_batches.apply(db, REGISTRY, "core.reassign", [{
         "op": "update", "visit_id": elsewhere["visit_id"], "values": {"start_time": "09:00"},
         "expected_version": elsewhere["version"]}], actor=actor)["batch"]
@@ -250,7 +292,7 @@ def test_a_partly_revertible_batch_stays_confirmed_and_a_second_revert_has_nothi
     patient = _patient(db, actor, "合成 一部")
     first, second = _visit(db, actor, patient, "2026-06-16"), _visit(db, actor, patient, "2026-06-17")
     absence = _absence(db, actor, patient, TODAY, "2026-06-30")
-    batch_id = _write(db, "absence.cancel-visits", {"actor": actor, "id": absence["absence_id"]})["record"]["batch_ids"][0]
+    batch_id = _cancel(db, actor, absence["absence_id"])["record"]["batch_ids"][0]
     changed = db.execute("SELECT version FROM visits WHERE visit_id=?", (second["visit_id"],)).fetchone()[0]
     _write(db, "visit.update", {"actor": actor, "id": second["visit_id"], "values": {"note": "人が修正"},
                                 "expected_version": changed})
@@ -278,7 +320,7 @@ def test_a_visit_whose_round_is_no_longer_planned_is_not_reverted(db):
     created = _write(db, "round.create", {"actor": actor, "values": {
         "facility_id": facility, "staff_id": actor, "round_date": "2026-06-16", "kind": KIND}})["record"]
     absence = _absence(db, actor, patient, TODAY, "2026-06-30")
-    batch_id = _write(db, "absence.cancel-visits", {"actor": actor, "id": absence["absence_id"]})["record"]["batch_ids"][0]
+    batch_id = _cancel(db, actor, absence["absence_id"])["record"]["batch_ids"][0]
     db.execute("UPDATE visit_rounds SET status='cancelled' WHERE round_id=?", (created["round_id"],))
     db.commit()
     plan = visit_batches.revert_plan(db, batch_id)

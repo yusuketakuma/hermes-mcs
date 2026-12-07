@@ -11,6 +11,7 @@ import re
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+import chat_destination
 from mcs_util import UnreadableConfig
 
 JST = ZoneInfo("Asia/Tokyo")
@@ -77,15 +78,18 @@ def config_problems(value) -> list[str]:
 
 
 def patient_and_ops_targets(cfg) -> set:
-    """The patient/ops destinations a summary must never share: text targets and the card channel."""
-    found = {t.strip() for t in ((cfg or {}).get("notify_target"), (cfg or {}).get("notify_system_target"))
-             if isinstance(t, str)}
-    notify = (cfg or {}).get("notify")
-    transport = notify.get("interactive") if isinstance(notify, dict) else None
-    scope = notify.get(transport) if transport in ("slack", "discord") else None
-    if isinstance(scope, dict) and isinstance(scope.get("channel_id"), str):
-        found.add(f"{transport}:{scope['channel_id'].strip()}")
+    """The destination identities a summary must never share: the patient and ops text targets,
+    the card channel (LINE WORKS card room included) and every ``notify.routes`` channel."""
+    found = {key for key in (chat_destination.target_identity((cfg or {}).get(name))
+                             for name in ("notify_target", "notify_system_target")) if key is not None}
+    found.update(chat_destination.route_identities((cfg or {}).get("notify")))
     return found
+
+
+def shares_patient_destination(cfg, value) -> bool:
+    """Whether a summary target names a patient/ops/card/route destination, however it is spelled."""
+    key = chat_destination.target_identity(value)
+    return key is not None and key in patient_and_ops_targets(cfg)
 
 
 def configured_target(cfg) -> str | None:
@@ -99,7 +103,7 @@ def configured_target(cfg) -> str | None:
 def target(cfg) -> str | None:
     """The dedicated chat destination of an enabled summary; never the patient channel."""
     value = configured_target(cfg)
-    if not (value and _TARGET.fullmatch(value)) or value in patient_and_ops_targets(cfg):
+    if not (value and _TARGET.fullmatch(value)) or shares_patient_destination(cfg, value):
         return None                 # a shared channel would carry patient names to the wrong readers
     return value
 

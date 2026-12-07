@@ -7,7 +7,11 @@ from typing import TypedDict
 
 from mcs_util import HOME
 
-GATEWAY_SOURCE_DIRS = ("hermes_plugin", "adapters/common", "adapters/slack", "adapters/discord", "mcs")
+# Sources each long-running process loads once at start; a change under them needs that process restarted.
+# The gateway's register() takes the runtime entry lock through adapters/sdc and holds it for its lifetime.
+GATEWAY_SOURCE_DIRS = ("hermes_plugin", "adapters/common", "adapters/slack", "adapters/discord", "adapters/sdc", "mcs")
+# The resident patient workspace (ai.mcs.local-chat) runs mcs/ops/mcs_local_chat.py and serves mcs/views/local_chat.
+LOCAL_CHAT_SOURCE_DIRS = ("mcs",)
 
 
 def mode(cfg: dict) -> str:

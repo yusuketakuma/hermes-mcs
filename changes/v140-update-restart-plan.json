@@ -1,0 +1,19 @@
+{
+  "category": "fixed",
+  "title": "更新後も患者ワークスペースが古いプログラムのまま動き続ける問題を修正",
+  "summary": "他の端末から使う患者ワークスペース（ai.mcs.local-chat）を設定している Mac では、更新・巻戻しでプログラムが変わると、適用の services 段階でワークスペースを読み込み直すようになりました。これまでは設定（ポート・経路ファイル）が変わらない限り旧版のまま動き続け、新しい画面が旧版にない操作を呼んで使えなくなることがありました。",
+  "upgrade": "追加操作は不要です。この版を含む更新では、適用の services 段階がワークスペースを1回読み込み直します（他の端末から使う設定をした Mac だけ）。その Mac では plan の restarts に local_chat が出ないときも、更新後に ai.mcs.local-chat が新しいプロセスとして起動したことを確かめてください（設定・経路ファイルの変更でも読み込み直し、以前の処理がまだ動いていれば次の services まで待ちます）。",
+  "details": [
+    "ワークスペースの起動設定に含める設定の要約に mcs/ 配下のプログラム（画面のファイルを含む。キャッシュは除く）を加え、変わったときに既存の読み込み直し経路で再起動します。",
+    "更新計画（plan）の restarts に local_chat を加え、ワークスペースを設定した Mac で mcs/ が変わる更新を示します（macOS 以外では示しません）。",
+    "Hermes の gateway と LINE WORKS アダプターが起動時に読む実行入口の固定処理（adapters/sdc）を、再起動が必要な変更の判定と、稼働中のサービスより新しいプログラムの診断に含めます。"
+  ],
+  "refs": [
+    "mcs/core/mcs_runtime.py",
+    "mcs/ops/update/update_planning.py",
+    "mcs/ops/services/service_management.py",
+    "mcs/ops/diagnostics/environment_diagnostics.py",
+    "mcs/ops/update/update_policy.py",
+    "docs/guides/UPGRADE_AGENT.md"
+  ]
+}

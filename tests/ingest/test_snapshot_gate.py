@@ -1289,3 +1289,144 @@ def test_snapshot_worker_validation_error_that_also_loses_the_lock_stays_an_erro
     assert out["snapshot_failure"]["child_unreaped"] is True
     assert "reason" not in out["snapshot_failure"]
     assert "snapshot_deferred" not in out
+
+
+def _spawning_env(tmp_path, monkeypatch):
+    """Commands worker with the real SNAPSHOT_MIN_INTERVAL_S, counting the
+    publisher processes it would start."""
+    db, fd, copies = _commands_env(tmp_path, monkeypatch)
+    monkeypatch.setattr(maintenance, 'SNAPSHOT_MIN_INTERVAL_S', 900)
+    spawned = []
+    monkeypatch.setattr(run_command_modes, '_spawn_snapshot_publish',
+                        lambda: spawned.append(True) or True)
+    return db, fd, copies, spawned
+
+
+def _commands_passes(fd, capsys, passes):
+    """Run commands passes (the first on the held ``fd``); their snapshot states."""
+    states = []
+    for index in range(passes):
+        if index:
+            fd = run_check.acquire_run_lock(run_check.LOCKFILE)
+        code, out = _commands_run(fd, capsys)
+        assert code == 0
+        states.append(out.get("snapshot_state"))
+    return states
+
+
+def test_idle_ledger_past_the_interval_starts_no_publisher_per_pass(tmp_path, monkeypatch, capsys):
+    """An unchanged ledger whose last publish is SNAPSHOT_MIN_INTERVAL_S old
+    leaves nothing for the publisher ('unchanged' writes no marker), so the
+    commands passes start none; the first change then starts exactly one."""
+    db, fd, copies, spawned = _spawning_env(tmp_path, monkeypatch)
+    try:
+        _age_published_marker(1000)
+        assert _commands_passes(fd, capsys, 5) == [None] * 5
+        assert spawned == []
+        db.save_messages([_message(2, body="合成の追記")])
+        fd = run_check.acquire_run_lock(run_check.LOCKFILE)
+        assert _commands_passes(fd, capsys, 1) == ["spawned"]
+        fd = run_check.acquire_run_lock(run_check.LOCKFILE)
+        code, out = _snapshot_run(fd, capsys)
+        assert code == 0 and out["snapshot_state"] == "published" and copies == [True]
+        fd = run_check.acquire_run_lock(run_check.LOCKFILE)
+        assert _commands_passes(fd, capsys, 3) == [None] * 3
+        assert spawned == [True]
+    finally:
+        db.close()
+
+
+def test_background_mark_within_the_interval_starts_no_publisher_until_due(
+        tmp_path, monkeypatch, capsys):
+    """A background dirty mark the publisher would defer starts no process on
+    each pass; once the interval passed it starts one, and an urgent change
+    starts one at once."""
+    db, fd, copies, spawned = _spawning_env(tmp_path, monkeypatch)
+    try:
+        _age_published_marker(60)
+        db.save_messages([_message(2, body="合成の追記")])
+        with db.db:
+            notify_cards.mark_snapshot_dirty(db.db)
+        assert _commands_passes(fd, capsys, 3) == [None] * 3
+        _age_published_marker(maintenance.SNAPSHOT_MIN_INTERVAL_S + 1)
+        fd = run_check.acquire_run_lock(run_check.LOCKFILE)
+        assert _commands_passes(fd, capsys, 1) == ["spawned"]
+        _age_published_marker(60)
+        with db.db:
+            db.db.execute("INSERT INTO command_receipts VALUES('urgent','h',1,NULL,'applied','{}',?)",
+                          (time.time(),))
+        fd = run_check.acquire_run_lock(run_check.LOCKFILE)
+        assert _commands_passes(fd, capsys, 1) == ["spawned"]
+        assert spawned == [True, True] and copies == []
+    finally:
+        db.close()
+
+
+def test_running_publisher_fence_starts_no_second_publisher(tmp_path, monkeypatch, capsys):
+    """A publisher mid-copy holds the publication fence: even an urgent change
+    starts no second process until it lets go."""
+    db, fd, copies, spawned = _spawning_env(tmp_path, monkeypatch)
+    try:
+        with db.db:
+            notify_cards.mark_snapshot_dirty(db.db)
+            db.db.execute("INSERT INTO command_receipts VALUES('urgent','h',1,NULL,'applied','{}',?)",
+                          (time.time(),))
+        with snapshots._publication_lock(maintenance.SNAPSHOT_DIR) as fence:
+            assert fence is not None
+            assert _commands_passes(fd, capsys, 2) == [None, None]
+        assert spawned == []
+        fd = run_check.acquire_run_lock(run_check.LOCKFILE)
+        assert _commands_passes(fd, capsys, 1) == ["spawned"]
+    finally:
+        db.close()
+
+
+def test_unreadable_or_late_signature_starts_no_publisher(tmp_path, monkeypatch, capsys):
+    """A changed ledger past the interval is due, but not when its signature is
+    unreadable (left to the tick) or misses the commands pass's deadline."""
+    db, fd, copies, spawned = _spawning_env(tmp_path, monkeypatch)
+    try:
+        _age_published_marker(1000)
+        db.save_messages([_message(2, body="合成の追記")])
+        assert maintenance.commands_publish_due(run_check.DB, dirty=False) is True
+        assert maintenance.commands_publish_due(run_check.DB, dirty=False,
+                                                deadline=time.monotonic() - 1) is False
+        monkeypatch.setattr(maintenance, "_content_signature", lambda *a, **kw: None)
+        assert maintenance.commands_publish_due(run_check.DB, dirty=False) is False
+    finally:
+        os.close(fd)
+        db.close()
+
+
+@pytest.mark.parametrize("cause", ["disk_low", "window_insufficient"])
+def test_deferred_commands_publish_waits_the_retry_cooldown(tmp_path, monkeypatch, capsys, cause):
+    """A due publish deferred for low disk or a too-short window is retried
+    after the cooldown, not by a new publisher on every pass; a later urgent
+    change is not held."""
+    db, fd, copies, spawned = _spawning_env(tmp_path, monkeypatch)
+    if cause == "disk_low":
+        usage = maintenance.shutil.disk_usage(tmp_path)
+        monkeypatch.setattr(maintenance.shutil, "disk_usage",
+                            lambda path: usage._replace(free=0))
+    window = snapshots.SNAPSHOT_MIN_WINDOW_S / 2 if cause == "window_insufficient" else None
+    try:
+        _age_published_marker(1000)
+        db.save_messages([_message(2, body="合成の追記")])
+        assert _commands_passes(fd, capsys, 1) == ["spawned"]
+        fd = run_check.acquire_run_lock(run_check.LOCKFILE)
+        code, out = _snapshot_run(fd, capsys, window)
+        assert code == 0 and out["snapshot_state"] == "deferred" and copies == []
+        fd = run_check.acquire_run_lock(run_check.LOCKFILE)
+        assert _commands_passes(fd, capsys, 3) == [None] * 3
+        fd = run_check.acquire_run_lock(run_check.LOCKFILE)
+        code, out = _snapshot_run(fd, capsys)
+        assert out["snapshot_state"] == "retry_deferred"
+        assert out["snapshot_retry_reason"] == "snapshot_retry_cooldown"
+        with db.db:
+            db.db.execute("INSERT INTO command_receipts VALUES('urgent','h',1,NULL,'applied','{}',?)",
+                          (time.time(),))
+        fd = run_check.acquire_run_lock(run_check.LOCKFILE)
+        assert _commands_passes(fd, capsys, 1) == ["spawned"]
+        assert spawned == [True, True]
+    finally:
+        db.close()
