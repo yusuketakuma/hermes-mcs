@@ -23,6 +23,10 @@ import time
 from typing import TypedDict
 
 from ledger import SCHEMA_VERSION, valid_mcs_db
+import homecare_catalog
+import homecare_modules
+import homecare_store
+import local_backup
 from ledger_static_contract import static_contract_ok
 from maintenance_errors import MaintenanceError
 from mcs_queries import REPLY_GAP
@@ -44,6 +48,19 @@ class Inventory(_InventoryFormat):
     metrics: dict[str, int | float | None]
     jobs: dict[str, dict[str, int]] | None
     last_successful_run: float | None
+
+
+class HomecareInventory(TypedDict):
+    migrations: dict[str, int]
+    counts: dict[str, int | None]
+
+
+HOMECARE_COUNT_TABLES = (
+    "schema_migrations",
+    "staff", "staff_qualifications", "patients", "care_team", "patient_mcs_links",
+    "audit_events", "visits", "patient_absences", "patient_locations", "facilities",
+    "pharmacy_prescriptions", "pharmacy_prescription_lines",
+)
 
 
 
@@ -91,7 +108,8 @@ FAILURE_CODES = frozenset({
     "backup_trusted_receipt_required", "backup_periodic_state_unverified",
     "backup_periodic_capacity", "backup_periodic_hold",
     "backup_local_name_invalid", "backup_restore_copy_mismatch", "backup_restore_disk_low",
-    "backup_homecare_schema_invalid",
+    "backup_homecare_schema_invalid", "backup_homecare_pair_required",
+    "backup_homecare_generation_mismatch", "backup_group_size_exceeded",
 })
 
 
@@ -540,7 +558,8 @@ def _bounded_inventory_schema(db: sqlite3.Connection) -> None:
 
 
 @contextmanager
-def _inventory_connection(path: Path, max_steps: int | None, deadline: float | None):
+def _inventory_connection(path: Path, max_steps: int | None, deadline: float | None,
+                          schema_check=_bounded_inventory_schema):
     """Own and close one immutable readonly connection; never borrow or commit.
 
     A supplied budget covers schema validation and every query. Exhaustion is
@@ -566,7 +585,8 @@ def _inventory_connection(path: Path, max_steps: int | None, deadline: float | N
                 db.execute("PRAGMA temp_store=MEMORY")
                 db.execute("PRAGMA query_only=ON")
                 db.execute("PRAGMA busy_timeout=0")
-                _bounded_inventory_schema(db)
+                if schema_check is not None:
+                    schema_check(db)
             yield db
             if max_steps is not None and deadline is not None and time.monotonic() >= deadline:
                 raise _InspectionBudgetExhausted("backup_inspection_budget_exhausted")
@@ -674,6 +694,54 @@ def inventory_snapshot(path: Path, *, version: int = 2, max_steps: int | None = 
         return result
 
 
+def homecare_inventory_snapshot(path: Path, *, max_steps: int | None = None,
+                                deadline: float | None = None) -> HomecareInventory:
+    """Validate a static home-care DB and report migrations and fixed redacted table counts."""
+    with _inventory_connection(path, max_steps, deadline, schema_check=None) as db:
+        if not local_backup.homecare_integrity_ok(db, full=True):
+            raise BackupError("backup_integrity_failed")
+        migrations = local_backup.homecare_migrations(db)
+        known_modules = {"core", *homecare_catalog.AVAILABLE}
+        if (migrations is None or any(
+                module not in known_modules
+                or re.fullmatch(r"[a-z][a-z0-9]{1,30}", module) is None
+                or type(number) is not int or number < 1
+                for module, number in migrations.items())):
+            raise BackupError("backup_homecare_schema_invalid")
+        tables = {row[0] for row in db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        counts = {table: db.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]
+                  if table in tables else None for table in HOMECARE_COUNT_TABLES}
+        rows = db.execute("SELECT module,number,name,sha256 FROM schema_migrations").fetchall()
+        migration_sql = {"core": homecare_store.migrations(homecare_modules.CORE.migrations),
+                         **{name: homecare_store.migrations(module.migrations)
+                            for name, module in homecare_catalog.AVAILABLE.items()}}
+        seen = set()
+        for module, number, name, digest in rows:
+            known = migration_sql.get(module, [])
+            if (type(number) is not int or not 1 <= number <= len(known)
+                    or (module, number) in seen):
+                raise BackupError("backup_homecare_schema_invalid")
+            seen.add((module, number))
+            expected_name, sql = known[number - 1][1:]
+            if (name, digest) != (expected_name, hashlib.sha256(sql.encode()).hexdigest()):
+                raise BackupError("backup_homecare_schema_invalid")
+        for module, highest in migrations.items():
+            if {number for row_module, number in seen if row_module == module} != set(range(1, highest + 1)):
+                raise BackupError("backup_homecare_schema_invalid")
+        return {"migrations": migrations, "counts": counts}
+
+
+def homecare_inventory_matches(path: Path, expected: HomecareInventory, *,
+                               max_steps: int | None = None,
+                               deadline: float | None = None) -> bool:
+    """Compare the fixed redacted home-care inventory saved in the bundle."""
+    if not isinstance(expected, dict) or set(expected) != {"migrations", "counts"}:
+        return False
+    return homecare_inventory_snapshot(
+        path, max_steps=max_steps, deadline=deadline) == expected
+
+
 def inventory_matches(path: Path, expected: Inventory, *, max_steps: int | None = None,
                       deadline: float | None = None) -> bool:
     """Compare every inventory field using only the saved inventory's format."""
@@ -717,6 +785,51 @@ def latest_snapshot(directory: str) -> str:
 
 
 
+_LEDGER_DAILY = re.compile(r"ledger-(\d{8})\.db")
+_HOMECARE_DAILY = re.compile(r"homecare-(\d{8})\.db")
+
+
+def _daily_generation(path: Path, pattern) -> str | None:
+    match = pattern.fullmatch(path.name)
+    return match.group(1) if match is not None else None
+
+
+def _homecare_presence_evidence(source: Path) -> bool:
+    """Local evidence that this site uses home-care records; never proof of a pair."""
+    try:
+        if any(_HOMECARE_DAILY.fullmatch(path.name) for path in source.parent.iterdir()):
+            return True
+    except OSError:
+        # Pair presence is unknown when the snapshot directory cannot be scanned.
+        return True
+    if source.parent.name in ("backups", "snapshots"):
+        return os.path.lexists(source.parent.parent / "homecare.db")
+    return False
+
+
+def paired_homecare_snapshot(snapshot: str, explicit: str | None = None) -> str | None:
+    """Resolve the explicitly paired same-day home-care backup, or fail closed.
+
+    Only the generated daily names carry generation semantics. An arbitrary
+    ledger file is never silently paired with an unrelated home-care copy.
+    """
+    source = Path(snapshot)
+    ledger_day = _daily_generation(source, _LEDGER_DAILY)
+    if explicit is not None:
+        paired = Path(explicit)
+        homecare_day = _daily_generation(paired, _HOMECARE_DAILY)
+        if ledger_day is None or homecare_day != ledger_day:
+            raise BackupError("backup_homecare_generation_mismatch")
+        return str(paired)
+    if ledger_day is not None:
+        candidate = source.with_name(f"homecare-{ledger_day}.db")
+        if os.path.lexists(candidate):
+            return str(candidate)
+    if _homecare_presence_evidence(source):
+        raise BackupError("backup_homecare_pair_required")
+    return None
+
+
 class ReadinessPlan(TypedDict):
     v: int
     operation: str
@@ -726,7 +839,7 @@ class ReadinessPlan(TypedDict):
     inspection_status: str
     blockers: list[str]
     unknowns: list[str]
-    facts: dict[str, int | float | bool | None | Inventory]
+    facts: dict[str, int | float | bool | str | None | Inventory | HomecareInventory]
     human_decisions: list[str]
 
 
@@ -762,8 +875,7 @@ def _inspection_signature(st: os.stat_result) -> tuple[int, ...]:
 
 
 def _snapshot_info(snapshot: str, policy: BackupPolicy, *,
-                   max_steps: int = 10_000_000, max_seconds: float = 5.0
-                   ) -> tuple[int, Inventory]:
+                   max_steps: int, deadline: float) -> tuple[int, Inventory]:
     """Inspect one private static candidate using the existing SQLite inventory."""
     source = Path(snapshot)
     require_private_directory(source.parent)
@@ -775,7 +887,7 @@ def _snapshot_info(snapshot: str, policy: BackupPolicy, *,
         raise BackupError("backup_static_snapshot_required")
     before_hash, before = _inspection_hash(source, policy.max_snapshot_bytes)
     inventory = inventory_snapshot(
-        source, max_steps=max_steps, deadline=time.monotonic() + max_seconds)
+        source, max_steps=max_steps, deadline=deadline)
     after_hash, after = _inspection_hash(source, policy.max_snapshot_bytes)
     if (before_hash != after_hash
             or _inspection_signature(before) != _inspection_signature(after)
@@ -786,9 +898,32 @@ def _snapshot_info(snapshot: str, policy: BackupPolicy, *,
 
 
 
+def _homecare_snapshot_info(snapshot: str, policy: BackupPolicy, *,
+                            max_steps: int, deadline: float) -> tuple[int, HomecareInventory]:
+    """Inspect one private static home-care candidate using the static-copy fence."""
+    source = Path(snapshot)
+    require_private_directory(source.parent)
+    st = source.lstat()
+    if (source.resolve() != source or not source.is_absolute()
+            or not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid()
+            or stat.S_IMODE(st.st_mode) != 0o600
+            or has_sqlite_sidecars(source)):
+        raise BackupError("backup_static_snapshot_required")
+    before_hash, before = _inspection_hash(source, policy.max_snapshot_bytes)
+    inventory = homecare_inventory_snapshot(
+        source, max_steps=max_steps, deadline=deadline)
+    after_hash, after = _inspection_hash(source, policy.max_snapshot_bytes)
+    if (before_hash != after_hash
+            or _inspection_signature(before) != _inspection_signature(after)
+            or has_sqlite_sidecars(source)):
+        raise BackupError("backup_source_changed")
+    return after.st_size, inventory
+
+
 def plan(policy_path: str | Path, *, snapshot: str | None = None,
          state_dir: str | None = None, destination: str | None = None,
          bundle: str | None = None, expected_sha256: str | None = None,
+         homecare_snapshot: str | None = None,
          max_steps: int = 10_000_000, max_seconds: float = 5.0
          ) -> ReadinessPlan:
     """Read explicit readiness facts; no keys, locks, writes or authorization."""
@@ -877,8 +1012,9 @@ def plan(policy_path: str | Path, *, snapshot: str | None = None,
             if state_dir is not None and (
                     source.parent == records.root or records.root.is_relative_to(source.parent)):
                 raise BackupError("backup_source_requires_separate_directory")
+            deadline = time.monotonic() + max_seconds
             size, inventory = _snapshot_info(
-                snapshot, policy, max_steps=max_steps, max_seconds=max_seconds)
+                snapshot, policy, max_steps=max_steps, deadline=deadline)
             source_at = inventory["last_successful_run"]
             assert source_at is not None  # _snapshot_info enforces _fresh.
             facts.update(source_bytes=size, source_inventory=inventory,
@@ -887,11 +1023,24 @@ def plan(policy_path: str | Path, *, snapshot: str | None = None,
                          source_free_bytes=shutil.disk_usage(source.parent).free,
                          source_and_medium_same_device=source.stat().st_dev == medium.stat().st_dev,
                          attachment_payloads_included=False,
+                         homecare_files_included=False,
                          source_completeness_proven=False)
+            paired = paired_homecare_snapshot(snapshot, explicit=homecare_snapshot)
+            plain_size = size
+            if paired is not None:
+                homecare_size, homecare_inventory = _homecare_snapshot_info(
+                    paired, policy, max_steps=max_steps, deadline=deadline)
+                facts.update(homecare_source_bytes=homecare_size,
+                             homecare_inventory=homecare_inventory,
+                             homecare_inventory_complete=True,
+                             group_generation=_daily_generation(Path(paired), _HOMECARE_DAILY))
+                plain_size += homecare_size
+                if plain_size > policy.max_snapshot_bytes:
+                    report["blockers"].append("backup_group_size_exceeded")
             report["inspection_status"] = "complete"
             # An offsite run retains at least a plain source copy in scratch.
             # Other intermediates/readback add space; no arbitrary multiplier.
-            if destination is None and shutil.disk_usage(scratch).free < size:
+            if destination is None and shutil.disk_usage(scratch).free < plain_size:
                 report["blockers"].append("backup_scratch_below_plain_copy_lower_bound")
         elif destination is None:
             report["unknowns"].append("backup_explicit_snapshot_not_inspected")

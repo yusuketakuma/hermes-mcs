@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
 """Authenticated encrypted SQLite snapshots and isolated, held restore drills.
 
-Format v1: MAGIC | uint32be JSON length | canonical JSON | OpenSSL Salted__
+Format v1/v2: MAGIC | uint32be JSON length | canonical JSON | OpenSSL Salted__
 AES-256-CBC ciphertext (8-byte salt) | HMAC-SHA256. The MAC covers EVERYTHING
 before the tag, including lengths, algorithms, metadata and the salt deriving
 the IV. Encryption uses the hex encoding of a caller-supplied 32-byte random
 key as the OpenSSL stdin password, PBKDF2-SHA256/600000. The independent MAC
 key uses PBKDF2-SHA256/600000 with a domain-separated random 32-byte salt.
-Authentication and a separately trusted full-file SHA256 receipt are checked
+Format v1 is one gzip-compressed ledger snapshot. Format v2 is one gzip-compressed
+group payload: a fixed magic, then ledger.db and homecare.db bytes in manifest
+order, explicitly pairing the same local daily-backup generation. Authentication
+and a separately trusted full-file SHA256 receipt are checked
 BEFORE decryption; a receipt obtained from the same untrusted medium does not
-protect against replay. No credentials, config files or attachment bodies
-are collected. Database contents, including stored attachment hashes, survive.
+protect against replay. No credentials, config files, attachment bodies or
+data/homecare_files are collected. Database contents, including stored
+attachment hashes, survive.
 
 All paths and owner policy are explicit. Directories must already exist and
 be private; destination device/inode pins reject absent/replaced mounts.
@@ -47,7 +51,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Callable, Protocol, TypedDict
+from typing import Callable, NotRequired, Protocol, TypedDict
 import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -67,21 +71,31 @@ CHUNK = 65536
 MAX_HEADER = 65536
 MAX_REASON = 2000  # keeps the escrow witness well under MAX_HEADER
 SUITE = "aes-256-cbc+pbkdf2-sha256-600000+hmac-sha256"
+GROUP_PAYLOAD_MAGIC = b"MCSBKP2P\n"
+GROUP_KIND = "local_daily_generation"
+GROUP_PAIRING = "same_generation_date"
 KEYCHAIN_SERVICE = "mcs-backup"
 SECURITY = "/usr/bin/security"
 
 
-class Manifest(TypedDict):
+class _ManifestBase(TypedDict):
     v: int
     suite: str
     mac_salt: str
     created_at: float
     policy_id: str
-    plain_sha256: str
-    plain_size: int
     enc_sha256: str
     enc_size: int
+
+
+class Manifest(_ManifestBase, total=False):
+    plain_sha256: str
+    plain_size: int
+    payload_sha256: str
+    payload_size: int
     inventory: backup_evidence.Inventory
+    group: dict
+    members: list[dict]
 
 
 class Receipt(TypedDict):
@@ -90,6 +104,9 @@ class Receipt(TypedDict):
     created_at: float
     policy_id: str
     last_successful_run: float | None
+    format_version: NotRequired[int]
+    group_generation: NotRequired[str]
+    member_sha256: NotRequired[dict[str, str]]
 
 
 class KeychainStore(Protocol):
@@ -213,42 +230,131 @@ def _canonical(value) -> bytes:
                       allow_nan=False).encode("ascii")
 
 
-def offsite(snapshot: str, policy: backup_evidence.BackupPolicy,
-            passphrase_provider: Callable[[], bytes]) -> Receipt:
-    """Encrypt one explicit static daily backup; return an escrowable receipt."""
-    policy.validate()
-    key = _key(passphrase_provider)
-    source, dest = Path(snapshot), Path(policy.destination)
+def _static_snapshot(value: str, policy: backup_evidence.BackupPolicy) -> Path:
+    """Require one bounded, static, regular SQLite snapshot path."""
+    source = Path(value)
+    try:
+        st = source.stat()
+    except OSError:
+        raise backup_evidence.BackupError("backup_static_snapshot_required") from None
     if (not source.is_absolute() or source.is_symlink()
-            or not stat.S_ISREG(source.stat().st_mode)
-            or source.stat().st_size > policy.max_snapshot_bytes
+            or not stat.S_ISREG(st.st_mode)
+            or st.st_size > policy.max_snapshot_bytes
             or has_sqlite_sidecars(source)):
         raise backup_evidence.BackupError("backup_static_snapshot_required")
+    return source
+
+
+def _copy_checked(source: Path, plain: Path) -> tuple[str, int]:
+    """Freeze one static member and prove the source did not change while copying."""
+    held_restore.copy_private(source, plain, source.stat().st_size)
+    sha256 = file_sha256(plain)
+    if file_sha256(source) != sha256:
+        raise backup_evidence.BackupError("backup_source_changed")
+    return sha256, plain.stat().st_size
+
+
+def _gzip_payload(plains: list[Path], compressed: Path, *, grouped: bool) -> tuple[str, int]:
+    """Write the deterministic plaintext member concatenation as gzip."""
+    digest = hashlib.sha256()
+    size = 0
+
+    def emit(data: bytes) -> None:
+        nonlocal size
+        digest.update(data)
+        size += len(data)
+        gz.write(data)
+
+    with compressed.open("xb") as dst:
+        compressed.chmod(0o600)
+        with gzip.GzipFile(filename="", mode="wb", fileobj=dst, mtime=0) as gz:
+            if grouped:
+                emit(GROUP_PAYLOAD_MAGIC)
+            for plain in plains:
+                with plain.open("rb") as src:
+                    for chunk in iter(lambda: src.read(CHUNK), b""):
+                        emit(chunk)
+    return digest.hexdigest(), size
+
+
+def _generation(path: Path, prefix: str) -> str:
+    match = re.fullmatch(prefix + r"-(\d{8})\.db", path.name)
+    if match is None:
+        raise backup_evidence.BackupError("backup_homecare_generation_mismatch")
+    return match.group(1)
+
+
+def offsite(snapshot: str, policy: backup_evidence.BackupPolicy,
+            passphrase_provider: Callable[[], bytes], *,
+            homecare_snapshot: str | None = None) -> Receipt:
+    """Encrypt an explicit static ledger snapshot, paired with home-care when present."""
+    policy.validate()
+    key = _key(passphrase_provider)
+    source = _static_snapshot(snapshot, policy)
+    paired = backup_evidence.paired_homecare_snapshot(snapshot, explicit=homecare_snapshot)
+    homecare_source = _static_snapshot(paired, policy) if paired is not None else None
+    source_size = source.stat().st_size
+    homecare_size = homecare_source.stat().st_size if homecare_source is not None else 0
+    if source_size + homecare_size > policy.max_snapshot_bytes:
+        raise backup_evidence.BackupError("backup_group_size_exceeded")
+    dest = Path(policy.destination)
     if len(list(dest.glob("snapshot-*.mcsb"))) >= policy.max_snapshots:
         raise backup_evidence.BackupError("backup_retention_capacity")
     with tempfile.TemporaryDirectory(prefix="mcs-backup-", dir=policy.scratch_dir) as work:
         work = Path(work)
         plain = work / "ledger.db"
-        held_restore.copy_private(source, plain, policy.max_snapshot_bytes)
-        plain_sha256 = file_sha256(plain)
-        if file_sha256(source) != plain_sha256:
-            raise backup_evidence.BackupError("backup_source_changed")
+        plain_sha256, plain_size = _copy_checked(source, plain)
         inventory = backup_evidence.inventory_snapshot(plain)
         backup_evidence.check_fresh(inventory["last_successful_run"], policy)
-        compressed, encrypted = work / "ledger.gz", work / "cipher"
-        with plain.open("rb") as src, compressed.open("xb") as dst:
-            compressed.chmod(0o600)
-            with gzip.GzipFile(filename="", mode="wb", fileobj=dst, mtime=0) as gz:
-                shutil.copyfileobj(src, gz)
+        grouped = homecare_source is not None
+        homecare_plain = None
+        homecare_sha256 = None
+        homecare_inventory = None
+        if grouped:
+            homecare_plain = work / "homecare.db"
+            homecare_sha256, homecare_size = _copy_checked(homecare_source, homecare_plain)
+            homecare_inventory = backup_evidence.homecare_inventory_snapshot(homecare_plain)
+        compressed_name = "payload.gz" if grouped else "ledger.gz"
+        compressed, encrypted = work / compressed_name, work / "cipher"
+        plains = [plain] + ([homecare_plain] if grouped else [])
+        payload_sha256, payload_size = _gzip_payload(plains, compressed, grouped=grouped)
         _openssl(compressed, encrypted, key)
         salt = os.urandom(32)
-        manifest: Manifest = {
-            "v": 1, "suite": SUITE, "mac_salt": salt.hex(),
+        common = {
+            "suite": SUITE, "mac_salt": salt.hex(),
             "created_at": time.time(), "policy_id": policy.policy_id,
-            "plain_sha256": plain_sha256, "plain_size": plain.stat().st_size,
             "enc_sha256": file_sha256(encrypted),
-            "enc_size": encrypted.stat().st_size, "inventory": inventory,
+            "enc_size": encrypted.stat().st_size,
         }
+        if grouped:
+            generation = _generation(source, "ledger")
+            if generation != _generation(homecare_source, "homecare"):
+                raise backup_evidence.BackupError("backup_homecare_generation_mismatch")
+            manifest: Manifest = {
+                "v": 2, **common,
+                "payload_sha256": payload_sha256, "payload_size": payload_size,
+                "group": {
+                    "kind": GROUP_KIND, "generation": generation,
+                    "pairing": GROUP_PAIRING,
+                    "attachment_payloads_included": False,
+                    "homecare_files_included": False,
+                },
+                "members": [
+                    {"role": "ledger", "file": "ledger.db",
+                     "sha256": plain_sha256, "size": plain_size,
+                     "source_name": source.name, "inventory": inventory},
+                    {"role": "homecare", "file": "homecare.db",
+                     "sha256": homecare_sha256, "size": homecare_size,
+                     "source_name": homecare_source.name,
+                     "inventory": homecare_inventory},
+                ],
+            }
+        else:
+            manifest = {
+                "v": 1, **common,
+                "plain_sha256": plain_sha256, "plain_size": plain_size,
+                "inventory": inventory,
+            }
         header = _canonical(manifest)
         prefix = MAGIC + len(header).to_bytes(4, "big") + header
         tag = hmac.new(_mac_key(key, salt), prefix, hashlib.sha256)
@@ -271,10 +377,16 @@ def offsite(snapshot: str, policy: backup_evidence.BackupPolicy,
             publish_tmp(tmp, str(target), mode=0o600)
             if file_sha256(target) != expected:
                 raise backup_evidence.BackupError("backup_readback_failed")
-            return {"bundle": str(target), "sha256": expected,
+            receipt: Receipt = {"bundle": str(target), "sha256": expected,
                     "created_at": manifest["created_at"],
                     "policy_id": policy.policy_id,
                     "last_successful_run": inventory["last_successful_run"]}
+            if grouped:
+                receipt["format_version"] = 2
+                receipt["group_generation"] = generation
+                receipt["member_sha256"] = {
+                    "ledger": plain_sha256, "homecare": homecare_sha256}
+            return receipt
         except (OSError, backup_evidence.BackupError):
             # publish_tmp can replace successfully then fail its dir fsync.
             # This invocation alone owns the random target, not older backups.
@@ -283,10 +395,81 @@ def offsite(snapshot: str, policy: backup_evidence.BackupPolicy,
         finally:
             Path(tmp).unlink(missing_ok=True)
 
+def _valid_hash(value) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+def _ledger_member(manifest: Manifest) -> dict:
+    """The ledger member shape shared by v1 and grouped v2 manifests."""
+    if manifest["v"] == 1:
+        return {"role": "ledger", "file": "ledger.db", "sha256": manifest["plain_sha256"],
+                "size": manifest.get("plain_size"), "inventory": manifest["inventory"]}
+    return manifest["members"][0]
+
+
+def _normalized_decode(decoded, manifest: Manifest) -> tuple[dict[str, Path], Manifest]:
+    """Normalize v1's single ledger member and v2's grouped member map."""
+    if isinstance(decoded, dict):
+        return decoded, manifest
+    return {"ledger": decoded}, {**manifest, "v": 1}
+
+
+def _validate_group(manifest: Manifest, policy: backup_evidence.BackupPolicy) -> list[dict]:
+    """Validate the exact authenticated v2 grouped-member contract."""
+    try:
+        if set(manifest) != {"v", "suite", "mac_salt", "created_at", "policy_id",
+                             "payload_sha256", "payload_size", "enc_sha256", "enc_size",
+                             "group", "members"}:
+            raise backup_evidence.BackupError("backup_format_invalid")
+        group = manifest["group"]
+        members = manifest["members"]
+        if (not isinstance(group, dict) or set(group) != {
+                "kind", "generation", "pairing", "attachment_payloads_included",
+                "homecare_files_included"}
+                or group["kind"] != GROUP_KIND
+                or re.fullmatch(r"\d{8}", group["generation"]) is None
+                or group["pairing"] != GROUP_PAIRING
+                or group["attachment_payloads_included"] is not False
+                or group["homecare_files_included"] is not False
+                or not isinstance(members, list) or len(members) != 2):
+            raise backup_evidence.BackupError("backup_format_invalid")
+        expected = (("ledger", "ledger.db", f"ledger-{group['generation']}.db"),
+                    ("homecare", "homecare.db", f"homecare-{group['generation']}.db"))
+        total = len(GROUP_PAYLOAD_MAGIC)
+        for member, (role, filename, source_name) in zip(members, expected, strict=True):
+            if (not isinstance(member, dict) or set(member) != {
+                    "role", "file", "sha256", "size", "source_name", "inventory"}
+                    or member["role"] != role or member["file"] != filename
+                    or member["source_name"] != source_name
+                    or not _valid_hash(member["sha256"])
+                    or type(member["size"]) is not int or member["size"] <= 0
+                    or not isinstance(member["inventory"], dict)):
+                raise backup_evidence.BackupError("backup_format_invalid")
+            total += member["size"]
+        if (not _valid_hash(manifest["payload_sha256"])
+                or type(manifest["payload_size"]) is not int
+                or manifest["payload_size"] != total
+                or manifest["payload_size"] - len(GROUP_PAYLOAD_MAGIC) > policy.max_snapshot_bytes):
+            raise backup_evidence.BackupError("backup_manifest_invalid")
+    except (TypeError, KeyError, ValueError):
+        raise backup_evidence.BackupError("backup_format_invalid") from None
+    return members
+
+
+def _validate_v1_manifest(manifest: Manifest, policy: backup_evidence.BackupPolicy) -> None:
+    if (set(manifest) != {"v", "suite", "mac_salt", "created_at", "policy_id",
+                          "plain_sha256", "plain_size", "enc_sha256", "enc_size",
+                          "inventory"}
+            or not _valid_hash(manifest["plain_sha256"])
+            or type(manifest["plain_size"]) is not int
+            or not 0 < manifest["plain_size"] <= policy.max_snapshot_bytes
+            or not isinstance(manifest["inventory"], dict)):
+        raise backup_evidence.BackupError("backup_manifest_invalid")
+
 
 def _decode(bundle: Path, expected_sha256: str, key: bytes,
             policy: backup_evidence.BackupPolicy, work: Path, *,
-            max_steps: int | None = None, deadline: float | None = None) -> tuple[Path, Manifest]:
+            max_steps: int | None = None, deadline: float | None = None) -> tuple[Path | dict[str, Path], Manifest]:
     """Freeze untrusted input locally, authenticate it, then decrypt/validate."""
     if (not isinstance(expected_sha256, str)
             or re.fullmatch(r"[0-9a-f]{64}", expected_sha256) is None):
@@ -309,7 +492,7 @@ def _decode(bundle: Path, expected_sha256: str, key: bytes,
         try:
             manifest: Manifest = json.loads(header)
             if (not isinstance(manifest, dict) or _canonical(manifest) != header
-                    or manifest["v"] != 1 or manifest["suite"] != SUITE
+                    or manifest["v"] not in (1, 2) or manifest["suite"] != SUITE
                     or re.fullmatch(r"[0-9a-f]{64}", manifest["mac_salt"]) is None):
                 raise backup_evidence.BackupError("backup_format_invalid")
             salt = bytes.fromhex(manifest["mac_salt"])
@@ -336,45 +519,104 @@ def _decode(bundle: Path, expected_sha256: str, key: bytes,
             raise backup_evidence.BackupError("backup_authentication_failed")
     # No decryption, decompression, SQLite open or plaintext output before MAC.
     try:
-        if (manifest["policy_id"] != policy.policy_id
-                or type(manifest["plain_size"]) is not int
-                or not 0 < manifest["plain_size"] <= policy.max_snapshot_bytes
-                or file_sha256(encrypted) != manifest["enc_sha256"]):
+        if manifest["policy_id"] != policy.policy_id or file_sha256(encrypted) != manifest["enc_sha256"]:
             raise backup_evidence.BackupError("backup_manifest_invalid")
+        grouped = manifest["v"] == 2
+        members = _validate_group(manifest, policy) if grouped else None
+        if not grouped:
+            _validate_v1_manifest(manifest, policy)
+        ledger = _ledger_member(manifest)
         backup_evidence.check_fresh(manifest["created_at"], policy)
-        backup_evidence.check_fresh(manifest["inventory"]["last_successful_run"], policy)
+        backup_evidence.check_fresh(ledger["inventory"]["last_successful_run"], policy)
         with encrypted.open("rb") as src:
             if src.read(8) != b"Salted__":
                 raise backup_evidence.BackupError("backup_cipher_header_invalid")
-        compressed, plain = work / "ledger.gz", work / "ledger.db"
+        compressed = work / ("payload.gz" if grouped else "ledger.gz")
         _openssl(encrypted, compressed, key, decrypt=True,
                  **({"deadline": deadline} if deadline is not None else {}))
-        remaining = manifest["plain_size"]
-        with gzip.open(compressed, "rb") as src, plain.open("xb") as dst:
-            plain.chmod(0o600)
-            while remaining:
-                chunk = src.read(min(CHUNK, remaining))
-                if not chunk:
+        budget = ({"max_steps": max_steps, "deadline": deadline}
+                  if max_steps is not None else {})
+        restored: dict[str, Path] = {}
+        if not grouped:
+            plain = work / "ledger.db"
+            remaining = manifest["plain_size"]
+            with gzip.open(compressed, "rb") as src, plain.open("xb") as dst:
+                plain.chmod(0o600)
+                while remaining:
+                    chunk = src.read(min(CHUNK, remaining))
+                    if not chunk:
+                        raise backup_evidence.BackupError("backup_plain_size_mismatch")
+                    dst.write(chunk)
+                    remaining -= len(chunk)
+                if src.read(1):
                     raise backup_evidence.BackupError("backup_plain_size_mismatch")
-                dst.write(chunk)
-                remaining -= len(chunk)
+            if file_sha256(plain) != manifest["plain_sha256"]:
+                raise backup_evidence.BackupError("backup_plain_checksum_failed")
+            if not backup_evidence.inventory_matches(plain, manifest["inventory"], **budget):
+                raise backup_evidence.BackupError("backup_inventory_mismatch")
+            return plain, manifest
+
+        payload_digest = hashlib.sha256()
+        payload_size = 0
+        with gzip.open(compressed, "rb") as src:
+            magic = src.read(len(GROUP_PAYLOAD_MAGIC))
+            if magic != GROUP_PAYLOAD_MAGIC:
+                raise backup_evidence.BackupError("backup_payload_invalid")
+            payload_digest.update(magic)
+            payload_size += len(magic)
+            for member in members:
+                plain = work / member["file"]
+                member_digest = hashlib.sha256()
+                remaining = member["size"]
+                with plain.open("xb") as dst:
+                    plain.chmod(0o600)
+                    while remaining:
+                        chunk = src.read(min(CHUNK, remaining))
+                        if not chunk:
+                            raise backup_evidence.BackupError("backup_plain_size_mismatch")
+                        dst.write(chunk)
+                        member_digest.update(chunk)
+                        payload_digest.update(chunk)
+                        payload_size += len(chunk)
+                        remaining -= len(chunk)
+                if member_digest.hexdigest() != member["sha256"]:
+                    raise backup_evidence.BackupError("backup_plain_checksum_failed")
+                matches = (backup_evidence.inventory_matches if member["role"] == "ledger"
+                           else backup_evidence.homecare_inventory_matches)
+                if not matches(plain, member["inventory"], **budget):
+                    raise backup_evidence.BackupError("backup_inventory_mismatch")
+                restored[member["role"]] = plain
             if src.read(1):
                 raise backup_evidence.BackupError("backup_plain_size_mismatch")
-        if file_sha256(plain) != manifest["plain_sha256"]:
+        if (payload_size != manifest["payload_size"]
+                or payload_digest.hexdigest() != manifest["payload_sha256"]):
             raise backup_evidence.BackupError("backup_plain_checksum_failed")
-        if not backup_evidence.inventory_matches(plain, manifest["inventory"], **(
-                {"max_steps": max_steps, "deadline": deadline}
-                if max_steps is not None else {})):
-            raise backup_evidence.BackupError("backup_inventory_mismatch")
+        return restored, manifest
     except (ValueError, TypeError, KeyError, EOFError, gzip.BadGzipFile, zlib.error):
         raise backup_evidence.BackupError("backup_payload_invalid") from None
-    return plain, manifest
+
+
+def _group_evidence(manifest: Manifest) -> dict | None:
+    """Redacted grouped-member evidence retained beside a drill or restore."""
+    if manifest["v"] != 2:
+        return None
+    return {"v": 1, "backup_format": 2, "group": manifest["group"],
+            "members": manifest["members"]}
+
+
+def _augment_report(report: held_restore.Verification, manifest: Manifest) -> dict:
+    """Expose grouped-member validation without changing restore.json's legacy contract."""
+    evidence = _group_evidence(manifest)
+    if evidence is None:
+        return report
+    return {**report, "backup_format": evidence["backup_format"],
+            "group": evidence["group"], "members": evidence["members"]}
 
 
 def verify(bundle: str, expected_sha256: str, policy: backup_evidence.BackupPolicy,
            passphrase_provider: Callable[[], bytes], *,
            drill_destination: str | None = None, max_steps: int | None = None,
-           deadline: float | None = None, retained_work_dir: str | None = None) -> held_restore.Verification:
+           deadline: float | None = None, retained_work_dir: str | None = None) -> dict:
     """Verify recovery, optionally retaining a NEW isolated held drill copy."""
     policy.validate()
     if (max_steps is not None and (type(max_steps) is not int or not 100 <= max_steps <= 1_000_000_000)
@@ -396,18 +638,20 @@ def verify(bundle: str, expected_sha256: str, policy: backup_evidence.BackupPoli
     work_context = (nullcontext(str(retained)) if retained is not None else
                     tempfile.TemporaryDirectory(prefix="mcs-verify-", dir=policy.scratch_dir))
     with work_context as work:
-        plain, manifest = _decode(
+        decoded, manifest = _decode(
             Path(bundle), expected_sha256, key, policy, Path(work), **(
                 {"max_steps": max_steps, "deadline": deadline}
                 if max_steps is not None else {}))
-        report = held_restore.report(expected_sha256, manifest["plain_sha256"],
-                                     manifest["inventory"], restore_pending=target is not None)
+        members, manifest = _normalized_decode(decoded, manifest)
+        ledger_member = _ledger_member(manifest)
+        report = held_restore.report(expected_sha256, ledger_member["sha256"],
+                                     ledger_member["inventory"], restore_pending=target is not None)
         if deadline is not None and time.monotonic() >= deadline:
             raise backup_evidence.BackupError("backup_inspection_budget_exhausted")
         if target is not None:
             # Exclusive mkdir reserves ownership; never swap an existing DB.
             target.mkdir(mode=0o700)
-            published = False
+            published = set()
             try:
                 notify_spool.mark_restored(
                     str(target), by="mcs_backup_drill", phase="awaiting_consent",
@@ -415,34 +659,60 @@ def verify(bundle: str, expected_sha256: str, policy: backup_evidence.BackupPoli
                 atomic_write(str(target / "drill.json"),
                              lambda f: json.dump(report, f, sort_keys=True),
                              mode=0o600)
-                with plain.open("rb") as stream:
-                    os.fsync(stream.fileno())
-                os.link(plain, target / "ledger.db")
-                published = True
-                plain.unlink()
+                evidence = _group_evidence(manifest)
+                if evidence is not None:
+                    atomic_write(str(target / "bundle_members.json"),
+                                 lambda f: json.dump(evidence, f, sort_keys=True),
+                                 mode=0o600)
+                # ledger.db is the consent/adoption commit point; paired members appear first.
+                for member in sorted(members.values(), key=lambda path: path.name == "ledger.db"):
+                    with member.open("rb") as stream:
+                        os.fsync(stream.fileno())
+                    if member.name == "ledger.db" and len(members) > 1:
+                        # Commit prior paired members before the consent/adoption commit point.
+                        fsync_dir(target)
+                    os.link(member, target / member.name)
+                    published.add(member.name)
+                    member.unlink()
                 fsync_dir(target)
             except (OSError, backup_evidence.BackupError):
-                # A concurrent ledger is not ours to replace or remove. Keep
+                # A concurrent database is not ours to replace or remove. Keep
                 # its consent hold, as on the corresponding restore path.
-                if retained is None and (published or not os.path.lexists(target / "ledger.db")):
+                foreign = any(os.path.lexists(target / member.name) and member.name not in published
+                              for member in members.values())
+                if retained is None and not foreign:
                     shutil.rmtree(target)
                 raise
-        return report
+        return _augment_report(report, manifest)
 
 
 def restore(bundle: str, expected_sha256: str, policy: backup_evidence.BackupPolicy,
             passphrase_provider: Callable[[], bytes], *,
-            destination: str) -> held_restore.Verification:
+            destination: str) -> dict:
     """Publish only into a NEW private directory, with consent hold before the DB."""
     policy.validate()
     target, pinned = held_restore.new_destination(destination, outside=Path(policy.destination))
     key = _key(passphrase_provider)
     with tempfile.TemporaryDirectory(prefix="mcs-restore-", dir=policy.scratch_dir) as work:
-        plain, manifest = _decode(
+        decoded, manifest = _decode(
             Path(bundle), expected_sha256, key, policy, Path(work))
-        report = held_restore.report(expected_sha256, manifest["plain_sha256"],
-                                     manifest["inventory"], restore_pending=True)
-        return held_restore.place(target, pinned, plain, report, policy.max_snapshot_bytes)
+        members, manifest = _normalized_decode(decoded, manifest)
+        ledger_member = _ledger_member(manifest)
+        report = held_restore.report(expected_sha256, ledger_member["sha256"],
+                                     ledger_member["inventory"], restore_pending=True)
+        if manifest["v"] == 1:
+            placed = held_restore.place(target, pinned, members["ledger"], report,
+                                        policy.max_snapshot_bytes)
+        else:
+            # ledger.db is the consent/adoption commit point; paired members appear first.
+            ordered = sorted(manifest["members"], key=lambda item: item["role"] == "ledger")
+            placed = held_restore.place_group(
+                target, pinned,
+                [(members[member["role"]], member["file"], member["sha256"])
+                 for member in ordered],
+                report, policy.max_snapshot_bytes,
+                group_evidence=_group_evidence(manifest))
+        return _augment_report(placed, manifest)
 
 
 def _periodic_drill(records, policy, key, *, key_source):
@@ -535,6 +805,8 @@ def main(argv: list[str] | None = None, *,
     snapshots = parser.add_mutually_exclusive_group()
     snapshots.add_argument("--snapshot")
     snapshots.add_argument("--snapshot-dir", help="private daily-backup directory")
+    parser.add_argument("--homecare-snapshot",
+                        help="same-generation homecare-YYYYMMDD.db paired with --snapshot")
     parser.add_argument("--attempt-id", help="exact interrupted periodic attempt to review")
     parser.add_argument("--bundle")
     parser.add_argument("--sha256", help="receipt pinned outside backup storage")
@@ -557,7 +829,7 @@ def main(argv: list[str] | None = None, *,
             or not isinstance(args.reason, str) or not args.reason.strip()
             or len(args.reason) > MAX_REASON or args.attempt_id is None
             or args.key_fd is not None or args.keychain or args.bundle or args.destination
-            or args.snapshot or args.snapshot_dir):
+            or args.snapshot or args.snapshot_dir or args.homecare_snapshot):
         parser.error("review-drill requires attempt-id, human confirmation and reason; no keys or restore")
     if args.attempt_id is not None and args.action != "review-drill":
         parser.error("attempt-id is review-drill only")
@@ -579,12 +851,16 @@ def main(argv: list[str] | None = None, *,
     if args.action not in ("plan", "preflight") and (
             args.max_steps is not None or args.max_seconds is not None):
         parser.error("inspection budgets are plan/preflight only")
+    if args.homecare_snapshot and (args.action not in ("offsite", "plan", "preflight")
+                                   or not args.snapshot):
+        parser.error("homecare-snapshot pairs only with an explicit offsite/plan snapshot")
     if args.action in ("plan", "preflight"):
         if args.key_fd is not None or args.keychain or args.snapshot_dir:
             parser.error("readonly inspection accepts an explicit snapshot and no key access")
         result = backup_evidence.plan(args.policy, snapshot=args.snapshot, state_dir=args.state_dir,
                       destination=args.destination, bundle=args.bundle,
                       expected_sha256=args.sha256,
+                      homecare_snapshot=args.homecare_snapshot,
                       max_steps=args.max_steps if args.max_steps is not None else 10_000_000,
                       max_seconds=args.max_seconds if args.max_seconds is not None else 5.0)
         print(json.dumps(result, sort_keys=True, allow_nan=False))
@@ -632,7 +908,11 @@ def main(argv: list[str] | None = None, *,
                         if args.snapshot_dir else None)
                     if snapshot is None:
                         raise backup_evidence.BackupError("backup_explicit_snapshot_required")
-                    result = offsite(snapshot, policy, lambda: key)
+                    if args.homecare_snapshot is None:
+                        result = offsite(snapshot, policy, lambda: key)
+                    else:
+                        result = offsite(snapshot, policy, lambda: key,
+                                         homecare_snapshot=args.homecare_snapshot)
                 elif args.action == "restore":
                     result = restore(args.bundle, args.sha256, policy, lambda: key,
                                      destination=args.destination)

@@ -35,21 +35,27 @@ bundle作成とDB最終正常runの差です。過去bundleの検証は最新off
 | 保存物 | 内容と用途 | 限界 |
 |---|---|---|
 | ローカル日次 backup | [daily_backup](../../mcs/core/local_backup.py) が静的な `ledger-YYYYMMDD.db` を検証して保存。MCS 訪問薬剤管理の台帳 `data/homecare.db` があれば `homecare-YYYYMMDD.db` も同様に保存。現行 `BACKUP_KEEP=3`。一覧・検査・保留付き復元は[ローカル日次 backup の確認と復元](#local) | 同じ端末の平文 DB。端末喪失の対策ではない |
-| 暗号化 offsite | 静的 DB を gzip、固定 `/usr/bin/openssl`、encrypt-then-MAC で `.mcsb` へ。公開前の復号検証と公開後の SHA 照合を実施 | 明示したディレクトリへ書くのみ。mount・同期先への転送完了・媒体の存続は別確認 |
-| SHA receipt | `bundle`、全ファイル `sha256`、時刻、`policy_id`、最後の正常 run 時刻 | 暗号化媒体と独立に保管しなければ、媒体ごとの置換や古い正当な世代への差替えを検出できない |
+| 暗号化 offsite | 静的な ledger DB を gzip、固定 `/usr/bin/openssl`、encrypt-then-MAC で `.mcsb` へ。homecare 利用がある場合は同じ日付の `homecare-YYYYMMDD.db` を ledger と1つの v2 grouped payload に入れる。公開前の復号検証と公開後の SHA 照合を実施 | 明示したディレクトリへ書くのみ。mount・同期先への転送完了・媒体の存続は別確認 |
+| SHA receipt | `bundle`、全ファイル `sha256`、時刻、`policy_id`、最後の正常 run 時刻。v2 では format、世代、ledger/homecare 各 member の SHA も入る | 暗号化媒体と独立に保管しなければ、媒体ごとの置換や古い正当な世代への差替えを検出できない |
 | 鍵 escrow | `keygen` が人の明示操作で表示する 64 桁の小文字 hex（32 バイト） | Keychain は端末と共に失われる。外部保管者・回復手段が必要 |
 | ローカル運用記録 | `backup_state.json`、`drills/*.json`、`key_escrow.json` | 鍵値は保存しない。このディレクトリだけに receipt を置くと、端末喪失時に receipt も失う |
 
-暗号化するのは DB の内容。bundle の認証対象ヘッダーにはサイズ・hash・
-件数・時刻等が含まれる。鍵保持者は正当な MAC を作れるため、MAC だけで
-作成者の独立した本人確認はできない。端末・OS・ローカルアカウントの侵害、
-未収集データ、失われた鍵・receipt・媒体は、この機能では回復できない。
+暗号化するのは DB の内容。format v1 は ledger だけ、format v2 は固定の
+group payload として `ledger.db` と `homecare.db` を manifest の順に連結する。
+v2 の `generation` は、同じ日付のローカル日次コピー同士を組にしたことを示す
+運用上の世代であり、2つのDBをまたぐ単一のSQLite取引や同時刻スナップショットではない。
+復元後に ledger・homecare 間の業務上の突合が必要かは別途確認する。
+bundle の認証対象ヘッダーにはサイズ・hash・件数・時刻等が含まれる。鍵保持者は
+正当な MAC を作れるため、MAC だけで作成者の独立した本人確認はできない。
+端末・OS・ローカルアカウントの侵害、未収集データ、失われた鍵・receipt・媒体は、
+この機能では回復できない。
 
 DB の添付行と保存済み hash は復元対象だが、添付のファイル本体は含まれない
-（`attachment_payloads_included:false`）。認証情報、`config.json`、`.env`、
-Keychain、ブラウザ profile、配送 journal、サービス設定も bundle の収集対象外。
-それぞれ別の回復手段を決める。暗号化媒体・鍵・独立 SHA receipt の
-保管先、アクセス権、回復責任は三者それぞれについて確認する。
+（`attachment_payloads_included:false`）。homecare の記録DBは v2 に含まれるが、
+`data/homecare_files/` のファイル本体は含まれない（`homecare_files_included:false`）。
+認証情報、`config.json`、`.env`、Keychain、ブラウザ profile、配送 journal、
+サービス設定も bundle の収集対象外。それぞれ別の回復手段を決める。暗号化媒体・鍵・
+独立 SHA receipt の保管先、アクセス権、回復責任は三者それぞれについて確認する。
 
 暗号化 backup の成功は、[DB 整合監査](../../mcs/core/ledger_audit.py)、
 取得完全性や臨床判断の正しさの証明ではない。「記録が見つからない」を
@@ -161,7 +167,7 @@ CLI の `--policy` はアプリの `config.json` とは別の、明示した JSO
 | `max_snapshots` | 1 以上の整数 | 保存数の容量上限。自動削除する保持数ではない |
 | `deletion` | `"manual"` | 削除は人が範囲を承認して実施 |
 | `max_rpo_seconds` | 1 以上の整数 | bundle 作成時刻と最後の正常 run 時刻の鮮度上限 |
-| `max_snapshot_bytes` | 1 以上の整数 | 元 DB と復号 DB に許可する最大サイズ |
+| `max_snapshot_bytes` | 1 以上の整数 | 元 DB と復号 DB に許可する最大サイズ。v2 では ledger+homecare の平文合計 |
 
 共通の `load_policy(path)` は `(BackupPolicy, scheduled_bool)` を返す。
 追加の `scheduled` は boolean に限定し、省略は `false`、定期実行の許可は
@@ -291,9 +297,18 @@ WAL / SHM / journal の sidecar があるファイル、symlink、容量超過�
   --snapshot-dir "$SNAPSHOT_DIR"
 ```
 
-`--snapshot-dir` は日付名の降順で valid な静的日次 DB を選ぶ。
+`--snapshot-dir` は日付名の降順で valid な静的日次 ledger DB を選ぶ。
 特定世代を選ぶ場合はこれを `--snapshot "$STATIC_SNAPSHOT"` に替える。
 両方は指定しない。保存上限に達すると失敗し、旧世代を自動で消さない。
+
+ledger が `ledger-YYYYMMDD.db` で、同じ backup ディレクトリに homecare の
+日次 backup があるか、その親の data ディレクトリに live DB が見える場合は、
+同じ日付の `homecare-YYYYMMDD.db` を必須の pair として v2 bundle に入れる。
+同じ日付のものがない、日付が違う、homecare DB の検証に失敗する場合は、
+ledger だけの新しい backup を作らず失敗する。
+無関係な世代を黙って組み合わせない。明示するときは `--homecare-snapshot` を使えるが、
+名前と日付は `homecare-YYYYMMDD.db` で ledger と一致している必要がある。
+v2 では ledger と homecare の平文サイズ合計を `max_snapshot_bytes` に対して検査する。
 
 成功の receipt は stdout と `backup_state.json` に保存される。
 媒体側の `.mcsb` と照合できる SHA と世代情報を、承認済みの独立した保管先へ
@@ -328,7 +343,9 @@ receipt の hash は検証時に媒体上のファイルから作り直して代
 
 全ファイル SHA と HMAC を復号前に検査し、復号・展開後に平文 SHA、
 `valid_mcs_db`、`integrity_check`、`foreign_key_check`、schema と inventory の
-一致を確認する。Keychain の鍵で成功しても、外部 escrow から回復できる証明にはならない。
+一致を確認する。v2 では ledger・homecare それぞれの member SHA と完全性を確認し、
+homecare は適用済み migration の連番・hash と固定対象テーブル件数の inventory 一致も確認する。
+Keychain の鍵で成功しても、外部 escrow から回復できる証明にはならない。
 通常 verify の一時平文は終了時に掃除するが、クラッシュ・電源断後の残留と
 安全消去は別の owner policy が必要。
 
@@ -367,7 +384,8 @@ backup_with_escrow drill \
 ```
 
 `NEW_DRILL_DIR` はまだ存在せず、policy の `scratch_dir` の直下に置く。
-結果は `ledger.db`、`drill.json`、同意待ちマーカーを保持し、
+結果は `ledger.db`、`drill.json`、同意待ちマーカーを保持し、v2 では
+`homecare.db` と grouped member の証拠 `bundle_members.json` も保持する。
 `STATE_DIR/drills/*.json` と `backup_state.json` にも記録する。
 訓練用 DB を原本や稼働対象へ流用しない。
 
@@ -376,6 +394,8 @@ backup_with_escrow drill \
 成功 inventory には schema、テーブル件数、状態別件数、取得・返信の集計、
 最後の正常 run 時刻が入る。schema・hash・件数の一致と所要時間を記録し、
 `requests` と `command_receipts` の件数は担当者が必ず確認する。
+v2 の `bundle_members.json` には generation、pairing、各 member の file・SHA・
+size・source名に加え、homecare の migration・固定対象テーブル件数が入る。
 原本側の未取得・未保存情報まで復元できたとは記録しない。
 
 共有する手書き証拠は件数・hash・時刻・所要時間だけにする。患者名、本文、
@@ -420,12 +440,22 @@ backup_with_escrow restore \
 ```
 
 6. 成功時は `restore.json` と `awaiting_consent` のマーカーを DB 配置より先に
-   永続化し、新規ディレクトリにだけ `ledger.db` を配置する。
-   `restore_pending:true`、plain SHA・inventory の一致、私有権限を確認する。
-   配置競合が起きても既存 ledger を置換せず、競合ファイルと hold を保持する。
-   サービス起動・配送照合・通知・原本へのコピーはこの CLI は行わない。
+   永続化し、新規ディレクトリにだけ `ledger.db` を配置する。v2 では
+   `bundle_members.json` も先に永続化し、`homecare.db` を同じ新規ディレクトリへ配置する。
+   `restore.json` は従来の ledger 用の形のままなので、v2 の member 内訳は
+   `bundle_members.json` と stdout で確認する。`restore_pending:true`、plain SHA・
+   inventory の一致、私有権限を確認する。配置競合が起きても既存 ledger を置換せず、
+   競合ファイルと hold を保持する。サービス起動・配送照合・通知・原本へのコピーは
+   この CLI は行わない。`mcs_restore` の承認ゲートは従来どおり ledger の静的一致を
+   確認する。v2 の homecare は restore 時に検証されるが、配置後の変更まで同じゲートで
+   再照合されるわけではない。採用前に `bundle_members.json` の SHA と実ファイルを確認する。
 7. [同意・稼働再開の境界](#consent)で停止する。成功した復号・配置を
    通知再開や原本上書きの許可として扱わない。
+
+既存の v1 bundle は引き続き verify・drill・restore できるが、ledger だけであり、
+homecare を含まない。v1 から復元した場合の homecare 台帳は別の検証済み復旧手段で
+確認し、ledger の復元承認を homecare の復元承認に流用しない。homecare 利用がある
+環境で新しく作る offsite は、同じ世代の pair が揃わなければ失敗する。
 
 `max_rpo_seconds` は offsite 作成だけでなく verify / drill / restore にも適用される。
 端末喪失から時間が経った世代や最後の正常 run が古い世代は、
@@ -540,9 +570,10 @@ receiptと一致させる。別の配置先や古い承認の値を流用しな�
 停止したファイルシステムI/Oまで厳密な時間内に中断できる保証はありません。
 
 保持先は `scratch_dir/periodic-drill` の1枠です。`held/` に同意待ちの復元DBを置き、
-`work/` に認証済み束・復号途中の作業ファイルを保持します。中断・失敗もこの枠に含め、
-自動削除も別枠の追加も行いません。容量確認には束上限の3倍と平文上限を用い、
-ファイルシステム管理領域や他の処理の消費は別途余裕を見込んでください。
+v2 では `homecare.db` と `bundle_members.json` も置きます。`work/` に認証済み束・
+復号途中の作業ファイルを保持します（v2 の展開前 payload は `payload.gz`）。
+中断・失敗もこの枠に含め、自動削除も別枠の追加も行いません。容量確認には束上限の3倍と
+平文上限を用い、ファイルシステム管理領域や他の処理の消費は別途余裕を見込んでください。
 実サービスの起動・通知・本番DBへの復元は行いません。添付ファイル本体や認証情報の復旧、
 独立保管鍵による復旧を証明する訓練とは分けます。
 
