@@ -156,3 +156,36 @@ def test_returning_to_all_releases_everything_and_closes_the_batch(led):
     closed = outbox(led, batch["event_id"])
     assert closed["state"] == "accepted" and closed["next_try"] is None
     assert closed["accepted_ref"].startswith("patient_batch_release:")
+
+
+def test_one_batch_card_spans_separate_threads_of_the_same_patient(led):
+    from notify_testkit import _msg
+    _seed_thread(led)
+    _msg(led, 200, pid=1, body="別スレッド")
+    routine(led, 100, 200)
+    level(led)
+    ev = _intent(led, payload={"message_ids": [100, 200], "_patient_batch": True})
+    outcome = _dispatch(led, ev, cfg=batch_cfg(), now=NOW)
+    assert outcome["dispatched"] is True and outcome["cards"] == 1
+    card = led.db.execute("SELECT * FROM notification_cards").fetchone()
+    assert sorted(json.loads(card["anchor_key"])["batch_message_ids"]) == [100, 200]
+    coverage = led.db.execute("SELECT coverage FROM notification_intent_cards").fetchone()[0]
+    assert sorted(json.loads(coverage)) == [100, 200]
+    import notify_render
+    assert notify_render.card_content(led.db, card, cfg=batch_cfg())["shown"] == [100, 200]
+
+
+def test_a_pending_batch_reply_does_not_leak_into_the_existing_thread_card(led):
+    import notify_render
+    _seed_thread(led)
+    routine(led, 100, 101)
+    first = _intent(led, payload={"message_ids": [100]})
+    assert _dispatch(led, first, cfg=batch_cfg(), now=NOW)["dispatched"] is True
+    level(led)
+    second = _intent(led, payload={"message_ids": [101]})
+    assert _dispatch(led, second, cfg=batch_cfg(), now=NOW + 1) == {"batched": True}
+    card = led.db.execute("SELECT * FROM notification_cards ORDER BY card_id LIMIT 1").fetchone()
+    content = notify_render.card_content(led.db, card, cfg=batch_cfg())
+    assert content["shown"] == [100]
+    batches = batch_events(led)
+    assert json.loads(batches[0]["payload"])["message_ids"] == [101]

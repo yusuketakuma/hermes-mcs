@@ -140,6 +140,20 @@ def posted_time_label(posted_at) -> str:
     return "日時不明" if day == UNKNOWN_DATE else f"{day} {posted_hhmm(posted_at)}"
 
 
+
+def batch_message_ids(card):
+    """Message ids of a patient-batch thread card, or None for an ordinary thread."""
+    if card["kind"] != "thread":
+        return None
+    try:
+        anchor = json.loads(card["anchor_key"] or "{}")
+    except (ValueError, TypeError, RecursionError):
+        return None
+    ids = anchor.get("batch_message_ids") if isinstance(anchor, dict) else None
+    if not isinstance(ids, list) or not ids or not all(type(x) is int and x > 0 for x in ids):
+        return None
+    return sorted(set(ids))
+
 def reply_source(card):
     """The reply a layout-4 reply card shows, or None for any other card."""
     if card["kind"] != "thread":
@@ -155,7 +169,7 @@ def reply_source(card):
 def own_post(card, *, legacy_scope=False):
     """The one post a layout-4 thread card is about (its reply, or the root),
     or None for cards that cover their whole thread."""
-    if card["kind"] != "thread":
+    if card["kind"] != "thread" or batch_message_ids(card) is not None:
         return None
     layout = (card["layout"] if "layout" in card.keys() else 1) or 1
     if not legacy_scope and "transport" in card.keys() and card["transport"] == "slack":

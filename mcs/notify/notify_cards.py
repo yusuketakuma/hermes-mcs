@@ -258,7 +258,7 @@ def _split_reply_targets(db, targets, scope, cfg):
     on = reply_cards_on(cfg)
     out = []
     for target in targets:
-        if target.get("kind") != "thread" or "|reply:" in target["card_key"]:
+        if target.get("kind") != "thread" or "|reply:" in target["card_key"]                 or isinstance(target.get("anchor"), dict) and target["anchor"].get("batch_message_ids"):
             out.append(target)
             continue
         row = db.execute("SELECT layout FROM notification_cards WHERE card_key=?",
@@ -338,8 +338,21 @@ def _resolve_targets(db, ev, payload, *, cfg=None) -> list:
         rows = db.execute("SELECT message_id,project_id FROM messages WHERE message_id IN "
                           "(SELECT value FROM json_each(?)) AND (? IS NULL OR project_id=?) "
                           "ORDER BY message_id", (json.dumps(ids), pid, pid))
+        rows = list(live_notification_rows(db, pid, rows))
+        if payload.get("_patient_batch") is True:
+            rows = [row for row in rows if positive(row["project_id"])]
+            if not rows:
+                return []
+            pid = rows[0]["project_id"]
+            coverage = sorted(row["message_id"] for row in rows)
+            root_mid = _thread_root(db, coverage[0], pid)
+            return [{"card_key": f"v1|patient-batch|{pid}|{ev['event_id']}",
+                     "kind": "thread", "project_id": pid,
+                     "root_message_id": root_mid,
+                     "coverage": coverage,
+                     "anchor": {"root": root_mid, "batch_message_ids": coverage}}]
         roots = {}
-        for row in live_notification_rows(db, pid, rows):
+        for row in rows:
             mid, project_id = row["message_id"], row["project_id"]
             if positive(project_id):
                 roots.setdefault((project_id, _thread_root(db, mid, project_id)), []).append(mid)

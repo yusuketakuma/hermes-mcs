@@ -108,6 +108,23 @@ def split_immediate(db, project_id: int, message_ids: list[int], cfg) -> tuple[l
 
 
 
+
+def pending_message_ids(db, project_id: int) -> set[int]:
+    """Ids still waiting in unsealed patient batches; ordinary cards must not leak them early."""
+    rows = db.execute(
+        """SELECT o.payload FROM notify_outbox o
+           WHERE o.kind='new_messages' AND o.project_id=? AND o.route='interactive'
+             AND o.state IN ('pending','failed')
+             AND NOT EXISTS(SELECT 1 FROM notification_intent_batches b
+                            WHERE b.event_id=o.event_id)
+           ORDER BY o.event_id LIMIT 100""", (project_id,)).fetchall()
+    ids = set()
+    for row in rows:
+        payload = _batch_payload({"payload": row[0]})
+        if payload is not None:
+            ids.update(payload["message_ids"])
+    return ids
+
 def release_immediate(ledger, cfg, now: float) -> int:
     """Move posts that became immediate out of every unsealed scheduled batch.
 

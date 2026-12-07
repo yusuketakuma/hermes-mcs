@@ -45,7 +45,7 @@ import structured_view
 from notify_scope import latest_signals, notify_cfg
 from signal_store import _signal_tier
 import clinical_urgency
-from notify_card_identity import ACTION_FIRST_LAYOUT as ACTION_FIRST_LAYOUT, QUIET_STAMP_LAYOUT as QUIET_STAMP_LAYOUT, REPLY_LAYOUTS as REPLY_LAYOUTS, TIERED_LAYOUT as TIERED_LAYOUT, quiet_stamp_layout as quiet_stamp_layout, UNKNOWN_DATE as UNKNOWN_DATE, anchor_keys as anchor_keys, inline_text as inline_text, mmdd as mmdd, own_post as own_post, patient_label as patient_label, patient_name as patient_name, plain_notice as plain_notice, posted_time_label as posted_time_label, project_display_name as project_display_name, project_identity as project_identity, reply_layout as reply_layout, reply_source as reply_source, room_url as room_url
+from notify_card_identity import ACTION_FIRST_LAYOUT as ACTION_FIRST_LAYOUT, QUIET_STAMP_LAYOUT as QUIET_STAMP_LAYOUT, REPLY_LAYOUTS as REPLY_LAYOUTS, TIERED_LAYOUT as TIERED_LAYOUT, quiet_stamp_layout as quiet_stamp_layout, UNKNOWN_DATE as UNKNOWN_DATE, anchor_keys as anchor_keys, batch_message_ids as batch_message_ids, inline_text as inline_text, mmdd as mmdd, own_post as own_post, patient_label as patient_label, patient_name as patient_name, plain_notice as plain_notice, posted_time_label as posted_time_label, project_display_name as project_display_name, project_identity as project_identity, reply_layout as reply_layout, reply_source as reply_source, room_url as room_url
 from notify_signal_text import SIGNAL_TYPE_LABEL as SIGNAL_TYPE_LABEL, URGENCY_PLAIN as URGENCY_PLAIN, _signal_compact as _signal_compact, patient_heading as patient_heading, signal_evidence as signal_evidence, signal_label as signal_label, signal_state_suffix
 from notify_preview import _preview_post as _preview_post, extraction_failed as extraction_failed, masked_name as masked_name, notification_preview as notification_preview, preview_header as preview_header, preview_line as preview_line, preview_privacy as preview_privacy, structured_block as structured_block
 from notify_card_footer import UNKNOWN_ACTOR as UNKNOWN_ACTOR, _footer as _footer, actor_label as actor_label, card_reaction_lines as card_reaction_lines, card_reactions as card_reactions, current_ackers as current_ackers, feedback_pending as feedback_pending, lineworks_member_names as lineworks_member_names, open_tasks as open_tasks, today_jst as today_jst
@@ -348,6 +348,11 @@ def live_notification_rows(db, project_id, rows):
 def thread_notification_rows(db, card, rows, cfg):
     """Retain capture eligibility and this card's already delivered posts."""
     rows = live_notification_rows(db, card["project_id"], rows)
+    import notify_batch
+    pending = notify_batch.pending_message_ids(db, card["project_id"])
+    if pending:
+        own = set(batch_message_ids(card) or [])
+        rows = [row for row in rows if row["message_id"] not in pending or row["message_id"] in own]
     if "transport" not in card.keys() or own_post(card) is not None:
         return rows
     # Older ledgers only know the post and discovery times. Keep any positive
@@ -386,13 +391,21 @@ def source_fingerprint(db, card, *, legacy_scope=False) -> str:
         return notify_history.fingerprint(db, card)
     if kind == "thread":
         own = own_post(card, legacy_scope=legacy_scope)
-        msgs = db.execute(
-            "SELECT message_id,content_hash,body_state FROM messages "
-            "WHERE (message_id=? OR parent_id=?) AND project_id=? "
-            "AND (? IS NULL OR message_id=?) "
-            "ORDER BY posted_at_ts,message_id",
-            (card["root_message_id"], card["root_message_id"],
-             card["project_id"], own, own)).fetchall()
+        batch_ids = batch_message_ids(card)
+        if batch_ids is not None:
+            msgs = db.execute(
+                "SELECT message_id,content_hash,body_state FROM messages "
+                "WHERE project_id=? AND message_id IN (SELECT value FROM json_each(?)) "
+                "ORDER BY posted_at_ts,message_id",
+                (card["project_id"], json.dumps(batch_ids))).fetchall()
+        else:
+            msgs = db.execute(
+                "SELECT message_id,content_hash,body_state FROM messages "
+                "WHERE (message_id=? OR parent_id=?) AND project_id=? "
+                "AND (? IS NULL OR message_id=?) "
+                "ORDER BY posted_at_ts,message_id",
+                (card["root_message_id"], card["root_message_id"],
+                 card["project_id"], own, own)).fetchall()
         msgs = live_notification_rows(db, card["project_id"], msgs)
         # Selected artifact generations invalidate actions after corrections.
         ready = structured_view.fact_generations(
@@ -583,6 +596,27 @@ def card_body_text(db, card, man, max_chars=BODY_MAX_CHARS,
     return title, text or "（表示できる本文がありません）"
 
 
+
+def _thread_message_rows(db, card):
+    """Current message rows a thread card renders: exact batch membership or its whole thread."""
+    batch_ids = batch_message_ids(card)
+    fields = ("message_id,sender_id,sender_name,profession,organization,"
+              "posted_at,posted_at_ts,body_state,first_seen,notify_age_excluded,reply_count")
+    if batch_ids is not None:
+        return [dict(m) for m in db.execute(
+            f"""SELECT {fields} FROM messages
+               WHERE project_id=? AND message_id IN (SELECT value FROM json_each(?))
+               ORDER BY posted_at_ts, message_id""",
+            (card["project_id"], json.dumps(batch_ids)))]
+    only = own_post(card)
+    return [dict(m) for m in db.execute(
+        f"""SELECT {fields} FROM messages
+           WHERE (message_id=? OR parent_id=?) AND project_id=?
+             AND (? IS NULL OR message_id=?)
+           ORDER BY message_id<>?, posted_at_ts, message_id""",
+        (card["root_message_id"], card["root_message_id"],
+         card["project_id"], only, only, card["root_message_id"]))]
+
 def card_content(db, card, *, cfg=None, waiting=frozenset(), visible_providers=None,
                  _provider_version=4) -> dict:
     """Build a deterministic card display on one bounded current-document snapshot."""
@@ -613,15 +647,7 @@ def _card_content(db, card, *, cfg=None, waiting=frozenset(), visible_providers=
             visible_providers = processing_route.visible_providers()
         # layout 4: a reply card shows its one reply, the root card its root only
         only = own_post(card, legacy_scope=legacy_scope)
-        msgs = [dict(m) for m in db.execute(
-            """SELECT message_id,sender_id,sender_name,profession,organization,
-                      posted_at,posted_at_ts,body_state,first_seen,notify_age_excluded,
-                      reply_count FROM messages
-               WHERE (message_id=? OR parent_id=?) AND project_id=?
-                 AND (? IS NULL OR message_id=?)
-               ORDER BY message_id<>?, posted_at_ts, message_id""",
-            (card["root_message_id"], card["root_message_id"],
-             card["project_id"], only, only, card["root_message_id"]))]
+        msgs = _thread_message_rows(db, card)
         stored = len(msgs)
         msgs = [m for m in thread_notification_rows(db, card, msgs, cfg) if m["message_id"] not in waiting]
         if isinstance(cfg, dict):
