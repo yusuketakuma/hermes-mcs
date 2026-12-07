@@ -189,3 +189,15 @@ def test_a_pending_batch_reply_does_not_leak_into_the_existing_thread_card(led):
     assert content["shown"] == [100]
     batches = batch_events(led)
     assert json.loads(batches[0]["payload"])["message_ids"] == [101]
+
+
+def test_arrival_flushes_release_immediate_posts_before_due_batches(led, monkeypatch):
+    import notify_flush
+    import notify_batch
+    calls = []
+    monkeypatch.setattr(notify_flush, "_config", batch_cfg)
+    monkeypatch.setattr(notify_batch, "release_immediate",
+                        lambda ledger, cfg, now: calls.append(now) or 0)
+    monkeypatch.setattr(notify_flush.mcs_util, "hermes_exe", lambda *_: "/nonexistent/synthetic-hermes")
+    result = notify_flush.flush(led, arrivals_after=0)
+    assert calls and result["sent"] == 0

@@ -819,11 +819,11 @@ def flush(ledger, limit: int = 10, deadline: float | None = None, *, arrivals_af
     cfg = _config()
     res = {"sent": 0, "failed": 0, "skipped": 0, "suppressed": 0, "batched": 0,
            "parked": 0}
+    import notify_batch
+    released = notify_batch.release_immediate(ledger, cfg, time.time())
+    if released:
+        res["batch_released"] = released
     if arrivals_after is None and (deadline is None or time.monotonic() < deadline):
-        import notify_batch
-        released = notify_batch.release_immediate(ledger, cfg, time.time())
-        if released:
-            res["batch_released"] = released
         from private_previsit import dispatch_due, prepare_night
         prepare_night(ledger, cfg)
         for outcome in dispatch_due(ledger, cfg, limit=max(1, min(limit, 20)), deadline=deadline):
