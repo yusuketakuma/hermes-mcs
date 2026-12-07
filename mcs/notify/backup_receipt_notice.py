@@ -116,11 +116,15 @@ def enqueue_receipt_handoffs(ledger, data_root: str) -> int:
     except OSError:
         return 0
     enqueued = 0
-    for name in names[:MAX_HANDOFFS_PER_FLUSH]:
+    valid_seen = 0
+    for name in names:
+        if valid_seen >= MAX_HANDOFFS_PER_FLUSH:
+            break
         path = folder / name
         payload = _read_handoff(path)
         if payload is None:
             continue
+        valid_seen += 1
         if _enqueue_payload(ledger, payload):
             enqueued += 1
         try:

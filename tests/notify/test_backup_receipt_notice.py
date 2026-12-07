@@ -115,6 +115,22 @@ def test_invalid_or_incomplete_handoff_is_not_enqueued(led, tmp_path):
     assert led.db.execute("SELECT COUNT(*) FROM notify_outbox").fetchone()[0] == 0
 
 
+def test_invalid_handoffs_do_not_consume_the_flush_limit(led, tmp_path):
+    folder = tmp_path / backup_receipt_notice.HANDOFF_DIR
+    folder.mkdir(mode=0o700)
+    for index in range(backup_receipt_notice.MAX_HANDOFFS_PER_FLUSH):
+        invalid = folder / (format(index, "02x") * 32 + ".json")
+        invalid.write_text("{}", encoding="utf-8")
+    valid_sha = "f" * 64
+    backup_receipt_notice.write_receipt_handoff(
+        str(tmp_path), {**_receipt(tmp_path), "sha256": valid_sha})
+
+    assert backup_receipt_notice.enqueue_receipt_handoffs(led, str(tmp_path)) == 1
+    assert json.loads(led.db.execute(
+        "SELECT payload FROM notify_outbox").fetchone()["payload"])["sha256"] == valid_sha
+    assert len(list(folder.iterdir())) == backup_receipt_notice.MAX_HANDOFFS_PER_FLUSH
+
+
 def test_backup_receipt_rendering_has_exact_operational_content(tmp_path):
     payload = backup_receipt_notice.payload_from_receipt(_receipt(tmp_path))
     assert payload is not None
