@@ -1,7 +1,11 @@
 """Assignment routing fans patient posts out to the care-team assignee's route (#546)."""
+import json
+
 import mcs_config
+import notify_actions
+import notify_cards
 import notify_homecare
-from notify_testkit import CFG, NOW, _dispatch, _intent, _seed_thread, led
+from notify_testkit import CFG, NOW, ORIGIN, _dispatch, _intent, _seed_thread, led
 
 __all__ = ["led"]
 
@@ -418,4 +422,67 @@ def test_office_default_does_not_count_as_an_explicit_assignee(tmp_path, monkeyp
         hc.execute("INSERT INTO care_team(patient_id,staff_id,role,started_at,started_by) VALUES(?,?,?,?,?)",
                    (1, 1, "pharmacy.pharmacist", NOW, 1))
     assert notify_assignment.assigned_route_id(cfg, 1, office_default=False) == "assignee1"
+    hc.close()
+
+
+def _assignee_card_spec(led, tmp_path, monkeypatch):
+    _seed_thread(led)
+    hc = homecare(tmp_path, monkeypatch)
+    cfg = assign_cfg()
+    assert _dispatch(led, _intent(led, payload={"message_ids": [100]}), cfg=cfg, now=NOW)["dispatched"] is True
+    card = dict(_card_row(led, "ch-assignee"))
+    spec = json.loads(led.db.execute(
+        "SELECT spec_json FROM notification_renders WHERE card_id=? ORDER BY render_rev DESC LIMIT 1",
+        (card["card_id"],)).fetchone()[0])
+    return hc, cfg, card, spec
+
+
+def _click_on(led, cfg, card, token):
+    origin = {**ORIGIN, "channel_id": card["channel_id"], "message_id": card["message_id"]}
+    req = {"version": 1, "op": "notification", "command_id": f"{token}:{'cd' * 8}",
+           "actor": "U100", "token": token, "origin": origin}
+    return notify_actions.apply_notification(led, req, cfg, now=NOW)
+
+
+def test_frozen_card_carries_no_buttons_and_refuses_earlier_ones(led, tmp_path, monkeypatch):
+    hc, cfg, card, spec = _assignee_card_spec(led, tmp_path, monkeypatch)
+    tokens = {b["id"]: b.get("token") for row in spec["parts"]["action_rows"] for b in row}
+    assert tokens.get("summary") and tokens.get("search")
+    hc.execute("UPDATE care_team SET ended_at=?, ended_by=1", (NOW,))
+    hc.commit()
+    minted = led.db.execute("SELECT COUNT(*) FROM notification_action_tokens").fetchone()[0]
+    emitted = []
+    with led.db:
+        notify_cards.issue_render(led.db, card["card_id"], cfg, NOW + 1, emitted, force=True)
+    frozen, = emitted
+    assert frozen["parts"]["action_rows"] == []
+    assert led.db.execute("SELECT COUNT(*) FROM notification_action_tokens").fetchone()[0] == minted
+    # a button minted while the route was in the audience no longer opens the patient
+    for action in ("summary", "search", "body", "ack"):
+        out = _click_on(led, cfg, card, tokens[action])
+        assert out["outcome"] == "rejected" and out["error"] == "card_stopped", action
+    from adapters.common.text import ERR_JA
+    assert "患者" not in ERR_JA["card_stopped"]
+    hc.close()
+
+
+def test_in_audience_card_buttons_still_answer(led, tmp_path, monkeypatch):
+    hc, cfg, card, spec = _assignee_card_spec(led, tmp_path, monkeypatch)
+    token = next(b["token"] for row in spec["parts"]["action_rows"] for b in row if b["id"] == "body")
+    assert _click_on(led, cfg, card, token).get("error") != "card_stopped"
+    hc.close()
+
+
+def test_one_render_reads_the_route_audience_once(led, tmp_path, monkeypatch):
+    hc, cfg, card, _spec = _assignee_card_spec(led, tmp_path, monkeypatch)
+    import notify_assignment
+    calls = []
+    real = notify_assignment.audience_route_ids
+    monkeypatch.setattr(notify_assignment, "audience_route_ids",
+                        lambda *a, **k: calls.append(1) or real(*a, **k))
+    hc.execute("UPDATE care_team SET ended_at=?, ended_by=1", (NOW,))
+    hc.commit()
+    with led.db:
+        notify_cards.issue_render(led.db, card["card_id"], cfg, NOW + 1, [], force=True)
+    assert len(calls) == 1
     hc.close()

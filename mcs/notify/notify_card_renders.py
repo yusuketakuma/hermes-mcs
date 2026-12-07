@@ -83,6 +83,8 @@ def _action_rows(db, card, content, now, context=None,
         return notify_history.actions(card) if card["delivery_state"] != "revoked" else []
     if card["delivery_state"] == "revoked":
         return []                          # ⛔ 取り下げ済み: nothing to press
+    if content.get("frozen"):
+        return []                          # route left the audience: nothing that reveals the patient
     kind = card["kind"]
     keys = anchor_keys(card)
     context = context or {}
@@ -874,6 +876,10 @@ def issue_render(db, card_id, cfg, now, specs, force=False, *, _preflight_candid
     if card["kind"] == "thread":
         import processing_route
         content_options["visible_providers"] = processing_route.visible_providers()
+        if isinstance(cfg, dict):
+            # one ledger read per render: every display built below shares it
+            import notify_assignment
+            content_options["audience_open"] = notify_assignment.card_may_update(cfg, card)
     if card["kind"] == "thread" and op != "revoke" and card["layout"] >= TIERED_LAYOUT \
             and positive(card["project_id"]):
         import measurement_trend
