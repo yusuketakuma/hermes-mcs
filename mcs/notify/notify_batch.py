@@ -149,16 +149,17 @@ def _today_jst(now: float) -> str:
 def merge_messages(ledger, db, project_id: int, message_ids: list[int], now: float, stg: dict,
                    cfg=None) -> int:
     """Merge ids into the grouping key's scheduled batch event atomically with the caller.
-    Patient-level posts and patients with an assignee route stay patient-keyed; a facility
+    Patient-level posts and patients with an explicit assignee route stay patient-keyed; a facility
     or unit grouping key shares one event across the other residents' projects."""
     ids = sorted(set(message_ids))
     group = residency_group(cfg, project_id, today=_today_jst(now)) if cfg is not None else None
     if group is not None:
         import notify_assignment
-        if notify_assignment.assigned_route_id(cfg, project_id) is not None:
-            # A facility batch delivers to the shared route only; a patient with an
-            # assignee keeps their own patient-keyed batch, which routes like any post
-            # (assignee route, plus the shared copy when ``shared`` is ``keep``).
+        if notify_assignment.assigned_route_id(cfg, project_id, office_default=False) is not None:
+            # A facility batch delivers to the shared and on-duty routes only; a patient
+            # with an explicit assignee keeps their own patient-keyed batch, which routes
+            # like any post (assignee route, plus the shared copy when ``shared`` is
+            # ``keep``). Patients under the office default (no care team) stay grouped.
             group = None
     group_key = group or ("patient", project_id)
     row, payload = _active_batch(db, group_key)
