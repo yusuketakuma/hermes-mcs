@@ -486,3 +486,115 @@ def test_one_render_reads_the_route_audience_once(led, tmp_path, monkeypatch):
         notify_cards.issue_render(led.db, card["card_id"], cfg, NOW + 1, [], force=True)
     assert len(calls) == 1
     hc.close()
+
+
+_LAND_SEQ = iter(range(900, 10_000))
+
+
+def _land(led, cfg, card_id):
+    """The card's latest render and its parts land on the card's own route."""
+    import notify_transport
+    from notify_testkit import _uuid
+    render = led.db.execute("SELECT * FROM notification_renders WHERE card_id=? "
+                            "ORDER BY render_rev DESC LIMIT 1", (card_id,)).fetchone()
+    spec = json.loads(render["spec_json"])
+    n = next(_LAND_SEQ)
+    identity = {"version": 1, "delivery_id": render["delivery_id"], "render_rev": render["render_rev"],
+                "payload_hash": render["payload_hash"], "route_epoch": spec["delivery"]["route_epoch"],
+                **{k: spec["delivery"][k] for k in ("profile", "application_id", "guild_id", "channel_id")}}
+    assert notify_transport.apply_transport_begin(led, {
+        **identity, "op": "transport_begin", "command_id": _uuid(n), "attempt_id": f"{n:016x}",
+        "worker_id": "bb" * 8}, cfg, now=NOW)["granted"]
+    assert notify_transport.apply_transport_receipt(led, {
+        **identity, "op": "transport_receipt", "command_id": _uuid(n + 50_000), "attempt_id": f"{n:016x}",
+        "correlation": render["correlation"], "result": "delivered",
+        "message_id": f"m-{card_id}"}, cfg, now=NOW)["applied"]
+    led.db.execute("UPDATE notification_render_parts SET state='delivered',remote_id=COALESCE(remote_id,'r-'||part_id) "
+                   "WHERE delivery_id=? AND state='pending'", (render["delivery_id"],))
+    led.db.commit()
+    return spec
+
+
+def _intent_state(led, event_id, card_id):
+    return led.db.execute("SELECT state FROM notification_intent_cards WHERE event_id=? AND card_id=?",
+                          (event_id, card_id)).fetchone()[0]
+
+
+def _outbox_state(led, event_id):
+    return led.db.execute("SELECT state FROM notify_outbox WHERE event_id=?", (event_id,)).fetchone()[0]
+
+
+def _reply_waiting_at_the_freeze(led, tmp_path, monkeypatch, shared):
+    """A delivered assignee card whose new reply is still unsent when the assignment ends."""
+    from notify_testkit import _msg
+    from test_notify_batch import routine
+    _seed_thread(led, mids=(100,))
+    routine(led, 100)
+    hc = homecare(tmp_path, monkeypatch)
+    cfg = assign_cfg(shared)
+    assert _dispatch(led, _intent(led, payload={"message_ids": [100]}), cfg=cfg, now=NOW)["dispatched"] is True
+    for card in cards(led):
+        _land(led, cfg, card["card_id"])
+    _msg(led, 102, parent=100, body="合成の新しい返信")
+    routine(led, 102)
+    event = _intent(led, payload={"message_ids": [102]})
+    assert _dispatch(led, event, cfg=cfg, now=NOW + 1)["dispatched"] is True
+    hc.execute("UPDATE care_team SET ended_at=?, ended_by=1", (NOW,))
+    hc.commit()
+    return hc, cfg, event["event_id"], _card_row(led, "ch-assignee")["card_id"]
+
+
+def _render_now(led, cfg, card_id, now):
+    emitted = []
+    with led.db:
+        notify_cards.issue_render(led.db, card_id, cfg, now, emitted)
+    return emitted
+
+
+def _announces(spec, text="新しい返信をカードに追加しました"):
+    return any(text in part for part in spec["parts"].get("thread_body_parts", []))
+
+
+def test_frozen_display_leaves_a_waiting_reply_for_the_resumed_card(led, tmp_path, monkeypatch):
+    hc, cfg, event_id, card_id = _reply_waiting_at_the_freeze(led, tmp_path, monkeypatch, "keep")
+    frozen, = _render_now(led, cfg, card_id, NOW + 2)
+    assert frozen["parts"]["preview_text"] == "MCS: スレッドの更新を止めています"
+    assert frozen["delivery"]["intent_event_ids"] == [] and "合成の新しい返信" not in json.dumps(frozen, ensure_ascii=False)
+    _land(led, cfg, card_id)
+    # the terminal display carried no post: the reply still waits on this route
+    assert _intent_state(led, event_id, card_id) == "pending"
+    # nor does it call for another frozen render, on the receipt or on a later sweep
+    assert _render_now(led, cfg, card_id, NOW + 3) == []
+    assert led.db.execute("SELECT COUNT(*) FROM notification_renders WHERE card_id=? AND render_rev>?",
+                          (card_id, frozen["render_rev"])).fetchone()[0] == 0
+    # the shared-route card is a separate card and receives the reply regardless
+    shared = _card_row(led, "ch1")["card_id"]
+    assert _announces(_land(led, cfg, shared))
+    assert _intent_state(led, event_id, shared) == "delivered"
+    assert _outbox_state(led, event_id) == "pending"
+    hc.execute("UPDATE care_team SET ended_at=NULL, ended_by=NULL")
+    hc.commit()
+    resumed, = _render_now(led, cfg, card_id, NOW + 4)
+    assert resumed["delivery"]["intent_event_ids"] == [event_id] and _announces(resumed)
+    _land(led, cfg, card_id)
+    assert _intent_state(led, event_id, card_id) == "delivered"
+    assert _outbox_state(led, event_id) == "accepted"
+    hc.close()
+
+
+def test_replace_mode_reply_waiting_at_the_freeze_is_not_accepted_unseen(led, tmp_path, monkeypatch):
+    """Replace mode sends a routine reply to the assignee only: a frozen display must not
+    accept it, or the reply would reach no card at all."""
+    hc, cfg, event_id, card_id = _reply_waiting_at_the_freeze(led, tmp_path, monkeypatch, "replace")
+    assert [card["channel_id"] for card in cards(led)] == ["ch-assignee"]
+    _render_now(led, cfg, card_id, NOW + 2)
+    _land(led, cfg, card_id)
+    assert _intent_state(led, event_id, card_id) == "pending"
+    assert _outbox_state(led, event_id) == "pending"
+    hc.execute("UPDATE care_team SET ended_at=NULL, ended_by=NULL")
+    hc.commit()
+    resumed, = _render_now(led, cfg, card_id, NOW + 3)
+    assert _announces(resumed)
+    _land(led, cfg, card_id)
+    assert _outbox_state(led, event_id) == "accepted"
+    hc.close()

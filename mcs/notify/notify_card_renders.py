@@ -305,14 +305,16 @@ def _ready_intent_ids(db, card, *, unbound=False, waiting=frozenset()):
     return sorted(ready)
 
 
-def _render_needed(db, card, latest, gens, cfg, now, force, waiting=frozenset()) -> bool:
+def _render_needed(db, card, latest, gens, cfg, now, force, waiting=frozenset(),
+                   frozen=False) -> bool:
     """Whether the display model owes a new render — cancelling a
     queued/held render whose content already went stale, honoring the
     update_failed suspension until a route_epoch bump or fresh drift
     re-opens it, and the revoke special case: a delivered card that is
     revoked owes Discord a delete (without this, archive-revoke left
     the message up forever), while an already-delivered revoke render
-    must not re-issue."""
+    must not re-issue. A frozen display binds no intent (_build_spec), so
+    its pending intents never call for another frozen render."""
     epoch_changed = latest is not None and latest["route_epoch"] != notify_scope.route_epoch(cfg, card["route_id"])
     live = latest is not None and latest["state"] in LIVE_RENDER
     if live and latest["state"] in ("queued", "held") and (gens or epoch_changed):
@@ -328,7 +330,7 @@ def _render_needed(db, card, latest, gens, cfg, now, force, waiting=frozenset())
     suspended = (card["delivery_state"] == "update_failed"
                  and latest is not None
                  and latest["route_epoch"] == notify_scope.route_epoch(cfg, card["route_id"]))
-    unbound_intent = bool(_ready_intent_ids(db, card, unbound=True, waiting=waiting))
+    unbound_intent = not frozen and bool(_ready_intent_ids(db, card, unbound=True, waiting=waiting))
     if (card["kind"] == "patient_history" and latest is not None
             and now - latest["created_at"] < notify_history.UPDATE_SECONDS):
         unbound_intent = False  # New pages wait; adopted phase/source drift still renders immediately.
@@ -473,7 +475,10 @@ def _build_spec(db, card, content, op, rev, cfg, now, waiting=frozenset(), *,
              if card["transport"] in ("slack", "lineworks")
              or (card["message_id"] and card["channel_id"])
              else configured_scope)
-    event_ids = _ready_intent_ids(db, card, waiting=waiting)
+    # A frozen display carries no post body, so it never settles a post's intent:
+    # the intent stays pending for the render that shows the post once the
+    # route is back in the patient's audience.
+    event_ids = [] if content.get("frozen") else _ready_intent_ids(db, card, waiting=waiting)
     correlation = secrets.token_hex(16)
     spec = {
         "schema": f"mcs-card-render/v{notify_scope.TRANSPORT_VERSIONS[card['transport']]}",
@@ -959,7 +964,8 @@ def issue_render(db, card_id, cfg, now, specs, force=False, *, _preflight_candid
         latest = db.execute("SELECT * FROM notification_renders WHERE delivery_id=?",
                             (latest["delivery_id"],)).fetchone()
         force = True
-    if not _render_needed(db, card, latest, gens, cfg, now, force, waiting):
+    if not _render_needed(db, card, latest, gens, cfg, now, force, waiting,
+                          frozen=bool(content.get("frozen"))):
         return None                        # delivered/terminal & no drift
     if op == "update" and _parts_in_flight(db, latest):
         return None                        # a later sweep issues it
