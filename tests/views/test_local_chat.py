@@ -890,3 +890,10 @@ def test_summary_screen_follows_the_configured_switch(monkeypatch):
     assert periodic_summary_view.enabled() is True
     monkeypatch.setattr(mcs_util, "config_read_state", lambda: ({}, "missing"))
     assert periodic_summary_view.enabled() is False
+
+
+def test_local_chat_css_custom_properties_are_defined():
+    css = (Path(__file__).resolve().parents[2] / "mcs/views/local_chat/style.css").read_text(encoding="utf-8")
+    defined = set(re.findall(r"(?m)^\s*(--[A-Za-z0-9-]+)\s*:", css))
+    used = set(re.findall(r"var\((--[A-Za-z0-9-]+)", css))
+    assert not (used - defined)

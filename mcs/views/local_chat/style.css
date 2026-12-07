@@ -273,10 +273,10 @@ main:focus { outline: none; }
 }
 
 .patient-sort{display:flex;align-items:center;gap:.4rem;margin:.35rem .75rem 0;font-size:.82rem;color:var(--muted)}
-.patient-sort select{min-width:0;flex:1;padding:.3rem .45rem;border:1px solid var(--line);border-radius:.45rem;background:var(--panel);color:inherit}
+.patient-sort select{min-width:0;flex:1;padding:.3rem .45rem;border:1px solid var(--line);border-radius:.45rem;background:var(--bg);color:inherit}
 
 /* Common item rows/details (#586): communication and work rows keep one shape across screens. */
-.item-row { padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); cursor: pointer; }
+.item-row { padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); cursor: pointer; }
 .item-row:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .item-row-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .item-patient { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
