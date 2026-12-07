@@ -730,7 +730,10 @@ async function patientAbsences(box, patientId, reload, current) {
         const {record} = await hcPost("absence.cancel-visits", {id: absence.absence_id, expected_digest: preview.digest});
         await refreshAfterWrite(reload);
         box.prepend(el("p", `${record.count}件取り消しました。`, "hc-note"));
-      } catch (error) {fail(error);}
+      } catch (error) {
+        // the cancel's only field is the preview it confirmed: a refusal of it means confirming again
+        fail(error.code === "invalid_fields" ? Object.assign(new Error(HC_ERRORS.batch_stale), {code: error.code}) : error);
+      }
     };
     const fix = el("button", "訂正", "text-button"); fix.type = "button"; fix.onclick = () => {edit.hidden = !edit.hidden;};
     row.append(cancel, fix);
