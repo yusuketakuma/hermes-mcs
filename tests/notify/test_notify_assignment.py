@@ -270,3 +270,63 @@ def test_facility_batch_outside_the_window_stays_on_the_shared_route(led, tmp_pa
     assert [r.get("channel_id") for r in routes] == ["ch1"]
     hc.close()
 
+def _card_row(led, channel):
+    row = led.db.execute("SELECT * FROM notification_cards WHERE channel_id=?", (channel,)).fetchone()
+    assert row is not None
+    return row
+
+
+def test_duty_card_freezes_after_the_window_and_resumes_inside(led, tmp_path, monkeypatch):
+    _seed_thread(led)
+    hc = duty_homecare(tmp_path, monkeypatch, start_min=0, end_min=1439)
+    cfg = assign_cfg()
+    ev = _intent(led, payload={"message_ids": [100]})
+    assert _dispatch(led, ev, cfg=cfg, now=NOW)["dispatched"] is True
+    import notify_render
+    card = _card_row(led, "ch-assignee")
+    normal = notify_render.card_content(led.db, card, cfg=cfg)
+    assert "更新を止めています" not in normal["containers"][0]["text"]
+    # end the duty window: the same card re-renders to the terminal display
+    hc.execute("UPDATE staff_duties SET ended_at=?, ended_by=1", (NOW,))
+    hc.commit()
+    frozen = notify_render.card_content(led.db, card, cfg=cfg)
+    assert frozen["containers"][0]["text"] == "💬 更新を止めています"
+    assert frozen["shown"] == [] and frozen["pages"] == 1
+    assert "合成" not in frozen["containers"][1]["text"] and "患者" not in frozen["containers"][1]["text"]
+    # the shared-route card is unaffected
+    shared = _card_row(led, "ch1")
+    normal_shared = notify_render.card_content(led.db, shared, cfg=cfg)
+    assert "更新を止めています" not in normal_shared["containers"][0]["text"]
+    hc.close()
+
+
+def test_assignee_card_freezes_when_the_assignment_ends(led, tmp_path, monkeypatch):
+    _seed_thread(led)
+    hc = homecare(tmp_path, monkeypatch)
+    cfg = assign_cfg()
+    ev = _intent(led, payload={"message_ids": [100]})
+    assert _dispatch(led, ev, cfg=cfg, now=NOW)["dispatched"] is True
+    import notify_render
+    card = _card_row(led, "ch-assignee")
+    assert "更新を止めています" not in notify_render.card_content(led.db, card, cfg=cfg)["containers"][0]["text"]
+    hc.execute("UPDATE care_team SET ended_at=?, ended_by=1", (NOW,))
+    hc.commit()
+    frozen = notify_render.card_content(led.db, card, cfg=cfg)
+    assert frozen["containers"][0]["text"] == "💬 更新を止めています"
+    hc.close()
+
+
+def test_assignment_disabled_never_freezes(led, tmp_path, monkeypatch):
+    _seed_thread(led)
+    hc = homecare(tmp_path, monkeypatch)
+    cfg = assign_cfg()
+    ev = _intent(led, payload={"message_ids": [100]})
+    assert _dispatch(led, ev, cfg=cfg, now=NOW)["dispatched"] is True
+    hc.execute("UPDATE care_team SET ended_at=?, ended_by=1", (NOW,))
+    hc.commit()
+    plain = {"notify": dict(CFG["notify"]), "signals": dict(CFG["signals"]), "notify_target": "discord:ch1"}
+    import notify_render
+    card = _card_row(led, "ch-assignee")
+    assert "更新を止めています" not in notify_render.card_content(led.db, card, cfg=plain)["containers"][0]["text"]
+    hc.close()
+
