@@ -456,10 +456,19 @@ def _act_body(db, base, card, tok, *, cfg=None, params=None, now=None) -> dict:
 def _act_task_status(db, base, card, tok, tok_params, cfg, now,
                      specs) -> dict:
     rid, to = tok_params.get("request_id"), tok_params.get("status")
-    row = (db.execute(
-        "SELECT * FROM requests WHERE request_id=? AND project_id=?",
-        (rid, card["project_id"])).fetchone()
-        if positive(rid) else None)
+    from notify_card_identity import batch_groups, batch_message_ids
+    batch = batch_groups(card) if batch_message_ids(card) is not None else None
+    if batch:
+        marks = ",".join("?" for _ in batch)
+        row = (db.execute(
+            "SELECT * FROM requests WHERE request_id=? AND project_id IN (" + marks + ")",
+            (rid, *sorted(batch))).fetchone()
+            if positive(rid) else None)
+    else:
+        row = (db.execute(
+            "SELECT * FROM requests WHERE request_id=? AND project_id=?",
+            (rid, card["project_id"])).fetchone()
+            if positive(rid) else None)
     own = own_post(card)
     if row is None or to not in ("in_progress", "done") \
             or (own is not None and row["source_message_id"] != own):

@@ -298,8 +298,9 @@ def test_patient_grouping_keeps_separate_batch_events(led, tmp_path, monkeypatch
     hc.close()
 
 
-def test_facility_batch_dispatches_one_card_across_projects(led):
+def test_facility_batch_dispatches_one_card_across_projects(led, tmp_path, monkeypatch):
     from notify_testkit import _msg, _patient
+    hc = facility_homecare(tmp_path, monkeypatch)
     _seed_thread(led)
     _patient(led, 2, name="患者B")
     _msg(led, 200, pid=2, body="別の入居者")
@@ -316,6 +317,12 @@ def test_facility_batch_dispatches_one_card_across_projects(led):
     import notify_render
     content = notify_render.card_content(led.db, dict(card), cfg=batch_cfg("facility"))
     assert content["shown"] == [100, 200], content["shown"]
+    heading = next(c for c in content["containers"] if c["type"] == "heading")
+    assert heading["text"] == "💬 施設A ユニット1 まとめ", heading["text"]
+    lines = [c.get("text", "") for c in content["containers"] if c["type"] == "text"]
+    assert any(t.startswith("患者A · ") for t in lines), lines
+    assert any(t.startswith("患者B · ") for t in lines), lines
+    hc.close()
 
 
 def test_replace_mode_assignee_batch_stays_patient_keyed(led, tmp_path, monkeypatch):

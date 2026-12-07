@@ -98,10 +98,20 @@ def _confirm_target(db, ctx):
 def meds_messages(db, card, context):
     """Yield this card's medication posts newest first, without dropping older posts."""
     import structured_view
+    from notify_card_identity import batch_message_ids as _batch_ids
     mid = context.get("source_message_id")
     if not positive(mid):
         return
-    if card["kind"] == "thread" and own_post(card) is None:
+    if card["kind"] == "thread" and _batch_ids(card) is not None:
+        from notify_card_identity import batch_pairs
+        pairs = batch_pairs(card, _batch_ids(card))
+        marks = ",".join("(?,?)" for _ in pairs)
+        args = [v for pair in pairs for v in pair]
+        mids = (r[0] for r in db.execute(
+            "SELECT message_id FROM messages WHERE (project_id,message_id) IN (VALUES " + marks + ")"
+            " AND body_state='full'"
+            " ORDER BY posted_at_ts DESC, message_id DESC", args))
+    elif card["kind"] == "thread" and own_post(card) is None:
         mids = (r[0] for r in db.execute(
             "SELECT message_id FROM messages WHERE (message_id=? OR parent_id=?)"
             " AND project_id=? AND body_state='full'"

@@ -102,6 +102,60 @@ def _card_created(card):
         return None
 
 
+def batch_residency_names(db, card) -> tuple[str | None, str | None, int]:
+    """(facility name, unit name, resident project count) a batch card spans —
+    (None, None, 0) for an ordinary thread or when the homecare ledger has no placement."""
+    from notify_card_identity import batch_groups
+    groups = batch_groups(card)
+    if not groups:
+        return None, None, 0
+    import notify_batch
+    hc = notify_batch._open_homecare()
+    if hc is None:
+        return None, None, len(groups)
+    try:
+        import homecare_links
+        patients = []
+        for project_id in groups:
+            patients += homecare_links.patients_of(hc, project_id)
+        if not patients:
+            return None, None, len(groups)
+        from datetime import datetime
+        from mcs_queries import JST
+        today = datetime.now(JST).strftime("%Y-%m-%d")
+        marks = ",".join("?" for _ in patients)
+        rows = hc.execute(
+            "SELECT DISTINCT r.facility_id,r.unit_id FROM patient_residencies r"
+            " WHERE r.patient_id IN (" + marks + ")"
+            " AND r.started_on<=? AND (r.ended_on IS NULL OR r.ended_on>=?)",
+            (*patients, today, today)).fetchall()
+        facilities = {row["facility_id"] for row in rows}
+        units = {row["unit_id"] for row in rows if row["unit_id"]}
+        facility = unit = None
+        if len(facilities) == 1:
+            row = hc.execute("SELECT name FROM facilities WHERE facility_id=?",
+                             (next(iter(facilities)),)).fetchone()
+            facility = row["name"] if row else None
+        if len(units) == 1 and len(facilities) == 1:
+            row = hc.execute("SELECT name FROM facility_units WHERE unit_id=?",
+                             (next(iter(units)),)).fetchone()
+            unit = row["name"] if row else None
+        return facility, unit, len(groups)
+    finally:
+        hc.close()
+
+
+def thread_heading(db, card) -> str:
+    """The card face heading: the facility for a multi-resident batch, the patient otherwise."""
+    facility, unit, count = batch_residency_names(db, card)
+    if facility is not None and count > 1:
+        place = f"{facility} {unit}" if unit else facility
+        return f"💬 {place} まとめ"
+    if count > 1:
+        return "💬 まとめ配信"
+    return f"💬 {patient_heading(db, card['project_id'])}"
+
+
 def _thread_context(db, card, msgs, stored, *, legacy_scope=False) -> str:
     """② 投稿数 · 未取得の返信 · 添付件数 · 自分宛て — only facts that
     are present; '' when there is nothing to say beyond the posts."""
@@ -600,7 +654,7 @@ def card_body_text(db, card, man, max_chars=BODY_MAX_CHARS,
 def _thread_message_rows(db, card, *, legacy_scope=False):
     """Current message rows a thread card renders: exact batch membership or its whole thread."""
     batch_ids = batch_message_ids(card)
-    fields = ("message_id,sender_id,sender_name,profession,organization,"
+    fields = ("message_id,project_id,sender_id,sender_name,profession,organization,"
               "posted_at,posted_at_ts,body_state,first_seen,notify_age_excluded,reply_count")
     if batch_ids is not None:
         from notify_card_identity import batch_where
@@ -669,8 +723,7 @@ def _card_content(db, card, *, cfg=None, waiting=frozenset(), visible_providers=
         if layout >= 2:
             # the title is the patient alone (never cut on a phone); the
             # urgency leads the line under it, then start date and counts
-            containers = [{"type": "heading", "text":
-                           f"💬 {patient_heading(db, card['project_id'])}"}]
+            containers = [{"type": "heading", "text": thread_heading(db, card)}]
             meta = [URGENCY_PLAIN[u] for u in ("llm", "rule") if u in urgency][:1]
             if mmdd(first.get("posted_at")) != UNKNOWN_DATE:
                 meta.append(f"{mmdd(first.get('posted_at'))}〜")
@@ -685,7 +738,7 @@ def _card_content(db, card, *, cfg=None, waiting=frozenset(), visible_providers=
                 containers.append({"type": "text", "text": " · ".join(meta)})
         else:
             containers = [{"type": "heading", "text":
-                           f"💬 {patient_heading(db, card['project_id'])}"
+                           thread_heading(db, card)
                            + ("" if mmdd(first.get("posted_at")) == UNKNOWN_DATE
                               else f" · 起点 {mmdd(first.get('posted_at'))}")
                            + (f" {tag}" if tag else "")}]
@@ -708,10 +761,15 @@ def _card_content(db, card, *, cfg=None, waiting=frozenset(), visible_providers=
         post_sequences = []
         post_cloud_providers = []
         bundle_cache = {}
+        from notify_card_identity import batch_groups as _batch_groups
+        multi = (_batch_groups(card) or {})
+        multi = len(multi) > 1
         for m in msgs:
             line = (_deleted_line(m["posted_at"], _sender_tag(m, db))
                     if m["body_state"] == "deleted" else
                     f"{posted_time_label(m['posted_at'])} {_sender_tag(m, db)}")
+            if multi and positive(m["project_id"]):
+                line = f"{patient_label(db, m['project_id'])} · {line}"
             post_line = {"type": "text", "rule": True, "text": line}
             sequence = {}
             if _provider_version >= 2 and m["body_state"] != "deleted":

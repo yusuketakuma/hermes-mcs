@@ -84,6 +84,17 @@ def open_tasks(db, card, *, legacy_scope=False) -> list:
     if card["kind"] != "thread" or not positive(card["root_message_id"]) \
             or not positive(card["project_id"]):
         return []
+    from notify_card_identity import batch_message_ids, batch_pairs
+    batch_ids = batch_message_ids(card)
+    if batch_ids is not None:
+        pairs = batch_pairs(card, batch_ids)
+        marks = ",".join("(?,?)" for _ in pairs)
+        args = [v for pair in pairs for v in pair]
+        return db.execute(
+            """SELECT request_id,title,assignee,due_date FROM requests
+               WHERE status IN ('open','in_progress')
+               AND (project_id,source_message_id) IN (VALUES """ + marks + """)
+               ORDER BY due_date IS NULL, due_date, request_id""", args).fetchall()
     return db.execute(
         """SELECT request_id,title,assignee,due_date FROM requests
            WHERE project_id=? AND status IN ('open','in_progress')
@@ -108,11 +119,25 @@ def card_reactions(db, card, shown=None, *, legacy_scope=False) -> list:
         if shown is not None:
             selected = " AND message_id IN (" + ",".join("?" for _ in shown) + ")"
             params.extend(shown)
-        posts = [(r[0], r[1]) for r in db.execute(
-            "SELECT message_id,sender_id FROM messages WHERE project_id=? "
-            "AND (message_id=? OR parent_id=?) AND body_state IS NOT 'deleted' "
-            "AND (? IS NULL OR message_id=?)"
-            + selected + " ORDER BY posted_at_ts,message_id", params)]
+        from notify_card_identity import batch_message_ids, batch_pairs
+        batch_ids = batch_message_ids(card)
+        if batch_ids is not None:
+            pairs = batch_pairs(card, batch_ids)
+            marks = ",".join("(?,?)" for _ in pairs)
+            params = [v for pair in pairs for v in pair]
+            if shown is not None:
+                params.extend(shown)
+                selected = " AND message_id IN (" + ",".join("?" for _ in shown) + ")"
+            posts = [(r[0], r[1]) for r in db.execute(
+                "SELECT message_id,sender_id FROM messages WHERE (project_id,message_id) IN (VALUES "
+                + marks + ") AND body_state IS NOT 'deleted'"
+                + selected + " ORDER BY posted_at_ts,message_id", params)]
+        else:
+            posts = [(r[0], r[1]) for r in db.execute(
+                "SELECT message_id,sender_id FROM messages WHERE project_id=? "
+                "AND (message_id=? OR parent_id=?) AND body_state IS NOT 'deleted' "
+                "AND (? IS NULL OR message_id=?)"
+                + selected + " ORDER BY posted_at_ts,message_id", params)]
     else:
         keys = shown if shown is not None else anchor_keys(card)
         sigs = latest_signals(db, keys, card["project_id"])
@@ -174,6 +199,20 @@ def feedback_pending(db, card, *, legacy_scope=False) -> bool:
     a v4 read model became the message's current extraction."""
     if card["kind"] != "thread":
         return False
+    from notify_card_identity import batch_message_ids, batch_pairs
+    batch_ids = batch_message_ids(card)
+    if batch_ids is not None:
+        pairs = batch_pairs(card, batch_ids)
+        marks = ",".join("(?,?)" for _ in pairs)
+        args = [v for pair in pairs for v in pair]
+        return db.execute(
+            f"""SELECT 1 FROM artifacts h
+                JOIN messages hm ON hm.message_id=h.message_id
+                WHERE h.kind='{EXTRACT_FEEDBACK_KIND}'
+                  AND (hm.project_id,hm.message_id) IN (VALUES """ + marks + f""")
+                  AND {feedback_current('h')}
+                LIMIT 1""", args).fetchone() is not None
+    own = own_post(card, legacy_scope=legacy_scope)
     return db.execute(
         f"""SELECT 1 FROM artifacts h
             JOIN messages hm ON hm.message_id=h.message_id
@@ -182,8 +221,7 @@ def feedback_pending(db, card, *, legacy_scope=False) -> bool:
               AND (? IS NULL OR hm.message_id=?)
               AND {feedback_current('h')}
             LIMIT 1""", (card["project_id"], card["root_message_id"],
-                         card["root_message_id"], own_post(card, legacy_scope=legacy_scope),
-                         own_post(card, legacy_scope=legacy_scope))).fetchone() is not None
+                         card["root_message_id"], own, own)).fetchone() is not None
 
 
 def _footer(db, card, shown, generation, *, stamp_details, legacy_scope=False) -> tuple:
