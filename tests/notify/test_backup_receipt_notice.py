@@ -1,6 +1,7 @@
 """Synthetic backup receipt handoff and operational rendering tests."""
 from dataclasses import asdict
 import json
+from pathlib import Path
 import sys
 
 import pytest
@@ -129,6 +130,28 @@ def test_backup_receipt_rendering_has_exact_operational_content(tmp_path):
         "policy_id: synthetic-policy",
         "コード: backup_receipt",
     ])
+
+
+def test_backup_receipts_from_different_save_days_are_not_dropped(led, monkeypatch):
+    first = dict(_receipt(Path("/synthetic")), sha256="1" * 64, created_at=CREATED_AT)
+    second = dict(_receipt(Path("/synthetic")), sha256="2" * 64, created_at=CREATED_AT + 86400)
+    for receipt in (first, second):
+        payload = backup_receipt_notice.payload_from_receipt(receipt)
+        led.outbox_add("backup_receipt", None, payload)
+    monkeypatch.setattr(notify_flush, "_config", lambda: {"notify_system_target": "local"})
+    monkeypatch.setattr(mcs_util, "hermes_exe", lambda _: sys.executable)
+    sent = []
+    monkeypatch.setattr(notify_sender, "send", lambda argv, content, *a, **k: sent.append(content))
+
+    result = notify_flush.flush(led)
+
+    assert result["sent"] == 2 and result["suppressed"] == 0 and result["failed"] == 0
+    assert len(sent) == 2
+    assert "SHA-256: " + "1" * 64 in sent[0]
+    assert "SHA-256: " + "2" * 64 in sent[1]
+    assert led.db.execute(
+        "SELECT COUNT(*) FROM notify_outbox WHERE kind='backup_receipt' AND state='accepted'"
+    ).fetchone()[0] == 2
 
 
 def test_flush_uses_system_outbox_without_direct_backup_send(led, tmp_path, monkeypatch):
