@@ -68,7 +68,7 @@ def test_lw_reuses_card_and_tokens_on_stamp_only_update(led):
     for token, until in expiry:
         assert led.db.execute("SELECT expires_at FROM notification_action_tokens WHERE token=?", (token,)).fetchone()[0] == until
     sender = Sender(None, latest["delivery"], "synthetic")
-    sender.route_current = lambda spec: True
+    sender.route_current = lambda spec, **kwargs: True
     sender.send = lambda *args: (_ for _ in ()).throw(AssertionError("card resent"))
     assert asyncio.run(sender.perform(latest)) == {"result": "delivered", "message_id": MID}
     invalid = copy.deepcopy(latest)
@@ -157,7 +157,7 @@ def test_lw_unknown_replacement_does_not_retire_old_buttons():
         return {"result": "unknown", "error_code": "synthetic_timeout"}
     worker = object.__new__(DeliveryWorker)
     worker._ours = lambda delivery: True
-    worker._sender = SimpleNamespace(route_current=lambda spec: True, perform=perform)
+    worker._sender = SimpleNamespace(route_current=lambda spec, **kwargs: True, perform=perform)
     worker._reg = SimpleNamespace(retire_card_tokens=lambda key: retired.append(key))
     outcome = asyncio.run(worker._perform({"spec": {"op": "update", "card_key": "synthetic", "delivery": {}}}))
     assert outcome["result"] == "unknown"

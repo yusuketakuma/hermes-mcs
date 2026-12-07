@@ -229,8 +229,9 @@ class DeliveryWorker(worker_journal.JournalMixin, PartsMixin):
             return False
         app_scope = {key: value for key, value in scope.items()
                      if key != "channel_id"}
-        app_path = os.path.join(self._dirs["state"],
-                                f"send-app-{registry.scope_key(app_scope)}.lock")
+        lock_dir = os.path.join(self._dirs["state"], "send-app-locks")
+        os.makedirs(lock_dir, mode=0o700, exist_ok=True)
+        app_path = os.path.join(lock_dir, f"{registry.scope_key(app_scope)}.lock")
         try:
             app_fd = os.open(app_path, os.O_RDWR | os.O_CREAT, 0o600)
         except OSError:
