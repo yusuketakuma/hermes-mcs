@@ -681,6 +681,21 @@ def card_content(db, card, *, cfg=None, waiting=frozenset(), visible_providers=N
                              _provider_version=_provider_version)
 
 
+def _terminal_content(db, card) -> dict:
+    """The final display of a thread card whose route left the patient's audience:
+    no patient facts, no post contents — only why the updates stopped.
+    The source fingerprint is the live one so the pre-send seal check passes."""
+    return {"containers": [{"type": "heading", "text": "💬 更新を止めています"},
+                           {"type": "text", "text": "担当・当番の変更により、このスレッドの新しい返信は"
+                            "このカードに表示されません。担当が戻ると更新を再開します。"}],
+            "footer": [], "shown": [], "shown_kind": "message_ids",
+            "page": 0, "pages": 1, "source_fp": source_fingerprint(db, card),
+            "toggles": {"acked": False, "assigned": False, "has_tasks": False},
+            "actor_fp": payload_hash([]),
+            "urgent": False, "card_state": None,
+            "preview_text": "MCS: スレッドの更新を止めています"}
+
+
 def _card_content(db, card, *, cfg=None, waiting=frozenset(), visible_providers=None,
                  _provider_version=4) -> dict:
     """The deterministic display model for a card at its current page:
@@ -697,6 +712,10 @@ def _card_content(db, card, *, cfg=None, waiting=frozenset(), visible_providers=
     layout = card["layout"] if "layout" in card.keys() else 1
     legacy_scope = _provider_version < 4
     if kind == "thread":
+        if isinstance(cfg, dict):
+            import notify_assignment
+            if not notify_assignment.card_may_update(cfg, card):
+                return _terminal_content(db, card)
         import processing_route
         if visible_providers is None:
             visible_providers = processing_route.visible_providers()
