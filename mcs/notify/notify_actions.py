@@ -605,15 +605,19 @@ def _thread_tasks(db, card, tok, now):
     from notify_card_identity import batch_message_ids
     batch_ids = batch_message_ids(card)
     if batch_ids is not None:
+        from notify_card_identity import batch_pairs
+        pairs = batch_pairs(card, batch_ids)
+        marks = ",".join("(?,?)" for _ in pairs)
+        args = [v for pair in pairs for v in pair]
         rows = db.execute(
             """SELECT request_id,title,status,assignee,due_date,revision
-               FROM requests WHERE project_id=? AND status!='cancelled'
-               AND source_message_id IN (SELECT value FROM json_each(?))
+               FROM requests WHERE status!='cancelled'
+               AND (project_id,source_message_id) IN (VALUES """ + marks + """)
                ORDER BY CASE status WHEN 'open' THEN 0
                         WHEN 'in_progress' THEN 1 ELSE 2 END,
                         due_date IS NULL, due_date, request_id
                LIMIT ?""",
-            (card["project_id"], json.dumps(batch_ids), TASK_VIEW_LIMIT)).fetchall()
+            (*args, TASK_VIEW_LIMIT)).fetchall()
     else:
         rows = db.execute(
             """SELECT request_id,title,status,assignee,due_date,revision

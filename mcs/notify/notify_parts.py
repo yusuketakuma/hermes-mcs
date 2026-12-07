@@ -158,11 +158,13 @@ def _thread_plan_ids(db, card, shown, waiting=frozenset()) -> list:
     # spans threads, so its exact membership is the boundary instead.
     batch_ids = batch_message_ids(card)
     if batch_ids is not None:
+        from notify_card_identity import batch_pairs
+        pairs = batch_pairs(card, batch_ids)
+        marks = ",".join("(?,?)" for _ in pairs)
+        args = [v for pair in pairs for v in pair]
         return [r["message_id"] for r in db.execute(
-            "SELECT message_id FROM messages WHERE project_id=? "
-            "AND message_id IN (SELECT value FROM json_each(?)) "
-            "ORDER BY posted_at_ts, message_id",
-            (card["project_id"], json.dumps(batch_ids)))
+            "SELECT message_id FROM messages WHERE (project_id,message_id) IN (VALUES " + marks + ") "
+            "ORDER BY posted_at_ts, message_id", args)
             if r["message_id"] in wanted]
     return [r["message_id"] for r in db.execute(
         "SELECT message_id FROM messages WHERE (message_id=? OR "

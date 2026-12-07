@@ -36,14 +36,15 @@ def settings(cfg) -> dict | None:
 
 
 def _open_homecare():
-    import os
+    import sqlite3
+    import mcs_util
     import homecare_store
-    path = os.environ.get("MCS_HOMECARE_DB", os.path.expanduser("~/.mcs/data/homecare.db"))
-    if not os.path.exists(path):
+    path = homecare_store.default_path(mcs_util.HOME)
+    if not path.exists():
         return None
     try:
         return homecare_store.connect_readonly(path)
-    except Exception:
+    except (sqlite3.Error, RuntimeError, OSError):
         return None
 
 
@@ -115,6 +116,7 @@ def _unsealed_batches(db, limit=100):
         """SELECT event_id,project_id,payload,next_try FROM notify_outbox o
            WHERE kind='new_messages' AND route='interactive'
              AND state IN ('pending','failed')
+             AND o.payload LIKE '%_patient_batch%'
              AND NOT EXISTS(SELECT 1 FROM notification_intent_batches b
                             WHERE b.event_id=o.event_id)
            ORDER BY event_id DESC LIMIT ?""", (limit,)).fetchall()
@@ -166,6 +168,14 @@ def merge_messages(ledger, db, project_id: int, message_ids: list[int], now: flo
     event across the residents' projects."""
     ids = sorted(set(message_ids))
     group = residency_group(cfg, project_id, today=_today_jst(now)) if cfg is not None else None
+    if group is not None and cfg is not None:
+        import notify_assignment
+        stg_a = notify_assignment.settings(cfg)
+        if stg_a is not None and stg_a["shared"] == "replace" \
+                and notify_assignment.assigned_route_id(cfg, project_id) is not None:
+            # The facility batch delivers to the shared route; a replace-mode
+            # assignee-only patient must keep their own patient-keyed batch.
+            group = None
     group_key = group or ("patient", project_id)
     row, payload = _active_batch(db, group_key)
     if row is not None:

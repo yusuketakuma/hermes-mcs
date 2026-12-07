@@ -158,6 +158,51 @@ def batch_message_ids(card):
         return None
     return sorted(set(ids))
 
+def batch_groups(card):
+    """{project_id: [message_id]} of a batch thread card spanning several projects,
+    or None for an ordinary thread or a legacy single-project batch."""
+    if batch_message_ids(card) is None:
+        return None
+    try:
+        anchor = json.loads(card["anchor_key"] or "{}")
+    except (ValueError, TypeError, RecursionError, KeyError):
+        return None
+    groups = anchor.get("batch_groups") if isinstance(anchor, dict) else None
+    if not isinstance(groups, dict) or not groups:
+        return None
+    out = {}
+    for key, ids in groups.items():
+        try:
+            pid = int(key)
+        except (TypeError, ValueError):
+            continue
+        if pid > 0 and isinstance(ids, list) and all(type(x) is int and x > 0 for x in ids):
+            out[pid] = sorted(set(ids))
+    return out or None
+
+
+def batch_pairs(card, message_ids):
+    """[(project_id, message_id)] of exact batch membership — group pairs when the
+    batch spans projects, else the card's project for each id."""
+    groups = batch_groups(card)
+    if groups:
+        return [(pid, mid) for pid, ids in sorted(groups.items()) for mid in ids]
+    return [(card["project_id"], mid) for mid in message_ids]
+
+
+def batch_where(card, message_ids):
+    """(sql, args) matching exactly this batch's rows: project pairs when the batch
+    spans projects, else the card's own project with exact membership."""
+    import json as _json
+    groups = batch_groups(card)
+    if groups:
+        pairs = [(pid, mid) for pid, ids in sorted(groups.items()) for mid in ids]
+        marks = ",".join("(?,?)" for _ in pairs)
+        args = [v for pair in pairs for v in pair]
+        return f"(project_id,message_id) IN (VALUES {marks})", args
+    return "project_id=? AND message_id IN (SELECT value FROM json_each(?))",             [card["project_id"], _json.dumps(message_ids)]
+
+
 def reply_source(card):
     """The reply a layout-4 reply card shows, or None for any other card."""
     if card["kind"] != "thread":

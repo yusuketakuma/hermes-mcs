@@ -367,11 +367,17 @@ def _resolve_targets(db, ev, payload, *, cfg=None) -> list:
                 card_key = f"v1|{group[0]}-batch|{group[1]}|{ev['event_id']}"
             else:
                 card_key = f"v1|patient-batch|{pid}|{ev['event_id']}"
+            by_project = {}
+            for row in rows:
+                by_project.setdefault(row["project_id"], []).append(row["message_id"])
+            anchor = {"root": root_mid, "batch_message_ids": coverage,
+                      "batch_groups": {str(gpid): sorted(mids)
+                                       for gpid, mids in sorted(by_project.items())}}
             return [{"card_key": card_key,
                      "kind": "thread", "project_id": pid,
                      "root_message_id": root_mid,
                      "coverage": coverage,
-                     "anchor": {"root": root_mid, "batch_message_ids": coverage}}]
+                     "anchor": anchor}]
         roots = {}
         for row in rows:
             mid, project_id = row["message_id"], row["project_id"]
@@ -788,7 +794,26 @@ def dispatch_intents(ledger, events, cfg, now=None, *, deadline=None) -> list:
                     or row["state"] not in ("pending", "failed"):
                 outcomes.append({"skipped": True})
                 continue
-            if row["project_id"] and ledger.is_archived(row["project_id"]):
+            try:
+                ev_payload = json.loads(row["payload"] or "{}")
+            except (ValueError, TypeError):
+                ev_payload = {}
+            groups = ev_payload.get("groups") if isinstance(ev_payload, dict) else None
+            if isinstance(groups, dict) and groups and ev_payload.get("_patient_batch") is True:
+                live = {pid_s: ids for pid_s, ids in groups.items()
+                        if not (pid_s.isdigit() and ledger.is_archived(int(pid_s)))}
+                if not live:
+                    db.execute("UPDATE notify_outbox SET state='suppressed',next_try=NULL,updated_at=?"
+                               " WHERE event_id=?", (now, row["event_id"]))
+                    outcomes.append({"archived": dict(row)})
+                    continue
+                if len(live) != len(groups):
+                    remaining = sorted({m for ids in live.values() for m in ids})
+                    ev_payload = {**ev_payload, "message_ids": remaining,
+                                  "groups": {pid_s: sorted(ids) for pid_s, ids in sorted(live.items())}}
+                    db.execute("UPDATE notify_outbox SET payload=?,updated_at=? WHERE event_id=?",
+                               (json.dumps(ev_payload, ensure_ascii=False), now, row["event_id"]))
+            elif row["project_id"] and ledger.is_archived(row["project_id"]):
                 outcomes.append({"archived": dict(row)})
                 continue
             if notify_spool.restore_pending(root) is not None:

@@ -313,3 +313,40 @@ def test_facility_batch_dispatches_one_card_across_projects(led):
     assert card["card_key"].startswith("v1|facility-batch|1|")
     coverage = sorted(json.loads(led.db.execute("SELECT coverage FROM notification_intent_cards").fetchone()[0]))
     assert coverage == [100, 200]
+    import notify_render
+    content = notify_render.card_content(led.db, dict(card), cfg=batch_cfg("facility"))
+    assert content["shown"] == [100, 200], content["shown"]
+
+
+def test_replace_mode_assignee_batch_stays_patient_keyed(led, tmp_path, monkeypatch):
+    import notify_assignment
+    hc = facility_homecare(tmp_path, monkeypatch)
+    cfg = batch_cfg("facility")
+    cfg["notify"]["routes"] = [{"route_id": "assignee1", "transport": "discord", "profile": "mcs",
+                                "application_id": "app1", "guild_id": "g1", "channel_id": "ch-a"}]
+    cfg["notify"]["assignment"] = {"enabled": True, "shared": "replace", "routes": {"discord:U100": "assignee1"}}
+    monkeypatch.setattr(notify_assignment, "assigned_route_id", lambda c, pid: "assignee1")
+    stg = notify_batch.settings(cfg)
+    with led.db:
+        led.db.execute("BEGIN IMMEDIATE")
+        event = notify_batch.merge_messages(led, led.db, 1, [100], NOW, stg, cfg)
+    payload = json.loads(led.db.execute("SELECT payload FROM notify_outbox WHERE event_id=?", (event,)).fetchone()[0])
+    assert payload["group"] == ["patient", 1]
+    hc.close()
+
+
+def test_keep_mode_assignee_joins_the_facility_batch(led, tmp_path, monkeypatch):
+    import notify_assignment
+    hc = facility_homecare(tmp_path, monkeypatch)
+    cfg = batch_cfg("facility")
+    cfg["notify"]["routes"] = [{"route_id": "assignee1", "transport": "discord", "profile": "mcs",
+                                "application_id": "app1", "guild_id": "g1", "channel_id": "ch-a"}]
+    cfg["notify"]["assignment"] = {"enabled": True, "shared": "keep", "routes": {"discord:U100": "assignee1"}}
+    monkeypatch.setattr(notify_assignment, "assigned_route_id", lambda c, pid: "assignee1")
+    stg = notify_batch.settings(cfg)
+    with led.db:
+        led.db.execute("BEGIN IMMEDIATE")
+        event = notify_batch.merge_messages(led, led.db, 1, [100], NOW, stg, cfg)
+    payload = json.loads(led.db.execute("SELECT payload FROM notify_outbox WHERE event_id=?", (event,)).fetchone()[0])
+    assert payload["group"] == ["facility", 1]
+    hc.close()

@@ -603,11 +603,12 @@ def _thread_message_rows(db, card, *, legacy_scope=False):
     fields = ("message_id,sender_id,sender_name,profession,organization,"
               "posted_at,posted_at_ts,body_state,first_seen,notify_age_excluded,reply_count")
     if batch_ids is not None:
+        from notify_card_identity import batch_where
+        where, args = batch_where(card, batch_ids)
         return [dict(m) for m in db.execute(
             f"""SELECT {fields} FROM messages
-               WHERE project_id=? AND message_id IN (SELECT value FROM json_each(?))
-               ORDER BY posted_at_ts, message_id""",
-            (card["project_id"], json.dumps(batch_ids)))]
+               WHERE {where}
+               ORDER BY posted_at_ts, message_id""", args)]
     only = own_post(card, legacy_scope=legacy_scope)
     return [dict(m) for m in db.execute(
         f"""SELECT {fields} FROM messages
