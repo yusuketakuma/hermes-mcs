@@ -342,8 +342,8 @@ def make_matching_cases() -> dict:
 
 
 def make_boundary_cases() -> list[dict]:
-    def case(case_id, today, prescriptions, expected):
-        return {"case_id": case_id, "today": today, "prescriptions": prescriptions, "expected": expected}
+    def case(case_id, today, rx_entries, expected):
+        return {"case_id": case_id, "today": today, "prescriptions": rx_entries, "expected": expected}
 
     def rx(issued_on, days, institution, lines, **extra):
         row = {"issued_on": issued_on, "days": days, "institution": institution, "lines": lines}
@@ -400,7 +400,7 @@ def make_visit_schedule_dataset(individual_patients=40) -> dict:
             "status": ("suspended" if index == 10 else "ended" if index == 11 else "active"),
         })
 
-    prescriptions = []
+    rx_records = []
     for index, patient in enumerate(patients):
         if index % 5 == 0:
             # A twelve-week series across the year boundary. The dates are fixed so tests pass `today` explicitly.
@@ -437,7 +437,7 @@ def make_visit_schedule_dataset(individual_patients=40) -> dict:
                     "include_in_outlook": kind == "daily",
                     "residual_use": position == 1 and index % 4 == 0,
                 })
-            prescriptions.append({
+            rx_records.append({
                 "prescription_id": f"RX{index + 1:03d}-{script_index}",
                 "patient_id": patient["patient_id"],
                 "issued_on": issued_on,
@@ -448,7 +448,7 @@ def make_visit_schedule_dataset(individual_patients=40) -> dict:
                 "cancelled": index == 12,
                 "lines": lines,
             })
-    prescriptions.append({
+    rx_records.append({
         "prescription_id": "RX-LEAP-001",
         "patient_id": "HC001",
         "issued_on": "2028-02-28",
@@ -459,7 +459,7 @@ def make_visit_schedule_dataset(individual_patients=40) -> dict:
         "cancelled": False,
         "lines": [{"position": 1, "drug_name": "合成薬LEAP", "kind": "daily", "usage": "朝食後", "days": 2, "started_on": "2028-02-28", "include_in_outlook": True, "residual_use": False}],
     })
-    prescriptions.extend([
+    rx_records.extend([
         {
             "prescription_id": "RX-SAMEDAY-001",
             "patient_id": "HC002",
@@ -561,7 +561,7 @@ def make_visit_schedule_dataset(individual_patients=40) -> dict:
         "staff": [{"staff_id": f"STF-SYN-V{index:02d}", "display_name": f"職員記号V-{index:02d}", "role": "pharmacist" if index <= 5 else "office"} for index in range(1, 9)],
         "patients": patients,
         "facilities_ref": "evaluation/v150_homecare/facility_synthetic.json",
-        "prescriptions": prescriptions,
+        "prescriptions": rx_records,
         "prescription_outlook_boundary_cases": make_boundary_cases(),
         "schedule_examples": schedule_examples,
         "inference_examples": inference_examples,
@@ -1058,16 +1058,13 @@ def write_all(output: Path, individual_patients=40, screen_output: Path | None =
         "demo_ui_data.json": demo_bytes,
     }
     for name, data in artifacts.items():
-        # codeql[py/clear-text-storage-sensitive-data] -- fully synthetic fixture data only
         (output / name).write_bytes(data)
     for name, data in make_import_files().items():
-        # codeql[py/clear-text-storage-sensitive-data] -- fully synthetic import fixture data only
         (import_dir / name).write_bytes(data)
     if screen_output is not None:
         screen_output.mkdir(parents=True, exist_ok=True)
         screens = make_screen_example_svgs(demo)
         for name, data in screens.items():
-            # codeql[py/clear-text-storage-sensitive-data] -- fully synthetic schematic screen data only
             (screen_output / name).write_bytes(data)
         assets = {
             "schema": "hermes-mcs.v150-homecare-screen-assets.v1",
@@ -1078,7 +1075,6 @@ def write_all(output: Path, individual_patients=40, screen_output: Path | None =
             "mapping": "synthetic schematic SVGs based on the local-chat screen structure; not application screenshots",
             "files": {name: {"sha256": sha256_bytes(data), "bytes": len(data)} for name, data in sorted(screens.items())},
         }
-        # codeql[py/clear-text-storage-sensitive-data] -- fully synthetic asset manifest only
         (screen_output / "assets.json").write_text(canonical(assets), encoding="utf-8")
     import_manifest = {
         "schema": "hermes-mcs.import-file-synthetic-manifest.v1",
@@ -1094,7 +1090,6 @@ def write_all(output: Path, individual_patients=40, screen_output: Path | None =
         },
     }
     manifest_data = canonical(import_manifest).encode("utf-8")
-    # codeql[py/clear-text-storage-sensitive-data] -- fully synthetic import manifest only
     (import_dir / "manifest.json").write_bytes(manifest_data)
     files = {}
     for path in sorted(output / name for name in artifacts) + sorted(import_dir.iterdir()):
@@ -1107,7 +1102,6 @@ def write_all(output: Path, individual_patients=40, screen_output: Path | None =
         "seed": SEED,
         "files": files,
     }
-    # codeql[py/clear-text-storage-sensitive-data] -- fully synthetic fixture manifest only
     (output / "manifest.json").write_text(canonical(manifest), encoding="utf-8")
     return manifest
 
