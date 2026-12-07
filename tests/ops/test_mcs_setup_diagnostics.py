@@ -105,7 +105,7 @@ def test_check_warns_when_ops_target_matches_card_or_summary_patient_target(monk
     monkeypatch.setattr(service_management, "hermes_cli",
                         lambda *a, **k: SimpleNamespace(returncode=0, stdout="supervised", stderr=""))
     card_cfg = {"notify_target": "off", "notify_system_target": "slack:C123",
-                "notify": {"interactive": "slack", "slack": {"channel_id": "C123"}}}
+                "notify": {"interactive": "slack", "slack": {"channel_id": " C123"}}}
     _, warnings = mcs_setup.check_environment(card_cfg)
     assert any("運用の通知先が患者の通知先と同じです" in w for w in warnings)
 

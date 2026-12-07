@@ -249,7 +249,12 @@ def _canonical_notice_target(value):
     if not target or target in ("off", "local", "slack:new") or ":" not in target:
         return None
     transport, _, channel = target.partition(":")
-    if not channel.strip():
+    transport = transport.strip()
+    channel = channel.strip()
+    if not transport or not channel:
+        return None
+    target = transport + ":" + channel
+    if target == "slack:new":
         return None
     if transport == "discord" and channel.isdecimal():
         try:
