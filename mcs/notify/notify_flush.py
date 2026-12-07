@@ -358,7 +358,7 @@ def _dispatch_interactive(ledger, ev, cfg, res) -> bool:
     try:
         outcome = notify_cards.dispatch_intent(ledger, ev, cfg)
         if outcome.get("text_fallback") and not sealed and _send_never_began(ev) \
-                and _text_fallback_in_audience(cfg, ev) \
+                and _text_fallback_in_audience(cfg, ev, ledger.db) \
                 and notify_cards.revert_to_text(ledger, ev["event_id"], expected=ev):
             return False
         _record_dispatch_outcome(ledger, ev, res, outcome)
@@ -368,17 +368,30 @@ def _dispatch_interactive(ledger, ev, cfg, res) -> bool:
 
 
 
-def _text_fallback_in_audience(cfg, ev) -> bool:
+def _text_fallback_in_audience(cfg, ev, db) -> bool:
     """Plain-text fallback uses the global notification target — the shared audience.
     An assignment-routed patient whose config removes the shared copy (shared=replace)
-    must never leak there; the event stays on the card path and retries instead."""
+    must never leak there, unless the post always passes: then the shared route is in
+    the audience anyway. Otherwise the event stays on the card path and retries."""
     if ev["kind"] not in ("new_messages", "attachment_followup") or not ev["project_id"]:
         return True
     import notify_assignment
     stg = notify_assignment.settings(cfg)
     if stg is None or stg["shared"] != "replace":
         return True
-    return notify_assignment.assigned_route_id(cfg, ev["project_id"]) is None
+    if notify_assignment.assigned_route_id(cfg, ev["project_id"]) is None:
+        return True
+    try:
+        payload = json.loads(ev["payload"] or "{}")
+    except (ValueError, TypeError, RecursionError):
+        payload = {}
+    ids = [m for m in (payload.get("message_ids") or []) if type(m) is int and m > 0]
+    if type(payload.get("message_id")) is int and payload["message_id"] > 0:
+        ids.append(payload["message_id"])
+    if not ids:
+        return False
+    import notify_levels
+    return any(notify_levels.must_deliver_immediately(db, mid, cfg) for mid in ids)
 
 def _record_dispatch_outcome(ledger, ev, res, outcome):
     if outcome.get("parked"):

@@ -167,12 +167,28 @@ def test_route_rename_with_same_destination_rebinds_the_existing_card(led, tmp_p
     hc.close()
 
 
-def test_text_fallback_guard_blocks_replace_mode_assignee_leak(tmp_path, monkeypatch):
+def test_text_fallback_guard_blocks_replace_mode_assignee_leak(led, tmp_path, monkeypatch):
+    import json as jsonlib
     import notify_flush
+    _seed_thread(led)
     hc = homecare(tmp_path, monkeypatch)
-    ev = {"kind": "attachment_followup", "project_id": 1}
-    assert notify_flush._text_fallback_in_audience(assign_cfg(shared="keep"), ev) is True
-    assert notify_flush._text_fallback_in_audience(assign_cfg(shared="replace"), ev) is False
-    unassigned_cfg = assign_cfg(shared="replace")
-    assert notify_flush._text_fallback_in_audience(unassigned_cfg, {**ev, "project_id": 999}) is True
+    payload = jsonlib.dumps({"message_id": 100})
+    ev = {"kind": "attachment_followup", "project_id": 1, "payload": payload}
+    assert notify_flush._text_fallback_in_audience(assign_cfg(shared="keep"), ev, led.db) is True
+    # 未判定はfail-openでalways-pass扱いとなり、共有はaudience内なので代替送信を許す
+    assert notify_flush._text_fallback_in_audience(assign_cfg(shared="replace"), ev, led.db) is True
+    assert notify_flush._text_fallback_in_audience(assign_cfg(shared="replace"),
+                                                   {**ev, "project_id": 999}, led.db) is True
+    hc.close()
+
+
+def test_text_fallback_guard_holds_routine_posts_in_replace_mode(led, tmp_path, monkeypatch):
+    import json as jsonlib
+    import notify_flush
+    from test_notify_batch import routine
+    _seed_thread(led)
+    routine(led, 100)
+    hc = homecare(tmp_path, monkeypatch)
+    ev = {"kind": "attachment_followup", "project_id": 1, "payload": jsonlib.dumps({"message_id": 100})}
+    assert notify_flush._text_fallback_in_audience(assign_cfg(shared="replace"), ev, led.db) is False
     hc.close()

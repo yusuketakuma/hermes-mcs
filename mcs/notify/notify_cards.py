@@ -669,10 +669,18 @@ def _dispatch_intent_tx(ledger, ev, cfg, now, specs) -> dict:
                        if any(notify_scope.scope_matches(notify_scope.card_row(db, target["card_id"]), valid)
                               for valid in valid_scopes if valid is not None)]
             default_scope = notify_scope.delivery_scope(cfg)
-            shared = [target for target in targets
-                      if default_scope is not None
-                      and notify_scope.scope_matches(notify_scope.card_row(db, target["card_id"]), default_scope)]
-            targets = shared[:1] or targets[:1]
+
+            def _pick(candidates):
+                shared = [target for target in candidates
+                          if default_scope is not None
+                          and notify_scope.scope_matches(notify_scope.card_row(db, target["card_id"]),
+                                                         default_scope)]
+                return (shared or candidates)[:1]
+
+            # A copy with a working thread wins over the shared copy whose thread
+            # creation failed; the attachment follows wherever it can actually land.
+            created = [target for target in targets if not target["text_fallback"]]
+            targets = _pick(created) if created else _pick(targets)
             if len(targets) != 1:
                 return {"error": "attachment_thread_unavailable"}
             if targets[0]["text_fallback"]:
