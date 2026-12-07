@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import json
 import re
-import sqlite3
 import time
 from datetime import datetime
 
@@ -273,21 +272,18 @@ def _homecare_places(record, now):
     No ledger file means the feature is not in use: no context and nothing to say. A locked ledger, an
     older or foreign schema or any read error gives no context and a note, never a lost summary.
     """
-    import mcs_util
-    import homecare_store
-    path = homecare_store.default_path(mcs_util.HOME)
-    if not path.exists():
-        return {}, False
+    import notify_homecare
     on_date = datetime.fromtimestamp(now, JST).date().isoformat()
+    homecare, state = notify_homecare.open_readonly()
+    if homecare is None:
+        return {}, state == "unreadable"
     try:
-        homecare = homecare_store.connect_readonly(path)
-        try:
-            return homecare_mcs_context.projects(
-                homecare, {entry["project_id"] for entry in record["entries"]}, on_date=on_date), False
-        finally:
-            homecare.close()
-    except (sqlite3.Error, RuntimeError, OSError):
+        return homecare_mcs_context.projects(
+            homecare, {entry["project_id"] for entry in record["entries"]}, on_date=on_date), False
+    except notify_homecare.READ_ERRORS:
         return {}, True
+    finally:
+        homecare.close()
 
 
 def maybe_issue(ledger, cfg, now=None) -> int:

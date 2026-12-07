@@ -1,6 +1,7 @@
 """Assignment routing fans patient posts out to the care-team assignee's route (#546)."""
 import mcs_config
 import notify_assignment
+import notify_homecare
 from notify_testkit import CFG, NOW, _dispatch, _intent, _seed_thread, led
 
 __all__ = ["led"]
@@ -34,8 +35,8 @@ def homecare(tmp_path, monkeypatch, *, assigned=True):
                        (patient["patient_id"], me["staff_id"], "pharmacy.pharmacist", NOW, me["staff_id"]))
             hc.execute("INSERT INTO staff_identities(staff_id,kind,external_id,verified_by,verified_at) VALUES(?,?,?,?,?)",
                        (me["staff_id"], "discord_user", "U100", me["staff_id"], NOW))
-    monkeypatch.setattr(notify_assignment, "_open_homecare",
-                        lambda: homecare_store.connect_readonly(tmp_path / "homecare.db"))
+    monkeypatch.setattr(notify_homecare, "open_readonly",
+                        lambda: (homecare_store.connect_readonly(tmp_path / "homecare.db"), "ok"))
     return hc
 
 

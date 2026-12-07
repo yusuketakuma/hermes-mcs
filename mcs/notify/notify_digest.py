@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import json
 import os
-import sqlite3
 import sys
 import time
 import unicodedata
@@ -26,6 +25,7 @@ import _mcs_path  # noqa: F401,E402  CLI entry: registers every subdir
 from local_chat_vocabulary import ACQUISITION_STATES  # noqa: E402
 
 import signal_store  # noqa: E402
+import notify_homecare
 import self_identity
 import signal_policy  # noqa: E402
 import structured_view  # noqa: E402
@@ -142,37 +142,19 @@ def _scope_label(flt, name, meta=None) -> str:
     return label
 
 
-def _open_homecare():
-    """Read-only home-care ledger connection, or ``(None, missing|unreadable)``."""
-    import mcs_util
-    import homecare_store
-    path = homecare_store.default_path(mcs_util.HOME)
-    if not path.exists():
-        return None, "missing"
-    try:
-        return homecare_store.connect_readonly(path), "ok"
-    except (sqlite3.Error, RuntimeError, OSError):
-        return None, "unreadable"
-
-
 def _staff_details_for_actor(actor):
     """Verified active home-care staff ``(id, name)`` for a chat actor, or None."""
     if not actor:
         return None
-    hc, _state = _open_homecare()
-    if hc is None:
-        return None
-    try:
+    def query(hc):
         import homecare_identities
         staff_id = homecare_identities.staff_for_actor(hc, actor)
         if staff_id is None:
             return None
         row = hc.execute("SELECT name FROM staff WHERE staff_id=?", (staff_id,)).fetchone()
         return None if row is None else (staff_id, row["name"])
-    except (sqlite3.Error, RuntimeError, OSError):
-        return None
-    finally:
-        hc.close()
+
+    return notify_homecare.read(query)
 
 
 def _staff_for_actor(actor):
@@ -202,7 +184,7 @@ def scope_projects(db, flt, name=None, allowed=None, *, scope_meta=None, actor=N
             mine = set()
             if scope_meta is not None:
                 scope_meta["mine_authoritative"] = True
-            hc, state = _open_homecare()
+            hc, state = notify_homecare.open_readonly()
             if hc is not None:
                 try:
                     import homecare_scope
@@ -210,7 +192,7 @@ def scope_projects(db, flt, name=None, allowed=None, *, scope_meta=None, actor=N
                         row[0] for row in db.execute("SELECT project_id FROM patients")}
                     mine = set(homecare_scope.scope_projects(
                         hc, "mine", actor=staff_id, mcs_projects=candidates)["projects"])
-                except (sqlite3.Error, RuntimeError, OSError):
+                except notify_homecare.READ_ERRORS:
                     pass
                 finally:
                     hc.close()
@@ -222,7 +204,7 @@ def scope_projects(db, flt, name=None, allowed=None, *, scope_meta=None, actor=N
     if flt["projects"]:
         narrow(flt["projects"])
     if flt.get("homecare"):
-        hc, state = _open_homecare()
+        hc, state = notify_homecare.open_readonly()
         if hc is None:
             narrow([])
             if scope_meta is not None:
@@ -235,7 +217,7 @@ def scope_projects(db, flt, name=None, allowed=None, *, scope_meta=None, actor=N
                 try:
                     resolved = homecare_scope.scope_projects(
                         hc, flt["homecare"][0], mcs_projects=candidates)
-                except (sqlite3.Error, RuntimeError, OSError):
+                except notify_homecare.READ_ERRORS:
                     narrow([])
                     if scope_meta is not None:
                         scope_meta["homecare_state"] = "unreadable"

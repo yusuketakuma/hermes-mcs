@@ -7,8 +7,7 @@ copy while ``shared`` is ``keep`` (default), and always-pass posts keep one eith
 """
 from __future__ import annotations
 
-import sqlite3
-
+import notify_homecare
 import notify_scope
 
 _SHARED = ("keep", "replace")
@@ -32,27 +31,13 @@ def settings(cfg) -> dict | None:
     return {"routes": mapping, "shared": shared if shared in _SHARED else "keep"}
 
 
-def _open_homecare():
-    import mcs_util
-    import homecare_store
-    path = homecare_store.default_path(mcs_util.HOME)
-    if not path.exists():
-        return None
-    try:
-        return homecare_store.connect_readonly(path)
-    except (sqlite3.Error, RuntimeError, OSError):
-        return None
-
-
 def assigned_route_id(cfg, project_id) -> str | None:
     """The route id of the first care-team assignee reachable for this project, or None."""
     stg = settings(cfg)
     if stg is None or not stg["routes"] or not isinstance(project_id, int) or project_id <= 0:
         return None
-    hc = _open_homecare()
-    if hc is None:
-        return None
-    try:
+
+    def query(hc):
         import homecare_links
         patient_ids = homecare_links.patients_of(hc, project_id)
         if not patient_ids:
@@ -77,10 +62,8 @@ def assigned_route_id(cfg, project_id) -> str | None:
             if route_id is not None:
                 return route_id
         return None
-    except (sqlite3.Error, RuntimeError, OSError):
-        return None
-    finally:
-        hc.close()
+
+    return notify_homecare.read(query)
 
 
 def routes_for_event(cfg, project_id, *, always_pass: bool) -> list[dict]:

@@ -32,6 +32,7 @@ from notify_render_layout import (
 
 
 import json
+import notify_homecare
 import mcs_queries
 import initial_import_state
 
@@ -104,22 +105,20 @@ def _card_created(card):
 
 def batch_residency_names(db, card) -> tuple[str | None, str | None, int]:
     """(facility name, unit name, resident project count) a batch card spans —
-    (None, None, 0) for an ordinary thread or when the homecare ledger has no placement."""
+    (None, None, 0) for an ordinary thread; no names when the homecare ledger has no
+    placement or cannot answer (missing, unreadable, older schema)."""
     from notify_card_identity import batch_groups
     groups = batch_groups(card)
     if not groups:
         return None, None, 0
-    import notify_batch
-    hc = notify_batch._open_homecare()
-    if hc is None:
-        return None, None, len(groups)
-    try:
+
+    def query(hc):
         import homecare_links
         patients = []
         for project_id in groups:
             patients += homecare_links.patients_of(hc, project_id)
         if not patients:
-            return None, None, len(groups)
+            return None, None
         from datetime import datetime
         from mcs_queries import JST
         today = datetime.now(JST).strftime("%Y-%m-%d")
@@ -140,9 +139,10 @@ def batch_residency_names(db, card) -> tuple[str | None, str | None, int]:
             row = hc.execute("SELECT name FROM facility_units WHERE unit_id=?",
                              (next(iter(units)),)).fetchone()
             unit = row["name"] if row else None
-        return facility, unit, len(groups)
-    finally:
-        hc.close()
+        return facility, unit
+
+    facility, unit = notify_homecare.read(query, (None, None))
+    return facility, unit, len(groups)
 
 
 def thread_heading(db, card) -> str:

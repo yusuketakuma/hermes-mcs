@@ -8,6 +8,7 @@ import sqlite3
 import pytest
 
 import notify_digest
+import notify_homecare
 import notify_flush
 from inference_version import CURRENT_VERSION, VERSION_KEY
 from notify_testkit import _at, _msg, _patient, _signal_row, led
@@ -533,7 +534,7 @@ def test_homecare_scope_uses_residency_without_confusing_unknown_rooms(tmp_path,
                    (unlinked["patient_id"],))
         hc.execute("INSERT INTO patient_mcs_links(patient_id,project_id,action,actor_staff_id,at) VALUES(?,?,?,?,?)",
                    (resident["patient_id"], 103, "link", me["staff_id"], now))
-    monkeypatch.setattr(notify_digest, "_open_homecare", lambda: (homecare_store.connect_readonly(tmp_path / "homecare.db"), "ok"))
+    monkeypatch.setattr(notify_homecare, "open_readonly", lambda: (homecare_store.connect_readonly(tmp_path / "homecare.db"), "ok"))
     flt = notify_digest.parse_scope("facility:1")
     assert flt["homecare"] == ["facility:1"]
     meta = {}
@@ -549,14 +550,14 @@ def test_homecare_scope_uses_residency_without_confusing_unknown_rooms(tmp_path,
 
 def test_homecare_scope_read_failure_defers_the_daily_digest(led, monkeypatch):
     broken = sqlite3.connect(":memory:")
-    monkeypatch.setattr(notify_digest, "_open_homecare", lambda: (broken, "ok"))
+    monkeypatch.setattr(notify_homecare, "open_readonly", lambda: (broken, "ok"))
     cfg = {**ON, "daily_digest": {**ON["daily_digest"], "scope": "facility:1"}}
     assert notify_digest.maybe_enqueue(led, cfg, now=T) == 0
     assert _digests(led) == []
 
 
 def test_missing_homecare_ledger_defers_the_daily_digest(led, monkeypatch):
-    monkeypatch.setattr(notify_digest, "_open_homecare", lambda: (None, "missing"))
+    monkeypatch.setattr(notify_homecare, "open_readonly", lambda: (None, "missing"))
     cfg = {**ON, "daily_digest": {**ON["daily_digest"], "scope": "home"}}
     assert notify_digest.maybe_enqueue(led, cfg, now=T) == 0
     assert _digests(led) == []
@@ -564,7 +565,7 @@ def test_missing_homecare_ledger_defers_the_daily_digest(led, monkeypatch):
 
 def test_homecare_scope_query_failure_is_disclosed_in_the_on_demand_view(led, monkeypatch):
     broken = sqlite3.connect(":memory:")
-    monkeypatch.setattr(notify_digest, "_open_homecare", lambda: (broken, "ok"))
+    monkeypatch.setattr(notify_homecare, "open_readonly", lambda: (broken, "ok"))
     flt = notify_digest.parse_scope("facility:1")
     parts = notify_digest.build(led.db, {}, T - 100, T, flt, private=True, allowed={102, 103})
     assert "対象: 施設ID 1（在宅台帳を読めません） 0人" in notify_digest.parts_text(parts, "plain")
@@ -598,7 +599,7 @@ def test_mine_scope_includes_verified_chat_actor_care_team(led, tmp_path, monkey
         "INSERT INTO requests(project_id,source_message_id,source_hash,title,assignee,due_date,status,revision,created_at,updated_at) "
         "VALUES(3,1,?,'t','合成 管理者','2026-10-01','open',1,0,0)", ("1" * 64,))
     led.db.commit()
-    monkeypatch.setattr(notify_digest, "_open_homecare", lambda: (homecare_store.connect_readonly(tmp_path / "homecare.db"), "ok"))
+    monkeypatch.setattr(notify_homecare, "open_readonly", lambda: (homecare_store.connect_readonly(tmp_path / "homecare.db"), "ok"))
     flt = notify_digest.parse_scope("mine")
     assert notify_digest.scope_projects(led.db, flt, name="別名", actor="slack:T:U") == {2}
     got = notify_digest.view(led.db, {}, "mine", name="", actor="slack:T:U", now=T)
