@@ -205,6 +205,7 @@ def test_all_control_previews_confirmations_and_tamper_gate(route):
         "extract_feedback": {"message_id": 1, "artifact_id": route.eid, "field": "summary"},
         "signal_policy": {"policy": {"request_response_days": 4}},
         "refstat_approve": {"name": "synthetic", "file_hash": "a" * 64},
+        "patient_notify_level_set": {"level": "digest_only", "review_after_days": 14},
         "update_apply": {"tag": "v1.0.11", "target_sha": "a" * 40, "base_sha": "b" * 40},
         "update_rollback": {"tag": "v1.0.11"},
         "restore_approve": {"report_id": "a" * 64, "backup_sha256": "b" * 64, "backup_schema": 8},

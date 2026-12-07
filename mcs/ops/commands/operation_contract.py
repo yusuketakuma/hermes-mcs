@@ -490,6 +490,18 @@ def _v_update(req: dict, base: set) -> str | None:
     return None
 
 
+
+def _v_patient_notify_level(req: dict, base: set) -> str | None:
+    if req.keys() - (base | {"level", "reason", "review_after_days"}):
+        return "unknown_field"
+    if req.get("level") not in ("all", "reduced", "digest_only"):
+        return "bad_notify_level"
+    if not valid_text(req.get("reason"), 2000):
+        return "bad_reason"
+    if "review_after_days" in req and not bounded_integer(req["review_after_days"], 1, 365):
+        return "bad_review_after_days"
+    return None
+
 def _v_previsit(req: dict, base: set) -> str | None:
     command = req.get("cmd")
     if command == "ops.previsit_assignment_set":
@@ -598,6 +610,7 @@ _OPS_VALIDATORS = {
     "ops.previsit_assignment_set": _v_previsit,
     "ops.previsit_assignment_revoke": _v_previsit,
     "ops.previsit_visit_date_set": _v_previsit,
+    "ops.patient_notify_level_set": _v_patient_notify_level,
 }
 
 

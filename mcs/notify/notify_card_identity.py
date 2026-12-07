@@ -140,6 +140,69 @@ def posted_time_label(posted_at) -> str:
     return "日時不明" if day == UNKNOWN_DATE else f"{day} {posted_hhmm(posted_at)}"
 
 
+
+def batch_message_ids(card):
+    """Message ids of a patient-batch thread card, or None for an ordinary thread."""
+    if card["kind"] != "thread":
+        return None
+    try:
+        anchor_raw = card["anchor_key"]
+    except (KeyError, IndexError):
+        return None
+    try:
+        anchor = json.loads(anchor_raw or "{}")
+    except (ValueError, TypeError, RecursionError):
+        return None
+    ids = anchor.get("batch_message_ids") if isinstance(anchor, dict) else None
+    if not isinstance(ids, list) or not ids or not all(type(x) is int and x > 0 for x in ids):
+        return None
+    return sorted(set(ids))
+
+def batch_groups(card):
+    """{project_id: [message_id]} of a batch thread card spanning several projects,
+    or None for an ordinary thread or a legacy single-project batch."""
+    if batch_message_ids(card) is None:
+        return None
+    try:
+        anchor = json.loads(card["anchor_key"] or "{}")
+    except (ValueError, TypeError, RecursionError, KeyError):
+        return None
+    groups = anchor.get("batch_groups") if isinstance(anchor, dict) else None
+    if not isinstance(groups, dict) or not groups:
+        return None
+    out = {}
+    for key, ids in groups.items():
+        try:
+            pid = int(key)
+        except (TypeError, ValueError):
+            continue
+        if pid > 0 and isinstance(ids, list) and all(type(x) is int and x > 0 for x in ids):
+            out[pid] = sorted(set(ids))
+    return out or None
+
+
+def batch_pairs(card, message_ids):
+    """[(project_id, message_id)] of exact batch membership — group pairs when the
+    batch spans projects, else the card's project for each id."""
+    groups = batch_groups(card)
+    if groups:
+        return [(pid, mid) for pid, ids in sorted(groups.items()) for mid in ids]
+    return [(card["project_id"], mid) for mid in message_ids]
+
+
+def batch_where(card, message_ids):
+    """(sql, args) matching exactly this batch's rows: project pairs when the batch
+    spans projects, else the card's own project with exact membership."""
+    import json as _json
+    groups = batch_groups(card)
+    if groups:
+        pairs = [(pid, mid) for pid, ids in sorted(groups.items()) for mid in ids]
+        marks = ",".join("(?,?)" for _ in pairs)
+        args = [v for pair in pairs for v in pair]
+        return f"(project_id,message_id) IN (VALUES {marks})", args
+    return "project_id=? AND message_id IN (SELECT value FROM json_each(?))",             [card["project_id"], _json.dumps(message_ids)]
+
+
 def reply_source(card):
     """The reply a layout-4 reply card shows, or None for any other card."""
     if card["kind"] != "thread":
@@ -155,7 +218,7 @@ def reply_source(card):
 def own_post(card, *, legacy_scope=False):
     """The one post a layout-4 thread card is about (its reply, or the root),
     or None for cards that cover their whole thread."""
-    if card["kind"] != "thread":
+    if card["kind"] != "thread" or batch_message_ids(card) is not None:
         return None
     layout = (card["layout"] if "layout" in card.keys() else 1) or 1
     if not legacy_scope and "transport" in card.keys() and card["transport"] == "slack":

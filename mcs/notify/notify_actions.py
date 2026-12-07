@@ -255,8 +255,14 @@ def _apply_notification_tx(db, req, cfg, now, specs, replay=None, measurement=No
     if action == "report" and "extract_ref" in tok_params:
         import attachment_feedback
         ref = tok_params["extract_ref"]
+        pid = card["project_id"]
+        if isinstance(ref, dict) and positive(ref.get("message_id")):
+            prow = db.execute("SELECT project_id FROM messages WHERE message_id=?",
+                              (ref["message_id"],)).fetchone()
+            if prow is not None:
+                pid = prow[0]
         if (not isinstance(ref, dict) or attachment_feedback.target(
-                db, {"project_id": card["project_id"], **ref}, cfg=cfg) is None):
+                db, {"project_id": pid, **ref}, cfg=cfg) is None):
             return {**base, "outcome": "rejected", "error": "extraction_changed"}
     if action in ("dismiss", "handled_outside", "report"):
         return {**base, "outcome": "applied", "action": action,
@@ -456,10 +462,19 @@ def _act_body(db, base, card, tok, *, cfg=None, params=None, now=None) -> dict:
 def _act_task_status(db, base, card, tok, tok_params, cfg, now,
                      specs) -> dict:
     rid, to = tok_params.get("request_id"), tok_params.get("status")
-    row = (db.execute(
-        "SELECT * FROM requests WHERE request_id=? AND project_id=?",
-        (rid, card["project_id"])).fetchone()
-        if positive(rid) else None)
+    from notify_card_identity import batch_groups, batch_message_ids
+    batch = batch_groups(card) if batch_message_ids(card) is not None else None
+    if batch:
+        marks = ",".join("?" for _ in batch)
+        row = (db.execute(
+            "SELECT * FROM requests WHERE request_id=? AND project_id IN (" + marks + ")",
+            (rid, *sorted(batch))).fetchone()
+            if positive(rid) else None)
+    else:
+        row = (db.execute(
+            "SELECT * FROM requests WHERE request_id=? AND project_id=?",
+            (rid, card["project_id"])).fetchone()
+            if positive(rid) else None)
     own = own_post(card)
     if row is None or to not in ("in_progress", "done") \
             or (own is not None and row["source_message_id"] != own):
@@ -602,19 +617,36 @@ def _thread_tasks(db, card, tok, now):
     if card["kind"] != "thread" or not positive(card["root_message_id"]) \
             or not positive(card["project_id"]):
         return [], {}
-    rows = db.execute(
-        """SELECT request_id,title,status,assignee,due_date,revision
-           FROM requests WHERE project_id=? AND status!='cancelled'
-           AND source_message_id IN (
-             SELECT message_id FROM messages
-             WHERE (message_id=? OR parent_id=?) AND (? IS NULL OR message_id=?))
-           ORDER BY CASE status WHEN 'open' THEN 0
-                    WHEN 'in_progress' THEN 1 ELSE 2 END,
-                    due_date IS NULL, due_date, request_id
-           LIMIT ?""",
-        (card["project_id"], card["root_message_id"],
-         card["root_message_id"], own_post(card), own_post(card),
-         TASK_VIEW_LIMIT)).fetchall()
+    from notify_card_identity import batch_message_ids
+    batch_ids = batch_message_ids(card)
+    if batch_ids is not None:
+        from notify_card_identity import batch_pairs
+        pairs = batch_pairs(card, batch_ids)
+        marks = ",".join("(?,?)" for _ in pairs)
+        args = [v for pair in pairs for v in pair]
+        rows = db.execute(
+            """SELECT request_id,title,status,assignee,due_date,revision
+               FROM requests WHERE status!='cancelled'
+               AND (project_id,source_message_id) IN (VALUES """ + marks + """)
+               ORDER BY CASE status WHEN 'open' THEN 0
+                        WHEN 'in_progress' THEN 1 ELSE 2 END,
+                        due_date IS NULL, due_date, request_id
+               LIMIT ?""",
+            (*args, TASK_VIEW_LIMIT)).fetchall()
+    else:
+        rows = db.execute(
+            """SELECT request_id,title,status,assignee,due_date,revision
+               FROM requests WHERE project_id=? AND status!='cancelled'
+               AND source_message_id IN (
+                 SELECT message_id FROM messages
+                 WHERE (message_id=? OR parent_id=?) AND (? IS NULL OR message_id=?))
+               ORDER BY CASE status WHEN 'open' THEN 0
+                        WHEN 'in_progress' THEN 1 ELSE 2 END,
+                        due_date IS NULL, due_date, request_id
+               LIMIT ?""",
+            (card["project_id"], card["root_message_id"],
+             card["root_message_id"], own_post(card), own_post(card),
+             TASK_VIEW_LIMIT)).fetchall()
     need = {"source_gen": tok["need_source_gen"],
             "manifest_id": tok["need_manifest_id"],
             "ui_rev": tok["need_ui_rev"]}

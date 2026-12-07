@@ -1,0 +1,359 @@
+"""Patient-level batching coalesces routine posts without delaying urgent ones."""
+import json
+
+import mcs_config
+import notify_batch
+from notify_testkit import CFG, NOW, _dispatch, _intent, _seed_thread, _llm_extract, led
+
+__all__ = ["led"]
+
+
+
+def level(led, value="digest_only", pid=1):
+    led.db.execute(
+        "INSERT INTO patient_notify_levels(project_id,level,actor,reason,changed_at) "
+        "VALUES(?,?,?,?,?)", (pid, value, "actor", "合成", NOW))
+    led.db.commit()
+
+
+def routine(led, *mids):
+    for mid in mids:
+        _llm_extract(led, mid, {"urgency": "routine", "requests": []})
+
+
+def outbox(led, event_id):
+    return led.db.execute("SELECT * FROM notify_outbox WHERE event_id=?", (event_id,)).fetchone()
+
+
+def batch_events(led, pid=1):
+    rows = led.db.execute(
+        "SELECT * FROM notify_outbox WHERE kind='new_messages' AND project_id=? ORDER BY event_id",
+        (pid,)).fetchall()
+    return [row for row in rows
+            if isinstance(json.loads(row["payload"]), dict)
+            and json.loads(row["payload"]).get("_patient_batch") is True]
+
+
+def test_validation_rejects_bad_batch_settings():
+    errors = mcs_config.validate_notify({"batch": {"enabled": "yes"}})
+    assert any("batch.enabled" in error for error in errors)
+    errors = mcs_config.validate_notify({"batch": {"window_minutes": 3}})
+    assert any("batch.window_minutes" in error for error in errors)
+    errors = mcs_config.validate_notify({"batch": {"unknown": True}})
+    assert any("使えない項目" in error for error in errors)
+    assert not mcs_config.validate_notify({"batch": {"enabled": True, "window_minutes": 120}})
+
+
+def test_routine_posts_are_delayed_into_one_scheduled_patient_batch(led):
+    _seed_thread(led)
+    routine(led, 100, 101)
+    level(led)
+    ev = _intent(led)
+    outcome = _dispatch(led, ev, cfg=batch_cfg(), now=NOW)
+    assert outcome == {"batched": True}
+    original = outbox(led, ev["event_id"])
+    assert original["state"] == "accepted"
+    assert json.loads(original["progress"])["batched"] is True
+    assert led.db.execute("SELECT count(*) FROM notification_cards").fetchone()[0] == 0
+    batches = batch_events(led)
+    assert len(batches) == 1
+    payload = json.loads(batches[0]["payload"])
+    assert payload["message_ids"] == [100, 101]
+    assert batches[0]["next_try"] == payload["batch_window_end"]
+
+
+def test_a_second_routine_event_merges_without_resetting_the_window(led):
+    _seed_thread(led)
+    routine(led, 100, 101)
+    level(led)
+    first = _intent(led)
+    _dispatch(led, first, cfg=batch_cfg(), now=NOW)
+    batch = batch_events(led)[0]
+    second = _intent(led, payload={"message_ids": [101]})
+    assert _dispatch(led, second, cfg=batch_cfg(), now=NOW + 10) == {"batched": True}
+    batches = batch_events(led)
+    assert len(batches) == 1
+    assert json.loads(batches[0]["payload"])["message_ids"] == [100, 101]
+    assert batches[0]["next_try"] == batch["next_try"]
+
+
+def test_the_scheduled_batch_renders_as_one_normal_thread_card(led):
+    _seed_thread(led)
+    routine(led, 100, 101)
+    level(led)
+    _dispatch(led, _intent(led), cfg=batch_cfg(), now=NOW)
+    batch = batch_events(led)[0]
+    outcome = _dispatch(led, batch, cfg=batch_cfg(), now=json.loads(batch["payload"])["batch_window_end"])
+    assert outcome["dispatched"] is True
+    assert led.db.execute("SELECT count(*) FROM notification_cards").fetchone()[0] == 1
+    coverage = led.db.execute("SELECT coverage FROM notification_intent_cards").fetchone()[0]
+    assert sorted(json.loads(coverage)) == [100, 101]
+
+
+def test_urgent_posts_stay_immediate_and_routine_posts_split_into_the_batch(led):
+    _seed_thread(led)
+    _llm_extract(led, 100, {"urgency": "high", "urgency_evidence": ["至急"]})
+    routine(led, 101)
+    level(led)
+    outcome = _dispatch(led, _intent(led), cfg=batch_cfg(), now=NOW)
+    assert outcome["dispatched"] is True
+    coverage = led.db.execute("SELECT coverage FROM notification_intent_cards").fetchone()[0]
+    assert sorted(json.loads(coverage)) == [100]
+    batches = batch_events(led)
+    assert len(batches) == 1
+    assert json.loads(batches[0]["payload"])["message_ids"] == [101]
+
+
+def test_default_off_and_all_level_do_not_batch(led):
+    _seed_thread(led)
+    routine(led, 100, 101)
+    level(led)
+    outcome = _dispatch(led, _intent(led), cfg=CFG, now=NOW)
+    assert outcome["dispatched"] is True and not batch_events(led)
+    level(led, "all")
+    outcome = _dispatch(led, _intent(led), cfg=batch_cfg(), now=NOW)
+    assert outcome["dispatched"] is True and not batch_events(led)
+
+
+def test_night_window_end_moves_to_the_morning(monkeypatch):
+    end = notify_batch._night_adjusted(NOW + 7200, 22, 7)
+    from datetime import datetime
+    from mcs_queries import JST
+    assert datetime.fromtimestamp(end, JST).hour == 7
+
+
+def test_a_message_reclassified_urgent_leaves_the_batch_before_the_window(led):
+    _seed_thread(led)
+    routine(led, 100, 101)
+    level(led)
+    _dispatch(led, _intent(led), cfg=batch_cfg(), now=NOW)
+    batch = batch_events(led)[0]
+    _llm_extract(led, 101, {"urgency": "high", "urgency_evidence": ["至急"]})
+    assert notify_batch.release_immediate(led, batch_cfg(), NOW + 30) == 1
+    payload = json.loads(outbox(led, batch["event_id"])["payload"])
+    assert payload["message_ids"] == [100]
+    rows = led.db.execute(
+        "SELECT * FROM notify_outbox WHERE kind='new_messages' AND project_id=1 "
+        "AND event_id>? ORDER BY event_id DESC", (batch["event_id"],)).fetchall()
+    replacement = next(row for row in rows
+                       if json.loads(row["payload"]).get("message_ids") == [101])
+    assert replacement["state"] == "pending" and replacement["next_try"] == NOW + 30
+
+
+def test_returning_to_all_releases_everything_and_closes_the_batch(led):
+    _seed_thread(led)
+    routine(led, 100, 101)
+    level(led)
+    _dispatch(led, _intent(led), cfg=batch_cfg(), now=NOW)
+    batch = batch_events(led)[0]
+    level(led, "all")
+    assert notify_batch.release_immediate(led, batch_cfg(), NOW + 30) == 2
+    closed = outbox(led, batch["event_id"])
+    assert closed["state"] == "accepted" and closed["next_try"] is None
+    assert closed["accepted_ref"].startswith("patient_batch_release:")
+
+
+def test_one_batch_card_spans_separate_threads_of_the_same_patient(led):
+    from notify_testkit import _msg
+    _seed_thread(led)
+    _msg(led, 200, pid=1, body="別スレッド")
+    routine(led, 100, 200)
+    level(led)
+    ev = _intent(led, payload={"message_ids": [100, 200], "_patient_batch": True})
+    outcome = _dispatch(led, ev, cfg=batch_cfg(), now=NOW)
+    assert outcome["dispatched"] is True and outcome["cards"] == 1
+    card = led.db.execute("SELECT * FROM notification_cards").fetchone()
+    assert sorted(json.loads(card["anchor_key"])["batch_message_ids"]) == [100, 200]
+    coverage = led.db.execute("SELECT coverage FROM notification_intent_cards").fetchone()[0]
+    assert sorted(json.loads(coverage)) == [100, 200]
+    import notify_render
+    assert notify_render.card_content(led.db, card, cfg=batch_cfg())["shown"] == [100, 200]
+
+
+def test_a_pending_batch_reply_does_not_leak_into_the_existing_thread_card(led):
+    import notify_render
+    _seed_thread(led)
+    routine(led, 100, 101)
+    first = _intent(led, payload={"message_ids": [100]})
+    assert _dispatch(led, first, cfg=batch_cfg(), now=NOW)["dispatched"] is True
+    level(led)
+    second = _intent(led, payload={"message_ids": [101]})
+    assert _dispatch(led, second, cfg=batch_cfg(), now=NOW + 1) == {"batched": True}
+    card = led.db.execute("SELECT * FROM notification_cards ORDER BY card_id LIMIT 1").fetchone()
+    content = notify_render.card_content(led.db, card, cfg=batch_cfg())
+    assert content["shown"] == [100]
+    batches = batch_events(led)
+    assert json.loads(batches[0]["payload"])["message_ids"] == [101]
+
+
+def test_arrival_flushes_release_immediate_posts_before_due_batches(led, monkeypatch):
+    import notify_flush
+    import notify_batch
+    calls = []
+    monkeypatch.setattr(notify_flush, "_config", batch_cfg)
+    monkeypatch.setattr(notify_batch, "release_immediate",
+                        lambda ledger, cfg, now: calls.append(now) or 0)
+    monkeypatch.setattr(notify_flush.mcs_util, "hermes_exe", lambda *_: "/nonexistent/synthetic-hermes")
+    result = notify_flush.flush(led, arrivals_after=0)
+    assert calls and result["sent"] == 0
+
+
+def test_batch_body_plan_and_tasks_span_the_batch_not_one_thread(led):
+    import notify_parts
+    import notify_actions
+    from notify_testkit import _msg
+    _seed_thread(led)
+    _msg(led, 200, pid=1, body="別スレッドの投稿")
+    routine(led, 100, 200)
+    level(led)
+    led.db.execute("INSERT INTO requests(project_id,source_message_id,source_hash,title,status,revision,created_at,updated_at) "
+                   "VALUES(1,200,'h','別スレッドの依頼','open',1,?,?)", (NOW, NOW))
+    ev = _intent(led, payload={"message_ids": [100, 200], "_patient_batch": True})
+    assert _dispatch(led, ev, cfg=batch_cfg(), now=NOW)["dispatched"] is True
+    card = led.db.execute("SELECT * FROM notification_cards").fetchone()
+    plan = notify_parts._thread_plan_ids(led.db, card, [100], waiting=frozenset())
+    assert plan == [100, 200]
+    items, _tokens = notify_actions._thread_tasks(led.db, card,
+        {"need_source_gen": 0, "need_manifest_id": 0, "need_ui_rev": 0}, NOW)
+    assert [item["title"] for item in items] == ["別スレッドの依頼"]
+
+
+
+def batch_cfg(grouping="patient"):
+    return {"notify": {**CFG["notify"],
+            "batch": {"enabled": True, "window_minutes": 120, "grouping": grouping}},
+            "signals": dict(CFG["signals"])}
+
+
+def facility_homecare(tmp_path, monkeypatch, *, unit=True):
+    import homecare_catalog
+    import homecare_store
+    registry = homecare_catalog.registry(["pharmacy"])
+    hc = homecare_store.connect(tmp_path / "homecare.db", registry.modules)
+    with hc:
+        hc.execute("INSERT INTO staff(name,created_at,updated_at) VALUES('s','2024-01-01','2024-01-01')")
+        hc.execute("INSERT INTO patients(name,created_at,updated_at) VALUES('p','2024-01-01','2024-01-01')")
+        hc.execute("INSERT INTO facilities(name,created_at,updated_at) VALUES('施設A','2024-01-01','2024-01-01')")
+        if unit:
+            hc.execute("INSERT INTO facility_units(facility_id,name,created_at,updated_at) VALUES(1,'ユニット1','2024-01-01','2024-01-01')")
+        hc.execute("INSERT INTO patient_mcs_links(patient_id,project_id,action,actor_staff_id,at) VALUES(1,1,'link',1,'2024-01-01')")
+        hc.execute("INSERT INTO patients(name,created_at,updated_at) VALUES('p2','2024-01-01','2024-01-01')")
+        hc.execute("INSERT INTO patient_mcs_links(patient_id,project_id,action,actor_staff_id,at) VALUES(2,2,'link',1,'2024-01-01')")
+        hc.execute("INSERT INTO patient_residencies(patient_id,facility_id,unit_id,started_on)"
+                   " VALUES(2,1,?,'2024-01-01')", (1 if unit else None,))
+        hc.execute("INSERT INTO patient_residencies(patient_id,facility_id,unit_id,started_on)"
+                   " VALUES(1,1,?,?)", (1 if unit else None, '2024-01-01'))
+    monkeypatch.setattr(notify_batch, "_open_homecare",
+                        lambda: homecare_store.connect_readonly(tmp_path / "homecare.db"))
+    return hc
+
+
+def test_batch_grouping_validation():
+    import mcs_config
+    assert not mcs_config.validate_notify({"batch": {"grouping": "facility"}})
+    assert mcs_config.validate_notify({"batch": {"grouping": "wing"}})
+
+
+def test_residency_group_resolves_facility_and_unit(tmp_path, monkeypatch):
+    import notify_batch
+    hc = facility_homecare(tmp_path, monkeypatch)
+    assert notify_batch.residency_group(batch_cfg("patient"), 1, today="2025-01-10") is None
+    assert notify_batch.residency_group(batch_cfg("facility"), 1, today="2025-01-10") == ("facility", 1)
+    assert notify_batch.residency_group(batch_cfg("unit"), 1, today="2025-01-10") == ("unit", 1)
+    assert notify_batch.residency_group(batch_cfg("facility"), 99, today="2025-01-10") is None
+    assert notify_batch.residency_group(batch_cfg("facility"), 1, today="2020-01-01") is None
+    hc.close()
+
+
+def test_unit_grouping_falls_back_to_facility_without_unit(tmp_path, monkeypatch):
+    import notify_batch
+    hc = facility_homecare(tmp_path, monkeypatch, unit=False)
+    assert notify_batch.residency_group(batch_cfg("unit"), 1, today="2025-01-10") == ("facility", 1)
+    hc.close()
+
+
+def test_facility_grouping_merges_residents_into_one_batch_event(led, tmp_path, monkeypatch):
+    hc = facility_homecare(tmp_path, monkeypatch)
+    stg = notify_batch.settings(batch_cfg("facility"))
+    with led.db:
+        led.db.execute("BEGIN IMMEDIATE")
+        first = notify_batch.merge_messages(led, led.db, 1, [100], NOW, stg, batch_cfg("facility"))
+        second = notify_batch.merge_messages(led, led.db, 2, [200], NOW + 1, stg, batch_cfg("facility"))
+    assert first == second
+    payload = json.loads(led.db.execute("SELECT payload FROM notify_outbox WHERE event_id=?", (first,)).fetchone()[0])
+    assert payload["group"] == ["facility", 1]
+    assert payload["groups"] == {"1": [100], "2": [200]}
+    assert sorted(payload["message_ids"]) == [100, 200]
+    hc.close()
+
+
+def test_patient_grouping_keeps_separate_batch_events(led, tmp_path, monkeypatch):
+    hc = facility_homecare(tmp_path, monkeypatch)
+    stg = notify_batch.settings(batch_cfg())
+    with led.db:
+        led.db.execute("BEGIN IMMEDIATE")
+        first = notify_batch.merge_messages(led, led.db, 1, [100], NOW, stg, batch_cfg())
+        second = notify_batch.merge_messages(led, led.db, 2, [200], NOW + 1, stg, batch_cfg())
+    assert first != second
+    hc.close()
+
+
+def test_facility_batch_dispatches_one_card_across_projects(led, tmp_path, monkeypatch):
+    from notify_testkit import _msg, _patient
+    hc = facility_homecare(tmp_path, monkeypatch)
+    _seed_thread(led)
+    _patient(led, 2, name="患者B")
+    _msg(led, 200, pid=2, body="別の入居者")
+    _llm_extract(led, 100, {"urgency": "routine", "requests": []})
+    _llm_extract(led, 200, {"urgency": "routine", "requests": []}, pid=2)
+    ev = _intent(led, payload={"message_ids": [100, 200], "_patient_batch": True,
+                               "group": ["facility", 1], "groups": {"1": [100], "2": [200]}})
+    outcome = _dispatch(led, ev, cfg=batch_cfg("facility"), now=NOW)
+    assert outcome["dispatched"] is True and outcome["cards"] == 1
+    card = led.db.execute("SELECT * FROM notification_cards").fetchone()
+    assert card["card_key"].startswith("v1|facility-batch|1|")
+    coverage = sorted(json.loads(led.db.execute("SELECT coverage FROM notification_intent_cards").fetchone()[0]))
+    assert coverage == [100, 200]
+    import notify_render
+    content = notify_render.card_content(led.db, dict(card), cfg=batch_cfg("facility"))
+    assert content["shown"] == [100, 200], content["shown"]
+    heading = next(c for c in content["containers"] if c["type"] == "heading")
+    assert heading["text"] == "💬 施設A ユニット1 まとめ", heading["text"]
+    lines = [c.get("text", "") for c in content["containers"] if c["type"] == "text"]
+    assert any(t.startswith("患者A · ") for t in lines), lines
+    assert any(t.startswith("患者B · ") for t in lines), lines
+    hc.close()
+
+
+def test_replace_mode_assignee_batch_stays_patient_keyed(led, tmp_path, monkeypatch):
+    import notify_assignment
+    hc = facility_homecare(tmp_path, monkeypatch)
+    cfg = batch_cfg("facility")
+    cfg["notify"]["routes"] = [{"route_id": "assignee1", "transport": "discord", "profile": "mcs",
+                                "application_id": "app1", "guild_id": "g1", "channel_id": "ch-a"}]
+    cfg["notify"]["assignment"] = {"enabled": True, "shared": "replace", "routes": {"discord:U100": "assignee1"}}
+    monkeypatch.setattr(notify_assignment, "assigned_route_id", lambda c, pid: "assignee1")
+    stg = notify_batch.settings(cfg)
+    with led.db:
+        led.db.execute("BEGIN IMMEDIATE")
+        event = notify_batch.merge_messages(led, led.db, 1, [100], NOW, stg, cfg)
+    payload = json.loads(led.db.execute("SELECT payload FROM notify_outbox WHERE event_id=?", (event,)).fetchone()[0])
+    assert payload["group"] == ["patient", 1]
+    hc.close()
+
+
+def test_keep_mode_assignee_joins_the_facility_batch(led, tmp_path, monkeypatch):
+    import notify_assignment
+    hc = facility_homecare(tmp_path, monkeypatch)
+    cfg = batch_cfg("facility")
+    cfg["notify"]["routes"] = [{"route_id": "assignee1", "transport": "discord", "profile": "mcs",
+                                "application_id": "app1", "guild_id": "g1", "channel_id": "ch-a"}]
+    cfg["notify"]["assignment"] = {"enabled": True, "shared": "keep", "routes": {"discord:U100": "assignee1"}}
+    monkeypatch.setattr(notify_assignment, "assigned_route_id", lambda c, pid: "assignee1")
+    stg = notify_batch.settings(cfg)
+    with led.db:
+        led.db.execute("BEGIN IMMEDIATE")
+        event = notify_batch.merge_messages(led, led.db, 1, [100], NOW, stg, cfg)
+    payload = json.loads(led.db.execute("SELECT payload FROM notify_outbox WHERE event_id=?", (event,)).fetchone()[0])
+    assert payload["group"] == ["facility", 1]
+    hc.close()

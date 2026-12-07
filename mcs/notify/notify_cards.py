@@ -171,7 +171,7 @@ def _find_signal_card(db, pid, keys, scope):
     return None
 
 
-def _card_for(db, target, scope, now) -> int:
+def _card_for(db, target, scope, now, *, force_scoped_key=False) -> int:
     if target["kind"] == "signal":
         found = _find_signal_card(db, target["project_id"],
                                   target["anchor"]["signal_keys"], scope)
@@ -188,8 +188,9 @@ def _card_for(db, target, scope, now) -> int:
                            (json.dumps({"signal_keys": merged},
                                        ensure_ascii=False), now, found))
             return found
-    key = _scoped_card_key(target["card_key"], scope)
-    row = db.execute("SELECT card_id,project_id,delivery_state "
+    key = _scoped_card_key(target["card_key"], scope, force=force_scoped_key)
+    row = db.execute("SELECT card_id,project_id,delivery_state,route_id,"
+                     "profile,application_id,guild_id,channel_id,team_id "
                      "FROM notification_cards WHERE card_key=?",
                      (key,)).fetchone()
     if row is not None and row["delivery_state"] == "revoked" and not (
@@ -204,6 +205,17 @@ def _card_for(db, target, scope, now) -> int:
                    (row["card_id"],))
         row = None
     if row is not None:
+        wanted_route = target.get("route_id", "default")
+        # A route renamed with its destination unchanged reuses the card (the key
+        # is scope-hashed); re-bind it to the live route id so renders can resolve it.
+        # Rows at a different destination keep their own route — an unscoped legacy
+        # key can collide across destinations, and rebinding those would misroute.
+        if row["route_id"] != wanted_route and scope is not None and all(
+                row[field] == scope.get(field) for field in
+                ("profile", "application_id", "guild_id", "channel_id", "team_id")
+                if scope.get(field) is not None):
+            db.execute("UPDATE notification_cards SET route_id=?,updated_at=? WHERE card_id=?",
+                       (wanted_route, now, row["card_id"]))
         return row["card_id"]
     cur = db.execute(
         """INSERT INTO notification_cards(
@@ -225,10 +237,12 @@ def _card_for(db, target, scope, now) -> int:
     return cur.lastrowid
 
 
-def _scoped_card_key(key, scope):
-    if scope.get("transport") in ("slack", "lineworks"):
-        transport = scope["transport"]
-        version = notify_scope.TRANSPORT_VERSIONS[transport]
+def _scoped_card_key(key, scope, *, force=False):
+    # Multi-scope fan-out (assignment routing) needs distinct keys on every transport;
+    # the legacy single-scope discord key stays byte-identical without force.
+    if force or scope.get("transport") in ("slack", "lineworks"):
+        transport = scope.get("transport", "discord")
+        version = notify_scope.TRANSPORT_VERSIONS.get(transport, 1)
         key = f"v{version}|{transport}|{payload_hash(scope)}|{key.removeprefix('v1|')}"
     return key
 
@@ -258,7 +272,7 @@ def _split_reply_targets(db, targets, scope, cfg):
     on = reply_cards_on(cfg)
     out = []
     for target in targets:
-        if target.get("kind") != "thread" or "|reply:" in target["card_key"]:
+        if target.get("kind") != "thread" or "|reply:" in target["card_key"]                 or isinstance(target.get("anchor"), dict) and target["anchor"].get("batch_message_ids"):
             out.append(target)
             continue
         row = db.execute("SELECT layout FROM notification_cards WHERE card_key=?",
@@ -335,11 +349,37 @@ def _resolve_targets(db, ev, payload, *, cfg=None) -> list:
         ids = sorted({m for m in (payload.get("message_ids") or [])
                       if positive(m)})
         pid = ev["project_id"]
+        is_batch = payload.get("_patient_batch") is True
         rows = db.execute("SELECT message_id,project_id FROM messages WHERE message_id IN "
                           "(SELECT value FROM json_each(?)) AND (? IS NULL OR project_id=?) "
-                          "ORDER BY message_id", (json.dumps(ids), pid, pid))
+                          "ORDER BY message_id", (json.dumps(ids), None if is_batch else pid,
+                                                  None if is_batch else pid))
+        rows = list(live_notification_rows(db, None if is_batch else pid, rows))
+        if payload.get("_patient_batch") is True:
+            rows = [row for row in rows if positive(row["project_id"])]
+            if not rows:
+                return []
+            pid = rows[0]["project_id"]
+            coverage = sorted(row["message_id"] for row in rows)
+            root_mid = _thread_root(db, coverage[0], pid)
+            group = payload.get("group")
+            if isinstance(group, list) and len(group) == 2 and group[0] in ("facility", "unit"):
+                card_key = f"v1|{group[0]}-batch|{group[1]}|{ev['event_id']}"
+            else:
+                card_key = f"v1|patient-batch|{pid}|{ev['event_id']}"
+            by_project = {}
+            for row in rows:
+                by_project.setdefault(row["project_id"], []).append(row["message_id"])
+            anchor = {"root": root_mid, "batch_message_ids": coverage,
+                      "batch_groups": {str(gpid): sorted(mids)
+                                       for gpid, mids in sorted(by_project.items())}}
+            return [{"card_key": card_key,
+                     "kind": "thread", "project_id": pid,
+                     "root_message_id": root_mid,
+                     "coverage": coverage,
+                     "anchor": anchor}]
         roots = {}
-        for row in live_notification_rows(db, pid, rows):
+        for row in rows:
             mid, project_id = row["message_id"], row["project_id"]
             if positive(project_id):
                 roots.setdefault((project_id, _thread_root(db, mid, project_id)), []).append(mid)
@@ -377,9 +417,9 @@ def _resolve_targets(db, ev, payload, *, cfg=None) -> list:
     return []
 
 
-def _link_intent_card(db, event_id, target, scope, now):
+def _link_intent_card(db, event_id, target, scope, now, *, force_scoped_key=False):
     cid = (target["card_id"] if "card_id" in target
-           else _card_for(db, target, scope, now))
+           else _card_for(db, target, scope, now, force_scoped_key=force_scoped_key))
     db.execute(
         "INSERT OR IGNORE INTO notification_intent_cards("
         "event_id,card_id,coverage) VALUES(?,?,?)",
@@ -470,6 +510,27 @@ def dispatch_intent(ledger, ev, cfg, now=None) -> dict:
     return outcome
 
 
+
+def _event_routes(db, cfg, row, frozen):
+    """Canonical routes this intent fans out to: the assignee's route plus the shared
+    copy the assignment config keeps (#546); the plain default route otherwise."""
+    import notify_assignment
+    default = notify_scope.default_route(cfg)
+    group = frozen.get("group") if isinstance(frozen, dict) else None
+    facility_batch = isinstance(group, list) and len(group) == 2 and group[0] in ("facility", "unit")
+    if row["kind"] != "new_messages" or not isinstance(frozen, dict) or facility_batch \
+            or not positive(row["project_id"]) or notify_assignment.settings(cfg) is None:
+        return [default] if default is not None else []
+    import notify_levels
+    ids = [m for m in (frozen.get("message_ids") or []) if positive(m)]
+    always_pass = not ids or any(
+        notify_levels.must_deliver_immediately(db, mid, cfg) for mid in ids)
+    routes = []
+    for route in notify_assignment.routes_for_event(cfg, row["project_id"], always_pass=always_pass):
+        if notify_scope.route_scope(route) is not None and route not in routes:
+            routes.append(route)
+    return routes or ([default] if default is not None else [])
+
 def _dispatch_intent_tx(ledger, ev, cfg, now, specs) -> dict:
     """Freeze one ordinary intent in the caller's write transaction."""
     spec_start = len(specs)
@@ -533,9 +594,13 @@ def _dispatch_intent_tx(ledger, ev, cfg, now, specs) -> dict:
         # off: notify_scope.active_transport() falls back to discord, so the
         # stored scope can't match — fall through to reseat instead
         if notify_scope.interactive_enabled(cfg) \
-                and batch["transport"] in ("slack", "lineworks") \
-                and batch["scope_json"] != canonical(scope).decode():
-            return {"error": "scope_mismatch"}
+                and batch["transport"] in ("slack", "lineworks"):
+            valid = {canonical(notify_scope.route_scope(route)).decode()
+                     for route in notify_scope.routes(cfg)
+                     if notify_scope.route_scope(route) is not None}
+            valid.add(canonical(scope).decode())
+            if batch["scope_json"] not in valid:
+                return {"error": "scope_mismatch"}
         # A held signal resumes after its original source thread becomes
         # deliverable; no fresh event or new patient room is necessary.
         if row["kind"] == "signal":
@@ -597,9 +662,18 @@ def _dispatch_intent_tx(ledger, ev, cfg, now, specs) -> dict:
                 "WHERE event_id=?",
                 ("payload_invalid", now, event_id))
             return {"error": "payload_invalid"}
+        import notify_batch
+        frozen, fully_batched = notify_batch.apply(ledger, db, row, frozen, cfg, now)
+        if fully_batched:
+            mark_snapshot_dirty(db)
+            return {"batched": True}
         targets = _resolve_targets(db, row, frozen, cfg=cfg)
         if row["kind"] == "new_messages":
             targets = _split_reply_targets(db, targets, scope, cfg)
+        routes = _event_routes(db, cfg, row, frozen)
+        if not routes:
+            return {"error": "delivery_scope_missing"}
+        scope = notify_scope.route_scope(routes[0])
         if row["kind"] == "attachment_followup":
             if positive(frozen.get("message_id")) and initial_import_state.quiet_notification_ids(
                     db, row["project_id"], [frozen["message_id"]]):
@@ -608,8 +682,43 @@ def _dispatch_intent_tx(ledger, ev, cfg, now, specs) -> dict:
                 return {"suppressed": True}
             if not notify_parts.late_attachment_thread(cfg):
                 return {"error": "attachment_thread_unavailable"}
+            # The original post may have been fanned out to several route copies.
+            # The followup stays single-target (one attachment plan per event): the
+            # shared-route copy when there is one, else the first live configured copy.
+            valid_scopes = [notify_scope.route_scope(route) for route in notify_scope.routes(cfg)]
             targets = [target for target in targets
-                       if notify_scope.scope_matches(notify_scope.card_row(db, target["card_id"]), scope)]
+                       if any(notify_scope.scope_matches(notify_scope.card_row(db, target["card_id"]), valid)
+                              for valid in valid_scopes if valid is not None)]
+            default_scope = notify_scope.delivery_scope(cfg)
+
+            def _pick(candidates):
+                shared = [target for target in candidates
+                          if default_scope is not None
+                          and notify_scope.scope_matches(notify_scope.card_row(db, target["card_id"]),
+                                                         default_scope)]
+                return (shared or candidates)[:1]
+
+            # Assignment may have changed since the original post: copies on a
+            # route that is no longer in the audience (a previous assignee) must
+            # not receive the attachment. Re-resolve the audience for this post.
+            import notify_assignment
+            stg = notify_assignment.settings(cfg)
+            if stg is not None and positive(row["project_id"]):
+                import notify_levels
+                mid = frozen.get("message_id")
+                always = positive(mid) and notify_levels.must_deliver_immediately(db, mid, cfg)
+                allowed = {route["route_id"]
+                           for route in notify_assignment.routes_for_event(cfg, row["project_id"],
+                                                                           always_pass=bool(always))}
+                targets = [target for target in targets
+                           if notify_scope.card_row(db, target["card_id"]) is not None
+                           and notify_scope.card_row(db, target["card_id"])["route_id"] in allowed]
+                if not targets:
+                    return {"error": "attachment_thread_unavailable"}
+            # A copy with a working thread wins over the shared copy whose thread
+            # creation failed; the attachment follows wherever it can actually land.
+            created = [target for target in targets if not target["text_fallback"]]
+            targets = _pick(created) if created else _pick(targets)
             if len(targets) != 1:
                 return {"error": "attachment_thread_unavailable"}
             if targets[0]["text_fallback"]:
@@ -624,9 +733,18 @@ def _dispatch_intent_tx(ledger, ev, cfg, now, specs) -> dict:
              canonical(scope).decode() if notify_scope.active_transport(cfg) in ("slack", "lineworks") else None))
         card_ids = []
         covered = set()
-        for target in targets:
-            card_ids.append(_link_intent_card(db, event_id, target, scope, now))
-            covered.update(target["coverage"])
+        default_scope = notify_scope.delivery_scope(cfg)
+        if row["kind"] == "attachment_followup":
+            # Pre-bound existing cards: link each once, in whichever route it already lives.
+            fanout = [(routes[0], scope)]
+        else:
+            fanout = [(route, notify_scope.route_scope(route)) for route in routes]
+        for route, fan_scope in fanout:
+            for target in targets:
+                keyed = {**target, "route_id": route["route_id"]}
+                card_ids.append(_link_intent_card(db, event_id, keyed, fan_scope, now,
+                                                  force_scoped_key=fan_scope != default_scope))
+                covered.update(target["coverage"])
         if card_ids:
             for cid in card_ids:
                 issue_render(db, cid, cfg, now, specs,
@@ -676,7 +794,26 @@ def dispatch_intents(ledger, events, cfg, now=None, *, deadline=None) -> list:
                     or row["state"] not in ("pending", "failed"):
                 outcomes.append({"skipped": True})
                 continue
-            if row["project_id"] and ledger.is_archived(row["project_id"]):
+            try:
+                ev_payload = json.loads(row["payload"] or "{}")
+            except (ValueError, TypeError):
+                ev_payload = {}
+            groups = ev_payload.get("groups") if isinstance(ev_payload, dict) else None
+            if isinstance(groups, dict) and groups and ev_payload.get("_patient_batch") is True:
+                live = {pid_s: ids for pid_s, ids in groups.items()
+                        if not (pid_s.isdigit() and ledger.is_archived(int(pid_s)))}
+                if not live:
+                    db.execute("UPDATE notify_outbox SET state='suppressed',next_try=NULL,updated_at=?"
+                               " WHERE event_id=?", (now, row["event_id"]))
+                    outcomes.append({"archived": dict(row)})
+                    continue
+                if len(live) != len(groups):
+                    remaining = sorted({m for ids in live.values() for m in ids})
+                    ev_payload = {**ev_payload, "message_ids": remaining,
+                                  "groups": {pid_s: sorted(ids) for pid_s, ids in sorted(live.items())}}
+                    db.execute("UPDATE notify_outbox SET payload=?,updated_at=? WHERE event_id=?",
+                               (json.dumps(ev_payload, ensure_ascii=False), now, row["event_id"]))
+            elif row["project_id"] and ledger.is_archived(row["project_id"]):
                 outcomes.append({"archived": dict(row)})
                 continue
             if notify_spool.restore_pending(root) is not None:
