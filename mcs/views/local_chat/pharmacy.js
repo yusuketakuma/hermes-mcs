@@ -82,8 +82,8 @@ function rxForm(patientId, record, onSaved) {
   return form;
 }
 function rxTable(lines) {
-  // One 配薬期間 column holds both dates, so the headings match the cells.
-  const labels = [...RX_LINE.slice(0, 4).map(([, label]) => label.replace("（必須）", "")), "配薬期間"];
+  // One 服用期間 column holds both dates, so the headings match the cells.
+  const labels = [...RX_LINE.slice(0, 4).map(([, label]) => label.replace("（必須）", "")), "服用期間"];
   const {table, body} = rowTable(labels);
   for (const line of lines) {
     const row = el("tr");
