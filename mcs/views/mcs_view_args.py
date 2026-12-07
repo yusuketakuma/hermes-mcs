@@ -46,7 +46,7 @@ def build_parser(description):
             actions = sub.add_subparsers(dest="action", required=True)
             action_names = ("scan", "retry", "pause", "resume", "adopt_summary", "signal_dismiss",
                             "signal_policy", "refstat_approve", "card_resolve", "card_part_resolve", "card_part_tracking_ack",
-                            "attachment_identity_confirm")
+                            "attachment_identity_confirm", "patient_notify_level_set")
             parsers = [actions.add_parser(action) for action in action_names]
             for write in parsers:
                 write.add_argument("--confirm-human", action="store_true", required=True,
