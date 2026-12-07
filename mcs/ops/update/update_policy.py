@@ -71,7 +71,7 @@ def environment_impact(names: list[str], cfg: dict) -> list[str]:
     interactive = (cfg.get("notify") or {}).get("interactive") \
         if isinstance(cfg.get("notify"), dict) else None
     if interactive == "lineworks" and any(n.startswith((
-            "mcs/", "adapters/common/", "adapters/lineworks/", "lineworks_adapter/")) for n in names):
+            "mcs/", "adapters/common/", "adapters/lineworks/", "adapters/sdc/", "lineworks_adapter/")) for n in names):
         notes.append("LINE WORKSの接続機能が変わっています。適用後に接続診断（check）と独立アダプターの再起動が必要です")
     return notes
 

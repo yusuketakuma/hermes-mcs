@@ -230,8 +230,8 @@ def _snapshot_only(lock_fd, deadline) -> int:
 def _commands_only(lock_fd, deadline, code_stamp) -> int:
     """Interactive-notification command worker: drains data/cmd (shared
     queue — operator card_resolve lives there) and data/cmd_int, repairs
-    published state, and starts the independent snapshot publisher when
-    notification receipts/renders dirtied it or a background publish is due.
+    published state, and starts the independent snapshot publisher when it
+    would copy now (maintenance.commands_publish_due).
     Deliberately no adapter, no auth, no
     ingest, no derive, no notify_flush run, no health write — it exists so
     a card interaction never waits a whole tick (RC05/RC20).
@@ -322,8 +322,10 @@ def _commands_only(lock_fd, deadline, code_stamp) -> int:
         notify_spool.publish_flags(cfg, root)
         notify_spool.publish_restore_holds(ledger, root)
         _run_stage(result, "cmd_card_gc", deadline, notify_card_maintenance.gc, ledger, cfg, required=True)
-        dirty = notify_cards.snapshot_dirty(ledger)
-        if dirty or maintenance.commands_background_publish_due():
+        # Only when the publisher would copy now: a dirty mark or change it
+        # would defer (or one a running publisher already holds) spawns nothing.
+        if maintenance.commands_publish_due(DB, dirty=bool(notify_cards.snapshot_dirty(ledger)),
+                                            deadline=deadline):
             if _spawn_snapshot_publish():
                 result["snapshot_state"] = "spawned"
             else:

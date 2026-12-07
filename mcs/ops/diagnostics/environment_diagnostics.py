@@ -81,8 +81,9 @@ def process_parent_pid(pid: int, *, deadline=None) -> int | None:
     return int(match.group(1)) if match and int(match.group(1)) > 0 else None
 
 
-# Sources the independent LINE WORKS adapter process loads (adapters/lineworks/__init__.py).
-LINEWORKS_SOURCE_DIRS = ("adapters/common", "adapters/lineworks", "lineworks_adapter", "mcs")
+# Sources the independent LINE WORKS adapter process loads (adapters/lineworks/__init__.py; the runtime entry lock
+# it holds comes from adapters/sdc).
+LINEWORKS_SOURCE_DIRS = ("adapters/common", "adapters/lineworks", "adapters/sdc", "lineworks_adapter", "mcs")
 
 
 def launchd_pid(target: str, *, deadline=None) -> int | None:

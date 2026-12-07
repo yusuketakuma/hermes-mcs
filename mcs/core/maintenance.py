@@ -473,12 +473,61 @@ def _interval_defers(prev: dict, sig: dict, now: float) -> bool:
             and _rows_appended_only(prev.get("sig"), sig))
 
 
-def commands_background_publish_due(now: float | None = None) -> bool:
-    """True when the last publish is SNAPSHOT_MIN_INTERVAL_S old or unknown, so
-    the commands worker may publish a background change without a dirty flag."""
+def _publish_skip(prev: dict, sig, dest: str, *, dirty: bool, now: float) -> str | None:
+    """'unchanged' or 'deferred' when a non-forced publish is not needed yet;
+    None when it is (no readable signature or published copy, or a change
+    the interval does not hold back)."""
+    if sig is None or not _plain_file(dest):
+        return None
+    if not dirty and prev.get("sig") == sig and _published_copy_fresh(prev, dest, now):
+        return "unchanged"
+    if _interval_defers(prev, sig, now):
+        return "deferred"   # the marker stays: the wait counts from the last publish
+    return None
+
+
+def _commands_urgent(prev: dict, sig, dest: str, *, dirty: bool, now: float) -> bool:
+    """Whether the commands snapshot publisher copies now: a dirty mark with no
+    fresh copy or with more than appended rows, or any change once the last
+    publish is SNAPSHOT_MIN_INTERVAL_S old."""
+    return bool(
+        dirty and (not _published_copy_fresh(prev, dest, now)
+                   or sig is not None and not _rows_appended_only(prev.get("sig"), sig))
+        or sig is not None and prev.get("sig") != sig
+        and not _recent(prev.get("published_at"), now, SNAPSHOT_MIN_INTERVAL_S))
+
+
+def commands_publish_due(db_path: str, *, dirty: bool, now: float | None = None,
+                         deadline: float | None = None) -> bool:
+    """Whether the commands worker should start the snapshot publisher.
+
+    True only when the publisher's own freshness, interval, retry-cooldown
+    and urgency checks would copy now, so an idle ledger or a held-back
+    change starts no publisher process on every commands pass. False while
+    another publisher holds the publication fence or the signature misses
+    ``deadline``; a fence that cannot be set up is left to the publisher to
+    report."""
+    with snapshots._publication_lock(SNAPSHOT_DIR) as lock_fd:
+        if lock_fd is None:
+            due = snapshots.last_failure().get("reason") != "snapshot_lock_busy"
+        else:
+            due = _commands_copy_wanted(db_path, dirty=dirty,
+                                        now=time.time() if now is None else now,
+                                        deadline=deadline)
+    snapshots._reset_status()
+    return due
+
+
+def _commands_copy_wanted(db_path: str, *, dirty: bool, now: float, deadline) -> bool:
+    try:
+        sig = _content_signature(db_path, deadline=deadline)
+    except _SnapshotSignatureDeadline:
+        return False
     prev = json_state.read_dict(_snapshot_sig_path())
-    return not _recent(prev.get("published_at"), time.time() if now is None else now,
-                       SNAPSHOT_MIN_INTERVAL_S)
+    dest = os.path.join(SNAPSHOT_DIR, "ledger-snapshot.db")
+    return (_publish_skip(prev, sig, dest, dirty=dirty, now=now) is None
+            and _commands_retry_wait(prev, sig, db_path, now) is None
+            and _commands_urgent(prev, sig, dest, dirty=dirty, now=now))
 
 
 def snapshot_publish_deferrable(db_path: str, *, now: float,
@@ -557,7 +606,8 @@ def _commands_retry_wait(prev: dict, sig, db_path: str, now: float):
 
 
 def _save_commands_retry(prev: dict, sig, identity, db_path: str, failed_at: float, lock_fd) -> None:
-    """Remember a failed commands publish of this change. The success marker
+    """Remember a commands publish of this change that failed or was deferred
+    for low disk, so its retry waits the cooldown. The success marker
     (sig, published_at) is kept as it is; nothing is written when the change,
     the source or the publication fence cannot be confirmed."""
     if (sig is None or identity is None or _source_identity(db_path) != identity
@@ -594,8 +644,8 @@ def refresh_snapshot(db_path: str, *, force: bool = False, dirty: bool = False,
 
     ``commands_retry`` (the commands snapshot publisher): after its publish failed, a
     background retry of the same change (rows only appended since that
-    attempt) waits SNAPSHOT_MIN_INTERVAL_S from the failure and returns
-    'retry_deferred' without copying. Without ``force`` it publishes only an
+    attempt) waits SNAPSHOT_MIN_INTERVAL_S from the failure (or low-disk
+    deferral) and returns 'retry_deferred' without copying. Without ``force`` it publishes only an
     urgent change (more than appended rows since the success marker, or no
     published copy younger than SNAPSHOT_MAX_AGE_S) or, with or without the
     flag, any change once the last publish is SNAPSHOT_MIN_INTERVAL_S old (a
@@ -640,12 +690,7 @@ def _refresh_snapshot_locked(db_path: str, *, force: bool, dirty: bool, now, dea
     if deadline is not None and monotonic() >= deadline:
         snapshots._fail("signature_deadline")
         return None
-    skip = None
-    if not force and sig is not None and _plain_file(dest):
-        if not dirty and prev.get("sig") == sig and _published_copy_fresh(prev, dest, now):
-            skip = "unchanged"
-        elif _interval_defers(prev, sig, now):
-            skip = "deferred"   # the marker stays: the wait counts from the last publish
+    skip = None if force else _publish_skip(prev, sig, dest, dirty=dirty, now=now)
     if skip is None and not force and not publish:
         skip = "deferred"   # caller kept no publish reserve; marker and dirty stay
     if skip is not None:
@@ -673,11 +718,7 @@ def _refresh_snapshot_locked(db_path: str, *, force: bool, dirty: bool, now, dea
     # restart pauses must not leave readers without any refresh.
     # Any change waits at most SNAPSHOT_MIN_INTERVAL_S even when a large
     # ledger's tick has no window left for its own gated publish.
-    urgent_commands = commands_retry and (
-        dirty and (not _published_copy_fresh(prev, dest, now)
-                   or sig is not None and not _rows_appended_only(prev.get("sig"), sig))
-        or sig is not None and prev.get("sig") != sig
-        and not _recent(prev.get("published_at"), now, SNAPSHOT_MIN_INTERVAL_S))
+    urgent_commands = commands_retry and _commands_urgent(prev, sig, dest, dirty=dirty, now=now)
     if commands_retry and not force and not urgent_commands:
         snapshots._record_timing(defer_reason="commands_background",
                                  signature_s=round(signature_s, 3))
@@ -700,6 +741,9 @@ def _refresh_snapshot_locked(db_path: str, *, force: bool, dirty: bool, now, dea
                           "free_mb": round(free_mb, 1),
                           "need_mb": round(need_mb, 1)}),
               file=sys.stderr, flush=True)
+        if commands_retry:
+            # the same change then waits the retry cooldown instead of a publisher per pass
+            _save_commands_retry(prev, sig, identity, db_path, clock(), lock_fd)
         return "deferred"
     if deadline is not None:
         # Commands charge the initial lock wait to the same deadline. An urgent
