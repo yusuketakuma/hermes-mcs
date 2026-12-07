@@ -84,6 +84,124 @@ def _build(handler, view, body):
                                      source_hash=current["current_source_hash"],
                                      revision=current["revision"], loop_ref_value=ref), candidate, None
 
+EXTERNAL_KEYS = frozenset({"item", "channel", "reason", "note", "command_id"})
+EXTERNAL_CHANNELS = frozenset({"phone", "fax", "in_person", "other"})
+
+
+def _external_payload(handler, view, body):
+    """Build the pinned ops.handled_outside command of one durable inbox item."""
+    if not isinstance(body, dict) or not set(body) <= EXTERNAL_KEYS or "actor" in body:
+        raise ValueError("bad_request")
+    item_id = body.get("item")
+    if not isinstance(item_id, str) or len(item_id) != 32:
+        raise ValueError("bad_item")
+    if body.get("channel") not in EXTERNAL_CHANNELS:
+        raise ValueError("bad_channel")
+    if request_build.reason_error(body):
+        raise ValueError(request_build.reason_error(body))
+    row = view.db.execute(
+        "SELECT item_id,source_key,kind,project_id,signal_key FROM followup_items "
+        "WHERE item_id=? AND closed_at IS NULL", (item_id,)).fetchone()
+    if row is None or (handler.server.allowed is not None and row["project_id"] not in handler.server.allowed):
+        raise ValueError("item_not_found")
+    fields = {"command_id": body.get("command_id"), "target_kind": None,
+              "channel": body["channel"], "reason": body["reason"]}
+    if body.get("note") is not None:
+        fields["note"] = body.get("note")
+    if row["kind"] in ("signal", "rx_period"):
+        if not row["signal_key"]:
+            raise ValueError("unsupported_target")
+        latest = view.db.execute(
+            "SELECT artifact_id,content FROM artifacts WHERE kind='signal_v1' AND json_valid(meta) "
+            "AND json_extract(meta,'$.key')=? ORDER BY artifact_id DESC LIMIT 1",
+            (row["signal_key"],)).fetchone()
+        if latest is None:
+            raise ValueError("signal_not_found")
+        fields.update(target_kind="signal", signal_key=row["signal_key"],
+                      expected_signal_artifact_id=latest["artifact_id"])
+    elif row["kind"] == "task":
+        try:
+            request_id = int((row["source_key"] or "").split(":", 1)[1])
+        except (ValueError, IndexError, TypeError):
+            raise ValueError("unsupported_target") from None
+        current = view.db.execute("SELECT revision FROM requests WHERE request_id=? AND project_id=?",
+                                  (request_id, row["project_id"])).fetchone()
+        if current is None:
+            raise ValueError("request_not_found")
+        fields.update(target_kind="task", request_id=request_id, expected_revision=current["revision"])
+    elif row["kind"] == "loop":
+        try:
+            loop_id = int((row["source_key"] or "").split(":", 1)[1])
+        except (ValueError, IndexError, TypeError):
+            raise ValueError("unsupported_target") from None
+        current = view.db.execute("SELECT artifact_id FROM artifacts WHERE artifact_id=? AND project_id=? "
+                                  "AND kind='loop_candidate'", (loop_id, row["project_id"])).fetchone()
+        if current is None:
+            raise ValueError("loop_not_found")
+        fields.update(target_kind="loop", loop_artifact_id=loop_id)
+    else:
+        raise ValueError("unsupported_target")
+    payload = request_build.command_base(_actor(handler), fields, row["project_id"], "ops.handled_outside")
+    payload.update({key: value for key, value in fields.items() if key != "command_id"})
+    import mcs_requests
+    error = mcs_requests.validate(payload)
+    if error:
+        raise ValueError(error)
+    return payload
+
+
+def external_preview(handler, body):
+    denied = _gate(handler, write=True)
+    if denied:
+        handler._send(denied)
+        return
+    try:
+        with handler._view() as view:
+            payload = _external_payload(handler, view, body)
+    except ValueError as exc:
+        handler._error(400, fixed_code(exc))
+        return
+    except (OSError, sqlite3.Error):
+        handler._error(503, "snapshot_unavailable")
+        return
+    if not handler._audit("view", "external_preview", project_id=payload["project_id"], outcome="ok"):
+        handler._error(503, "access_log_unavailable")
+        return
+    handler._json(200, {"operation": "handled_outside", "phase": "preview", "payload": payload,
+                        "payload_hash": payload_hash(payload)})
+
+
+def verify_external_state(payload, view) -> str | None:
+    """Confirm-time target state check with the same fixed errors as command application."""
+    import json
+    target = payload.get("target_kind")
+    project_id = payload.get("project_id")
+    if target == "signal":
+        row = view.db.execute(
+            "SELECT artifact_id,content FROM artifacts WHERE kind='signal_v1' AND json_valid(meta) "
+            "AND json_extract(meta,'$.key')=? ORDER BY artifact_id DESC LIMIT 1",
+            (payload["signal_key"],)).fetchone()
+        if row is None:
+            return "signal_not_found"
+        if row["artifact_id"] != payload["expected_signal_artifact_id"]:
+            return "signal_changed"
+        try:
+            content = json.loads(row["content"])
+        except (ValueError, TypeError, RecursionError):
+            return "signal_corrupt"
+        return None if isinstance(content, dict) and content.get("state") == "open" else "signal_not_open"
+    if target == "task":
+        row = view.db.execute("SELECT status,revision FROM requests WHERE request_id=? AND project_id=?",
+                              (payload["request_id"], project_id)).fetchone()
+        if row is None:
+            return "request_not_found"
+        if row["status"] not in ("open", "in_progress"):
+            return "request_not_open"
+        return None if row["revision"] == payload["expected_revision"] else "request_changed"
+    row = view.db.execute("SELECT 1 FROM artifacts WHERE artifact_id=? AND project_id=? AND kind='loop_candidate'",
+                          (payload["loop_artifact_id"], project_id)).fetchone()
+    return None if row else "loop_not_found"
+
 
 def preview(handler, body):
     denied = _gate(handler, write=True)
@@ -123,7 +241,7 @@ def _confirmation_error(handler, body):
     payload, supplied = body["payload"], body["payload_hash"]
     if not valid_hash(supplied) or payload_hash(payload) != supplied:
         return "payload_hash_mismatch"
-    if payload.get("cmd") not in ("request.create", "request.update"):
+    if payload.get("cmd") not in ("request.create", "request.update", "ops.handled_outside"):
         return "invalid_command"
     if payload.get("actor") != _actor(handler):
         return "actor_mismatch"
@@ -144,7 +262,8 @@ def confirm(handler, body):
     payload = body["payload"]
     try:
         with handler._view() as view:
-            state_error = request_build.verify_request_state(payload, view, payload["project_id"])
+            state_error = (verify_external_state(payload, view) if payload["cmd"] == "ops.handled_outside"
+                           else request_build.verify_request_state(payload, view, payload["project_id"]))
     except (OSError, sqlite3.Error):
         handler._error(503, "snapshot_unavailable")
         return
@@ -163,7 +282,8 @@ def confirm(handler, body):
         handler._audit("command", payload["cmd"], project_id=project, outcome="enqueue_failed")
         handler._error(503, "enqueue_failed")
         return
-    handler._json(200, {"operation": "request", "phase": "confirm", "receipt": receipt})
+    handler._json(200, {"operation": "handled_outside" if payload["cmd"] == "ops.handled_outside" else "request",
+                          "phase": "confirm", "receipt": receipt})
 
 
 def receipt(handler, query):

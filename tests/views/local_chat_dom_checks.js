@@ -1690,7 +1690,7 @@ async function checkTodayScreen() {
 }
 async function checkScopeBar() {
   const run = code => vm.runInContext(code, sandbox);
-  run('hc.enabled = true; hc.actor = 3; hc.scope = "all"; hc.scopeResolved = null; hc.mode = "today"');
+  run('hc.enabled = true; hc.actor = 3; hc.user = null; hc.scope = "all"; hc.scopeResolved = null; hc.mode = "today"');
   const asked = [];
   sandbox.api = async (kind, params) => {
     asked.push([kind, params]);
@@ -1700,7 +1700,11 @@ async function checkScopeBar() {
   };
   await run("loadScopeBar()");
   const options = document.getElementById("hc-scope").options.map(option => [option.textContent, option.value]);
-  assert.deepEqual(options, [["全体", "all"], ["自分の担当", "mine"], ["個人宅", "home"], ["施設: 合成施設", "facility:5"], ["ユニット: 合成施設 2階", "unit:8"]]);
+  assert.deepEqual(options, [["全体", "all"], ["個人宅", "home"], ["施設: 合成施設", "facility:5"], ["ユニット: 合成施設 2階", "unit:8"]]);
+  run('hc.user = {staff_id: 3, name: "合成 薬剤師"}');
+  await run("loadScopeBar()");
+  assert.deepEqual(document.getElementById("hc-scope").options.map(option => [option.textContent, option.value]),
+    [["全体", "all"], ["自分の担当", "mine"], ["個人宅", "home"], ["施設: 合成施設", "facility:5"], ["ユニット: 合成施設 2階", "unit:8"]]);
   run('hc.scope = "home"');
   await run("applyScope()");
   assert.deepEqual(asked.filter(([kind]) => kind === "hc/scope").map(([, params]) => [params.scope, params.actor]), [["home", 3]]);

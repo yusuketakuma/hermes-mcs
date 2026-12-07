@@ -200,6 +200,8 @@ def test_all_control_previews_confirmations_and_tamper_gate(route):
     fields = {"scan": {}, "retry": {"job_id": route.job}, "pause": {"feature": "semantic"},
         "resume": {"feature": "semantic"}, "adopt_summary": {"message_id": 1},
         "signal_dismiss": {"signal_key": "synthetic-signal"},
+        "handled_outside": {"target_kind": "signal", "signal_key": "synthetic-signal",
+            "expected_signal_artifact_id": route.signal_id, "channel": "phone"},
         "extract_feedback": {"message_id": 1, "artifact_id": route.eid, "field": "summary"},
         "signal_policy": {"policy": {"request_response_days": 4}},
         "refstat_approve": {"name": "synthetic", "file_hash": "a" * 64},

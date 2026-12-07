@@ -100,8 +100,9 @@ def patients(view, allowed, *, query="", cursor=None, sort="activity", filters=N
     # and ``_signal_counts``); anything else stays NULL, so it never sorts as a confirmed 0.
     reply_sources = []
     now = time.time()
-    scope_ids = _waiting_candidate_ids(view, allowed, query) if sort == "waiting" else []
-    if sort == "waiting" and settings[0] is not None and _live_waiting_reply_table(view, scope_ids, settings, now):
+    needs_waiting = sort == "waiting" or "waiting" in filters
+    scope_ids = _waiting_candidate_ids(view, allowed, query) if needs_waiting else []
+    if needs_waiting and settings[0] is not None and _live_waiting_reply_table(view, scope_ids, settings, now):
         stats_joins += " LEFT JOIN live_reply_waiting lw ON lw.project_id=p.project_id"
         reply_sources.append("WHEN lw.project_id IS NOT NULL THEN lw.waiting")
     if settings[0] is not None and store["reply-stats-table"]:
@@ -118,16 +119,19 @@ def patients(view, allowed, *, query="", cursor=None, sort="activity", filters=N
         LEFT JOIN artifacts proof ON proof.artifact_id=ls.rollup_artifact_id
           AND proof.project_id=p.project_id AND {proof}"""
         reply_sources.append("WHEN proof.artifact_id IS NOT NULL THEN ls.not_found+ls.unknown")
-        summary_seen_sql = "CASE WHEN ls.project_id IS NOT NULL THEN 1 ELSE 0 END"
         summary_current_sql = "CASE WHEN proof.artifact_id IS NOT NULL THEN 1 ELSE 0 END"
-    if sort == "waiting" and _reply_counts_expire(view):
+    if needs_waiting and _reply_counts_expire(view):
         params.append(now)
         stats_joins += """
         LEFT JOIN patient_reply_counts rc ON rc.project_id=p.project_id AND rc.valid_until>?"""
         reply_sources.append("WHEN rc.project_id IS NOT NULL THEN rc.not_found+rc.unknown")
     reply_waiting = f"CASE {' '.join(reply_sources)} END" if reply_sources else "NULL"
+    # A stats row is deleted when new posts arrive, but that means the saved rollup is stale,
+    # not absent.  Existence of any rollup artifact distinguishes the two filters.
+    summary_seen_sql = ("EXISTS(SELECT 1 FROM artifacts summary_any "
+                        "WHERE summary_any.project_id=p.project_id AND summary_any.kind='patient_rollup')")
     signal_count = "NULL"
-    if sort == "waiting" and settings[0] is not None and table_exists(view.db, "patient_signal_stats"):
+    if needs_waiting and settings[0] is not None and table_exists(view.db, "patient_signal_stats"):
         import signal_list_stats
         import mcs_signals
         try:

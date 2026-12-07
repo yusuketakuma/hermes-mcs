@@ -82,7 +82,9 @@ FILES = {"": ("index.html", "text/html; charset=utf-8"),
 MCS_ERRORS = frozenset({"cursor_scope_or_generation_changed", "project_not_allowed", "bad_search_filter",
                         "search_cursor_invalid", "search_query_empty", "bad_scope", "actor_required", "item_not_found"})
 REQUEST_OPS = {"api/ops/request.preview": local_chat_requests.preview,
-               "api/ops/request.confirm": local_chat_requests.confirm}
+               "api/ops/request.confirm": local_chat_requests.confirm,
+               "api/ops/external.preview": local_chat_requests.external_preview,
+               "api/ops/external.confirm": local_chat_requests.confirm}
 _NO_BODY = object()
 ROOM_ROUTES = frozenset({"counts", "registered", "sources", "brief", "panel", "context",
                          "timeline", "search", "thread", "senders", "attachments", "evidence"})
@@ -532,18 +534,22 @@ class ChatHandler(BaseHTTPRequestHandler):
             raise ValueError("bad_scope")
         actor_values = values.get("actor", [])
         actor = self.user and self.user.get("staff_id")
-        if actor is None and actor_values and actor_values[0]:
-            # A query parameter never supplies assignment authority. 担当の絞り込みは
-            # 職員セッション本人だけが使える。
-            raise ValueError("bad_scope")
-        if actor_values and actor_values[0] and str(actor) != actor_values[0]:
-            raise ValueError("bad_scope")
+        assignment_scope = scope == "mine" or "mine" in filter_values
+        if assignment_scope:
+            if actor is None and actor_values and actor_values[0]:
+                # A query parameter never supplies assignment authority. 担当の絞り込みは
+                # 職員セッション本人だけが使える。
+                raise ValueError("bad_scope")
+            if actor_values and actor_values[0] and str(actor) != actor_values[0]:
+                raise ValueError("bad_scope")
+        # ``actor`` is meaningless for home/facility/unit scopes. ローカル画面が選択中の
+        # 操作者IDを添えても、担当者に関係しない範囲の読み取りを拒否しない。
         projects = None
         db = homecare_store.connect_readonly(self.server.homecare)
         try:
             if scope != "all":
                 params = {"scope": scope}
-                if actor is not None:
+                if scope == "mine" and actor is not None:
                     params["actor"] = str(actor)
                 resolved = homecare_api.read(
                     db, "scope", params, registry=self.server.homecare_registry,
@@ -560,7 +566,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                 projects = mine if projects is None else projects & mine
             if "unlinked" in filter_values:
                 import homecare_links
-                candidates = set(hc.mcs_patients(self.server.snapshot, allowed))
+                candidates = {row["project_id"] for row in hc.mcs_patients(self.server.snapshot, allowed)}
                 unlinked = candidates - set(homecare_links.current(db).values())
                 projects = unlinked if projects is None else projects & unlinked
         finally:

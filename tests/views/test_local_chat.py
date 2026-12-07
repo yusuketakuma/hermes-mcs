@@ -29,7 +29,8 @@ def snapshot(tmp_path):
     try:
         with store.db:
             for pid, name in ((1, "合成 花子"), (2, "非対象 太郎")):
-                store.db.execute("INSERT INTO patients(project_id,patient_name,fetch_state) VALUES(?,?,'incomplete')", (pid, name))
+                station = "合成ステーション" if pid == 1 else "別ステーション"
+                store.db.execute("INSERT INTO patients(project_id,patient_name,fetch_state,station_name) VALUES(?,?,'incomplete',?)", (pid, name, station))
             for mid in range(1, 124):
                 pid = 2 if mid == 123 else 1
                 parent = 1 if 61 <= mid <= 115 else None
@@ -80,6 +81,44 @@ def test_patients_scope_and_fold(snapshot):
         assert "非対象" not in json.dumps(got, ensure_ascii=False)
         assert local_chat_view.patients(view, set())["items"] == []
         assert len(local_chat_view.patients(view, None)["items"]) == 2
+    finally:
+        view.close()
+
+
+def test_patients_filters_are_scoped_cursorable_and_do_not_treat_unknown_waiting_as_zero(snapshot):
+    view = mcs_view.View(snapshot)
+    try:
+        waiting = local_chat_view.patients(view, None, sort="waiting", filters=["waiting"])
+        assert waiting["items"] == []
+        missing = local_chat_view.patients(view, None, filters=["summary_missing"])
+        assert {row["project_id"] for row in missing["items"]} == {1, 2}
+        station = local_chat_view.patients(view, None, station="合成ステーション")
+        assert [row["project_id"] for row in station["items"]] == [1]
+        page = local_chat_view.patients(view, None, filters=["summary_missing"], sort="name")
+        if page["next_cursor"]:
+            assert local_chat_view.patients(view, None, filters=["summary_missing"], sort="name",
+                                            cursor=page["next_cursor"])["items"] is not None
+    finally:
+        view.close()
+
+
+def test_summary_filters_distinguish_missing_from_stale_rollups(tmp_path):
+    path = tmp_path / "ledger.db"
+    store = ledger.Ledger(str(path))
+    try:
+        with store.db:
+            store.db.execute("INSERT INTO patients(project_id,patient_name,fetch_state) VALUES"
+                             "(1,'合成 花子','incomplete'),(2,'合成 太郎','incomplete')")
+            store.artifact_add_tx("patient_rollup", "{}", project_id=1, meta={})
+        snapshot_path = ledger.publish_snapshot(str(path), str(tmp_path / "snapshots"))
+    finally:
+        store.close()
+    view = mcs_view.View(snapshot_path)
+    try:
+        assert [row["project_id"] for row in local_chat_view.patients(
+            view, None, filters=["summary_missing"])["items"]] == [2]
+        assert [row["project_id"] for row in local_chat_view.patients(
+            view, None, filters=["summary_stale"])["items"]] == [1]
     finally:
         view.close()
 
@@ -276,6 +315,32 @@ def test_cross_patient_scope_narrows_the_read_scope(monkeypatch):
     obj.server.homecare_registry = object()
     obj.do_GET()
     assert result[0][0] == 200 and seen[-1] == ("followups", {-1})
+
+
+def test_manual_actor_does_not_block_place_scopes_or_authorize_mine(monkeypatch):
+    def fake_response(snapshot, allowed, route, query):
+        return {"items": [], "not_counted": [], "next_cursor": None}
+    monkeypatch.setattr(chat, "response", fake_response)
+    seen = []
+    def fake_read(db, route, params, **kwargs):
+        seen.append(params)
+        return {"projects": [1], "patients": [7]}
+    monkeypatch.setattr(chat.homecare_api, "read", fake_read)
+    class FakeDb:
+        def close(self):
+            pass
+    monkeypatch.setattr(chat.homecare_store, "connect_readonly", lambda path: FakeDb())
+    obj, result = handler("/synthetic-capability/api/followups?scope=home&actor=3")
+    obj.server.homecare = "synthetic-homecare.db"
+    obj.server.homecare_registry = object()
+    obj.do_GET()
+    assert result[0][0] == 200
+    assert seen == [{"scope": "home"}]
+    obj, result = handler("/synthetic-capability/api/followups?scope=mine&actor=3")
+    obj.server.homecare = "synthetic-homecare.db"
+    obj.server.homecare_registry = object()
+    obj.do_GET()
+    assert result[0][0] == 400
 
 
 def test_generation_etag_matches_weak_and_listed_validators():

@@ -1295,6 +1295,7 @@ async function showToday() {
       const actions = [];
       if (hc.enabled && item.item_id) {
         for (const [action, label] of Object.entries(actionLabels)) {
+          if (action === "external_done" && (!hc.resident || !hc.user)) continue;
           const mark = marksByItem[item.item_id]?.[action];
           const button = el("button", mark ? `${label}済み` : label, "button");
           button.disabled = Boolean(mark);
@@ -1303,6 +1304,33 @@ async function showToday() {
             event.stopPropagation();
             const nodes = document.querySelectorAll(`[data-followup-action="${button.dataset.followupAction}"]`);
             for (const node of nodes) node.disabled = true;
+            if (action === "external_done") {
+              const channelNames = {"電話": "phone", "FAX": "fax", "対面": "in_person", "その他": "other"};
+              const channelInput = globalThis.prompt("MCSの外での対応手段を入力してください（電話・FAX・対面・その他）");
+              if (channelInput === null) {for (const node of nodes) node.disabled = false; return;}
+              const channel = channelNames[channelInput.trim()];
+              if (!channel) {globalThis.alert("手段は 電話・FAX・対面・その他 から選んでください。"); for (const node of nodes) node.disabled = false; return;}
+              const reason = globalThis.prompt("対応内容と理由（必須・記録に残ります）");
+              if (reason === null) {for (const node of nodes) node.disabled = false; return;}
+              if (!reason.trim()) {globalThis.alert("理由は必須です。"); for (const node of nodes) node.disabled = false; return;}
+              try {
+                const preview = await opsPost("api/ops/external.preview", {item: item.item_id, channel, reason: reason.trim()});
+                const target = preview.payload.target_kind === "signal" ? "シグナル" : preview.payload.target_kind === "task" ? "期限のある作業" : "Loop候補";
+                if (!globalThis.confirm(`${target}をMCSの外で対応済みとして記録します。\n手段: ${channelInput.trim()}\n理由: ${reason.trim()}\n\nこの内容で送信しますか？`)) {
+                  for (const node of nodes) node.disabled = false;
+                  return;
+                }
+                const answer = await opsPost("api/ops/external.confirm", {payload: preview.payload, payload_hash: preview.payload_hash});
+                const receipt = answer.receipt || {};
+                button.textContent = "記録を受理";
+                if (receipt.command_id) pollOpsReceipt(receipt.command_id, receipt.payload_hash, button, receipt.outcome === "queued");
+                closeDetail();
+              } catch (error) {
+                for (const node of nodes) node.disabled = false;
+                fail(error);
+              }
+              return;
+            }
             try {await hcPost("followup.mark", {item: item.item_id, action}); closeDetail(); await showToday();}
             catch (error) {
               if (error.code !== "outcome_unknown") for (const node of nodes) node.disabled = false;
@@ -1984,6 +2012,12 @@ function setScreen(key, options = {}) {
     hc.patientView = options.view === "register" ? "register" : options.view === "mcs" ? "mcs" : hc.patientView;
     hc.patientSection = options.section === "links" && hc.patientView === "register" ? "links" : null;
     if (hc.patientView === "register" && options.patient != null) hc.patient = options.patient;
+    if (hc.patientView === "mcs") {
+      if ("filter" in options && $("patient-filter")) $("patient-filter").value = options.filter || "";
+      if ("station" in options && $("patient-station")) $("patient-station").value = options.station || "";
+      const mine = [...($("patient-filter")?.options || [])].find(option => option.value === "mine");
+      if (mine) mine.hidden = !hc.user;
+    }
   }
   if (key.includes(".") && options.id != null) hc.patient = options.id;
   if (key === "visits") hc.day = options.date || hc.day || siteToday();

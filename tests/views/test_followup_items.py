@@ -49,6 +49,32 @@ def test_sync_opens_closes_and_reopens_one_stable_item(tmp_path):
         led.close()
 
 
+def test_external_handling_closes_only_the_recorded_signal_generation(tmp_path):
+    led = make_ledger(tmp_path)
+    try:
+        with led.db:
+            led.db.execute("INSERT INTO patients(project_id,patient_name) VALUES(1,'合成患者')")
+            signal_id = led.artifact_add_tx("signal_v1", _signal(1, "open"), project_id=1,
+                                            meta={"key": "synthetic-key", "type": "med_followup"})
+        followup_items.sync(led.db, {}, now=2000)
+        assert led.db.execute("SELECT count(*) FROM followup_items WHERE closed_at IS NULL").fetchone()[0] == 1
+        with led.db:
+            led.artifact_add_tx("external_handling_v1", json.dumps({
+                "type": "external_handling_v1", "target_kind": "signal",
+                "signal_key": "synthetic-key", "signal_artifact_id": signal_id,
+                "channel": "phone", "reason": "電話で確認した", "actor": "synthetic", "handled_at": 2500}),
+                project_id=1, meta={"type": "external_handling_v1"})
+        followup_items.sync(led.db, {}, now=3000)
+        assert led.db.execute("SELECT count(*) FROM followup_items WHERE closed_at IS NULL").fetchone()[0] == 0
+        with led.db:
+            led.artifact_add_tx("signal_v1", _signal(1, "open"), project_id=1,
+                                meta={"key": "synthetic-key", "type": "med_followup"})
+        followup_items.sync(led.db, {}, now=4000)
+        assert led.db.execute("SELECT count(*) FROM followup_items WHERE closed_at IS NULL").fetchone()[0] == 1
+    finally:
+        led.close()
+
+
 def test_closed_items_are_retained_then_deleted(tmp_path):
     led = make_ledger(tmp_path)
     try:
@@ -170,6 +196,32 @@ def test_followups_large_scope_is_readable(inbox_snapshot):
     page = chat.response(inbox_snapshot, scope, "followups", "kinds=task")
     assert [item["item_id"] for item in page["items"]] == [f"{200:032x}"]
     assert [row["project_id"] for row in page["not_counted"]] == [2]
+
+
+def test_existing_followup_items_table_accepts_loop_rows_after_migration(tmp_path):
+    path = tmp_path / "ledger.db"
+    store = ledger.Ledger(str(path))
+    store.close()
+    raw = sqlite3.connect(path)
+    try:
+        sql = raw.execute("SELECT sql FROM sqlite_schema WHERE type='table' AND name='followup_items'").fetchone()[0]
+        raw.execute("ALTER TABLE followup_items RENAME TO followup_items_new")
+        raw.execute(sql.replace("'mention','signal','urgent','task','rx_period','own_unreacted','loop'",
+                                "'mention','signal','urgent','task','rx_period','own_unreacted'"))
+        raw.execute("INSERT INTO followup_items(item_id,source_key,kind,project_id,priority,first_seen_at,last_seen_at) "
+                    "VALUES('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','signal:old','signal',1,5,1,1)")
+        raw.execute("DROP TABLE followup_items_new")
+        raw.commit()
+    finally:
+        raw.close()
+    store = ledger.Ledger(str(path))
+    try:
+        assert store.db.execute("SELECT item_id FROM followup_items").fetchone()[0] == "a" * 32
+        store.db.execute("INSERT INTO followup_items(item_id,source_key,kind,project_id,priority,first_seen_at,last_seen_at) "
+                         "VALUES('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb','loop:1','loop',1,8,1,1)")
+        store.db.commit()
+    finally:
+        store.close()
 
 
 def test_mark_routes_use_the_snapshot_and_the_launch_scope(inbox_snapshot, tmp_path):
