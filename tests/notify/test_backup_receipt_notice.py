@@ -171,12 +171,16 @@ def test_flush_uses_system_outbox_without_direct_backup_send(led, tmp_path, monk
     assert "last_successful_run" not in sent[0]
 
 
-def test_same_day_backup_receipts_use_operational_daily_aggregation(led, monkeypatch):
-    for index in range(3):
-        sha = str(index) * 64
+def test_same_day_backup_receipts_keep_each_sha_and_dedup_only_same_receipt(led, monkeypatch):
+    receipts = [
+        ("0" * 64, "snapshot-" + format(0, "032x") + ".mcsb"),
+        ("0" * 64, "snapshot-" + format(0, "032x") + ".mcsb"),
+        ("1" * 64, "snapshot-" + format(1, "032x") + ".mcsb"),
+    ]
+    for index, (sha, bundle) in enumerate(receipts):
         led.outbox_add("backup_receipt", None, {
             "v": 1, "notice_id": "backup-receipt-" + sha,
-            "bundle": "snapshot-" + format(index, "032x") + ".mcsb",
+            "bundle": bundle,
             "sha256": sha, "created_at": CREATED_AT + index,
             "policy_id": "synthetic-policy"})
     monkeypatch.setattr(notify_flush, "_config", lambda: {"notify_system_target": "local"})
@@ -186,11 +190,13 @@ def test_same_day_backup_receipts_use_operational_daily_aggregation(led, monkeyp
 
     result = notify_flush.flush(led)
 
-    assert result["sent"] == 1 and result["suppressed"] == 2 and result["failed"] == 0
-    assert len(sent) == 1
+    assert result["sent"] == 2 and result["suppressed"] == 1 and result["failed"] == 0
+    assert len(sent) == 2
     assert "SHA-256: " + "0" * 64 in sent[0]
-    assert "重複整理: 同じ種類の通知は今日すでに3件記録され" in sent[0]
+    assert "重複整理: 同じ種類の通知は今日すでに2件記録され" in sent[0]
+    assert "SHA-256: " + "1" * 64 in sent[1]
     rows = led.db.execute(
         "SELECT state,payload FROM notify_outbox WHERE kind='backup_receipt' ORDER BY event_id").fetchall()
-    assert [row["state"] for row in rows] == ["accepted", "suppressed", "suppressed"]
-    assert json.loads(rows[0]["payload"])["ops_aggregate"]["count"] == 3
+    assert [row["state"] for row in rows] == ["accepted", "suppressed", "accepted"]
+    assert json.loads(rows[0]["payload"])["ops_aggregate"]["count"] == 2
+    assert "ops_aggregate" not in json.loads(rows[2]["payload"])

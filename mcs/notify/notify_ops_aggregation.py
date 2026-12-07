@@ -127,7 +127,8 @@ def _notice_identity(kind, payload):
         return (code,) if code is not None else None
     if kind == "backup_receipt":
         code = _backup_receipt_type(payload)
-        return (code,) if code is not None else None
+        sha256 = payload.get("sha256")
+        return (code, sha256) if code is not None and isinstance(sha256, str) else None
     return None
 
 
