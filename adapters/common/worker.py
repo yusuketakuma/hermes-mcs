@@ -448,7 +448,7 @@ class DeliveryWorker(worker_journal.JournalMixin, PartsMixin):
                     None if spec is None else spec["delivery"]["route_epoch"],
                     check_epoch=spec is not None, int_epoch=True,
                     default_transport="discord",
-                    scope=None if spec is None else spec["delivery"]))
+                    scope=self.scope()))
 
     def _retry_gate(self, spec):
         """Recheck live authority; a retry also needs the runner's live spec."""
