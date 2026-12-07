@@ -17,6 +17,7 @@ import runtime_inspection
 import service_contract
 import service_launchd
 import service_management
+import summary_schedule
 from lifecycle_io import KEYCHAIN_SERVICE
 from mcs_config import remote_access
 from mcs_util import env_value
@@ -240,6 +241,44 @@ def launch_agents_to_check(cfg: dict) -> list[str]:
     return service_contract.diagnosed_agent_labels(cfg)
 
 
+def _canonical_notice_target(value):
+    """Comparable concrete notification target, or None for placeholders/no external target."""
+    if not isinstance(value, str):
+        return None
+    target = value.strip()
+    if not target or target in ("off", "local", "slack:new") or ":" not in target:
+        return None
+    transport, _, channel = target.partition(":")
+    if not channel.strip():
+        return None
+    if transport == "discord" and channel.isdecimal():
+        try:
+            return "discord:" + str(int(channel))
+        except ValueError:
+            return None
+    return target
+
+
+def _patient_notice_targets(cfg: dict) -> frozenset:
+    """Concrete destinations that may carry patient content: text, summary and card routes."""
+    found = {_canonical_notice_target(cfg.get("notify_target")),
+             _canonical_notice_target(summary_schedule.configured_target(cfg))}
+    notify = cfg.get("notify") if isinstance(cfg.get("notify"), dict) else {}
+    transport = notify.get("interactive")
+    scope = notify.get(transport) if isinstance(transport, str) else None
+    if transport in ("slack", "discord", "lineworks") and isinstance(scope, dict) \
+            and isinstance(scope.get("channel_id"), str):
+        found.add(_canonical_notice_target(transport + ":" + scope["channel_id"]))
+    routes = notify.get("routes")
+    if isinstance(routes, list):
+        for route in routes:
+            if not isinstance(route, dict) or route.get("transport") not in ("slack", "discord", "lineworks"):
+                continue
+            if isinstance(route.get("channel_id"), str):
+                found.add(_canonical_notice_target(route["transport"] + ":" + route["channel_id"]))
+    return frozenset(target for target in found if target is not None)
+
+
 def check_environment(cfg: dict, *, paths: service_management.ServicePaths,
                       chrome_bin: str, credential_paths: tuple[str, ...],
                       agents_dir: str, deadline=None) -> tuple[list[str], list[str]]:
@@ -318,13 +357,24 @@ def check_environment(cfg: dict, *, paths: service_management.ServicePaths,
     exe = mcs_util.hermes_exe(cfg) if cfg.get("runtime_mode") != "standalone" else ""
     lineworks = isinstance(ntf, dict) and ntf.get("interactive") == "lineworks"
     targets = (cfg.get("notify_target"), cfg.get("notify_system_target"))
-    patient_target = cfg.get("notify_target").strip() if isinstance(cfg.get("notify_target"), str) else ""
+    patient_text_target = _canonical_notice_target(cfg.get("notify_target"))
+    patient_targets = _patient_notice_targets(cfg)
     system_target = cfg.get("notify_system_target").strip() if isinstance(cfg.get("notify_system_target"), str) else ""
-    if patient_target not in ("", "off", "local") and (not system_target or system_target == patient_target):
+    system_notice_target = _canonical_notice_target(system_target)
+    lineworks_target = (lineworks or any(target.startswith("lineworks:") for target in patient_targets)
+                        or (system_notice_target or "").startswith("lineworks:"))
+    lineworks_limit = ("（LINE WORKSだけの構成では運用通知だけを別ルームに分けられないため、"
+                       "運用通知には別サービスの通知先を使ってください）" if lineworks_target else "")
+    if patient_targets and not system_target:
+        if patient_text_target is not None:
+            warnings.append("運用の通知先が患者の通知先と同じです。更新・稼働の通知で患者の通知が埋もれにくくなるよう、"
+                            "notify_system_targetに別の通知先を設定してください" + lineworks_limit)
+        else:
+            warnings.append("運用の通知先が未設定です。更新・稼働の通知を確実に受け取るため、"
+                            "notify_system_targetに患者の通知先とは別の通知先を設定してください" + lineworks_limit)
+    elif system_notice_target is not None and system_notice_target in patient_targets:
         warnings.append("運用の通知先が患者の通知先と同じです。更新・稼働の通知で患者の通知が埋もれにくくなるよう、"
-                        "notify_system_targetに別の通知先を設定してください"
-                        + ("（LINE WORKSだけの構成では運用通知だけを別ルームに分けられないため、運用通知には別サービスの通知先を使ってください）"
-                           if lineworks or patient_target.startswith("lineworks:") else ""))
+                        "notify_system_targetに別の通知先を設定してください" + lineworks_limit)
     if mcs_runtime.standalone(cfg):
         # Slack/Discord run on MCS's own connector — Hermes is not used.
         r = run([mcs_runtime.python_executable(cfg),

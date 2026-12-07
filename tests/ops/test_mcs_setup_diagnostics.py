@@ -90,6 +90,44 @@ def test_check_warns_when_ops_target_is_not_separate(monkeypatch):
     assert not any("運用の通知先が患者の通知先と同じです" in w for w in warnings)
 
 
+def test_check_warns_when_ops_target_is_unset_for_card_only_patient_route(monkeypatch):
+    _linux_probe(monkeypatch)
+    monkeypatch.setattr(service_management, "hermes_cli",
+                        lambda *a, **k: SimpleNamespace(returncode=0, stdout="supervised", stderr=""))
+    cfg = {"notify_target": "off",
+           "notify": {"interactive": "slack", "slack": {"channel_id": "C123"}}}
+    _, warnings = mcs_setup.check_environment(cfg)
+    assert any("運用の通知先が未設定です" in w for w in warnings)
+
+
+def test_check_warns_when_ops_target_matches_card_or_summary_patient_target(monkeypatch):
+    _linux_probe(monkeypatch)
+    monkeypatch.setattr(service_management, "hermes_cli",
+                        lambda *a, **k: SimpleNamespace(returncode=0, stdout="supervised", stderr=""))
+    card_cfg = {"notify_target": "off", "notify_system_target": "slack:C123",
+                "notify": {"interactive": "slack", "slack": {"channel_id": "C123"}}}
+    _, warnings = mcs_setup.check_environment(card_cfg)
+    assert any("運用の通知先が患者の通知先と同じです" in w for w in warnings)
+
+    summary_cfg = {"notify_target": "slack:C111", "notify_system_target": "slack:C222",
+                   "periodic_summary": {"enabled": True, "target": "slack:C222"}}
+    _, warnings = mcs_setup.check_environment(summary_cfg)
+    assert any("運用の通知先が患者の通知先と同じです" in w for w in warnings)
+
+    route_cfg = {"notify_target": "off", "notify_system_target": "discord:00042",
+                 "notify": {"interactive": "slack", "slack": {"channel_id": "C123"},
+                            "routes": [{"route_id": "assignee", "transport": "discord", "channel_id": "42"}]}}
+    _, warnings = mcs_setup.check_environment(route_cfg)
+    assert any("運用の通知先が患者の通知先と同じです" in w for w in warnings)
+
+
+def test_check_lineworks_ops_target_guidance_names_the_single_room_limit(monkeypatch):
+    _linux_probe(monkeypatch)
+    _, warnings = mcs_setup.check_environment({"notify_target": "lineworks:room1"})
+    assert any("運用の通知先が患者の通知先と同じです" in w and "LINE WORKS" in w and "別サービス" in w
+               for w in warnings)
+
+
 def test_check_environment_resolves_hermes_binary(monkeypatch,
                                                   tmp_path):
     """check must resolve the hermes CLI the way mcs_util.hermes_exe

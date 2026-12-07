@@ -9,18 +9,89 @@ from mcs_queries import JST
 from mcs_util import loads_dict
 import notify_system_text
 
-# 近似の運用区分: 情報確認型だけを日次要約へ回し、失敗・復旧・人手の判断が要る種類は即時のままにする。
+# 運用通知の分類表。classification は daily_summary（同日の同種を1通へ）、
+# immediate（個別に即時）、patient_notice（患者向けで運用集約の対象外）。
+# health_watch は既定を強めない: 全理由を immediate とし、未知・将来の理由も同じ扱いにする。
+OPERATIONAL_NOTIFICATION_POLICY = (
+    {"family": "update_notice", "type": "available", "classification": "daily_summary",
+     "delivery": "outbox", "basis": "確認だけでよい更新通知"},
+    {"family": "update_notice", "type": "applied", "classification": "daily_summary",
+     "delivery": "outbox", "basis": "確認だけでよい更新通知"},
+    {"family": "update_notice", "type": "recovery_completed", "classification": "daily_summary",
+     "delivery": "outbox", "basis": "確認だけでよい更新通知"},
+    {"family": "update_notice", "type": "aborted", "classification": "immediate",
+     "delivery": "outbox", "basis": "失敗・復旧・人手の確認が必要な更新通知"},
+    {"family": "update_notice", "type": "rolled_back", "classification": "immediate",
+     "delivery": "outbox", "basis": "失敗・復旧・人手の確認が必要な更新通知"},
+    {"family": "update_notice", "type": "rollback_failed", "classification": "immediate",
+     "delivery": "outbox", "basis": "失敗・復旧・人手の確認が必要な更新通知"},
+    {"family": "update_notice", "type": "recovery_required", "classification": "immediate",
+     "delivery": "outbox", "basis": "失敗・復旧・人手の確認が必要な更新通知"},
+    {"family": "update_notice", "type": "runtime_rolled_back", "classification": "immediate",
+     "delivery": "outbox", "basis": "失敗・復旧・人手の確認が必要な更新通知"},
+    {"family": "update_notice", "type": "gateway_restart_failed", "classification": "immediate",
+     "delivery": "outbox", "basis": "失敗・復旧・人手の確認が必要な更新通知"},
+    {"family": "update_notice", "type": "lineworks_restart_failed", "classification": "immediate",
+     "delivery": "outbox", "basis": "失敗・復旧・人手の確認が必要な更新通知"},
+    {"family": "update_notice", "type": "standalone_restart_failed", "classification": "immediate",
+     "delivery": "outbox", "basis": "失敗・復旧・人手の確認が必要な更新通知"},
+    {"family": "update_notice", "type": "delivery_reconcile_held", "classification": "immediate",
+     "delivery": "outbox", "basis": "失敗・復旧・人手の確認が必要な更新通知"},
+    {"family": "update_notice", "type": "drug_master_changed", "classification": "immediate",
+     "delivery": "outbox", "basis": "失敗・復旧・人手の確認が必要な更新通知"},
+    {"family": "update_notice", "type": "drug_insert_changed", "classification": "immediate",
+     "delivery": "outbox", "basis": "失敗・復旧・人手の確認が必要な更新通知"},
+    {"family": "update_notice", "type": "unknown", "classification": "immediate",
+     "delivery": "outbox", "basis": "失敗・復旧・人手の確認が必要な更新通知"},
+    {"family": "system_alert", "type": "session_expired", "classification": "immediate",
+     "delivery": "outbox", "basis": "稼働の継続や監視証跡に関わる警報"},
+    {"family": "system_alert", "type": "session_recovered", "classification": "immediate",
+     "delivery": "outbox", "basis": "稼働の継続や監視証跡に関わる警報"},
+    {"family": "system_alert", "type": "run_failed", "classification": "immediate",
+     "delivery": "outbox", "basis": "稼働の継続や監視証跡に関わる警報"},
+    {"family": "system_alert", "type": "health_write_failed", "classification": "immediate",
+     "delivery": "outbox", "basis": "稼働の継続や監視証跡に関わる警報"},
+    {"family": "system_alert", "type": "health_watch_stalled", "classification": "immediate",
+     "delivery": "outbox", "basis": "稼働の継続や監視証跡に関わる警報"},
+    {"family": "health_watch", "type": "*", "classification": "immediate",
+     "delivery": "direct", "basis": "episode dedup済みでも人の確認が必要な稼働警報"},
+    {"family": "card_notice", "type": "daily_digest", "classification": "patient_notice",
+     "delivery": "interactive_notice", "basis": "患者向けの日次一覧"},
+    {"family": "card_notice", "type": "urgent_notice", "classification": "patient_notice",
+     "delivery": "interactive_notice", "basis": "患者の緊急確認の通知"},
+)
+
+
+def _policy_rows(family):
+    return tuple(row for row in OPERATIONAL_NOTIFICATION_POLICY if row["family"] == family)
+
+
+def operational_classification(family, notice_type):
+    """The explicit delivery classification for an operational notice type."""
+    exact = [row for row in _policy_rows(family) if row["type"] == notice_type]
+    wildcard = [row for row in _policy_rows(family) if row["type"] == "*"]
+    row = (exact or wildcard or [None])[0]
+    if row is not None:
+        return row["classification"]
+    if family in {"update_notice", "system_alert", "health_watch", "card_notice"}:
+        return "immediate"       # an uncatalogued operational type is never summarized by default
+    return None
+
+
+def _classification_set(family, classification):
+    return frozenset(row["type"] for row in _policy_rows(family)
+                     if row["classification"] == classification and row["type"] != "*")
+
+
 OPS_NOTICE_POLICY = {
-    "update_notice": {
-        "summary": frozenset({"available", "applied", "recovery_completed"}),
-        "immediate": frozenset({
-            "aborted", "rolled_back", "rollback_failed", "recovery_required", "runtime_rolled_back",
-            "gateway_restart_failed", "lineworks_restart_failed", "standalone_restart_failed",
-            "delivery_reconcile_held", "drug_master_changed", "drug_insert_changed", "unknown",
-        }),
-    },
-    "health_watch": {"summary": frozenset(), "immediate": frozenset({"all"}),
-                     "note": "既存のepisode dedupを優先"},
+    family: {
+        "summary": _classification_set(family, "daily_summary"),
+        "immediate": (
+            _classification_set(family, "immediate")
+            | (frozenset({"*"}) if any(row["type"] == "*" for row in _policy_rows(family)) else frozenset())
+        ),
+    }
+    for family in ("update_notice", "system_alert", "health_watch", "card_notice")
 }
 ROUTINE_UPDATE_NOTICE_CODES = OPS_NOTICE_POLICY["update_notice"]["summary"]
 ACTION_REQUIRED_UPDATE_NOTICE_CODES = OPS_NOTICE_POLICY["update_notice"]["immediate"]
