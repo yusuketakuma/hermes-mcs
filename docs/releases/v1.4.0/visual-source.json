@@ -1,0 +1,23 @@
+{
+  "artifacts": [
+    {
+      "path": "docs/releases/v1.4.0/notify-batch-assignment-v140.svg",
+      "sha256": "cd455fabc6fd1e7b07921a4dab32272786457d7b00da96cce4cc169eb821f698"
+    },
+    {
+      "path": "docs/releases/v1.4.0/notify-batch-assignment-v140.png",
+      "sha256": "4bf896e2f1b47af21c0e34568ecf2d77cd2b0791353f1a1486b28dbc23f6a5b7"
+    }
+  ],
+  "kind": "synthetic explanatory diagram",
+  "source": "docs/releases/v1.4.0/notify-batch-assignment-v140.svg",
+  "code": [
+    "mcs/notify/notify_levels.py",
+    "mcs/notify/notify_batch.py",
+    "mcs/notify/notify_assignment.py",
+    "mcs/notify/notify_periodic_summary.py"
+  ],
+  "renderer": "macOS sips, 800x430",
+  "visual_check": "Generated at 800x430; full-size labels checked. A 390x209 render was inspected separately and all box headings and primary labels remained legible.",
+  "publication": "tag公開前のため releases/download/v1.4.0/ への到達・表示は未確認。公開後に確認する"
+}
