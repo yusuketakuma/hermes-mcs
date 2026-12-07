@@ -924,7 +924,7 @@ async function checkAbsenceCancelAndUndo() {
   const run = code => vm.runInContext(code, sandbox), errors = document.getElementById("error");
   run('hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"; hc.meta = {qualifications: {}, roles: {}, visit_kinds: {}}; hc.staff = []');
   const absence = {absence_id: 3, kind: "hospital", started_on: "2026-12-10", ended_on: null, version: 4, note: ""};
-  let preview = {count: 2, first_date: "2026-12-11", last_date: "2026-12-20", open_ended: true}, batches = {items: [{batch_id: 9, at: 1793491200, item_count: 2, status: "confirmed"}]};
+  let preview = {count: 2, first_date: "2026-12-11", last_date: "2026-12-20", open_ended: true, digest: "d".repeat(64)}, batches = {items: [{batch_id: 9, at: 1793491200, item_count: 2, status: "confirmed"}]};
   const plan = {items: [{visit_id: 1, revertible: true, visit_date: "2026-12-11"}, {visit_id: 2, revertible: false, skip_reason: "round_not_planned", visit_date: "2026-12-12"}]};
   const asked = [];
   sandbox.api = async (kind, params) => {
@@ -946,7 +946,8 @@ async function checkAbsenceCancelAndUndo() {
   await button(body, "期間内の予定を取り消す").onclick();
   assert.match(question, /2件（.*〜.*）の訪問予定を取り消します/);
   assert.match(question, /以降のすべての予定済みの訪問が対象/);
-  assert.deepEqual(posted[0], ["api/hc/absence.cancel-visits", {id: 3, actor: 1}]);
+  // The confirm sends back the preview's digest, so visits planned after the question are not cancelled unseen.
+  assert.deepEqual(posted[0], ["api/hc/absence.cancel-visits", {id: 3, expected_digest: "d".repeat(64), actor: 1}]);
   assert.match(content(body), /2件取り消しました。/, "the result survives the section reload");
   // Nothing to cancel: no question and no write, and the screen says so.
   preview = {count: 0, first_date: null, last_date: null, open_ended: true}; question = null; posted = [];

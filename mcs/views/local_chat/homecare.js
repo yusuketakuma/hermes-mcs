@@ -662,7 +662,7 @@ async function patientAbsences(box, patientId, reload, current) {
       const open = preview.open_ended ? `最終日が未定のため、${dayLabel(absence.started_on)}以降のすべての予定済みの訪問が対象です。` : "";
       if (!confirm(`${span}${open}よろしいですか？`)) return;
       try {
-        const {record} = await hcPost("absence.cancel-visits", {id: absence.absence_id});
+        const {record} = await hcPost("absence.cancel-visits", {id: absence.absence_id, expected_digest: preview.digest});
         await refreshAfterWrite(reload);
         box.prepend(el("p", `${record.count}件取り消しました。`, "hc-note"));
       } catch (error) {fail(error);}

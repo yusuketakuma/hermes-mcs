@@ -37,6 +37,12 @@ def _write(db, op, body):
     return homecare_api.write(db, op, body, registry=REGISTRY, allowed=None, mcs_patients=list)
 
 
+def _cancel(db, actor, absence_id):
+    digest = homecare_api.read(db, "absence-visits", {"absence": str(absence_id)}, registry=REGISTRY,
+                               mcs_patients=list)["digest"]
+    return _write(db, "absence.cancel-visits", {"actor": actor, "id": absence_id, "expected_digest": digest})
+
+
 def _place(db, actor):
     facility = _write(db, "facility.create", {"values": {"name": "合成施設"}, "actor": actor})["record"]
     unit = _write(db, "facility-unit.create", {"values": {"facility_id": facility["facility_id"], "name": "北棟"},
@@ -375,13 +381,13 @@ def test_absence_cancels_only_planned_visits_inside_its_period(db):
     absence = _write(db, "absence.start", {"actor": actor, "values": {"patient_id": patient, "kind": "hospital",
                                                                       "started_on": "2026-06-15"}})["record"]
     _write(db, "absence.end", {"actor": actor, "id": absence["absence_id"], "ended_on": "2026-06-18", "expected_version": 1})
-    result = _write(db, "absence.cancel-visits", {"actor": actor, "id": absence["absence_id"]})["record"]
+    result = _cancel(db, actor, absence["absence_id"])["record"]
     assert [row["visit_id"] for row in result["visits"]] == [inside["visit_id"]]
     statuses = {row["visit_id"]: row["status"] for row in db.execute("SELECT visit_id,status FROM visits")}
     assert statuses == {inside["visit_id"]: "cancelled", outside["visit_id"]: "planned"}
     assert db.execute("SELECT count(*) FROM visit_batches WHERE kind='core.absence'").fetchone()[0] == 1
     assert db.execute("SELECT count(*) FROM visit_batch_items").fetchone()[0] == 1
-    again = _write(db, "absence.cancel-visits", {"actor": actor, "id": absence["absence_id"]})["record"]
+    again = _cancel(db, actor, absence["absence_id"])["record"]
     assert again["visits"] == []
     assert db.execute("SELECT version FROM visits WHERE visit_id=?", (inside["visit_id"],)).fetchone()[0] == 2
     assert db.execute("SELECT count(*) FROM visit_batches").fetchone()[0] == 1
