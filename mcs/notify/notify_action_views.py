@@ -104,7 +104,8 @@ def _act_view(db, base, card, action, inputs, now, cfg=None,
         # the ⚠ hint only when ⚠ pins this very post (it may pin another)
         ref = context.get("extract_ref") or {}
         report_refs = []
-        view = meds_view(db, card["project_id"], mid,
+        mid_project = db.execute("SELECT project_id FROM messages WHERE message_id=?", (mid,)).fetchone()
+        view = meds_view(db, mid_project[0] if mid_project else card["project_id"], mid,
                          can_report=ref.get("message_id") == mid,
                          can_search=drug_search_available(db), page=page, cfg=cfg, report_refs=report_refs)
         if len(posts) > 1:

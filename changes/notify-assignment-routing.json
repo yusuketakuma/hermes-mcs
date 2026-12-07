@@ -1,0 +1,18 @@
+{
+  "category": "added",
+  "title": "受け持ちに従った通知の担当者振り分け",
+  "summary": "患者の受け持ち担当が在宅台帳に登録されていると、その患者の通知を担当者の経路へ届けられるようになりました。担当が未定の患者はこれまでどおり共有の経路へ届きます。",
+  "upgrade": "使うには notify.routes に担当者の経路を追加し、notify.assignment.enabled=true と notify.assignment.routes に「slack:/discord:/lineworks:利用者ID: 経路名」の対応を指定してください。共有経路にも残す既定(keep)のままか、担当経路だけにする replace を notify.assignment.shared で選べます。指定がなければ従来どおりの配送です。",
+  "details": [
+    "患者→受け持ち担当→外部利用者IDの順にたどり、最初に見つかった担当の経路へ届けます",
+    "急ぎの投稿や未判定の投稿は共有経路にも必ず届きます",
+    "担当の変更は次の配送から反映されます",
+    "在宅台帳が読めないときは共有経路だけへ届けます"
+  ],
+  "refs": [
+    "mcs/notify/notify_assignment.py",
+    "mcs/notify/notify_cards.py",
+    "mcs/core/mcs_config.py",
+    "tests/notify/test_notify_assignment.py"
+  ]
+}

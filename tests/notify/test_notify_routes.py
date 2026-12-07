@@ -112,6 +112,42 @@ def test_new_card_and_render_carry_default_route_id_without_wire_change(led):
     assert "route_id" not in json.loads(render["spec_json"])["delivery"]
 
 
+def test_a_route_tagged_row_renders_to_its_own_channel_and_generation(led):
+    value = cfg()
+    value["notify"]["routes"] = [
+        {"route_id": "team", "transport": "discord", "profile": "bot", "application_id": "app",
+         "guild_id": "guild", "channel_id": "cards-team"}]
+    value["notify"]["route_epochs"] = {"team": 3}
+    _seed_thread(led)
+    led.db.execute(
+        """INSERT INTO notification_cards(
+             card_key,kind,project_id,root_message_id,anchor_key,
+             profile,application_id,guild_id,channel_id,transport,team_id,
+             ui_state,created_at,updated_at,layout,route_id)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        ("v1|thread|1|100", "thread", 1, 100, json.dumps({"root": 100}),
+         "bot", "app", "guild", "cards-team", "discord", None,
+         "{}", NOW, NOW, 6, "team"))
+    led.db.commit()
+    outcome = _dispatch(led, _intent(led), cfg=value, now=NOW)
+    assert outcome["dispatched"] is True
+    render = _latest_render(led)
+    spec = json.loads(render["spec_json"])
+    assert render["route_id"] == "team"
+    assert spec["delivery"]["channel_id"] == "cards-team"
+    assert spec["delivery"]["route_epoch"] == 3
+
+    from adapters.common import routes
+    settings = {"transport": "discord", "profile": "bot", "application_id": "app",
+                "guild_id": "guild", "channel_id": "cards"}
+    entries = [dict(route) for route in notify_scope.routes(value)]
+    assert routes.attach(settings, "discord", entries, default_epoch=1,
+                         route_epochs={"team": 3})
+    assert routes.owns(settings, "discord", spec["delivery"])
+    foreign = dict(settings, application_id="other")
+    assert not routes.owns(foreign, "discord", spec["delivery"])
+
+
 def test_route_epochs_are_per_route_and_do_not_inherit_the_legacy_default_epoch():
     value = cfg()
     value["notify"]["route_epoch"] = 7

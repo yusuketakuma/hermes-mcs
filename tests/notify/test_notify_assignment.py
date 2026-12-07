@@ -1,0 +1,195 @@
+"""Assignment routing fans patient posts out to the care-team assignee's route (#546)."""
+import mcs_config
+import notify_assignment
+from notify_testkit import CFG, NOW, _dispatch, _intent, _seed_thread, led
+
+__all__ = ["led"]
+
+
+def assign_cfg(shared="keep"):
+    return {"notify": {**CFG["notify"],
+            "routes": [{"route_id": "assignee1", "transport": "discord", "profile": "mcs",
+                        "application_id": "app1", "guild_id": "g1", "channel_id": "ch-assignee"}],
+            "assignment": {"enabled": True, "shared": shared,
+                           "routes": {"discord:U100": "assignee1"}}},
+            "signals": dict(CFG["signals"]),
+            "notify_target": "discord:ch1"}
+
+
+def homecare(tmp_path, monkeypatch, *, assigned=True):
+    import homecare_catalog
+    import homecare_records
+    import homecare_store
+    registry = homecare_catalog.registry(["pharmacy"])
+    hc = homecare_store.connect(tmp_path / "homecare.db", registry.modules)
+    me = homecare_records.create(hc, "staff", {"name": "合成 薬剤師", "qualifications": ["pharmacy.pharmacist"]},
+                                 actor=None, registry=registry)
+    patient = homecare_records.create(hc, "patient", {"name": "合成 患者", "phone": "000-0000-0000"},
+                                      actor=me["staff_id"], registry=registry)
+    with hc:
+        hc.execute("INSERT INTO patient_mcs_links(patient_id,project_id,action,actor_staff_id,at) VALUES(?,?,?,?,?)",
+                   (patient["patient_id"], 1, "link", me["staff_id"], NOW))
+        if assigned:
+            hc.execute("INSERT INTO care_team(patient_id,staff_id,role,started_at,started_by) VALUES(?,?,?,?,?)",
+                       (patient["patient_id"], me["staff_id"], "pharmacy.pharmacist", NOW, me["staff_id"]))
+            hc.execute("INSERT INTO staff_identities(staff_id,kind,external_id,verified_by,verified_at) VALUES(?,?,?,?,?)",
+                       (me["staff_id"], "discord_user", "U100", me["staff_id"], NOW))
+    monkeypatch.setattr(notify_assignment, "_open_homecare",
+                        lambda: homecare_store.connect_readonly(tmp_path / "homecare.db"))
+    return hc
+
+
+def cards(led):
+    return [dict(row) for row in led.db.execute(
+        "SELECT * FROM notification_cards ORDER BY card_id")]
+
+
+def test_validation_rejects_bad_assignment_settings():
+    assert any("assignment.enabled" in e for e in mcs_config.validate_notify({"assignment": {"enabled": "yes"}}))
+    assert any("assignment.shared" in e for e in mcs_config.validate_notify({"assignment": {"shared": "drop"}}))
+    assert any("使えない項目" in e for e in mcs_config.validate_notify({"assignment": {"bogus": 1}}))
+    bad = {"routes": [], "assignment": {"routes": {"U100": "assignee1"}}}
+    assert any("利用者ID" in e for e in mcs_config.validate_notify(bad))
+    bad = {"routes": [], "assignment": {"routes": {"discord:U100": "missing"}}}
+    assert any("経路名" in e for e in mcs_config.validate_notify(bad))
+    good = {"routes": [{"route_id": "assignee1", "transport": "discord", "profile": "mcs",
+                        "application_id": "app1", "guild_id": "g1", "channel_id": "c"}],
+            "assignment": {"enabled": True, "shared": "replace", "routes": {"discord:U100": "assignee1"}}}
+    assert not mcs_config.validate_notify(good)
+
+
+def test_assigned_patient_reaches_assignee_and_shared_routes(led, tmp_path, monkeypatch):
+    _seed_thread(led)
+    hc = homecare(tmp_path, monkeypatch)
+    ev = _intent(led, payload={"message_ids": [100]})
+    outcome = _dispatch(led, ev, cfg=assign_cfg(), now=NOW)
+    assert outcome["dispatched"] is True and outcome["cards"] == 2
+    assert sorted(card["channel_id"] for card in cards(led)) == ["ch-assignee", "ch1"]
+    hc.close()
+
+
+def test_unassigned_patient_uses_the_default_route_only(led, tmp_path, monkeypatch):
+    _seed_thread(led)
+    hc = homecare(tmp_path, monkeypatch, assigned=False)
+    ev = _intent(led, payload={"message_ids": [100]})
+    outcome = _dispatch(led, ev, cfg=assign_cfg(), now=NOW)
+    assert outcome["dispatched"] is True and outcome["cards"] == 1
+    assert [card["channel_id"] for card in cards(led)] == ["ch1"]
+    hc.close()
+
+
+def test_replace_mode_sends_routine_posts_only_to_the_assignee(led, tmp_path, monkeypatch):
+    from test_notify_batch import routine
+    _seed_thread(led)
+    routine(led, 100, 101)
+    hc = homecare(tmp_path, monkeypatch)
+    ev = _intent(led, payload={"message_ids": [100]})
+    outcome = _dispatch(led, ev, cfg=assign_cfg(shared="replace"), now=NOW)
+    assert outcome["dispatched"] is True and outcome["cards"] == 1
+    assert [card["channel_id"] for card in cards(led)] == ["ch-assignee"]
+    hc.close()
+
+
+def test_always_pass_posts_keep_the_shared_copy_even_in_replace_mode(led, tmp_path, monkeypatch):
+    _seed_thread(led)  # no urgency artifact: fail-open counts as always-pass
+    hc = homecare(tmp_path, monkeypatch)
+    ev = _intent(led, payload={"message_ids": [100]})
+    outcome = _dispatch(led, ev, cfg=assign_cfg(shared="replace"), now=NOW)
+    assert outcome["dispatched"] is True and outcome["cards"] == 2
+    assert sorted(card["channel_id"] for card in cards(led)) == ["ch-assignee", "ch1"]
+    hc.close()
+
+
+def test_assignment_disabled_keeps_single_default_delivery(led, tmp_path, monkeypatch):
+    _seed_thread(led)
+    hc = homecare(tmp_path, monkeypatch)
+    cfg = assign_cfg()
+    del cfg["notify"]["assignment"]
+    ev = _intent(led, payload={"message_ids": [100]})
+    outcome = _dispatch(led, ev, cfg=cfg, now=NOW)
+    assert outcome["dispatched"] is True and outcome["cards"] == 1
+    hc.close()
+
+
+def test_cards_record_their_route_and_default_copy_keeps_legacy_key(led, tmp_path, monkeypatch):
+    _seed_thread(led)
+    hc = homecare(tmp_path, monkeypatch)
+    ev = _intent(led, payload={"message_ids": [100]})
+    assert _dispatch(led, ev, cfg=assign_cfg(), now=NOW)["dispatched"] is True
+    by_channel = {card["channel_id"]: card for card in cards(led)}
+    assert by_channel["ch-assignee"]["route_id"] == "assignee1"
+    assert by_channel["ch1"]["route_id"] == "default"
+    # discord legacy keys carry no scope hash, so pre-assignment threads survive
+    assert "|discord|" not in by_channel["ch1"]["card_key"]
+    assert "|discord|" in by_channel["ch-assignee"]["card_key"]
+    hc.close()
+
+
+def test_enabling_assignment_does_not_split_the_existing_shared_thread(led, tmp_path, monkeypatch):
+    _seed_thread(led)
+    first = _intent(led, payload={"message_ids": [100]})
+    assert _dispatch(led, first, cfg=CFG, now=NOW)["dispatched"] is True
+    shared_before = cards(led)[0]["card_id"]
+    hc = homecare(tmp_path, monkeypatch)
+    from notify_testkit import _msg
+    _msg(led, 102, pid=1, parent=100)
+    second = _intent(led, payload={"message_ids": [102]})
+    assert _dispatch(led, second, cfg=assign_cfg(), now=NOW + 1)["dispatched"] is True
+    shared_after = [card for card in cards(led) if card["channel_id"] == "ch1"]
+    assert len(shared_after) == 1 and shared_after[0]["card_id"] == shared_before
+    hc.close()
+
+
+def test_validation_tolerates_non_string_route_entries():
+    bad = {"routes": [{"route_id": ["x"], "transport": "discord"}],
+           "assignment": {"routes": {"discord:U100": "assignee1"}}}
+    errors = mcs_config.validate_notify(bad)
+    assert isinstance(errors, list)
+
+
+def test_route_rename_with_same_destination_rebinds_the_existing_card(led, tmp_path, monkeypatch):
+    _seed_thread(led)
+    hc = homecare(tmp_path, monkeypatch)
+    first = _intent(led, payload={"message_ids": [100]})
+    assert _dispatch(led, first, cfg=assign_cfg(), now=NOW)["dispatched"] is True
+    assignee_card = [card for card in cards(led) if card["channel_id"] == "ch-assignee"][0]
+    assert assignee_card["route_id"] == "assignee1"
+    renamed = assign_cfg()
+    renamed["notify"]["routes"] = [{"route_id": "assignee2", "transport": "discord", "profile": "mcs",
+                                    "application_id": "app1", "guild_id": "g1", "channel_id": "ch-assignee"}]
+    renamed["notify"]["assignment"]["routes"] = {"discord:U100": "assignee2"}
+    from notify_testkit import _msg
+    _msg(led, 102, pid=1, parent=100)
+    second = _intent(led, payload={"message_ids": [102]})
+    assert _dispatch(led, second, cfg=renamed, now=NOW + 1)["dispatched"] is True
+    after = [card for card in cards(led) if card["channel_id"] == "ch-assignee"]
+    assert len(after) == 1 and after[0]["card_id"] == assignee_card["card_id"]
+    assert after[0]["route_id"] == "assignee2"
+    hc.close()
+
+
+def test_text_fallback_guard_blocks_replace_mode_assignee_leak(led, tmp_path, monkeypatch):
+    import json as jsonlib
+    import notify_flush
+    _seed_thread(led)
+    hc = homecare(tmp_path, monkeypatch)
+    payload = jsonlib.dumps({"message_id": 100})
+    ev = {"kind": "attachment_followup", "project_id": 1, "payload": payload}
+    assert notify_flush._text_fallback_in_audience(assign_cfg(shared="keep"), ev, led.db) is True
+    # 未判定はfail-openでalways-pass扱いとなり、共有はaudience内なので代替送信を許す
+    assert notify_flush._text_fallback_in_audience(assign_cfg(shared="replace"), ev, led.db) is True
+    assert notify_flush._text_fallback_in_audience(assign_cfg(shared="replace"),
+                                                   {**ev, "project_id": 999}, led.db) is True
+    hc.close()
+
+
+def test_text_fallback_guard_holds_routine_posts_in_replace_mode(led, tmp_path, monkeypatch):
+    import json as jsonlib
+    import notify_flush
+    from test_notify_batch import routine
+    _seed_thread(led)
+    routine(led, 100)
+    hc = homecare(tmp_path, monkeypatch)
+    ev = {"kind": "attachment_followup", "project_id": 1, "payload": jsonlib.dumps({"message_id": 100})}
+    assert notify_flush._text_fallback_in_audience(assign_cfg(shared="replace"), ev, led.db) is False
+    hc.close()

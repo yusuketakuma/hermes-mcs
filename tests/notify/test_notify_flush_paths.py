@@ -100,7 +100,7 @@ def test_missing_notification_channel_stays_retryable(monkeypatch, flush_ledger)
 
     assert notify_flush.flush(Outbox()) == {"sent": 0, "failed": 1,
                                         "skipped": 0, "suppressed": 0,
-                                        "parked": 0}
+                                        "parked": 0, "batched": 0}
     assert marked == [(1, "failed", 3600)]
 
 

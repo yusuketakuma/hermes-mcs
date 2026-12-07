@@ -346,6 +346,16 @@ CREATE INDEX IF NOT EXISTS idx_ntokens_card
   ON notification_action_tokens(card_id);
 CREATE INDEX IF NOT EXISTS idx_ntokens_expires
   ON notification_action_tokens(expires_at);
+CREATE TABLE IF NOT EXISTS patient_notify_levels(
+  change_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id INTEGER NOT NULL,
+  level TEXT NOT NULL CHECK(level IN ('all','reduced','digest_only')),
+  actor TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  changed_at REAL NOT NULL,
+  review_after REAL);
+CREATE INDEX IF NOT EXISTS idx_patient_notify_levels_current
+  ON patient_notify_levels(project_id, change_id);
 CREATE TABLE IF NOT EXISTS notification_meta(
   singleton INTEGER PRIMARY KEY CHECK(singleton=1),
   notify_dirty INTEGER NOT NULL DEFAULT 0);

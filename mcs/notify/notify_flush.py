@@ -358,6 +358,7 @@ def _dispatch_interactive(ledger, ev, cfg, res) -> bool:
     try:
         outcome = notify_cards.dispatch_intent(ledger, ev, cfg)
         if outcome.get("text_fallback") and not sealed and _send_never_began(ev) \
+                and _text_fallback_in_audience(cfg, ev, ledger.db) \
                 and notify_cards.revert_to_text(ledger, ev["event_id"], expected=ev):
             return False
         _record_dispatch_outcome(ledger, ev, res, outcome)
@@ -365,6 +366,50 @@ def _dispatch_interactive(ledger, ev, cfg, res) -> bool:
         _dispatch_raised(ledger, ev, res)
     return True
 
+
+
+def _text_fallback_in_audience(cfg, ev, db) -> bool:
+    """Plain-text fallback uses the global notification target — the shared audience.
+    An assignment-routed patient whose config removes the shared copy (shared=replace)
+    must never leak there, unless the post always passes: then the shared route is in
+    the audience anyway. Otherwise the event stays on the card path and retries."""
+    if ev["kind"] not in ("new_messages", "attachment_followup") or not ev["project_id"]:
+        return True
+    import notify_assignment
+    stg = notify_assignment.settings(cfg)
+    if stg is None or stg["shared"] != "replace":
+        return True
+    if notify_assignment.assigned_route_id(cfg, ev["project_id"]) is None:
+        return True
+    try:
+        payload = json.loads(ev["payload"] or "{}")
+    except (ValueError, TypeError, RecursionError):
+        payload = {}
+    ids = [m for m in (payload.get("message_ids") or []) if type(m) is int and m > 0]
+    if type(payload.get("message_id")) is int and payload["message_id"] > 0:
+        ids.append(payload["message_id"])
+    if not ids:
+        return False
+    import notify_levels
+    if not any(notify_levels.must_deliver_immediately(db, mid, cfg) for mid in ids):
+        return False
+    # The fallback sends to the legacy patient target, not the route itself — the
+    # audience check only holds when that target is a channel of a route that is
+    # actually in the audience for this post (the assignee or the shared route).
+    import notify_sender
+    target = notify_sender.target(cfg, ev["kind"])
+    if not isinstance(target, str):
+        return False
+    transport, _, channel = target.partition(":")
+    channel = channel.strip()
+    if not channel:
+        return False
+    audience = notify_assignment.routes_for_event(cfg, ev["project_id"], always_pass=True)
+    for route in audience:
+        if transport == route["transport"] \
+                and channel == route.get("channel_id", ""):
+            return True
+    return False
 
 def _record_dispatch_outcome(ledger, ev, res, outcome):
     if outcome.get("parked"):
@@ -386,6 +431,8 @@ def _record_dispatch_outcome(ledger, ev, res, outcome):
             ledger.outbox_mark(ev["event_id"], "failed",
                                retry_in=3600)
         res["failed"] += 1
+    elif outcome.get("batched"):
+        res["batched"] += 1
     elif outcome.get("suppressed"):
         res["suppressed"] += 1
     elif not outcome.get("skipped"):
@@ -815,8 +862,12 @@ def _archive_close_unsent(ledger, ev) -> bool:
 
 def flush(ledger, limit: int = 10, deadline: float | None = None, *, arrivals_after: int | None = None) -> dict:
     cfg = _config()
-    res = {"sent": 0, "failed": 0, "skipped": 0, "suppressed": 0,
+    res = {"sent": 0, "failed": 0, "skipped": 0, "suppressed": 0, "batched": 0,
            "parked": 0}
+    import notify_batch
+    released = notify_batch.release_immediate(ledger, cfg, time.time())
+    if released:
+        res["batch_released"] = released
     if arrivals_after is None and (deadline is None or time.monotonic() < deadline):
         from private_previsit import dispatch_due, prepare_night
         prepare_night(ledger, cfg)

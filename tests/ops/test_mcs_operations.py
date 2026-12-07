@@ -1684,3 +1684,37 @@ def test_existing_floor_sentinels_and_finite_future_remain_compatible(tmp_path, 
             assert result["error"] == "already_floored"
     finally:
         store.close()
+
+
+def test_patient_notify_level_operation_is_append_only_audited_and_idempotent(tmp_path):
+    db = Ledger(str(tmp_path / "ledger.db"))
+    try:
+        db.ensure_patient(1)
+        req = _command("ops.patient_notify_level_set", level="digest_only",
+                       reason="合成の承認", review_after_days=14)
+        first = mcs_requests.apply_command(db, req)
+        second = mcs_requests.apply_command(db, req)
+        assert first == second
+        assert first["outcome"] == "applied"
+        assert first["notify_level"] == "digest_only"
+        row = db.db.execute(
+            "SELECT * FROM patient_notify_levels WHERE project_id=1").fetchone()
+        assert row["level"] == "digest_only"
+        assert row["actor"] == "synthetic-cco"
+        assert row["reason"] == "合成の承認"
+        assert row["review_after"] > row["changed_at"]
+        assert row["review_after"] - row["changed_at"] == 14 * 86400
+
+        back = _command("ops.patient_notify_level_set", level="all", reason="合成の解除")
+        assert mcs_requests.apply_command(db, back)["outcome"] == "applied"
+        latest = db.db.execute(
+            "SELECT level,review_after FROM patient_notify_levels WHERE project_id=1 "
+            "ORDER BY change_id DESC LIMIT 1").fetchone()
+        assert latest["level"] == "all" and latest["review_after"] is None
+
+        invalid = _command("ops.patient_notify_level_set", level="silent", reason="合成")
+        rejected = mcs_requests.apply_command(db, invalid)
+        assert rejected["outcome"] == "rejected"
+        assert rejected["error"] == "bad_notify_level"
+    finally:
+        db.close()

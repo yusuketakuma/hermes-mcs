@@ -60,6 +60,8 @@ CONTROL_FIELDS = {
     "refstat_approve": _CONTROL_COMMON_FIELDS | {"name", "file_hash", "reason"},
     "card_resolve": _CONTROL_COMMON_FIELDS | {
         "delivery_id", "attempt_id", "result", "message_id", "evidence", "reason"},
+    "patient_notify_level_set": _CONTROL_COMMON_FIELDS | {
+        "level", "reason", "review_after_days"},
 }
 # Lifecycle ops are system-wide — they carry no project_id and get the
 # user/chat allowlist only (project check would always deny them).
@@ -193,6 +195,11 @@ def _new_control(
                     "backup_sha256", "backup_schema"):
             if key in fields:
                 payload[key] = fields[key]
+    elif command == "ops.patient_notify_level_set":
+        payload["level"] = fields.get("level")
+        payload["reason"] = fields.get("reason")
+        if "review_after_days" in fields:
+            payload["review_after_days"] = fields["review_after_days"]
     elif command in _REFERENCE_OPS:
         action = command.removeprefix("ops.")
         payload.update({k: fields[k] for k in CONTROL_FIELDS[action] - _CONTROL_COMMON_FIELDS
@@ -484,6 +491,17 @@ def build_control_preview(data: dict, settings: dict[str, Any],
             payload = _new_control(
                 requests, identity, data, project_id,
                 "ops.adopt_summary", comparison=comparison)
+        elif action == "patient_notify_level_set":
+            if not _project_exists(view, project_id):
+                return deny("project_not_found")
+            error = _reason_error(data)
+            if error:
+                return deny(error)
+            try:
+                payload = _new_control(requests, identity, data, project_id,
+                                       "ops.patient_notify_level_set")
+            except ValueError as e:
+                return deny(str(e))
         elif f"ops.{action}" in _REFERENCE_OPS:
             error = _reason_error(data)
             if error:
@@ -596,6 +614,9 @@ def confirm(data: dict, settings: dict[str, Any],
             error = _control_reference(view, payload)
             if error:
                 return deny(error)
+        elif command == "ops.patient_notify_level_set":
+            if not _project_exists(view, project_id):
+                return deny("project_not_found")
         elif command not in _PROJECTLESS_OPS | {"ops.pause", "ops.resume"}:
             return deny("invalid_command")
     finally:

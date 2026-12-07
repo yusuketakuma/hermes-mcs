@@ -372,6 +372,57 @@ def validate_notify(ntf: dict) -> list[str]:
                     errors.append(f"notify.route_epochs.{route_id}: 設定にある経路名を指定してください")
                 if type(epoch) is not int or not 1 <= epoch <= 10 ** 9:
                     errors.append(f"notify.route_epochs.{route_id}: 1以上10億以下の整数を指定してください")
+    if "batch" in ntf:
+        batch = ntf["batch"]
+        if not isinstance(batch, dict):
+            errors.append("notify.batch: JSONオブジェクト（キーと値の組）を指定してください")
+        else:
+            extra = sorted(set(batch) - {"enabled", "window_minutes", "night_start_hour", "night_end_hour", "grouping"})
+            if extra:
+                errors.append(f"notify.batch: 使えない項目があります（{', '.join(extra)}）")
+            if "enabled" in batch and type(batch["enabled"]) is not bool:
+                errors.append("notify.batch.enabled: true（有効）かfalse（無効）を指定してください")
+            if "grouping" in batch and batch["grouping"] not in ("patient", "facility", "unit"):
+                errors.append('notify.batch.grouping: "patient"（患者ごと・既定）、'
+                              '"facility"（施設ごと）、"unit"（ユニットごと）から選んでください')
+            if "window_minutes" in batch:
+                err = _int_range(15, 720)(batch["window_minutes"])
+                if err:
+                    errors.append(f"notify.batch.window_minutes: {err}")
+            for key in ("night_start_hour", "night_end_hour"):
+                if key in batch:
+                    err = _int_range(0, 23)(batch[key])
+                    if err:
+                        errors.append(f"notify.batch.{key}: {err}")
+    if "assignment" in ntf:
+        assignment = ntf["assignment"]
+        if not isinstance(assignment, dict):
+            errors.append("notify.assignment: JSONオブジェクト（キーと値の組）を指定してください")
+        else:
+            extra = sorted(set(assignment) - {"enabled", "shared", "routes"})
+            if extra:
+                errors.append(f"notify.assignment: 使えない項目があります（{', '.join(extra)}）")
+            if "enabled" in assignment and type(assignment["enabled"]) is not bool:
+                errors.append("notify.assignment.enabled: true（有効）かfalse（無効）を指定してください")
+            if "shared" in assignment and assignment["shared"] not in ("keep", "replace"):
+                errors.append("notify.assignment.shared: keep（共有経路にも残す）かreplace（担当経路だけ）を指定してください")
+            if "routes" in assignment:
+                amap = assignment["routes"]
+                if not isinstance(amap, dict):
+                    errors.append("notify.assignment.routes: 担当者IDをキー・経路名を値にしたJSONオブジェクトを指定してください")
+                else:
+                    known = set()
+                    entries = ntf.get("routes", [])
+                    if isinstance(entries, list):
+                        known = {e.get("route_id") for e in entries
+                             if isinstance(e, dict) and isinstance(e.get("route_id"), str)}
+                    known.add("default")
+                    for actor_key, route_id in amap.items():
+                        if not isinstance(actor_key, str) or not actor_key.startswith(("slack:", "discord:", "lineworks:")):
+                            errors.append("notify.assignment.routes: キーは slack:/discord:/lineworks: で始まる利用者IDを指定してください")
+                            continue
+                        if not isinstance(route_id, str) or route_id.strip() not in known:
+                            errors.append(f"notify.assignment.routes: 経路名 {route_id!r} はnotify.routesにある経路名を指定してください")
     if "operator" in ntf:
         err = _nonempty_str(ntf["operator"])
         if err:

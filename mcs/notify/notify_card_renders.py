@@ -122,8 +122,12 @@ def _action_rows(db, card, content, now, context=None,
         # a digest spans projects — a card-level request cannot pin a
         # single source, so the button is only emitted where it can work
         btn("request", {"project_id": pid})
-    if positive(pid):
-        # a plain link: no token, no runner round-trip
+    from notify_card_identity import batch_groups, batch_message_ids
+    multi_resident = (batch_message_ids(card) is not None
+                      and len(batch_groups(card) or {}) > 1)
+    if positive(pid) and not multi_resident:
+        # a plain link: no token, no runner round-trip; a multi-resident
+        # batch has no single room — each post line names its patient
         row.append({"id": "link", "ui": "link", "label": "MCSで開く",
                     "url": project_url(pid)})
     if presenter(card["transport"]).MORE_BUTTON:
