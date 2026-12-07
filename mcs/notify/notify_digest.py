@@ -230,7 +230,9 @@ def scope_projects(db, flt, name=None, allowed=None, *, scope_meta=None, actor=N
                 else:
                     narrow(resolved["projects"])
                     if scope_meta is not None:
-                        scope_meta.update(unlinked_mcs=resolved["unlinked_mcs"], homecare_state="ok")
+                        # a staff lookup that could not read the ledger (mine) stays reported
+                        scope_meta["unlinked_mcs"] = resolved["unlinked_mcs"]
+                        scope_meta.setdefault("homecare_state", "ok")
             finally:
                 hc.close()
     return keep

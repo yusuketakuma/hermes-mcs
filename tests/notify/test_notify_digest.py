@@ -607,6 +607,20 @@ def test_mine_scope_identity_lookup_failure_keeps_name_scope_and_flags_unreadabl
         assert notify_digest._scope_label(flt, "合成", meta).endswith("（在宅台帳を読めません）")
 
 
+def test_mine_lookup_unreadable_is_kept_when_a_facility_scope_reads_the_ledger(led, monkeypatch):
+    """A later home-care read that succeeds does not hide the failed staff lookup."""
+    monkeypatch.setattr(notify_digest, "_staff_lookup", lambda actor: (None, "unreadable"))
+    flt = {**notify_digest.parse_scope("mine"), "homecare": ("facility:1",)}
+    hc = sqlite3.connect(":memory:")
+    monkeypatch.setattr(notify_homecare, "open_readonly", lambda: (hc, "ok"))
+    import homecare_scope
+    monkeypatch.setattr(homecare_scope, "scope_projects",
+                        lambda *a, **k: {"projects": [], "unlinked_mcs": 0})
+    meta = {}
+    notify_digest.scope_projects(led.db, flt, name="合成", actor="slack:T:U", scope_meta=meta)
+    assert meta["homecare_state"] == "unreadable"
+
+
 def test_mine_scope_includes_verified_chat_actor_care_team(led, tmp_path, monkeypatch):
     import homecare_catalog
     import homecare_identities

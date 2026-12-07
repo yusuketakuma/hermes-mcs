@@ -325,8 +325,9 @@ def _release_frozen_intents(db, card_id, now) -> None:
     for event_id in events:
         db.execute("UPDATE notification_intent_cards SET state='suppressed' "
                    "WHERE event_id=? AND card_id=? AND state='pending'", (event_id, card_id))
-        # Accepted when the other cards were delivered, not when this card stopped:
-        # the urgent re-notice and escalation count from the first delivery.
+        # Accepted when the other required cards were delivered (the last of them, as an
+        # ordinary acceptance records), not when this card stopped: the urgent re-notice
+        # and escalation count from that delivery.
         delivered_at = db.execute(
             """SELECT MAX(a.finished_at) FROM notification_intent_cards i
                JOIN notification_delivery_attempts a ON a.delivery_id=i.delivery_id
