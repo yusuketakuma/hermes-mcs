@@ -62,7 +62,7 @@ def _canonical_private_directory(raw: str, label: str) -> tuple[Path, object]:
     return path, path.stat()
 
 
-def collect_backup_plan(*, prompt=None, printout=None, homecare_in_use: bool = False) -> BackupSetupPlan | None:
+def collect_backup_plan(*, prompt=None, printout=None) -> BackupSetupPlan | None:
     """Collect explicit owner answers and inspect the backup directories.
 
     Cloud upload is deliberately unavailable here until the separately approved
@@ -110,10 +110,6 @@ def collect_backup_plan(*, prompt=None, printout=None, homecare_in_use: bool = F
         _canonical_private_directory(snapshot_dir, "日次backupディレクトリ")
         source = {"snapshot_dir": snapshot_dir}
     elif snapshot_kind == "2":
-        if homecare_in_use:
-            raise BackupSetupError(
-                "homecare台帳がある環境では、固定の静的DBファイルではledgerとの世代を証明できません。"
-                "日次backupディレクトリを選んでください")
         snapshot = _ask(prompt, "固定の静的DBファイル（絶対パス）: ")
         if not Path(snapshot).is_absolute():
             raise BackupSetupError("固定の静的DBファイルは絶対パスで入力してください")

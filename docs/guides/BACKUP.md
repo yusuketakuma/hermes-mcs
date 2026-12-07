@@ -206,7 +206,9 @@ setupは保存先・scratch・policy親ディレクトリを既存の検査と�
 `manual` は画面で本人が入力する。setupが値を推測して補うことはなく、
 既存ディレクトリの権限も変更しない。権限 `0700` でない、symlinkを経由する、
 pinが一致しない場合はpolicyも `config.json.backup` も保存しない。
-homecare台帳がある環境では、世代を証明できない固定ファイルではなく日次backupディレクトリを選ぶ。
+homecare台帳がある環境で固定ファイルを選ぶときは、同日の `ledger-YYYYMMDD.db` /
+`homecare-YYYYMMDD.db` として世代を証明できる形にする。証明できない固定ファイルは
+定期実行がfail-closedになるため、通常は日次backupディレクトリを選ぶ。
 
 作成後の `config.json.backup` では `enabled:true`・policyパス・backup元・
 `schedule`・verify / drill の鮮度を保存し、policy側は `scheduled:true` とする。

@@ -162,12 +162,15 @@ def test_keygen_offer_uses_existing_keygen_only_after_private_state_check(tmp_pa
     assert str(scratch) != str(state)
 
 
-def test_fixed_snapshot_is_rejected_when_homecare_is_active(tmp_path):
+def test_fixed_snapshot_remains_available_for_same_day_pair_layout(tmp_path):
     values, policy_path, *_ = _answers(tmp_path)
-    values = iter(["2" if value == "1" and index == 11 else value
-                   for index, value in enumerate(list(values))])
-    with pytest.raises(backup_setup.BackupSetupError, match="日次backupディレクトリ"):
-        backup_setup.collect_backup_plan(prompt=lambda _label: next(values),
-                                         printout=lambda *_args: None,
-                                         homecare_in_use=True)
+    values = list(values)
+    fixed_source = str(tmp_path / "backups" / "ledger-20261207.db")
+    values[11] = "2"
+    values[12] = fixed_source
+    answers = iter(values)
+    plan = backup_setup.collect_backup_plan(prompt=lambda _label: next(answers),
+                                            printout=lambda *_args: None)
+    assert plan.config["snapshot"] == fixed_source
+    assert "snapshot_dir" not in plan.config
     assert not policy_path.exists()
