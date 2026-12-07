@@ -1646,12 +1646,14 @@ async function checkTodayScreen() {
   sandbox.api = async (kind, params) => {
     asked.push([kind, params.cursor || null]);
     if (kind === "item") return {item: {...item, title: "期限のある作業", state: "open", facts: {request_title: "合成の依頼", assignee: "合成 三郎", due_date: "2026-12-07"}, missing: [], evidence: [{text: "合成の根拠本文", source: "根拠の投稿", sender_name: "合成 花子", posted_at: 1793491200}]}};
-    if (!params.cursor) return {items: [item], next_cursor: "next", not_counted: [{project_id: 2, patient_name: "合成 太郎", fetch_state: "incomplete", fetch_reason_label: "合成の理由", history_floor: -1, last_complete_fetch: null}]};
+    if (!params.cursor) return {items: [item], next_cursor: "next", counts: {task: 1, loop: 2}, not_counted: [{project_id: 2, patient_name: "合成 太郎", fetch_state: "incomplete", fetch_reason_label: "合成の理由", history_floor: -1, last_complete_fetch: null}]};
     return {items: [{...item, item_id: "b".repeat(32), patient_name: "合成 次郎"}], next_cursor: null, not_counted: []};
   };
   await run("showToday()");
   const page = byId("panel-view");
   assert.match(content(page), /合成 花子[\s\S]*期限のある作業[\s\S]*依頼の期限が近いか過ぎています/);
+  const filterOptions = page.querySelector("select").options.map(node => node.textContent);
+  assert.deepEqual(filterOptions, ["すべて（3件）", "宛先の確認（0件）", "シグナル（0件）", "緊急（0件）", "期限のある作業（1件）", "処方期間（0件）", "自分の投稿の反応（0件）", "Loop候補（2件）"]);
   const firstRow = page.querySelectorAll(".item-row")[0];
   assert.equal(firstRow.getAttribute?.("role") || firstRow.role || "button", "button");
   firstRow.onclick({target: firstRow});
