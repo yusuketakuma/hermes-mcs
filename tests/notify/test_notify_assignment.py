@@ -108,3 +108,39 @@ def test_assignment_disabled_keeps_single_default_delivery(led, tmp_path, monkey
     outcome = _dispatch(led, ev, cfg=cfg, now=NOW)
     assert outcome["dispatched"] is True and outcome["cards"] == 1
     hc.close()
+
+
+def test_cards_record_their_route_and_default_copy_keeps_legacy_key(led, tmp_path, monkeypatch):
+    _seed_thread(led)
+    hc = homecare(tmp_path, monkeypatch)
+    ev = _intent(led, payload={"message_ids": [100]})
+    assert _dispatch(led, ev, cfg=assign_cfg(), now=NOW)["dispatched"] is True
+    by_channel = {card["channel_id"]: card for card in cards(led)}
+    assert by_channel["ch-assignee"]["route_id"] == "assignee1"
+    assert by_channel["ch1"]["route_id"] == "default"
+    # discord legacy keys carry no scope hash, so pre-assignment threads survive
+    assert "|discord|" not in by_channel["ch1"]["card_key"]
+    assert "|discord|" in by_channel["ch-assignee"]["card_key"]
+    hc.close()
+
+
+def test_enabling_assignment_does_not_split_the_existing_shared_thread(led, tmp_path, monkeypatch):
+    _seed_thread(led)
+    first = _intent(led, payload={"message_ids": [100]})
+    assert _dispatch(led, first, cfg=CFG, now=NOW)["dispatched"] is True
+    shared_before = cards(led)[0]["card_id"]
+    hc = homecare(tmp_path, monkeypatch)
+    from notify_testkit import _msg
+    _msg(led, 102, pid=1, parent=100)
+    second = _intent(led, payload={"message_ids": [102]})
+    assert _dispatch(led, second, cfg=assign_cfg(), now=NOW + 1)["dispatched"] is True
+    shared_after = [card for card in cards(led) if card["channel_id"] == "ch1"]
+    assert len(shared_after) == 1 and shared_after[0]["card_id"] == shared_before
+    hc.close()
+
+
+def test_validation_tolerates_non_string_route_entries():
+    bad = {"routes": [{"route_id": ["x"], "transport": "discord"}],
+           "assignment": {"routes": {"discord:U100": "assignee1"}}}
+    errors = mcs_config.validate_notify(bad)
+    assert isinstance(errors, list)

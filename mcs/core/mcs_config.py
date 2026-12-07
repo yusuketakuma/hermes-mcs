@@ -411,7 +411,8 @@ def validate_notify(ntf: dict) -> list[str]:
                     known = set()
                     entries = ntf.get("routes", [])
                     if isinstance(entries, list):
-                        known = {e.get("route_id") for e in entries if isinstance(e, dict)}
+                        known = {e.get("route_id") for e in entries
+                             if isinstance(e, dict) and isinstance(e.get("route_id"), str)}
                     known.add("default")
                     for actor_key, route_id in amap.items():
                         if not isinstance(actor_key, str) or not actor_key.startswith(("slack:", "discord:", "lineworks:")):

@@ -486,23 +486,23 @@ def dispatch_intent(ledger, ev, cfg, now=None) -> dict:
 
 
 
-def _event_scopes(db, cfg, row, frozen):
-    """Delivery scopes this intent fans out to: the assignee's route plus the shared
+def _event_routes(db, cfg, row, frozen):
+    """Canonical routes this intent fans out to: the assignee's route plus the shared
     copy the assignment config keeps (#546); the plain default route otherwise."""
     import notify_assignment
-    default = notify_scope.delivery_scope(cfg)
-    if row["kind"] != "new_messages" or not isinstance(frozen, dict)             or not positive(row["project_id"]) or notify_assignment.settings(cfg) is None:
+    default = notify_scope.default_route(cfg)
+    if row["kind"] != "new_messages" or not isinstance(frozen, dict) \
+            or not positive(row["project_id"]) or notify_assignment.settings(cfg) is None:
         return [default] if default is not None else []
     import notify_levels
     ids = [m for m in (frozen.get("message_ids") or []) if positive(m)]
     always_pass = not ids or any(
         notify_levels.must_deliver_immediately(db, mid, cfg) for mid in ids)
-    scopes = []
+    routes = []
     for route in notify_assignment.routes_for_event(cfg, row["project_id"], always_pass=always_pass):
-        scope = notify_scope.route_scope(route)
-        if scope is not None and scope not in scopes:
-            scopes.append(scope)
-    return scopes or ([default] if default is not None else [])
+        if notify_scope.route_scope(route) is not None and route not in routes:
+            routes.append(route)
+    return routes or ([default] if default is not None else [])
 
 def _dispatch_intent_tx(ledger, ev, cfg, now, specs) -> dict:
     """Freeze one ordinary intent in the caller's write transaction."""
@@ -567,9 +567,13 @@ def _dispatch_intent_tx(ledger, ev, cfg, now, specs) -> dict:
         # off: notify_scope.active_transport() falls back to discord, so the
         # stored scope can't match — fall through to reseat instead
         if notify_scope.interactive_enabled(cfg) \
-                and batch["transport"] in ("slack", "lineworks") \
-                and batch["scope_json"] != canonical(scope).decode():
-            return {"error": "scope_mismatch"}
+                and batch["transport"] in ("slack", "lineworks"):
+            valid = {canonical(notify_scope.route_scope(route)).decode()
+                     for route in notify_scope.routes(cfg)
+                     if notify_scope.route_scope(route) is not None}
+            valid.add(canonical(scope).decode())
+            if batch["scope_json"] not in valid:
+                return {"error": "scope_mismatch"}
         # A held signal resumes after its original source thread becomes
         # deliverable; no fresh event or new patient room is necessary.
         if row["kind"] == "signal":
@@ -639,10 +643,10 @@ def _dispatch_intent_tx(ledger, ev, cfg, now, specs) -> dict:
         targets = _resolve_targets(db, row, frozen, cfg=cfg)
         if row["kind"] == "new_messages":
             targets = _split_reply_targets(db, targets, scope, cfg)
-        scopes = _event_scopes(db, cfg, row, frozen)
-        if not scopes:
+        routes = _event_routes(db, cfg, row, frozen)
+        if not routes:
             return {"error": "delivery_scope_missing"}
-        scope = scopes[0]
+        scope = notify_scope.route_scope(routes[0])
         if row["kind"] == "attachment_followup":
             if positive(frozen.get("message_id")) and initial_import_state.quiet_notification_ids(
                     db, row["project_id"], [frozen["message_id"]]):
@@ -651,9 +655,13 @@ def _dispatch_intent_tx(ledger, ev, cfg, now, specs) -> dict:
                 return {"suppressed": True}
             if not notify_parts.late_attachment_thread(cfg):
                 return {"error": "attachment_thread_unavailable"}
+            # The original post may have been fanned out to several route copies;
+            # the attachment follows every live copy in a currently configured route.
+            valid_scopes = [notify_scope.route_scope(route) for route in notify_scope.routes(cfg)]
             targets = [target for target in targets
-                       if notify_scope.scope_matches(notify_scope.card_row(db, target["card_id"]), scope)]
-            if len(targets) != 1:
+                       if any(notify_scope.scope_matches(notify_scope.card_row(db, target["card_id"]), valid)
+                              for valid in valid_scopes if valid is not None)]
+            if not targets:
                 return {"error": "attachment_thread_unavailable"}
             if targets[0]["text_fallback"]:
                 return {"error": "attachment_thread_unavailable", "text_fallback": True}
@@ -667,10 +675,17 @@ def _dispatch_intent_tx(ledger, ev, cfg, now, specs) -> dict:
              canonical(scope).decode() if notify_scope.active_transport(cfg) in ("slack", "lineworks") else None))
         card_ids = []
         covered = set()
-        for fan_scope in scopes:
+        default_scope = notify_scope.delivery_scope(cfg)
+        if row["kind"] == "attachment_followup":
+            # Pre-bound existing cards: link each once, in whichever route it already lives.
+            fanout = [(routes[0], scope)]
+        else:
+            fanout = [(route, notify_scope.route_scope(route)) for route in routes]
+        for route, fan_scope in fanout:
             for target in targets:
-                card_ids.append(_link_intent_card(db, event_id, target, fan_scope, now,
-                                                  force_scoped_key=len(scopes) > 1))
+                keyed = {**target, "route_id": route["route_id"]}
+                card_ids.append(_link_intent_card(db, event_id, keyed, fan_scope, now,
+                                                  force_scoped_key=fan_scope != default_scope))
                 covered.update(target["coverage"])
         if card_ids:
             for cid in card_ids:

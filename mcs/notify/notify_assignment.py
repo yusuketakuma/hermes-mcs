@@ -98,6 +98,7 @@ def routes_for_event(cfg, project_id, *, always_pass: bool) -> list[dict]:
         return [default] if default is not None else []
     out = [assignee]
     if always_pass or stg["shared"] == "keep":
-        if default is not None and default != assignee:
+        if default is not None \
+                and notify_scope.route_scope(default) != notify_scope.route_scope(assignee):
             out.append(default)
     return out
