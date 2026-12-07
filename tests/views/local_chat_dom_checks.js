@@ -956,6 +956,10 @@ async function checkAbsenceCancelAndUndo() {
     await button(body, "期間内の予定を取り消す").onclick();
     assert.match(errors.textContent, /読み直してから、もう一度確かめてください/, code);
   }
+  errors.textContent = ""; errors.hidden = true;
+  sandbox.fetch = async () => reply({error: "invalid_fields", fields: ["id"]}, false, 400);
+  await button(body, "期間内の予定を取り消す").onclick();
+  assert.match(errors.textContent, /入力を確認してください/, "another refused field is not reported as a stale preview");
   sandbox.fetch = async (route, options) => {posted.push([route, JSON.parse(options.body)]); return reply(route.endsWith("absence.cancel-visits") ? {record: {count: 2}} : {record: {reverted: [{}], skipped: [{}]}});};
   // Nothing to cancel: no question and no write, and the screen says so.
   preview = {count: 0, first_date: null, last_date: null, open_ended: true}; question = null; posted = [];

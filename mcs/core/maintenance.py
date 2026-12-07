@@ -765,6 +765,9 @@ def _refresh_snapshot_locked(db_path: str, *, force: bool, dirty: bool, now, dea
                               "gate": gate,
                               "remaining_s": round(deadline - monotonic(), 3)}),
                   file=sys.stderr, flush=True)
+            if commands_retry:
+                # like low disk: the same change waits the retry cooldown, not a publisher per pass
+                _save_commands_retry(prev, sig, identity, db_path, clock(), lock_fd)
             return "deferred"
     if not publish_snapshot(db_path, deadline=deadline, _lock_fd=lock_fd,
                             verification_context=verification_context):

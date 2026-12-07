@@ -184,18 +184,21 @@ def scope_projects(db, flt, name=None, allowed=None, *, scope_meta=None, actor=N
             mine = set()
             if scope_meta is not None:
                 scope_meta["mine_authoritative"] = True
+            candidates = keep if keep is not None else {
+                row[0] for row in db.execute("SELECT project_id FROM patients")}
             hc, state = notify_homecare.open_readonly()
             if hc is not None:
                 try:
                     import homecare_scope
-                    candidates = keep if keep is not None else {
-                        row[0] for row in db.execute("SELECT project_id FROM patients")}
                     mine = set(homecare_scope.scope_projects(
                         hc, "mine", actor=staff_id, mcs_projects=candidates)["projects"])
                 except notify_homecare.READ_ERRORS:
-                    pass
+                    state = "unreadable"
                 finally:
                     hc.close()
+            if state != "ok" and scope_meta is not None:
+                # an unread ledger is not "no patients of mine": say so, as the home-care scope does
+                scope_meta["homecare_state"] = state
         narrow(mine)
     if flt["stations"]:
         narrow(r["project_id"] for r in db.execute(

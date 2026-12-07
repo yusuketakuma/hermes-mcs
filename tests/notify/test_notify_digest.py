@@ -571,6 +571,21 @@ def test_homecare_scope_query_failure_is_disclosed_in_the_on_demand_view(led, mo
     assert "対象: 施設ID 1（在宅台帳を読めません） 0人" in notify_digest.parts_text(parts, "plain")
 
 
+@pytest.mark.parametrize("opened", ["missing", "unreadable", "query_fails"])
+def test_mine_scope_ledger_read_failure_is_not_an_empty_care_list(led, monkeypatch, opened):
+    broken = sqlite3.connect(":memory:")
+    monkeypatch.setattr(notify_digest, "_staff_for_actor", lambda actor: 7)
+    monkeypatch.setattr(notify_homecare, "open_readonly",
+                        lambda: (broken, "ok") if opened == "query_fails" else (None, opened))
+    flt = notify_digest.parse_scope("mine")
+    meta = {}
+    assert notify_digest.scope_projects(led.db, flt, actor="slack:T:U", scope_meta=meta) == set()
+    state = "unreadable" if opened == "query_fails" else opened
+    assert meta["homecare_state"] == state
+    label = {"missing": "（在宅台帳なし）", "unreadable": "（在宅台帳を読めません）"}[state]
+    assert notify_digest._scope_label(flt, "合成", meta).endswith(label)
+
+
 def test_mine_scope_includes_verified_chat_actor_care_team(led, tmp_path, monkeypatch):
     import homecare_catalog
     import homecare_identities

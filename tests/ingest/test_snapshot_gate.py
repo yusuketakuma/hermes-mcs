@@ -1381,19 +1381,40 @@ def test_running_publisher_fence_starts_no_second_publisher(tmp_path, monkeypatc
         db.close()
 
 
-def test_low_disk_deferral_waits_the_retry_cooldown(tmp_path, monkeypatch, capsys):
-    """A due publish deferred for low disk is retried after the cooldown, not
-    by a new publisher on every pass; a later urgent change is not held."""
+def test_unreadable_or_late_signature_starts_no_publisher(tmp_path, monkeypatch, capsys):
+    """A changed ledger past the interval is due, but not when its signature is
+    unreadable (left to the tick) or misses the commands pass's deadline."""
     db, fd, copies, spawned = _spawning_env(tmp_path, monkeypatch)
-    usage = maintenance.shutil.disk_usage(tmp_path)
-    monkeypatch.setattr(maintenance.shutil, "disk_usage",
-                        lambda path: usage._replace(free=0))
+    try:
+        _age_published_marker(1000)
+        db.save_messages([_message(2, body="合成の追記")])
+        assert maintenance.commands_publish_due(run_check.DB, dirty=False) is True
+        assert maintenance.commands_publish_due(run_check.DB, dirty=False,
+                                                deadline=time.monotonic() - 1) is False
+        monkeypatch.setattr(maintenance, "_content_signature", lambda *a, **kw: None)
+        assert maintenance.commands_publish_due(run_check.DB, dirty=False) is False
+    finally:
+        os.close(fd)
+        db.close()
+
+
+@pytest.mark.parametrize("cause", ["disk_low", "window_insufficient"])
+def test_deferred_commands_publish_waits_the_retry_cooldown(tmp_path, monkeypatch, capsys, cause):
+    """A due publish deferred for low disk or a too-short window is retried
+    after the cooldown, not by a new publisher on every pass; a later urgent
+    change is not held."""
+    db, fd, copies, spawned = _spawning_env(tmp_path, monkeypatch)
+    if cause == "disk_low":
+        usage = maintenance.shutil.disk_usage(tmp_path)
+        monkeypatch.setattr(maintenance.shutil, "disk_usage",
+                            lambda path: usage._replace(free=0))
+    window = snapshots.SNAPSHOT_MIN_WINDOW_S / 2 if cause == "window_insufficient" else None
     try:
         _age_published_marker(1000)
         db.save_messages([_message(2, body="合成の追記")])
         assert _commands_passes(fd, capsys, 1) == ["spawned"]
         fd = run_check.acquire_run_lock(run_check.LOCKFILE)
-        code, out = _snapshot_run(fd, capsys)
+        code, out = _snapshot_run(fd, capsys, window)
         assert code == 0 and out["snapshot_state"] == "deferred" and copies == []
         fd = run_check.acquire_run_lock(run_check.LOCKFILE)
         assert _commands_passes(fd, capsys, 3) == [None] * 3

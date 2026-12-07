@@ -163,7 +163,7 @@ def test_a_second_cancel_cancels_a_newly_planned_visit_and_works_again_after_a_r
 
 
 def test_a_cancel_refuses_when_the_planned_visits_changed_after_the_preview(db):
-    """The confirm cancels what the preview showed: a visit added, edited or cancelled since makes it batch_stale."""
+    """The confirm cancels what the preview showed: a visit added or edited since makes it batch_stale."""
     actor = _actor(db)
     patient = _patient(db, actor, "合成 確認後")
     shown = _visit(db, actor, patient, "2026-06-16")
@@ -175,6 +175,19 @@ def test_a_cancel_refuses_when_the_planned_visits_changed_after_the_preview(db):
                                              "expected_digest": preview["digest"]})
     assert _status(db, shown["visit_id"]) == "planned" and _status(db, added["visit_id"]) == "planned"
     assert db.execute("SELECT count(*) FROM visit_batches").fetchone()[0] == 0
+    assert db.execute("SELECT count(*) FROM visit_batch_items").fetchone()[0] == 0
+    # an edit of a previewed visit (its version moves) is stale too, and writes nothing either
+    edited = _read(db, "absence-visits", {"absence": str(absence["absence_id"])})
+    version = db.execute("SELECT version FROM visits WHERE visit_id=?", (shown["visit_id"],)).fetchone()[0]
+    _write(db, "visit.update", {"actor": actor, "id": shown["visit_id"], "values": {"note": "確認後の修正"},
+                                "expected_version": version})
+    events = db.execute("SELECT count(*) FROM audit_events").fetchone()[0]
+    with pytest.raises(homecare_store.Conflict, match="batch_stale"):
+        _write(db, "absence.cancel-visits", {"actor": actor, "id": absence["absence_id"],
+                                             "expected_digest": edited["digest"]})
+    assert _status(db, shown["visit_id"]) == "planned"
+    assert db.execute("SELECT count(*) FROM visit_batch_items").fetchone()[0] == 0
+    assert db.execute("SELECT count(*) FROM audit_events").fetchone()[0] == events
     with pytest.raises(records.InvalidFields):
         _write(db, "absence.cancel-visits", {"actor": actor, "id": absence["absence_id"]})
     assert homecare_api.error_body(homecare_store.Conflict("batch_stale")) == {"error": "batch_stale"}

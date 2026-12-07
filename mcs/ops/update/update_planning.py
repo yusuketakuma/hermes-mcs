@@ -84,7 +84,8 @@ def planned_restarts(tag: str, cfg: dict) -> list[str]:
 
     apply restarts the gateway/standalone host and the LINE WORKS adapter itself
     (update_services.restart_services); its services stage reloads the resident
-    patient workspace, whose launchd settings digest covers the code it loads."""
+    patient workspace (a LaunchAgent, so only on a Mac), whose launchd settings
+    digest covers the code it loads."""
     restarts = []
     if mcs_runtime.standalone(cfg) or _plugin_changed(tag, cfg):
         restarts.append("gateway")
@@ -92,7 +93,8 @@ def planned_restarts(tag: str, cfg: dict) -> list[str]:
         if isinstance(cfg.get("notify"), dict) else None
     if interactive == "lineworks":
         restarts.append("lineworks_adapter")
-    if remote_access(cfg) and _sources_changed(tag, mcs_runtime.LOCAL_CHAT_SOURCE_DIRS):
+    if (sys.platform == "darwin" and remote_access(cfg)
+            and _sources_changed(tag, mcs_runtime.LOCAL_CHAT_SOURCE_DIRS)):
         restarts.append("local_chat")
     return restarts
 

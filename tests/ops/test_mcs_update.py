@@ -325,12 +325,22 @@ def test_impact_summary_distinguishes_gateway_and_independent_adapter(
     ("adapters/common/summary.py", {"remote_access": {"tailnet_host": "mac.example-tailnet.ts.net"}}, ["gateway"]),
 ])
 def test_planned_restarts_follow_the_sources_each_resident_process_loads(monkeypatch, changed, cfg, expected):
+    monkeypatch.setattr(update_planning.sys, "platform", "darwin")
+
     def diff(args, **_kw):
         dirs = args[args.index("--") + 1:]
         return changed + "\0" if any(changed.startswith(d + "/") for d in dirs) else ""
 
     monkeypatch.setattr(update_planning, "_git_out", diff)
     assert update_planning.planned_restarts("v9.9.9", cfg) == expected
+
+
+def test_planned_restarts_name_no_patient_workspace_off_a_mac(monkeypatch):
+    # services syncs the workspace LaunchAgent only on darwin; elsewhere nothing reloads it.
+    monkeypatch.setattr(update_planning.sys, "platform", "linux")
+    monkeypatch.setattr(update_planning, "_git_out", lambda *_a, **_kw: "mcs/views/local_chat_view.py\0")
+    cfg = {"remote_access": {"tailnet_host": "mac.example-tailnet.ts.net"}}
+    assert update_planning.planned_restarts("v9.9.9", cfg) == ["gateway"]
 
 
 # ------------------------------------------------------- protected paths
