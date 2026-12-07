@@ -146,21 +146,31 @@ def _today_jst(now: float) -> str:
     return datetime.fromtimestamp(now, JST).strftime("%Y-%m-%d")
 
 
+def _routes_to_own_assignee(cfg, project_id: int) -> bool:
+    """Whether the patient's routine posts must leave the facility batch for their assignee.
+
+    A facility batch delivers to the shared and on-duty routes only. With ``shared=replace``
+    routine posts never reach the shared route once any assignee route resolves, the office
+    default (no care team: every pharmacist) included, so all such patients stay patient-keyed.
+    With ``shared=keep`` only an explicit care team leaves: office-default patients stay grouped,
+    since the shared route keeps their copy anyway."""
+    import notify_assignment
+    stg = notify_assignment.settings(cfg)
+    if stg is None:
+        return False
+    office_default = stg["shared"] == "replace"
+    return notify_assignment.assigned_route_id(cfg, project_id, office_default=office_default) is not None
+
+
 def merge_messages(ledger, db, project_id: int, message_ids: list[int], now: float, stg: dict,
                    cfg=None) -> int:
     """Merge ids into the grouping key's scheduled batch event atomically with the caller.
-    Patient-level posts and patients with an explicit assignee route stay patient-keyed; a facility
+    Patient-level posts and patients routed to their own assignee stay patient-keyed; a facility
     or unit grouping key shares one event across the other residents' projects."""
     ids = sorted(set(message_ids))
     group = residency_group(cfg, project_id, today=_today_jst(now)) if cfg is not None else None
-    if group is not None:
-        import notify_assignment
-        if notify_assignment.assigned_route_id(cfg, project_id, office_default=False) is not None:
-            # A facility batch delivers to the shared and on-duty routes only; a patient
-            # with an explicit assignee keeps their own patient-keyed batch, which routes
-            # like any post (assignee route, plus the shared copy when ``shared`` is
-            # ``keep``). Patients under the office default (no care team) stay grouped.
-            group = None
+    if group is not None and _routes_to_own_assignee(cfg, project_id):
+        group = None
     group_key = group or ("patient", project_id)
     row, payload = _active_batch(db, group_key)
     if row is not None:

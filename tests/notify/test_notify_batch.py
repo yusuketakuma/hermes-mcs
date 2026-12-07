@@ -373,6 +373,62 @@ def test_keep_mode_assignee_keeps_a_patient_batch_that_reaches_the_assignee(led,
     hc.close()
 
 
+def _office_default_pharmacist(hc):
+    """Staff 1 becomes a reachable pharmacist; patients 1 and 2 have no care team (office default)."""
+    with hc:
+        hc.execute("INSERT INTO staff_qualifications(staff_id,code) VALUES(1,'pharmacy.pharmacist')")
+        hc.execute("INSERT INTO staff_identities(staff_id,kind,external_id,verified_by,verified_at)"
+                   " VALUES(1,'discord_user','U100',1,?)", (NOW,))
+
+
+def _assignment_batch_cfg(shared):
+    cfg = batch_cfg("facility")
+    cfg["notify"]["routes"] = [{"route_id": "assignee1", "transport": "discord", "profile": "mcs",
+                                "application_id": "app1", "guild_id": "g1", "channel_id": "ch-a"}]
+    cfg["notify"]["assignment"] = {"enabled": True, "shared": shared, "routes": {"discord:U100": "assignee1"}}
+    return cfg
+
+
+def test_replace_mode_office_default_patient_stays_out_of_the_shared_facility_batch(led, tmp_path, monkeypatch):
+    """With ``shared=replace`` an office-default patient's routine posts go to every pharmacist's
+    route only; a facility batch would carry them to the shared route, so they stay patient-keyed."""
+    import notify_cards
+    _seed_thread(led)
+    routine(led, 100)
+    hc = facility_homecare(tmp_path, monkeypatch)
+    _office_default_pharmacist(hc)
+    cfg = _assignment_batch_cfg("replace")
+    stg = notify_batch.settings(cfg)
+    with led.db:
+        led.db.execute("BEGIN IMMEDIATE")
+        event = notify_batch.merge_messages(led, led.db, 1, [100], NOW, stg, cfg)
+    row = led.db.execute("SELECT * FROM notify_outbox WHERE event_id=?", (event,)).fetchone()
+    payload = json.loads(row["payload"])
+    assert payload["group"] == ["patient", 1]
+    routes = [route["route_id"] for route in notify_cards._event_routes(led.db, cfg, row, payload)]
+    assert "default" not in routes and routes == ["assignee1"]
+    hc.close()
+
+
+def test_keep_mode_office_default_patients_stay_in_the_facility_batch(led, tmp_path, monkeypatch):
+    import notify_cards
+    hc = facility_homecare(tmp_path, monkeypatch)
+    _office_default_pharmacist(hc)
+    cfg = _assignment_batch_cfg("keep")
+    stg = notify_batch.settings(cfg)
+    with led.db:
+        led.db.execute("BEGIN IMMEDIATE")
+        first = notify_batch.merge_messages(led, led.db, 1, [100], NOW, stg, cfg)
+        second = notify_batch.merge_messages(led, led.db, 2, [200], NOW, stg, cfg)
+    assert first == second
+    row = led.db.execute("SELECT * FROM notify_outbox WHERE event_id=?", (first,)).fetchone()
+    payload = json.loads(row["payload"])
+    assert payload["group"] == ["facility", 1]
+    routes = [route["route_id"] for route in notify_cards._event_routes(led.db, cfg, row, payload)]
+    assert routes[0] == "default"
+    hc.close()
+
+
 def _ledger_before_link_kinds(path):
     """A synthetic home-care ledger at core migration 0011 (the v1.3.x shape: residencies, no link kinds)."""
     import dataclasses
