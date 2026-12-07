@@ -1084,6 +1084,11 @@ async function checkDayScheduleAndOutput() {
   notice.querySelectorAll("button").find(node => node.textContent === "閉じる").onclick();
   await run('showDay("2026-06-16")');
   assert.equal(page().querySelector(".hc-notice"), null);
+  // An overnight event is refused with a message that says how to enter it: two rows split at midnight.
+  sandbox.fetch = async () => reply({error: "event_crosses_midnight", fields: ["end_time", "start_time"]}, false);
+  const overnight = run('staffEventForm("2026-06-16", null, () => {})');
+  await overnight.onsubmit({preventDefault() {}}); await settle();
+  assert.match(content(overnight), /日付をまたぐ予定は1件では登録できません。その日の23:59までの予定と、翌日の00:00からの予定の2件に分けて登録してください。/);
   // eventCard deletes at the version it shows, after confirmation.
   sandbox.window = {confirm: () => true, print: () => printed++};
   let printed = 0;

@@ -29,7 +29,7 @@ ERRORS = frozenset({"version_conflict", "already_linked", "not_linked", "already
                     "too_many_stops", "bad_request", "bad_scope", "already_resident", "already_absent", "round_not_planned", "round_has_done_visits",
                     "round_already_planned", "round_has_no_visits", "unit_in_use", "facility_in_use",
                     "output_unknown", "output_unencodable", "batch_stale", "batch_already_reverted", "batch_revert_not_allowed",
-                    "batch_nothing_to_revert", "identity_already_linked"})
+                    "batch_nothing_to_revert", "identity_already_linked", "event_crosses_midnight"})
 
 
 def _no_items(_ids):

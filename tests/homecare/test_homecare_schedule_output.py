@@ -118,6 +118,34 @@ def test_all_day_with_times_is_refused_and_the_date_can_be_corrected(db):
     assert moved["event_date"] == "2026-06-17" and schedule.for_day(db, DAY)["events"] == []
 
 
+def test_an_overnight_event_is_refused_with_a_code_that_says_to_split_it_at_midnight(db):
+    """22:00–07:00 is one row per day: the refusal names the crossing, not a bare invalid_fields."""
+    actor = _staff(db)
+    night = {"staff_id": actor, "kind": "core.other", "event_date": DAY, "start_time": "22:00", "end_time": "07:00",
+             "title": "合成の夜間待機"}
+    with pytest.raises(ValueError, match="event_crosses_midnight") as refused:
+        _write(db, "staff-event.create", {"actor": actor, "values": night})
+    assert homecare_api.error_body(refused.value) == {"error": "event_crosses_midnight",
+                                                      "fields": ["end_time", "start_time"]}
+    # 24:00 is not a time; the two halves are 22:00–23:59 and 00:00–07:00 the next day.
+    with pytest.raises(records.InvalidFields):
+        _write(db, "staff-event.create", {"actor": actor, "values": night | {"end_time": "24:00"}})
+    first = _write(db, "staff-event.create", {"actor": actor, "values": night | {"end_time": "23:59"}})["record"]
+    second = _write(db, "staff-event.create", {"actor": actor, "values": night | {
+        "event_date": "2026-06-17", "start_time": "00:00"}})["record"]
+    assert (first["start_time"], first["end_time"], second["start_time"], second["end_time"]) == \
+        ("22:00", "23:59", "00:00", "07:00")
+    with pytest.raises(ValueError, match="event_crosses_midnight"):
+        _write(db, "staff-event.update", {"actor": actor, "id": first["event_id"], "expected_version": 1,
+                                          "values": {"end_time": "06:00"}})
+    # An empty span and another bad field stay plain invalid_fields, naming every field to correct.
+    with pytest.raises(records.InvalidFields):
+        _write(db, "staff-event.create", {"actor": actor, "values": night | {"end_time": "22:00"}})
+    with pytest.raises(records.InvalidFields) as both:
+        _write(db, "staff-event.create", {"actor": actor, "values": night | {"title": ""}})
+    assert set(both.value.fields) == {"end_time", "start_time", "title"}
+
+
 def test_an_event_of_a_switched_off_module_kind_can_still_be_saved(db):
     actor = _staff(db)
     shift = _event(db, actor, kind="pharmacy.counter_shift", title="合成の当番")["record"]
