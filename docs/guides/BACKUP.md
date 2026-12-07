@@ -185,6 +185,32 @@ JSON の `true` だけ。文字列・整数・`null` などは拒否する。`of
 媒体の identity が変わった場合も拒否するため、エラー回避だけを目的に
 pin を書き換えず、対象の確認と方針の再承認を行う。
 
+### setupからpolicyを対話で作る
+
+外付けSSDなどのローカル媒体を使う場合は、上記の保存方針を決めた本人が
+非共有の対話端末で次を実行できる。
+
+```bash
+~/.local/bin/mcs setup backup
+```
+
+setupは保存先・scratch・policy親ディレクトリを既存の検査と同じ条件で確認し、
+現在の `device` / `inode` をpolicyへ固定して、新しいpolicy JSONを `0600` で作る。
+保持数・RPO・DBサイズ上限・cron時刻・verify / drill の鮮度、削除方針の
+`manual` は画面で本人が入力する。setupが値を推測して補うことはなく、
+既存ディレクトリの権限も変更しない。権限 `0700` でない、symlinkを経由する、
+pinが一致しない場合はpolicyも `config.json.backup` も保存しない。
+
+作成後の `config.json.backup` では `enabled:true`・policyパス・backup元・
+`schedule`・verify / drill の鮮度を保存し、policy側は `scheduled:true` とする。
+これは定期実行の許可と描画用の設定だけで、launchd / cron への登録は
+従来どおり `mcs setup services` が行う。鍵の生成をその場で選んだ場合は、
+既存の `keygen` が対話端末へ一度だけ鍵を表示し、紙への控えと外部escrow訓練を案内する。
+鍵を生成しない場合は、後から下記のCLI手順を使える。
+
+クラウド保存先の選択肢はまだ利用できない。クラウドへのアップロード・
+ネットワーク設定は別の承認と実装が完了するまで、このsetupでもCLIでも有効化しない。
+
 ### アプリ側の接続設定
 
 提供済みの `config.json.backup` は以下のキーだけを持つ object。
