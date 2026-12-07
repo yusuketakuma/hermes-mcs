@@ -13,6 +13,7 @@ import update_migrations  # noqa: E402
 import settings_migration_receipt  # noqa: E402
 import update_journal as journal_store  # noqa: E402
 import update_policy  # noqa: E402
+from mcs_config import remote_access  # noqa: E402
 import owned_process  # noqa: E402
 import restore_evidence  # noqa: E402
 import notify_flush  # noqa: E402,F401 - restore text quarantine
@@ -67,11 +68,33 @@ def _installed_standalone_contract(cfg):
             "repository": str(root), "updater": str(updater)}
 
 
+def _sources_changed(tag: str, dirs, *, deadline=None) -> bool:
+    return bool(_git_out(["diff", "--name-only", "-z", "HEAD", tag, "--", *dirs],
+                         **({} if deadline is None else {"deadline": deadline})).strip("\0"))
+
+
 def _plugin_changed(tag: str, cfg: dict, *, deadline=None) -> bool:
-    return bool(_git_out(
-        ["diff", "--name-only", "-z", "HEAD", tag, "--",
-         *mcs_runtime.GATEWAY_SOURCE_DIRS,
-         *(["mcs_standalone"] if mcs_runtime.standalone(cfg) else [])], **({} if deadline is None else {"deadline": deadline})).strip("\0"))
+    return _sources_changed(tag, (*mcs_runtime.GATEWAY_SOURCE_DIRS,
+                                  *(["mcs_standalone"] if mcs_runtime.standalone(cfg) else [])),
+                            deadline=deadline)
+
+
+def planned_restarts(tag: str, cfg: dict) -> list[str]:
+    """Long-running processes still holding code the update to ``tag`` changes.
+
+    apply restarts the gateway/standalone host and the LINE WORKS adapter itself
+    (update_services.restart_services); its services stage reloads the resident
+    patient workspace, whose launchd settings digest covers the code it loads."""
+    restarts = []
+    if mcs_runtime.standalone(cfg) or _plugin_changed(tag, cfg):
+        restarts.append("gateway")
+    interactive = (cfg.get("notify") or {}).get("interactive") \
+        if isinstance(cfg.get("notify"), dict) else None
+    if interactive == "lineworks":
+        restarts.append("lineworks_adapter")
+    if remote_access(cfg) and _sources_changed(tag, mcs_runtime.LOCAL_CHAT_SOURCE_DIRS):
+        restarts.append("local_chat")
+    return restarts
 
 
 def upgrade_notes(tag: str, cur_tag: str | None) -> list[dict]:
@@ -199,13 +222,7 @@ def _plan(tag, cfg, state, current, target_sha, *, candidate: bool = False) -> d
             route = "apply"
     elif migration_status in ("unverified", "pending"):
         route = "blocked"
-    interactive = (cfg.get("notify") or {}).get("interactive") \
-        if isinstance(cfg.get("notify"), dict) else None
-    restarts = []
-    if not noop and (mcs_runtime.standalone(cfg) or _plugin_changed(tag, cfg)):
-        restarts.append("gateway")
-    if not noop and interactive == "lineworks":
-        restarts.append("lineworks_adapter")
+    restarts = [] if noop else planned_restarts(tag, cfg)
     recovery_changed = not noop and _git(
         ["diff", "--quiet", "HEAD", tag, "--", "deployment/recovery"]
     ).returncode != 0
