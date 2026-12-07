@@ -282,7 +282,7 @@ def test_patient_actions_fit_worst_case_without_global_shortcuts(
     expected = {"ack", "assign", "request", "link", "tasks", "summary",
                 "search", "report", "prev", "next"}
     if kind == "signal":
-        expected.add("dismiss")
+        expected |= {"dismiss", "handled_outside"}
     if not in_thread_body or kind == "thread":
         expected.add("body")
     if transport == "lineworks":
@@ -310,7 +310,7 @@ def test_patient_actions_fit_worst_case_without_global_shortcuts(
         worker_spec.validate(spec)
     if kind == "signal" and not in_thread_body:
         assert [[b["id"] for b in row] for row in rows[1:3]] == [
-            ["body", "tasks", "summary", "search", "report"], ["dismiss"]]
+            ["body", "tasks", "summary", "search", "report"], ["dismiss", "handled_outside"]]
 
 
 # ---------- 📝 tasks in the footer / ☑ ------------------------------------
