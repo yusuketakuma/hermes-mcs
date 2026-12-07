@@ -5,7 +5,7 @@
   "upgrade": "利用する場合は、保存方針を決めた本人が非共有の対話端末で ~/.local/bin/mcs setup backup を実行し、その後 mcs setup services で定期実行へ反映してください。既存ディレクトリの権限は自動変更されません。クラウド保存は未実装のため利用できません。",
   "details": [
     "policyは新しい0600の私有JSONとして保存し、scheduled:trueを明示します。",
-    "config.json.backupには従来の契約どおりsnapshotまたはsnapshot_dir、schedule、verify_interval_s、drill_interval_sを保存します。",
+    "config.json.backupには従来の契約どおりsnapshotまたはsnapshot_dir、schedule、verify_interval_s、drill_interval_sを保存します。homecare台帳がある環境では、世代を証明できない固定snapshotをsetupで選べないようにしています。",
     "鍵生成を選んだ場合だけ既存のkeygenが対話端末へ鍵を表示し、紙への控えとescrow訓練を案内します。"
   ],
   "refs": [

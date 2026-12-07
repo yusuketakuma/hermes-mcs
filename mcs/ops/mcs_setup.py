@@ -724,7 +724,8 @@ def cmd_backup(args) -> int:
         print("暗号化外部バックアップ: config.jsonを信頼して読み取れないため開始できません。mcs setup checkで確認してください。")
         return 1
     try:
-        plan = backup_setup.collect_backup_plan()
+        plan = backup_setup.collect_backup_plan(
+            homecare_in_use=os.path.lexists(os.path.join(HOME, "data", "homecare.db")))
         if plan is None:
             return 1
         candidate = deepcopy(cfg)

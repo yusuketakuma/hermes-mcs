@@ -160,3 +160,14 @@ def test_keygen_offer_uses_existing_keygen_only_after_private_state_check(tmp_pa
     assert "a" * 64 in printed
     assert any("escrow訓練" in line for line in printed)
     assert str(scratch) != str(state)
+
+
+def test_fixed_snapshot_is_rejected_when_homecare_is_active(tmp_path):
+    values, policy_path, *_ = _answers(tmp_path)
+    values = iter(["2" if value == "1" and index == 11 else value
+                   for index, value in enumerate(list(values))])
+    with pytest.raises(backup_setup.BackupSetupError, match="日次backupディレクトリ"):
+        backup_setup.collect_backup_plan(prompt=lambda _label: next(values),
+                                         printout=lambda *_args: None,
+                                         homecare_in_use=True)
+    assert not policy_path.exists()
