@@ -72,11 +72,11 @@ def test_visit_schedule_fixture_covers_prescription_and_schedule_boundaries():
     assert len(data["staff"]) == 8
     assert sum(patient["home_kind"] == "individual_home" for patient in data["patients"]) == 24
     boundary_ids = {case["case_id"] for case in data["prescription_outlook_boundary_cases"]}
-    assert boundary_ids == {f"OUT-{index:03d}" for index in range(1, 13)}
+    assert boundary_ids == {f"OUT-{index:03d}" for index in range(1, 15)}
     flags = {flag for case in data["prescription_outlook_boundary_cases"] for flag in case["expected"].get("flags", [])}
     assert {
         "month_end", "leap_day", "days_missing", "excluded_line_kind", "days_vary", "multiple_institutions",
-        "cancelled", "future_issued_on", "dose_count_not_days", "manual_override",
+        "cancelled", "future_issued_on", "dose_count_not_days", "manual_override", "dispensed_period",
     } <= flags
     assert any(len(prescription["lines"]) == 30 for prescription in data["prescriptions"])
     assert any(prescription["days"] == 365 for prescription in data["prescriptions"])
@@ -125,6 +125,7 @@ def test_v150_documents_and_label_definitions_are_aligned():
         ROOT / "docs" / "specs" / "homecare-patient-unit.md",
         ROOT / "docs" / "specs" / "facility-home-care-primary-sources.md",
         ROOT / "docs" / "specs" / "visit-outlook-dates.md",
+        ROOT / "docs" / "specs" / "visit-prescription-primary-sources.md",
         ROOT / "docs" / "specs" / "homecare-local-inference.md",
         ROOT / "docs" / "roadmap" / "nsips-import-research.md",
         ROOT / "docs" / "guides" / "HOMECARE_PILOT_INTERVIEW.md",
@@ -136,6 +137,7 @@ def test_v150_documents_and_label_definitions_are_aligned():
     assert "homecare-patient-unit.md" in facility_roadmap
     assert "facility-home-care-primary-sources.md" in facility_roadmap
     assert "visit-outlook-dates.md" in scheduling_roadmap
+    assert "visit-prescription-primary-sources.md" in scheduling_roadmap
     assert "homecare-local-inference.md" in scheduling_roadmap
     assert "nsips-import-research.md" in scheduling_roadmap
     assert "MCS_WRITE_INQUIRY.md" in scheduling_roadmap

@@ -359,6 +359,8 @@ def make_boundary_cases() -> list[dict]:
         case("OUT-010", "2028-01-10", [{"issued_on": "2028-01-20", "days": 7, "institution": "医療機関記号A", "lines": [{"kind": "daily", "days": 7}]}], {"supply_end_on": "2028-01-26", "next_prescription_on": "2028-01-27", "flags": ["future_issued_on"]}),
         case("OUT-011", "2028-01-10", [{"issued_on": "2028-01-01", "days": 4, "institution": "医療機関記号A", "lines": [{"kind": "weekly", "days": 4, "dose_count_unit": "times"}]}], {"supply_end_on": None, "next_prescription_on": None, "flags": ["dose_count_not_days"]}),
         case("OUT-012", "2028-01-10", [{"issued_on": "2028-01-01", "days": 14, "institution": "医療機関記号A", "manual_next_on": "2028-01-13", "lines": [{"kind": "daily", "days": 14}]}], {"next_prescription_on": "2028-01-13", "flags": ["manual_override"]}),
+        case("OUT-013", "2028-01-10", [{"issued_on": "2028-01-01", "days": 14, "institution": "医療機関記号A", "lines": [{"kind": "daily", "days": 14, "ended_on": "2028-01-17"}]}], {"supply_end_on": "2028-01-17", "next_prescription_on": "2028-01-18", "flags": ["dispensed_period"]}),
+        case("OUT-014", "2028-01-10", [{"issued_on": "2028-01-01", "days": 14, "institution": "医療機関記号A", "lines": [{"kind": "daily", "days": 14, "started_on": "2028-01-04"}]}], {"supply_end_on": "2028-01-17", "next_prescription_on": "2028-01-18", "flags": ["dispensed_period"]}),
     ]
 
 
@@ -537,7 +539,7 @@ def write_all(output: Path) -> dict:
     manifest_data = canonical(import_manifest).encode("utf-8")
     (import_dir / "manifest.json").write_bytes(manifest_data)
     files = {}
-    for path in sorted(output.glob("*.json")) + sorted(import_dir.iterdir()):
+    for path in sorted(output / name for name in artifacts) + sorted(import_dir.iterdir()):
         if path.is_file():
             files[str(path.relative_to(output.parent))] = {"sha256": sha256_bytes(path.read_bytes()), "bytes": path.stat().st_size}
     manifest = {

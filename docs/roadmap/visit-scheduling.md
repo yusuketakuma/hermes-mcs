@@ -153,7 +153,7 @@
 
 ## v1.5.0 の設計・資料
 
-段0の決定版は次です。モジュール契約は [../specs/homecare-module-contract.md](../specs/homecare-module-contract.md)、見込み日は [../specs/visit-outlook-dates.md](../specs/visit-outlook-dates.md)、ローカル推論は [../specs/homecare-local-inference.md](../specs/homecare-local-inference.md)、NSIPS の調査と停止条件は [nsips-import-research.md](nsips-import-research.md)、MCS 投稿の照会は [../guides/compliance/MCS_WRITE_INQUIRY.md](../guides/compliance/MCS_WRITE_INQUIRY.md)、聞き取り票は [../guides/HOMECARE_PILOT_INTERVIEW.md](../guides/HOMECARE_PILOT_INTERVIEW.md)、完全合成データは `evaluation/v150_homecare/` と `evaluation/v150_import_files/` です。
+段0の決定版は次です。共通の一次情報は [../specs/visit-prescription-primary-sources.md](../specs/visit-prescription-primary-sources.md)、モジュール契約は [../specs/homecare-module-contract.md](../specs/homecare-module-contract.md)、見込み日は [../specs/visit-outlook-dates.md](../specs/visit-outlook-dates.md)、ローカル推論は [../specs/homecare-local-inference.md](../specs/homecare-local-inference.md)、NSIPS の調査と停止条件は [nsips-import-research.md](nsips-import-research.md)、MCS 投稿の照会は [../guides/compliance/MCS_WRITE_INQUIRY.md](../guides/compliance/MCS_WRITE_INQUIRY.md)、聞き取り票は [../guides/HOMECARE_PILOT_INTERVIEW.md](../guides/HOMECARE_PILOT_INTERVIEW.md)、完全合成データは `evaluation/v150_homecare/` と `evaluation/v150_import_files/` です。
 
 ## タスク一覧
 
