@@ -597,7 +597,7 @@ def card_body_text(db, card, man, max_chars=BODY_MAX_CHARS,
 
 
 
-def _thread_message_rows(db, card):
+def _thread_message_rows(db, card, *, legacy_scope=False):
     """Current message rows a thread card renders: exact batch membership or its whole thread."""
     batch_ids = batch_message_ids(card)
     fields = ("message_id,sender_id,sender_name,profession,organization,"
@@ -608,7 +608,7 @@ def _thread_message_rows(db, card):
                WHERE project_id=? AND message_id IN (SELECT value FROM json_each(?))
                ORDER BY posted_at_ts, message_id""",
             (card["project_id"], json.dumps(batch_ids)))]
-    only = own_post(card)
+    only = own_post(card, legacy_scope=legacy_scope)
     return [dict(m) for m in db.execute(
         f"""SELECT {fields} FROM messages
            WHERE (message_id=? OR parent_id=?) AND project_id=?
@@ -647,7 +647,7 @@ def _card_content(db, card, *, cfg=None, waiting=frozenset(), visible_providers=
             visible_providers = processing_route.visible_providers()
         # layout 4: a reply card shows its one reply, the root card its root only
         only = own_post(card, legacy_scope=legacy_scope)
-        msgs = _thread_message_rows(db, card)
+        msgs = _thread_message_rows(db, card, legacy_scope=legacy_scope)
         stored = len(msgs)
         msgs = [m for m in thread_notification_rows(db, card, msgs, cfg) if m["message_id"] not in waiting]
         if isinstance(cfg, dict):
