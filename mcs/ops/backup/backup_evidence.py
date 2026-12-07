@@ -807,7 +807,13 @@ def _homecare_presence_evidence(source: Path) -> bool:
     return False
 
 
-def paired_homecare_snapshot(snapshot: str, explicit: str | None = None) -> str | None:
+def state_homecare_present(state_dir: str | Path | None) -> bool:
+    """Whether the trusted scheduled data/records directory evidences home-care use."""
+    return state_dir is not None and os.path.lexists(Path(state_dir) / "homecare.db")
+
+
+def paired_homecare_snapshot(snapshot: str, explicit: str | None = None, *,
+                             homecare_in_use: bool = False) -> str | None:
     """Resolve the explicitly paired same-day home-care backup, or fail closed.
 
     Only the generated daily names carry generation semantics. An arbitrary
@@ -825,7 +831,7 @@ def paired_homecare_snapshot(snapshot: str, explicit: str | None = None) -> str 
         candidate = source.with_name(f"homecare-{ledger_day}.db")
         if os.path.lexists(candidate):
             return str(candidate)
-    if _homecare_presence_evidence(source):
+    if homecare_in_use or _homecare_presence_evidence(source):
         raise BackupError("backup_homecare_pair_required")
     return None
 
@@ -1025,7 +1031,9 @@ def plan(policy_path: str | Path, *, snapshot: str | None = None,
                          attachment_payloads_included=False,
                          homecare_files_included=False,
                          source_completeness_proven=False)
-            paired = paired_homecare_snapshot(snapshot, explicit=homecare_snapshot)
+            paired = paired_homecare_snapshot(
+                snapshot, explicit=homecare_snapshot,
+                homecare_in_use=state_homecare_present(state_dir))
             plain_size = size
             if paired is not None:
                 homecare_size, homecare_inventory = _homecare_snapshot_info(

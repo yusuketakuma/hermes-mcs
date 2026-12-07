@@ -308,6 +308,9 @@ ledger が `ledger-YYYYMMDD.db` で、同じ backup ディレクトリに homeca
 ledger だけの新しい backup を作らず失敗する。
 無関係な世代を黙って組み合わせない。明示するときは `--homecare-snapshot` を使えるが、
 名前と日付は `homecare-YYYYMMDD.db` で ledger と一致している必要がある。
+定期実行では `--state-dir` が data ディレクトリなので、そこに live `homecare.db` が
+ある限り、日付名を持たない固定 `--snapshot` では世代を証明できず失敗する。
+homecare を使う環境では `--snapshot-dir` の日次backup形を使う。
 v2 では ledger と homecare の平文サイズ合計を `max_snapshot_bytes` に対して検査する。
 
 成功の receipt は stdout と `backup_state.json` に保存される。

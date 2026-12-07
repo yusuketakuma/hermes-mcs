@@ -286,12 +286,14 @@ def _generation(path: Path, prefix: str) -> str:
 
 def offsite(snapshot: str, policy: backup_evidence.BackupPolicy,
             passphrase_provider: Callable[[], bytes], *,
-            homecare_snapshot: str | None = None) -> Receipt:
+            homecare_snapshot: str | None = None,
+            homecare_in_use: bool = False) -> Receipt:
     """Encrypt an explicit static ledger snapshot, paired with home-care when present."""
     policy.validate()
     key = _key(passphrase_provider)
     source = _static_snapshot(snapshot, policy)
-    paired = backup_evidence.paired_homecare_snapshot(snapshot, explicit=homecare_snapshot)
+    paired = backup_evidence.paired_homecare_snapshot(
+        snapshot, explicit=homecare_snapshot, homecare_in_use=homecare_in_use)
     homecare_source = _static_snapshot(paired, policy) if paired is not None else None
     source_size = source.stat().st_size
     homecare_size = homecare_source.stat().st_size if homecare_source is not None else 0
@@ -908,11 +910,10 @@ def main(argv: list[str] | None = None, *,
                         if args.snapshot_dir else None)
                     if snapshot is None:
                         raise backup_evidence.BackupError("backup_explicit_snapshot_required")
-                    if args.homecare_snapshot is None:
-                        result = offsite(snapshot, policy, lambda: key)
-                    else:
-                        result = offsite(snapshot, policy, lambda: key,
-                                         homecare_snapshot=args.homecare_snapshot)
+                    result = offsite(
+                        snapshot, policy, lambda: key,
+                        homecare_snapshot=args.homecare_snapshot,
+                        homecare_in_use=backup_evidence.state_homecare_present(args.state_dir))
                 elif args.action == "restore":
                     result = restore(args.bundle, args.sha256, policy, lambda: key,
                                      destination=args.destination)

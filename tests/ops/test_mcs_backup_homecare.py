@@ -273,3 +273,33 @@ def test_cli_offsite_accepts_explicit_same_generation_pair(world, monkeypatch, t
     assert result["group_generation"] == "20261003"
     state = json.loads((tmp_path / "records/backup_state.json").read_text())
     assert state["receipt"]["member_sha256"]["homecare"] == result["member_sha256"]["homecare"]
+
+
+def test_fixed_external_snapshot_fails_closed_when_state_evidences_homecare(world, monkeypatch, tmp_path, capsys):
+    """A non-generation fixed source cannot prove a same-day pair when home-care is active."""
+    _paired_homecare(world, monkeypatch)
+    external = tmp_path / "external-fixed"
+    external.mkdir(mode=0o700)
+    fixed = external / "fixed-static.db"
+    fixed.write_bytes(Path(world[0]).read_bytes())
+    fixed.chmod(0o600)
+    state_root = Path(world[0]).parent.parent
+    args = _cli_args(world, tmp_path)
+    args[-1] = str(state_root)
+    before = set(Path(world[3].destination).glob("snapshot-*.mcsb"))
+
+    assert backup.main([
+        "offsite", *args, "--keychain", "--snapshot", str(fixed)],
+        keychain_reader=lambda: KEY) == 1
+
+    assert json.loads(capsys.readouterr().out)["error"] == "backup_homecare_pair_required"
+    assert set(Path(world[3].destination).glob("snapshot-*.mcsb")) == before
+
+    owner = tmp_path / "owner-fixed"
+    owner.mkdir(mode=0o700)
+    policy_path = owner / "policy.json"
+    policy_path.write_text(json.dumps({**asdict(world[3]), "scheduled": False}))
+    policy_path.chmod(0o600)
+    report = backup_evidence.plan(policy_path, snapshot=str(fixed), state_dir=str(state_root))
+    assert report["status"] == "blocked"
+    assert "backup_homecare_pair_required" in report["blockers"]
