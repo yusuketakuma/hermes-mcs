@@ -365,7 +365,6 @@ def test_never_assigned_patient_reaches_every_pharmacists_own_route(led, tmp_pat
     _seed_thread(led)
     hc = homecare(tmp_path, monkeypatch, assigned=False)
     with hc:
-        me2 = None
         hc.execute("INSERT INTO staff(name,admin,active,version,created_at,updated_at) VALUES('合成 薬剤師2',0,1,1,?,?)", (NOW, NOW))
         staff2 = hc.execute("SELECT staff_id FROM staff WHERE name='合成 薬剤師2'").fetchone()[0]
         hc.execute("INSERT INTO staff_qualifications(staff_id,code) VALUES(?,?)", (staff2, "pharmacy.pharmacist"))
@@ -385,7 +384,8 @@ def test_ended_assignment_on_one_patient_does_not_strip_a_roommates_default(led,
     _seed_thread(led)
     hc = homecare(tmp_path, monkeypatch, assigned=False)
     with hc:
-        import homecare_catalog, homecare_records
+        import homecare_catalog
+        import homecare_records
         registry = homecare_catalog.registry(["pharmacy"])
         row = homecare_records.create(hc, "patient", {"name": "同居 患者", "phone": "000-0000-0000"},
                                       actor=1, registry=registry)
