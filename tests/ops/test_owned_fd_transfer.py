@@ -173,16 +173,19 @@ def test_successful_key_fd_handoff_preserves_borrowed_descriptor(tmp_path, monke
 
     monkeypatch.setattr(backup.os, "dup", dup)
 
+    receipt = {"bundle": "/synthetic/snapshot-" + "0" * 32 + ".mcsb", "sha256": "1" * 64,
+               "created_at": 1.0, "policy_id": "synthetic-policy"}
+
     def offsite(snapshot, policy, read_key, *, homecare_snapshot=None, homecare_in_use=False):
         observed.append(read_key())
-        return {"synthetic": "complete"}
+        return receipt
 
     monkeypatch.setattr(backup, "offsite", offsite)
     try:
         assert backup.main(["offsite", "--policy", "synthetic-policy", "--state-dir", str(private),
                             "--key-fd", str(original), "--snapshot", "synthetic.db"]) == 0
         assert observed == [bytes(range(32))]
-        assert json.loads(capsys.readouterr().out) == {"synthetic": "complete"}
+        assert json.loads(capsys.readouterr().out) == receipt
         assert os.fstat(original).st_ino == key.stat().st_ino
         assert len(duplicates) == 1 and duplicates[0] != original
         _closed(duplicates[0])
