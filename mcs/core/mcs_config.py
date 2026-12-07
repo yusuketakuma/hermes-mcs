@@ -436,7 +436,7 @@ def validate_notify(ntf: dict) -> list[str]:
                                for key in ("profile", "application_id", active_tenant, "channel_id")
                                if isinstance(active_scope.get(key), str))
                 if len(values) == 4:
-                    destinations[(active, *values)] = "default"
+                    destinations[(active,) + values] = "default"
             for index, entry in enumerate(entries):
                 prefix = f"notify.routes[{index}]"
                 if not isinstance(entry, dict):
@@ -473,7 +473,7 @@ def validate_notify(ntf: dict) -> list[str]:
                                for key in required
                                if isinstance(entry.get(key), str))
                 if len(values) == 4:
-                    destination = (transport, *values)
+                    destination = (transport,) + values
                     if destination in destinations:
                         errors.append(f"{prefix}: 同じ宛先の経路は1件だけにしてください")
                     else:
