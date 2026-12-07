@@ -256,6 +256,8 @@ def render_text(db, record, *, subtext: bool = False, places=None, privacy="full
         notes.append(f"本文未取得 {record['unfetched']}件（内容は未確認）")
     if record.get("homecare_unread") and privacy != "minimal":  # minimal shows no place, so nothing is missing
         notes.append("施設・居室の情報は読めませんでした")
+    if record.get("archived_omitted"):
+        notes.append(f"アーカイブした患者の{record['archived_omitted']}件は省きました")
     if record.get("skipped"):
         notes.append(f"24時間より前の{record['skipped']}件は対象外")
     if record.get("upcoming"):
@@ -316,15 +318,40 @@ def maybe_issue(ledger, cfg, now=None) -> int:
     if unread:
         record["homecare_unread"] = True
     target = notify_sender.target(cfg or {}, KIND)
-    text = render_text(db, record, subtext=(target or "").startswith("discord:"), places=places,
-                       privacy=preview_privacy(cfg))
+    render = {"subtext": (target or "").startswith("discord:"), "privacy": preview_privacy(cfg),
+              "places": {str(pid): place for pid, place in places.items()}}
+    text = render_text(db, record, subtext=render["subtext"], places=places, privacy=render["privacy"])
     with db:
         db.execute("BEGIN IMMEDIATE")
         if mcs_queries.latest_artifact(db, KIND)[0] != last_id:
             return 0
-        ledger.artifact_add_tx(KIND, json.dumps(record, ensure_ascii=False))
+        record_id = ledger.artifact_add_tx(KIND, json.dumps(record, ensure_ascii=False))
         if target is not None:
-            # the listed patients travel with the text: one archived before the send holds it back
+            # the listed patients travel with the text; the record and its render inputs let the
+            # send drop a patient archived meanwhile (text_without_archived) instead of the whole text
             ledger.outbox_add_tx(KIND, None, {"text": text, "slot": record["slot"],
-                                              "project_ids": sorted({e["project_id"] for e in record["entries"]})})
+                                              "project_ids": sorted({e["project_id"] for e in record["entries"]}),
+                                              "record_id": record_id, "render": render})
     return 1
+
+
+def text_without_archived(db, payload, archived) -> str | None:
+    """The queued summary's text again without the entries of ``archived`` patients and with a note
+    saying so, or None when the event froze only its text (queued by an older version) or its record is gone."""
+    render = payload.get("render")
+    record_id = payload.get("record_id")
+    if not isinstance(render, dict) or type(record_id) is not int:
+        return None
+    row = db.execute("SELECT content FROM artifacts WHERE artifact_id=? AND kind=?", (record_id, KIND)).fetchone()
+    try:
+        record = json.loads(row["content"]) if row is not None else None
+        places = {int(pid): place for pid, place in (render.get("places") or {}).items()}
+    except (ValueError, TypeError, AttributeError, RecursionError):
+        return None
+    if not isinstance(record, dict) or not isinstance(record.get("entries"), list):
+        return None
+    kept = [entry for entry in record["entries"] if entry.get("project_id") not in archived]
+    omitted = len(record["entries"]) - len(kept)
+    record.update(entries=kept, total=record["total"] - omitted, archived_omitted=omitted)
+    return render_text(db, record, subtext=render.get("subtext") is True, places=places,
+                       privacy=render.get("privacy", "full"))

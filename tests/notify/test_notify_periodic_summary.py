@@ -331,24 +331,32 @@ def test_medication_status_needs_a_stated_detail_about_the_patient(led):
     assert lines[2].startswith("📋 **患者A** 11:48") and lines[3].startswith("📋 **患者A** 11:49")
 
 
-def test_a_queued_summary_is_held_back_once_a_listed_patient_is_archived(led, monkeypatch):
+def test_a_queued_summary_drops_only_the_archived_patients_entries(led, monkeypatch):
     _patient(led, 1)
     _patient(led, 2, name="合成 花子")
+    _patient(led, 3, name="合成 次郎")
     _post(led, 100, T - 600, pid=1, facts={"summary": "合成薬Aの残薬確認", "meds": [{"name": "合成薬A"}]})
     _post(led, 101, T - 500, pid=2, facts={"summary": "世間話"})            # counted only: not named in the text
+    _post(led, 102, T - 400, pid=3, facts={"summary": "合成薬Bの処方確認", "meds": [{"name": "合成薬B"}]})
     assert summary.maybe_issue(led, ON, now=T) == 1
     [ev] = _events(led)
-    assert json.loads(ev["payload"])["project_ids"] == [1]
+    assert json.loads(ev["payload"])["project_ids"] == [1, 3]
     monkeypatch.setattr(notify_flush, "_config", lambda: ON)
     led.db.execute("UPDATE patients SET is_archived=1 WHERE project_id=2")
-    assert "合成薬Aの残薬確認" in notify_flush._format_event(led, ev)[0]     # patient 2 is not in the text
+    assert notify_flush._format_event(led, ev)[0] == _text(led)          # patient 2 is not in the text
     led.db.execute("UPDATE patients SET is_archived=1 WHERE project_id=1")
-    with pytest.raises(StaleSend, match="periodic_summary_archived"):
-        notify_flush._format_event(led, ev)
-    # the rest of a partly sent summary is not sent either: an archived patient's text never reaches the chat
+    text = notify_flush._format_event(led, ev)[0]
+    assert "合成薬Aの残薬確認" not in text and "患者A" not in text
+    assert "合成薬Bの処方確認" in text and "合成 次郎" in text
+    assert "新着 2件" in text and "アーカイブした患者の1件は省きました" in text
+    # the rest of a partly sent summary is not sent: its remaining chunks were cut from the full text
     started = {**dict(ev), "progress": json.dumps({"next": 1, "sent": ["1"]})}
     with pytest.raises(StaleSend, match="periodic_summary_archived"):
         notify_flush._format_event(led, started)
+    # a summary queued by an older version froze only its text, so it is held back whole
+    led.outbox_add("periodic_summary", None, {"text": "x", "slot": "y", "project_ids": [1]})
+    with pytest.raises(StaleSend, match="periodic_summary_archived"):
+        notify_flush._format_event(led, _events(led)[-1])
     # a payload that does not say whom it names is never sent
     led.outbox_add("periodic_summary", None, {"text": "x", "slot": "y"})
     with pytest.raises(ValueError, match="payload_invalid"):
