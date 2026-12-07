@@ -22,7 +22,7 @@ def private_provider(monkeypatch, tmp_path):
                         lambda root, require_interactive=False: dict(scope))
     monkeypatch.setattr(private_previsit, "load_credentials",
                         lambda root, current: (api, "synthetic-secret"))
-    monkeypatch.setattr(delivery.Sender, "route_current", lambda self, spec: True)
+    monkeypatch.setattr(delivery.Sender, "route_current", lambda self, spec, **kwargs: True)
     account_scope = {key: scope[key] for key in
                      ("profile", "application_id", "team_id", "route_epoch")}
     return private_previsit.PrivatePrevisitProvider(str(tmp_path)), wire, user_id, account_scope

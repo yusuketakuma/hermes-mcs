@@ -86,6 +86,7 @@ Bot 登録は Console と管理者画面の二段階です。外部 LINE/LINE WO
 `team_id` は配送基盤の共通キー名で、Slack の workspace ID を入れる
 項目ではありません。Bot ID・ドメイン・部屋・ユーザー・プロジェクトの
 範囲を変えた場合は、配送先変更として `notify.route_epoch` を増やします。
+複数のトークルームを同じBotで使う場合は `notify.routes` に経路を追加し、追加経路の世代は `notify.route_epochs.<route_id>` で管理します。既定経路は `notify.route_epoch` のままです。反映には独立アダプターの再起動が必要です。旧版へ戻す前に追加経路向けの未配送分を処理または破棄し、`notify.routes` を外してください。
 
 ## 4. 秘密値を入力してローカル診断する
 

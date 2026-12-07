@@ -1,0 +1,12 @@
+{
+  "category": "changed",
+  "title": "同じ通知アプリで複数の配送先を扱えるようにする",
+  "summary": "Slack・Discord・LINE WORKSで、同じBotアプリに設定された複数の通知経路へ配送し、操作や再送も配送先ごとの世代で確認します。",
+  "upgrade": "追加操作は不要です。従来の通知先1件だけの設定では従来どおり動きます。複数経路を使うには notify.routes に経路を設定し、Hermes gateway・standalone・LINE WORKSアダプターを再起動してください。",
+  "details": [
+    "配送specの宛先をアプリに結び付いた経路集合で照合し、別アプリや未設定の配送先を拾わないようにする。",
+    "SlackとLINE WORKSの本文・添付送信をspecに記録された配送先channelへ行う。",
+    "Discord・Slack・LINE WORKSの操作受付と遅延結果を配送先channelごとのroute_epochで確認する。"
+  ],
+  "refs": ["adapters/common/routes.py", "adapters/slack/", "adapters/discord/", "adapters/lineworks/", "hermes_plugin/card_workers.py", "mcs_standalone/config.py"]
+}

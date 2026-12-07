@@ -342,6 +342,8 @@ standaloneでは必要に応じて `allowed_chat_ids` も `notify.discord` へ�
 
 Slack・Discordとも、指定profileの所有者を確認できる接続だけが配送workerを起動します。Discordは設定したapplication_idと実bot IDも照合します。更新後は使用中の全profileのgatewayを再起動し、指定profileの`worker_started`を確認してください。所有者不明・不一致・起動失敗はdoctorで区別し、gatewayのPIDが生存していることだけを配送成功の根拠にしません。
 
+複数の通知経路を使う場合は、従来の `notify.<transport>` を `default` 経路として残し、追加経路を `notify.routes` の配列へ `{route_id,transport,profile,application_id,guild_id|team_id,channel_id}` で設定します。経路ごとの世代は `notify.route_epochs.<route_id>` に入れ、`default` は従来どおり `notify.route_epoch` だけを使います。同じ宛先を2経路へ重複設定できません。追加・変更後は Hermes gateway、standalone、または LINE WORKS adapter を再起動します。旧版へ戻す場合は、新しい経路向けの未配送分を処理または破棄し、`notify.routes` を外して単一経路へ戻してから再起動してください。旧workerは新しい経路の宛先を解釈しないため、そのまま戻すと追加経路向けの本文・添付が残ります。
+
 - 既存の `~/.mcs/config.json` が壊れている（JSON として読めない・
   オブジェクトでない）場合、`init` は何も書かずに停止する（exit 1）。
   手で直すか、`init --yes` で退避して既定値から作り直す。本人所有で

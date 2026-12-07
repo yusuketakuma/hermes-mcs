@@ -138,8 +138,8 @@ def test_supervisor_profile_scopes_do_not_mix(world, monkeypatch):
         assert sup_a.start() and sup_b.start()
         await asyncio.wait_for(
             asyncio.gather(bot_a.wired.wait(), bot_b.wired.wait()), 5)
-        locks = list((world.data / "discord_state")
-                     .glob("send-*.lock"))
+        locks = [path for path in (world.data / "discord_state").glob("send-*.lock")
+                 if not path.name.startswith("send-app-")]
         assert len(locks) == 2        # different profiles, both live
 
         # a second worker on A's owned scope gets a visible stop

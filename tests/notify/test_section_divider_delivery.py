@@ -3,6 +3,7 @@ import asyncio
 import json
 
 import notify_render
+import notify_spool
 import present_slack
 from discord_delivery_testkit import FakeThread, _claim as discord_claim, _mkworker
 from discord_delivery_testkit import synthetic_discord_sdk  # noqa: F401
@@ -54,6 +55,9 @@ def test_discord_sends_sealed_header_in_thread(led, tmp_path):
 def test_lineworks_sends_header_and_original_as_separate_posts(led, tmp_path):
     spec, header_part, header, _body = _make_spec(led, LINEWORKS)
     w = lineworks_world(tmp_path)
+    w.settings.update({key: LINEWORKS["notify"]["lineworks"][key]
+                       for key in ("profile", "application_id", "team_id", "channel_id")})
+    notify_spool.publish_flags(LINEWORKS, str(w.data))
     worker = lineworks_worker(w)
     claim = {"spec": spec}
     context = {"card_message_id": "lw:" + "c" * 32}

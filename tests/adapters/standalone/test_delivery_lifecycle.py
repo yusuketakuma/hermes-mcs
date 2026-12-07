@@ -148,7 +148,8 @@ def test_supervisor_keeps_scope_until_actual_thread_ends(
                 assert not closing.done() and not supervisor._task.done()
                 assert not ended.is_set() and supervisor._worker._lock_fd is not None
             assert owner.snapshot()["state"] == "closing"
-            lock_path, = tmp_path.rglob("send-*.lock")
+            lock_path, = [path for path in tmp_path.rglob("send-*.lock")
+                          if not path.name.startswith("send-app-")]
             with lock_path.open("ab") as contender:
                 with pytest.raises(BlockingIOError):
                     fcntl.flock(contender.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
