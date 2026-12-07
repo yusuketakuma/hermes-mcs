@@ -157,6 +157,17 @@
 - **定期処理が使えないスナップショット用の時間を確保し続ける問題を修正**
   台帳が大きくなると、定期処理が最後のスナップショット公開のために残す時間が公開に必要な長さに届かず、公開されないまま派生処理（薬の対応づけ、患者まとめの点検、シグナル）の時間だけが削られていました。届かない場合はその時間を派生処理に回します。
 
+- **在宅ケアの今日の対応・巡回・入居・不在の取消し・職員の予定の不具合を修正**
+  今日の対応画面が旧版の公開データで落ちず「まだ集計されていません」と表示し、再び開いた項目の「確認した」等を押せます。巡回は既定で利用休止・終了の入居者を外して名前を示します。終了済みの入居の開始日は実際に重なるときだけ断ります。不在期間の予定の一括取消しは確認で示した予定だけを取り消し、その後に予定が変われば何もせず読み直しを求めます。日付をまたぐ職員の予定は2件に分ける入れ方を示します。
+
+- **通知のまとめ・宛先の確認・まとめ配信の取りこぼしを修正**
+  未移行の在宅台帳で施設まとめの通知処理が止まる問題、担当者に施設まとめの投稿が届かない問題、まとめをオフにした後も投稿が最長12時間待たされる問題、1人のアーカイブでまとめ配信全体が送られない問題を直しました。宛先の重複・共有は書き方の違いを含めて判定します。
+
+- **変化のない台帳でスナップショットの公開処理が毎分起動されないようにする**
+  前回の公開から15分たつと、台帳に変化がなくても、公開の見送りが続くときや公開中でも、対話コマンドの取込（約1分ごと）のたびに公開処理を起動し、何もせずに終わっていました。対話コマンドの取込は、起動の前に変化・公開間隔・再試行待ち・公開中かどうかを確かめ、公開する見込みがあるときだけ起動するようにしました。起動した処理が空き容量や残り時間の不足で公開を見送ったときは、その記録を書けた場合、同じ変化の再試行を15分待ちます（新たな急ぎの変更は待ちません）。追記だけの変化は前回の公開から15分後に、そのほかの変化と急ぎの変更は従来どおり次の取込で公開します。
+
+- **更新後も患者ワークスペースが古いプログラムのまま動き続ける問題を修正**
+  他の端末から使う患者ワークスペース（ai.mcs.local-chat）を設定している Mac では、更新・巻戻しでプログラムが変わると、適用の services 段階でワークスペースを読み込み直すようになりました。これまでは設定（ポート・経路ファイル）が変わらない限り旧版のまま動き続け、新しい画面が旧版にない操作を呼んで使えなくなることがありました。
 ### 更新時の注意
 
 - 利用者の追加操作はありません。自動リリースを運用する環境では、中央が既定（csdc-publisher）と違う audience を期待する場合だけリポジトリ変数 MCS_PUBLISH_OIDC_AUDIENCE を設定します。また GitHub の immutable releases が無効なリポジトリでは、公開後の確認で止まります。
@@ -242,6 +253,14 @@
 - 追加操作は不要です。Hermes モードは gateway、standalone は常駐処理の再起動後に反映されます（更新処理が再起動します）。コマンド処理側は、急ぎの変更に加えて、前回の公開から15分たち台帳に変化がある場合にも公開を試みます（changes/snapshot-freshness-15min.json）。
 
 - 既存の台帳は自動で移行されます。これまでの訪問や入院・休止の記録は変わりません。
+
+- ローカルチャット（local chat）の再起動で反映されます。設定の変更は不要です。MCS 台帳の対応待ち項目の表には、更新後に台帳を開いたときに列が1つ自動で追加されます（既存の記録は変わりません）。旧い画面のまま不在期間の予定を一括で取り消すと入力の誤りとして断られるため、再起動後に画面を読み直してください。
+
+- 更新後に Hermes gateway（standalone では常駐処理）と、LINE WORKS を使う場合は LINE WORKS アダプターを再起動してください。1.4.0 向けに設定した periodic_summary.target が患者ごとの通知先・運用通知先・カードのチャンネル（LINE WORKS のトークルームを含む）・notify.routes と同じチャンネルを指している場合、または 1.4.0 向けに設定した notify.routes の2経路（default を含む）が同じチャンネルを指している場合は、設定エラーになりまとめ配信も送られないので、別のチャンネルへ直してください。
+
+- 追加操作は不要です。Hermes モードは gateway、standalone は常駐処理の再起動後に反映されます（更新処理が再起動します）。
+
+- 追加操作は不要です。この版を含む更新では、適用の services 段階がワークスペースを1回読み込み直します（他の端末から使う設定をした Mac だけ）。その Mac では plan の restarts に local_chat が出ないときも、更新後に ai.mcs.local-chat が新しいプロセスとして起動したことを確かめてください（設定・経路ファイルの変更でも読み込み直し、以前の処理がまだ動いていれば次の services まで待ちます）。
 
 ### 技術詳細
 
@@ -621,6 +640,40 @@
 - 読み取り api/hc/visit-batches は訪問・訪問日・種類に加えて元の入院・休止の期間（absence）で絞り込め、各まとめ操作の件数を返します。api/hc/visit-batch?plan=1 が戻す前の確認、api/hc/visit-batch.revert が戻す操作です。
 - 繰り返し予定や提案確定などの操作は後続で同じ土台へ寄せます。
 - 根拠: #693、mcs/homecare/core/migrations/0011_visit_batches.sql、mcs/homecare/core/homecare_visit_batches.py、mcs/homecare/core/homecare_absences.py、mcs/homecare/core/homecare_api.py、tests/homecare/test_homecare_facilities.py、tests/homecare/test_homecare_batches.py、mcs/views/local_chat/homecare.js
+
+#### 在宅ケアの今日の対応・巡回・入居・不在の取消し・職員の予定の不具合を修正
+
+- followup_items 表のない公開データでは api の followups が computed=false を返し、画面は「見つかりませんでした」と言いません。followup_items に今の対応期間の開始（開始・再開の時刻）を持つ opened_at 列を追加し（既存の台帳には次に開いたときに列を足し、値のない行と列のない公開データは last_seen_at で読みます）、api の followups が opened_at を返します。画面はそれより前の「確認した」等の記録を現在の対応として数えません。期限を過ぎて優先度が変わっただけでは記録は有効なままです。
+- 巡回を入居者の指定なしで作ると、利用中で不在でない入居者だけを入れ、外した人を skipped に absence_kind と patient_status を付けて返します。入居者選び（round-candidates）も patient_status を返し、画面は利用休止・終了の人を最初はチェックしません。
+- 入居の開始日の訂正は、その入居自身の開始〜最終日（未定なら無期限）がほかの入居と重なるときだけ already_resident で断ります。新規入居と施設候補の取込も同じ判定です。
+- api/hc/absence-visits は対象の訪問と版の digest を返し、absence.cancel-visits は expected_digest を必須とし、違えば batch_stale で何も書きません。
+- staff-event.create・staff-event.update は、終了が開始より前の時刻だけが問題のとき event_crosses_midnight で断ります。表の定義は変えていません。
+- 根拠: 4ac387e5、fc08df58、0fa5f6fd、mcs/views/followup_items.py、mcs/core/ledger_table_ddl.py、mcs/core/ledger_migrations.py、mcs/homecare/core/homecare_rounds.py、mcs/homecare/core/homecare_facilities.py、mcs/homecare/core/homecare_absences.py、mcs/homecare/core/homecare_schedule.py、mcs/views/local_chat/homecare.js、docs/specs/homecare-facilities.md、docs/specs/homecare-staff-events.md
+
+#### 通知のまとめ・宛先の確認・まとめ配信の取りこぼしを修正
+
+- 在宅台帳がまだ旧版（1.3.x）の形のまま、または読めないときは、施設・ユニットまとめを患者ごとのまとめに戻し、カードの見出しも施設名なしで表示します。これまでは送信処理ごと失敗していました。
+- 担当振分で担当者の経路が決まっている患者は施設・ユニットのまとめに混ぜず、患者ごとのまとめとして担当者の経路へ（keep では共有経路にも）送ります。shared が replace のときは、担当者のいない患者（全薬剤師の担当として扱う）も共有経路へ出さないよう患者ごとのまとめにします。keep では担当者のいない患者は従来どおり施設・ユニットのまとめに入ります。
+- notify.batch.enabled をオフにすると、まとめ待ちの投稿を次の送信処理でまとめて送ります。
+- まとめ配信を送る前に患者がアーカイブされたときは、その患者の行と、その他・添付のみ・本文未取得の件数に含まれていた分を除き、省いた件数を末尾の注記に書いて送ります。除いた本文は最初の部分を送る前に送信待ちの記録へ固定するので、分割送信が途中で止まっても残りを同じ本文で送ります。途中まで送ったあとで残っている患者がアーカイブされたときはまとめの残りを、更新前の版が用意したまとめは対象の患者がアーカイブされたときだけ、従来どおり送りません（アーカイブがなければ更新前のまとめもそのまま送ります）。
+- 宛先は送信方式とチャンネルIDで比べます。前後の空白、Slack のスレッド指定、Discord の数値IDの先頭の0は同じチャンネルとして扱い、profile などが違っても同じチャンネルなら同じ宛先です。
+- 担当（mine）の絞込みで、職員を特定した後に在宅台帳を読めないときは、受け持ち0件ではなく対象に「（在宅台帳なし）」「（在宅台帳を読めません）」を付けて示します。職員の照合の時点で台帳を読めないときは、従来どおり入力した名前と未完了タスクの担当者欄で絞り込み、台帳はあるのに読めない場合は「（在宅台帳を読めません）」を付けます（台帳を使っていない場合は付けません）。
+- まとめ配信の0件の表示を「記録された新しい投稿はありません」、ローカルチャットの時刻一覧を「新着の記録なし」に変えました。記録がないことは投稿がなかったことを意味しません。
+- 根拠: mcs/notify/notify_homecare.py、mcs/notify/notify_batch.py、mcs/notify/notify_render.py、mcs/notify/notify_assignment.py、mcs/notify/notify_digest.py、mcs/notify/notify_periodic_summary.py、mcs/notify/notify_event_format.py、mcs/core/ledger/ledger_outbox.py、mcs/core/chat_destination.py、mcs/core/summary_schedule.py、mcs/core/mcs_config.py、mcs/views/local_chat/summary.js、tests/notify/test_notify_batch.py、tests/notify/test_notify_periodic_summary.py
+
+#### 変化のない台帳でスナップショットの公開処理が毎分起動されないようにする
+
+- 起動の判断は公開処理と同じ条件（変化なし・15分以内の追記だけ・失敗後の再試行待ち・急ぎかどうか）で、公開の排他を確かめたうえで行う。別の公開処理が実行中なら起動しない。
+- 対話コマンドの取込から起動した公開処理が空き容量の不足や残り時間（公開に必要な最小の時間）の不足で見送ったときは、公開の失敗と同じく同じ変化の再試行を15分待つ。急ぎの変更が新たに入れば待たずに公開する。収集時の公開の扱いは変わらない。
+- 変化があれば前回の公開から15分で公開を試みる扱いと、公開済みのコピーが無いか1時間より古いときの扱いは変わらない。
+- 根拠: mcs/core/maintenance.py、mcs/ingest/run_command_modes.py
+
+#### 更新後も患者ワークスペースが古いプログラムのまま動き続ける問題を修正
+
+- ワークスペースの起動設定に含める設定の要約に mcs/ 配下のプログラム（画面のファイルを含む。キャッシュは除く）を加え、変わったときに既存の読み込み直し経路で再起動します。
+- 更新計画（plan）の restarts に local_chat を加え、ワークスペースを設定した Mac で mcs/ が変わる更新を示します（macOS 以外では示しません）。
+- Hermes の gateway と LINE WORKS アダプターが起動時に読む実行入口の固定処理（adapters/sdc）を、再起動が必要な変更の判定と、稼働中のサービスより新しいプログラムの診断に含めます。
+- 根拠: mcs/core/mcs_runtime.py、mcs/ops/update/update_planning.py、mcs/ops/services/service_management.py、mcs/ops/diagnostics/environment_diagnostics.py、mcs/ops/update/update_policy.py、docs/guides/UPGRADE_AGENT.md
 
 </details>
 
