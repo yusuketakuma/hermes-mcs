@@ -189,7 +189,8 @@ def _card_for(db, target, scope, now, *, force_scoped_key=False) -> int:
                                        ensure_ascii=False), now, found))
             return found
     key = _scoped_card_key(target["card_key"], scope, force=force_scoped_key)
-    row = db.execute("SELECT card_id,project_id,delivery_state,route_id "
+    row = db.execute("SELECT card_id,project_id,delivery_state,route_id,"
+                     "profile,application_id,guild_id,channel_id,team_id "
                      "FROM notification_cards WHERE card_key=?",
                      (key,)).fetchone()
     if row is not None and row["delivery_state"] == "revoked" and not (
@@ -207,7 +208,12 @@ def _card_for(db, target, scope, now, *, force_scoped_key=False) -> int:
         wanted_route = target.get("route_id", "default")
         # A route renamed with its destination unchanged reuses the card (the key
         # is scope-hashed); re-bind it to the live route id so renders can resolve it.
-        if row["route_id"] != wanted_route:
+        # Rows at a different destination keep their own route — an unscoped legacy
+        # key can collide across destinations, and rebinding those would misroute.
+        if row["route_id"] != wanted_route and scope is not None and all(
+                row[field] == scope.get(field) for field in
+                ("profile", "application_id", "guild_id", "channel_id", "team_id")
+                if scope.get(field) is not None):
             db.execute("UPDATE notification_cards SET route_id=?,updated_at=? WHERE card_id=?",
                        (wanted_route, now, row["card_id"]))
         return row["card_id"]

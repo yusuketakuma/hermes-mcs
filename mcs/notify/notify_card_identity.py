@@ -146,7 +146,11 @@ def batch_message_ids(card):
     if card["kind"] != "thread":
         return None
     try:
-        anchor = json.loads(card["anchor_key"] or "{}")
+        anchor_raw = card["anchor_key"]
+    except (KeyError, IndexError):
+        return None
+    try:
+        anchor = json.loads(anchor_raw or "{}")
     except (ValueError, TypeError, RecursionError):
         return None
     ids = anchor.get("batch_message_ids") if isinstance(anchor, dict) else None
