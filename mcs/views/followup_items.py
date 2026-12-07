@@ -67,9 +67,11 @@ def _desired(db, now):
         rows[f"own_unreacted:{post['message_id']}"] = dict(
             kind="own_unreacted", project_id=post["project_id"], message_id=post["message_id"], priority=20)
     import notify_levels
-    for pid in notify_levels.review_due(db, now):
+    for pid, deadline in notify_levels.review_due(db, now):
         if known(pid):
-            rows[f"notify_review:{pid}"] = dict(kind="notify_review", project_id=pid, priority=15)
+            # one item per review cycle: confirming this cycle must not reuse the last one's record
+            rows[f"notify_review:{pid}:{int(deadline)}"] = dict(
+                kind="notify_review", project_id=pid, priority=15)
     return rows
 
 
