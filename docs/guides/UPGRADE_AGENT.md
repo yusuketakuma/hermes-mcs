@@ -23,6 +23,12 @@ Hermes経由の導入・更新にはuvが必要です。Hermesのディレクト
 
 Hermesの固定版はMCS companionのcommit `2c08ca7ade8f867d07e4bff6581be54405b0c9d0` です。認識済みの旧固定版は `--reinstall` で移行します。変更のないPython 3.14対応の独自checkoutを使い続ける場合は、`plan` と `apply` の両方に `--keep-hermes-checkout <40桁のcommit>` を指定してください。checkoutの変更やcommitの不一致があれば計画の段階で停止します。
 
+### v1.4.0 へ更新するとき
+
+- 更新後に、使っている Hermes gateway（standalone では常駐処理）、LINE WORKS を使う場合は LINE WORKS アダプター、常駐のローカルチャット（`ai.mcs.local-chat`）を再起動します。再起動までは旧版のコードが通知の経路・まとめのカード・担当振分を処理します。
+- ローカルチャットは新しい版で在宅台帳（`data/homecare.db`）を初めて開いたときに、台帳の構造を新しい形（core migration 0005〜0013）へ移行します。移行した台帳は旧版では開けません。旧版へ戻すときは、更新前に取った在宅台帳のバックアップ（日次のローカルバックアップか更新前のコピー）から戻す必要があります。移行前の台帳のままでも通知は止まらず、施設まとめ・担当振分は台帳を読めないときと同じ扱い（患者ごと・共有経路）になります。
+- 台帳（ledger）を 1.3.6 へ戻すときは、1.4.0 が追加したトリガー `patient_signal_stats_artifacts_insert`・`patient_signal_stats_artifacts_update`・`patient_signal_stats_artifacts_delete` の3つを削除してから旧版で開きます。削除は§7の巻戻し・復元の手順の中で、承認を得て行ってください。
+
 > **この文書は AI エージェント（Claude Code / Codex / Devin 等）が読み込み、
 > 既存の MCS 導入を過去版（v1.0.0〜）から新しい版へ、データ移行を含めて
 > 更新するための実行手順書です。** 新規導入は [SETUP_AGENT.md](SETUP_AGENT.md)、
