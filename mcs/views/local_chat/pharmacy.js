@@ -1,7 +1,7 @@
 "use strict";
 // Pharmacy module screens: prescription history in the patient register and on the visit sheet.
 // Uses the core's el, api, hcPost and hc from homecare.js; routes live under api/hc/pharmacy/.
-const RX_LINE = [["drug_name", "薬剤名（必須）"], ["dose", "用量"], ["usage", "用法"], ["days", "日数", "number"], ["started_on", "配薬開始", "date"], ["ended_on", "配薬終了", "date"]];
+const RX_LINE = [["drug_name", "薬剤名（必須）"], ["dose", "用量"], ["usage", "用法"], ["days", "日数", "number"], ["started_on", "服用開始日", "date"], ["ended_on", "服用終了日", "date"]];
 function rxLineRow(line = {}) {
   const row = el("div", null, "rx-line"), inputs = el("div", null, "hc-inline"), picked = el("p", null, "hc-note"), choices = el("div", null, "rx-choices");
   for (const [key, label, type] of RX_LINE) {

@@ -241,9 +241,9 @@ def make_facility_dataset() -> dict:
                 "kind": "synthetic_special_care_home",
                 "building_count": 1,
                 "units": [
-                    {"unit_id": "A-U1", "name": "単位記号A-1", "display_order": 1},
-                    {"unit_id": "A-U2", "name": "単位記号A-2", "display_order": 2},
-                    {"unit_id": "A-U3", "name": "単位記号A-3", "display_order": 3},
+                    {"unit_id": "A-U1", "name": "ユニット記号A-1", "display_order": 1},
+                    {"unit_id": "A-U2", "name": "ユニット記号A-2", "display_order": 2},
+                    {"unit_id": "A-U3", "name": "ユニット記号A-3", "display_order": 3},
                 ],
                 "mcs_rooms": ["facility_group:FAC-SYN-A"],
             },
@@ -253,8 +253,8 @@ def make_facility_dataset() -> dict:
                 "kind": "synthetic_group_home",
                 "building_count": 1,
                 "units": [
-                    {"unit_id": "G-U1", "name": "単位記号G-1", "display_order": 1},
-                    {"unit_id": "G-U2", "name": "単位記号G-2", "display_order": 2},
+                    {"unit_id": "G-U1", "name": "ユニット記号G-1", "display_order": 1},
+                    {"unit_id": "G-U2", "name": "ユニット記号G-2", "display_order": 2},
                 ],
                 "mcs_rooms": ["facility_group:FAC-SYN-G"],
             },
@@ -343,24 +343,40 @@ def make_boundary_cases() -> list[dict]:
     def case(case_id, today, prescriptions, expected):
         return {"case_id": case_id, "today": today, "prescriptions": prescriptions, "expected": expected}
 
+    def rx(issued_on, days, institution, lines, **extra):
+        row = {"issued_on": issued_on, "days": days, "institution": institution, "lines": lines}
+        row.update(extra)
+        return row
+
+    def line(kind, days, **extra):
+        row = {"kind": kind, "days": days, "include_in_outlook": kind == "daily"}
+        row.update(extra)
+        return row
+
     return [
-        case("OUT-001", "2028-01-10", [{"issued_on": "2028-01-01", "days": 14, "institution": "医療機関記号A", "lines": [{"kind": "daily", "days": 14}]}], {"supply_end_on": "2028-01-14", "next_prescription_on": "2028-01-15", "flags": []}),
-        case("OUT-002", "2028-01-31", [{"issued_on": "2028-01-31", "days": 7, "institution": "医療機関記号A", "lines": [{"kind": "daily", "days": 7}]}], {"supply_end_on": "2028-02-06", "next_prescription_on": "2028-02-07", "flags": ["month_end"]}),
-        case("OUT-003", "2028-02-28", [{"issued_on": "2028-02-28", "days": 2, "institution": "医療機関記号A", "lines": [{"kind": "daily", "days": 2}]}], {"supply_end_on": "2028-02-29", "next_prescription_on": "2028-03-01", "flags": ["leap_day"]}),
-        case("OUT-004", "2028-01-10", [{"issued_on": "2028-01-01", "days": None, "institution": "医療機関記号A", "lines": [{"kind": "daily", "days": None}]}], {"supply_end_on": None, "next_prescription_on": None, "flags": ["days_missing"]}),
-        case("OUT-005", "2028-01-10", [{"issued_on": "2028-01-01", "days": 14, "institution": "医療機関記号A", "lines": [{"kind": "prn", "days": 14}]}], {"supply_end_on": None, "next_prescription_on": None, "flags": ["excluded_line_kind"]}),
-        case("OUT-006", "2028-01-10", [{"issued_on": "2028-01-01", "days": 30, "institution": "医療機関記号A", "lines": [{"kind": "external", "days": 30}]}], {"supply_end_on": None, "next_prescription_on": None, "flags": ["excluded_line_kind"]}),
-        case("OUT-007", "2028-01-10", [{"issued_on": "2028-01-01", "days": 14, "institution": "医療機関記号A", "lines": [{"kind": "daily", "days": 14}, {"kind": "daily", "days": 30}]}], {"supply_end_on": "2028-01-14", "next_prescription_on": "2028-01-15", "flags": ["days_vary"]}),
+        case("OUT-001", "2028-01-10", [rx("2028-01-01", 14, "医療機関記号A", [line("daily", 14, started_on="2028-01-04")])], {"supply_end_on": "2028-01-17", "next_prescription_on": "2028-01-18", "flags": []}),
+        case("OUT-002", "2028-02-02", [rx("2028-01-29", 7, "医療機関記号A", [line("daily", 7, started_on="2028-01-31")])], {"supply_end_on": "2028-02-06", "next_prescription_on": "2028-02-07", "flags": ["month_end"]}),
+        case("OUT-003", "2028-02-28", [rx("2028-02-27", 2, "医療機関記号A", [line("daily", 2, started_on="2028-02-28")])], {"supply_end_on": "2028-02-29", "next_prescription_on": "2028-03-01", "flags": ["leap_day"]}),
+        case("OUT-004", "2028-01-10", [rx("2028-01-01", 14, "医療機関記号A", [line("daily", 14)])], {"supply_end_on": None, "next_prescription_on": None, "flags": ["medication_start_missing"]}),
+        case("OUT-005", "2028-01-10", [rx("2028-01-01", 14, "医療機関記号A", [line("prn", 14, started_on="2028-01-04", include_in_outlook=False)])], {"supply_end_on": None, "next_prescription_on": None, "flags": ["excluded_line_kind"]}),
+        case("OUT-006", "2028-01-10", [rx("2028-01-01", 30, "医療機関記号A", [line("external", 30, started_on="2028-01-04", include_in_outlook=False), line("injection", 30, started_on="2028-01-04", include_in_outlook=False)])], {"supply_end_on": None, "next_prescription_on": None, "flags": ["excluded_line_kind"]}),
+        case("OUT-007", "2028-01-10", [rx("2028-01-01", 30, "医療機関記号A", [line("daily", 14, started_on="2028-01-04"), line("daily", 30, started_on="2028-01-06")])], {"supply_end_on": "2028-01-17", "next_prescription_on": "2028-01-18", "flags": ["days_vary", "start_dates_vary"]}),
         case("OUT-008", "2028-01-10", [
-            {"issued_on": "2028-01-01", "days": 14, "institution": "医療機関記号A", "lines": [{"kind": "daily", "days": 14}]},
-            {"issued_on": "2028-01-03", "days": 7, "institution": "医療機関記号B", "lines": [{"kind": "daily", "days": 7}]},
-        ], {"by_institution": {"医療機関記号A": "2028-01-15", "医療機関記号B": "2028-01-10"}, "flags": ["multiple_institutions"]}),
-        case("OUT-009", "2028-01-10", [{"issued_on": "2028-01-08", "days": 7, "institution": "医療機関記号A", "cancelled": True, "lines": [{"kind": "daily", "days": 7}]}], {"supply_end_on": None, "next_prescription_on": None, "flags": ["cancelled"]}),
-        case("OUT-010", "2028-01-10", [{"issued_on": "2028-01-20", "days": 7, "institution": "医療機関記号A", "lines": [{"kind": "daily", "days": 7}]}], {"supply_end_on": "2028-01-26", "next_prescription_on": "2028-01-27", "flags": ["future_issued_on"]}),
-        case("OUT-011", "2028-01-10", [{"issued_on": "2028-01-01", "days": 4, "institution": "医療機関記号A", "lines": [{"kind": "weekly", "days": 4, "dose_count_unit": "times"}]}], {"supply_end_on": None, "next_prescription_on": None, "flags": ["dose_count_not_days"]}),
-        case("OUT-012", "2028-01-10", [{"issued_on": "2028-01-01", "days": 14, "institution": "医療機関記号A", "manual_next_on": "2028-01-13", "lines": [{"kind": "daily", "days": 14}]}], {"next_prescription_on": "2028-01-13", "flags": ["manual_override"]}),
-        case("OUT-013", "2028-01-10", [{"issued_on": "2028-01-01", "days": 14, "institution": "医療機関記号A", "lines": [{"kind": "daily", "days": 14, "ended_on": "2028-01-17"}]}], {"supply_end_on": "2028-01-17", "next_prescription_on": "2028-01-18", "flags": ["dispensed_period"]}),
-        case("OUT-014", "2028-01-10", [{"issued_on": "2028-01-01", "days": 14, "institution": "医療機関記号A", "lines": [{"kind": "daily", "days": 14, "started_on": "2028-01-04"}]}], {"supply_end_on": "2028-01-17", "next_prescription_on": "2028-01-18", "flags": ["dispensed_period"]}),
+            rx("2028-01-01", 14, "医療機関記号A", [line("daily", 14, started_on="2028-01-04")]),
+            rx("2028-01-03", 7, "医療機関記号B", [line("daily", 7, started_on="2028-01-05")]),
+        ], {"by_institution": {"医療機関記号A": "2028-01-18", "医療機関記号B": "2028-01-12"}, "flags": ["multiple_institutions"]}),
+        case("OUT-009", "2028-01-10", [rx("2028-01-08", 7, "医療機関記号A", [line("daily", 7, started_on="2028-01-09")], cancelled=True)], {"supply_end_on": None, "next_prescription_on": None, "flags": ["cancelled"]}),
+        case("OUT-010", "2028-01-10", [rx("2028-01-01", 14, "医療機関記号A", [line("prn", 14, started_on="2028-01-04", include_in_outlook=True)])], {"supply_end_on": "2028-01-17", "next_prescription_on": "2028-01-18", "flags": ["included_line_kind_exception"]}),
+        case("OUT-011", "2028-01-10", [rx("2028-01-01", 4, "医療機関記号A", [line("weekly", 4, started_on="2028-01-04", dose_count_unit="times", include_in_outlook=False)])], {"supply_end_on": None, "next_prescription_on": None, "flags": ["dose_count_not_days"]}),
+        case("OUT-012", "2028-01-10", [rx("2028-01-01", 14, "医療機関記号A", [line("daily", 14, started_on="2028-01-04")], manual_next_on="2028-01-13")], {"next_prescription_on": "2028-01-13", "flags": ["manual_override"]}),
+        case("OUT-013", "2028-01-10", [
+            rx("2028-01-01", 14, "医療機関記号A", [line("daily", 14, started_on="2028-01-04")], prescription_kind="regular"),
+            rx("2028-01-06", 3, "医療機関記号A", [line("daily", 3, started_on="2028-01-07")], prescription_kind="temporary"),
+        ], {"regular_supply_end_on": "2028-01-17", "regular_next_prescription_on": "2028-01-18", "temporary_supply_end_on": "2028-01-09", "flags": ["temporary_does_not_replace"]}),
+        case("OUT-014", "2028-01-10", [rx("2028-01-01", 14, "医療機関記号A", [
+            line("daily", 14, started_on="2028-01-04", drug_name="合成薬R-01", residual_use=True, residual_units=42, used_units=6, daily_units=3),
+            line("daily", 14, started_on="2028-01-04", drug_name="合成薬R-02", residual_use=False, residual_units=20, used_units=6, daily_units=1),
+        ])], {"residual_units_by_drug": {"合成薬R-01": 36, "合成薬R-02": 20}, "confirmation_state": "pharmacist_confirmation_required", "flags": ["residual_use_per_drug", "residual_auto_decrement", "pharmacist_confirmation_required"]}),
     ]
 
 
@@ -397,6 +413,8 @@ def make_visit_schedule_dataset() -> dict:
             institution = "医療機関記号A" if index % 7 else "医療機関記号A（表記揺れ）"
             line_count = 30 if index == 4 else 1 + (index % 3)
             lines = []
+            from datetime import date, timedelta
+            medication_started_on = (date.fromisoformat(issued_on) + timedelta(days=1)).isoformat()
             for position in range(1, line_count + 1):
                 kind = "daily"
                 if index % 9 == 0 and position == 1:
@@ -411,6 +429,9 @@ def make_visit_schedule_dataset() -> dict:
                     "kind": kind,
                     "usage": ("朝食後" if position % 4 == 1 else "昼食後" if position % 4 == 2 else "夕食後" if position % 4 == 3 else "眠前"),
                     "days": days,
+                    "started_on": medication_started_on if position != 3 else (date.fromisoformat(medication_started_on) + timedelta(days=1)).isoformat(),
+                    "include_in_outlook": kind == "daily",
+                    "residual_use": position == 1 and index % 4 == 0,
                 })
             prescriptions.append({
                 "prescription_id": f"RX{index + 1:03d}-{script_index}",
@@ -432,7 +453,7 @@ def make_visit_schedule_dataset() -> dict:
         "prescriber": "医師記号D-01",
         "kind": "regular",
         "cancelled": False,
-        "lines": [{"position": 1, "drug_name": "合成薬LEAP", "kind": "daily", "usage": "朝食後", "days": 2}],
+        "lines": [{"position": 1, "drug_name": "合成薬LEAP", "kind": "daily", "usage": "朝食後", "days": 2, "started_on": "2028-02-28", "include_in_outlook": True, "residual_use": False}],
     })
 
     schedule_examples = [

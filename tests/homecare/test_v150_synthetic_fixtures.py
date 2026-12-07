@@ -75,13 +75,18 @@ def test_visit_schedule_fixture_covers_prescription_and_schedule_boundaries():
     assert boundary_ids == {f"OUT-{index:03d}" for index in range(1, 15)}
     flags = {flag for case in data["prescription_outlook_boundary_cases"] for flag in case["expected"].get("flags", [])}
     assert {
-        "month_end", "leap_day", "days_missing", "excluded_line_kind", "days_vary", "multiple_institutions",
-        "cancelled", "future_issued_on", "dose_count_not_days", "manual_override", "dispensed_period",
+        "month_end", "leap_day", "medication_start_missing", "excluded_line_kind", "days_vary", "start_dates_vary",
+        "multiple_institutions", "cancelled", "included_line_kind_exception", "dose_count_not_days", "manual_override",
+        "temporary_does_not_replace", "residual_use_per_drug", "residual_auto_decrement", "pharmacist_confirmation_required",
     } <= flags
     assert any(len(prescription["lines"]) == 30 for prescription in data["prescriptions"])
     assert any(prescription["days"] == 365 for prescription in data["prescriptions"])
     assert any(prescription["issued_on"] == "2028-02-28" for prescription in data["prescriptions"])
     assert any(prescription["cancelled"] for prescription in data["prescriptions"])
+    assert any(prescription["kind"] == "temporary" for prescription in data["prescriptions"])
+    assert any(prescription["kind"] == "regular" for prescription in data["prescriptions"])
+    assert any(line.get("started_on") for prescription in data["prescriptions"] for line in prescription["lines"])
+    assert any(line.get("residual_use") for prescription in data["prescriptions"] for line in prescription["lines"])
     assert any("表記揺れ" in prescription["institution"] for prescription in data["prescriptions"])
     schedule_flags = {case["expected_flag"] for case in data["schedule_examples"]}
     assert {

@@ -36,9 +36,9 @@ const HC_ERRORS = {version_conflict: "ほかの人が先に更新しました。
   already_absent: "この期間に重なる入院・外泊・休止が、すでに登録されています。",
   round_not_planned: "この巡回はすでに実施か取り消しになっています。読み直してください。",
   round_has_done_visits: "実施済みの訪問がある巡回は取り消せません。",
-  round_already_planned: "同じ施設・単位・日付・開始時刻の巡回がすでに登録されています。画面を読み直して確かめてください。",
+  round_already_planned: "同じ施設・ユニット・日付・開始時刻の巡回がすでに登録されています。画面を読み直して確かめてください。",
   round_has_no_visits: "この巡回の訪問はすべて中止になっているため、実施済みにできません。取り消すか、入居者を追加してください。",
-  unit_in_use: "この単位にはまだ入居者がいます。先に単位を移すか退去を記録してください。",
+  unit_in_use: "このユニットにはまだ入居者がいます。先にユニットを移すか退去を記録してください。",
   facility_in_use: "この施設にはまだ入居者がいます。先に退去を記録してください。",
   batch_stale: "確認のあとで予定が変わりました。読み直してから、もう一度確かめてください。",
   batch_already_reverted: "このまとめ操作は、すでに元に戻されています。",
@@ -1421,7 +1421,7 @@ function facilityCandidateCard(group) {
   const box = el("article", null, "card");
   const form = el("form", null, "hc-form");
   const name = el("input"); name.placeholder = "施設名"; name.value = group.residence_prefix || ""; name.required = true; name.maxLength = 100; name.setAttribute("aria-label", "施設名");
-  const unit = el("input"); unit.placeholder = "単位名（任意）"; unit.maxLength = 100; unit.setAttribute("aria-label", "単位名（任意）");
+  const unit = el("input"); unit.placeholder = "ユニット名（任意）"; unit.maxLength = 100; unit.setAttribute("aria-label", "ユニット名（任意）");
   const first = el("input"); first.type = "date"; first.value = siteToday(); first.required = true; first.setAttribute("aria-label", "入居開始日");
   const rows = el("div", null, "hc-checks"), picks = [];
   for (const patient of group.patients) {
@@ -1495,8 +1495,8 @@ function facilityCard(facility, patients) {
     row.append(el("span", name(stay)), el("span", [unitName.get(stay.unit_id), stay.room_label, when].filter(Boolean).join("・"), "hc-quiet"));
     if (stay.absence_kind) row.append(el("span", absentLabel(stay.absence_kind), "visit-caution"));
     if (!stay.ended_on) {
-      const unitEdit = pickList([["", "単位なし"], ...facility.units.filter(unit => unit.active || unit.unit_id === stay.unit_id).map(unit => [unit.unit_id, unit.name])]);
-      unitEdit.value = stay.unit_id == null ? "" : String(stay.unit_id); unitEdit.setAttribute("aria-label", "単位");
+      const unitEdit = pickList([["", "ユニットなし"], ...facility.units.filter(unit => unit.active || unit.unit_id === stay.unit_id).map(unit => [unit.unit_id, unit.name])]);
+      unitEdit.value = stay.unit_id == null ? "" : String(stay.unit_id); unitEdit.setAttribute("aria-label", "ユニット");
       const roomEdit = el("input"); roomEdit.value = stay.room_label || ""; roomEdit.placeholder = "居室"; roomEdit.maxLength = 30; roomEdit.setAttribute("aria-label", "居室");
       const orderEdit = el("input"); orderEdit.type = "number"; orderEdit.min = "1"; orderEdit.max = "9999"; orderEdit.value = stay.round_order || ""; orderEdit.placeholder = "巡回順"; orderEdit.setAttribute("aria-label", "巡回順");
       const save = el("button", "入居を保存", "text-button"); save.type = "button";
@@ -1514,7 +1514,7 @@ function facilityCard(facility, patients) {
   }
   const moveIn = el("form", null, "hc-inline");
   const who = pickList([["", "入居する患者"], ...patients.map(row => [row.patient_id, row.name])]); who.required = true;
-  const unit = pickList([["", "単位なし"], ...activeUnits.map(row => [row.unit_id, row.name])]);
+  const unit = pickList([["", "ユニットなし"], ...activeUnits.map(row => [row.unit_id, row.name])]);
   const first = el("input"); first.type = "date"; first.value = today; first.required = true; first.setAttribute("aria-label", "入居の開始日");
   const room = el("input"); room.placeholder = "居室"; room.maxLength = 30; room.setAttribute("aria-label", "居室");
   const order = el("input"); order.type = "number"; order.min = "1"; order.max = "9999"; order.placeholder = "巡回順"; order.setAttribute("aria-label", "巡回順");
@@ -1547,13 +1547,13 @@ function facilityCard(facility, patients) {
 // The facility's units in display order: rename, reorder, end or reopen each; a new one is added below.
 function unitList(facility) {
   const box = el("div", null, "facility-units");
-  box.append(el("h4", "単位・棟・フロア"));
+  box.append(el("h4", "ユニット・棟・フロア"));
   for (const row of facility.units) {
     const form = el("form", null, "hc-inline");
-    const name = el("input"); name.value = row.name; name.maxLength = 100; name.required = true; name.setAttribute("aria-label", "単位名");
-    const order = el("input"); order.type = "number"; order.min = "1"; order.max = "9999"; order.value = row.sort_order || ""; order.placeholder = "表示順"; order.setAttribute("aria-label", "単位の表示順");
-    const save = el("button", "単位を保存", "text-button"); save.type = "submit";
-    const toggle = el("button", row.active ? "単位を終える" : "単位を再開する", "text-button"); toggle.type = "button";
+    const name = el("input"); name.value = row.name; name.maxLength = 100; name.required = true; name.setAttribute("aria-label", "ユニット名");
+    const order = el("input"); order.type = "number"; order.min = "1"; order.max = "9999"; order.value = row.sort_order || ""; order.placeholder = "表示順"; order.setAttribute("aria-label", "ユニットの表示順");
+    const save = el("button", "ユニットを保存", "text-button"); save.type = "submit";
+    const toggle = el("button", row.active ? "ユニットを終える" : "ユニットを再開する", "text-button"); toggle.type = "button";
     toggle.onclick = () => facilityWrite("unit.update", {id: row.unit_id, values: {active: row.active ? 0 : 1}});
     form.append(name, order, save, toggle);
     if (!row.active) form.append(el("span", "利用終了", "hc-quiet"));
@@ -1564,9 +1564,9 @@ function unitList(facility) {
     box.append(form);
   }
   const unitForm = el("form", null, "hc-inline");
-  const newUnit = el("input"); newUnit.placeholder = "単位・棟・フロア名"; newUnit.maxLength = 100; newUnit.setAttribute("aria-label", "新しい単位名");
-  const unitOrder = el("input"); unitOrder.type = "number"; unitOrder.min = "1"; unitOrder.max = "9999"; unitOrder.placeholder = "表示順"; unitOrder.setAttribute("aria-label", "単位の表示順");
-  const unitSubmit = el("button", "単位を登録"); unitSubmit.type = "submit";
+  const newUnit = el("input"); newUnit.placeholder = "ユニット・棟・フロア名"; newUnit.maxLength = 100; newUnit.setAttribute("aria-label", "新しいユニット名");
+  const unitOrder = el("input"); unitOrder.type = "number"; unitOrder.min = "1"; unitOrder.max = "9999"; unitOrder.placeholder = "表示順"; unitOrder.setAttribute("aria-label", "ユニットの表示順");
+  const unitSubmit = el("button", "ユニットを登録"); unitSubmit.type = "submit";
   unitForm.append(newUnit, unitOrder, unitSubmit);
   unitForm.onsubmit = event => {
     event.preventDefault();
@@ -1581,18 +1581,18 @@ function unitList(facility) {
 // residents absent that day start unchecked and carry the absence kind.
 function roundForm(facility) {
   const units = facility.units.filter(row => row.active);
-  if (!units.length) return el("p", "単位を登録すると、その日に訪問診療する単位ごとの巡回を作れます。", "hc-quiet");
+  if (!units.length) return el("p", "ユニットを登録すると、その日に訪問診療するユニットごとの巡回を作れます。", "hc-quiet");
   const form = el("form", null, "hc-form round-form"), grid = el("div", null, "hc-inline"), message = el("p", null, "state-note");
   const date = el("input"); date.type = "date"; date.value = siteToday(); date.required = true; date.setAttribute("aria-label", "巡回日");
   const time = el("input"); time.type = "time"; time.setAttribute("aria-label", "開始時刻");
-  const unit = pickList(units.map(row => [row.unit_id, row.name])); unit.value = String(units[0].unit_id); unit.required = true; unit.setAttribute("aria-label", "巡回する単位");
+  const unit = pickList(units.map(row => [row.unit_id, row.name])); unit.value = String(units[0].unit_id); unit.required = true; unit.setAttribute("aria-label", "巡回するユニット");
   const staff = field(["staff", "担当", "staff"], null, `round-${facility.facility_id}`).querySelector("select"); staff.setAttribute("aria-label", "担当");
   const kindChoices = Object.fromEntries(Object.entries(hc.meta.visit_kinds || {}).map(([key, label]) => [key, label]));
   const kind = field(["kind", "訪問種別", "select", kindChoices], Object.keys(kindChoices)[0], `round-${facility.facility_id}`).querySelector("select"); kind.setAttribute("aria-label", "訪問種別");
   const note = el("input"); note.placeholder = "巡回メモ"; note.maxLength = 500; note.setAttribute("aria-label", "巡回メモ");
   grid.append(unit, date, time, staff, kind, note);
   const choices = el("div", null, "hc-checks round-residents");
-  const submit = el("button", "この単位の巡回を登録", "button button-primary"); submit.type = "submit";
+  const submit = el("button", "このユニットの巡回を登録", "button button-primary"); submit.type = "submit";
   let request = 0, names = new Map();
   const residents = async () => {
     const turn = ++request; submit.disabled = true; names = new Map();
@@ -1600,7 +1600,7 @@ function roundForm(facility) {
     choices.replaceChildren(el("p", "入居者を読込中…", "hc-quiet"));
     let data;
     try {data = await api("hc/round-candidates", {facility: facility.facility_id, unit: unit.value, date: date.value});}
-    catch {if (turn === request) choices.replaceChildren(el("p", "この日の入居者を読み込めませんでした。単位か日付を選び直してください。", "state-note")); return;}
+    catch {if (turn === request) choices.replaceChildren(el("p", "この日の入居者を読み込めませんでした。ユニットか日付を選び直してください。", "state-note")); return;}
     if (turn !== request) return;
     const label = residentNamer(data.items);
     names = new Map(data.items.map(row => [row.patient_id, row.name]));
@@ -1609,11 +1609,11 @@ function roundForm(facility) {
       item.append(check, el("span", [label(row), row.room_label].filter(Boolean).join("・")));
       if (row.absence_kind) item.append(el("span", absentLabel(row.absence_kind), "visit-caution"));
       return item;
-    }) : [el("p", "この日にこの単位に入居している人はいません。", "hc-quiet")]));
+    }) : [el("p", "この日にこのユニットに入居している人はいません。", "hc-quiet")]));
     submit.disabled = !data.items.length;
   };
   unit.addEventListener("change", residents); date.addEventListener("change", residents);
-  form.append(el("h4", "単位ごとの訪問診療"), grid, choices, submit, message);
+  form.append(el("h4", "ユニットごとの訪問診療"), grid, choices, submit, message);
   form.onsubmit = async event => {
     event.preventDefault(); message.replaceChildren();
     const patientIds = [...choices.querySelectorAll("input")].filter(input => input.checked).map(input => Number(input.value));
@@ -1756,7 +1756,7 @@ async function loadScopeBar() {
   select.replaceChildren(new Option("全体", "all"), new Option("自分の担当", "mine"), new Option("個人宅", "home"));
   for (const facility of facilities) {
     select.append(new Option(`施設: ${facility.name}`, `facility:${facility.facility_id}`));
-    for (const unit of facility.units || []) if (unit.active) select.append(new Option(`単位: ${facility.name} ${unit.name}`, `unit:${unit.unit_id}`));
+    for (const unit of facility.units || []) if (unit.active) select.append(new Option(`ユニット: ${facility.name} ${unit.name}`, `unit:${unit.unit_id}`));
   }
   if (![...select.options].some(option => option.value === hc.scope)) hc.scope = "all";
   select.value = hc.scope;
