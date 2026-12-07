@@ -30,7 +30,12 @@ import pharmacy_prescriptions as prescriptions
 import local_chat_homecare as hc
 import mcs_local_chat as chat
 
-REGISTRY = homecare_catalog.registry(["pharmacy"])
+import homecare_testkit
+
+REGISTRY = homecare_testkit.REGISTRY
+first_staff = homecare_testkit.first_staff
+staff = homecare_testkit.staff
+patient = homecare_testkit.patient
 
 
 @pytest.fixture
@@ -38,21 +43,6 @@ def db(tmp_path):
     connection = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
     yield connection
     connection.close()
-
-
-def first_staff(db, **values):
-    return records.create(db, "staff", {"name": "合成 薬剤師", "qualifications": ["pharmacy.pharmacist"], **values},
-                          actor=None, registry=REGISTRY)
-
-
-def staff(db, actor, name="合成 事務", codes=("core.clerk",), **values):
-    return records.create(db, "staff", {"name": name, "qualifications": list(codes), **values},
-                          actor=actor, registry=REGISTRY)
-
-
-def patient(db, actor, **values):
-    return records.create(db, "patient", {"name": "合成 花子", "kana": "ゴウセイ ハナコ", "phone": "000-0000-0000", **values},
-                          actor=actor, registry=REGISTRY)
 
 
 def test_modules_declare_only_their_own_namespace_and_unknown_modules_are_refused():

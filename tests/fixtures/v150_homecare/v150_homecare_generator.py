@@ -380,13 +380,14 @@ def make_boundary_cases() -> list[dict]:
     ]
 
 
-def make_visit_schedule_dataset() -> dict:
+def make_visit_schedule_dataset(individual_patients=40) -> dict:
     patients = []
-    for index in range(40):
+    facility_patients = 16
+    for index in range(individual_patients + facility_patients):
         facility_id = None
-        if index >= 32:
+        if index >= individual_patients + 8:
             facility_id = "FAC-SYN-G"
-        elif index >= 24:
+        elif index >= individual_patients:
             facility_id = "FAC-SYN-A"
         patients.append({
             "patient_id": f"HC{index + 1:03d}",
@@ -400,7 +401,8 @@ def make_visit_schedule_dataset() -> dict:
     prescriptions = []
     for index, patient in enumerate(patients):
         if index % 5 == 0:
-            series = [("2027-11-06", 28), ("2027-12-04", 28), ("2028-01-01", 28)]
+            # A twelve-week series across the year boundary. The dates are fixed so tests pass `today` explicitly.
+            series = [("2027-11-06", 28), ("2027-12-04", 28), ("2028-01-01", 28), ("2028-01-29", 28)]
         elif index % 5 == 1:
             series = [("2027-12-15", 14), ("2027-12-29", 30)]
         elif index % 5 == 2:
@@ -455,6 +457,41 @@ def make_visit_schedule_dataset() -> dict:
         "cancelled": False,
         "lines": [{"position": 1, "drug_name": "合成薬LEAP", "kind": "daily", "usage": "朝食後", "days": 2, "started_on": "2028-02-28", "include_in_outlook": True, "residual_use": False}],
     })
+    prescriptions.extend([
+        {
+            "prescription_id": "RX-SAMEDAY-001",
+            "patient_id": "HC002",
+            "issued_on": "2028-01-03",
+            "days": 14,
+            "institution": "医療機関記号A",
+            "prescriber": "医師記号D-01",
+            "kind": "regular",
+            "cancelled": False,
+            "lines": [{"position": 1, "drug_name": "合成薬SD-01", "kind": "daily", "usage": "朝食後", "days": 14, "started_on": "2028-01-04", "include_in_outlook": True, "residual_use": False}],
+        },
+        {
+            "prescription_id": "RX-SAMEDAY-002",
+            "patient_id": "HC002",
+            "issued_on": "2028-01-03",
+            "days": 7,
+            "institution": "医療機関記号B",
+            "prescriber": "医師記号D-02",
+            "kind": "temporary",
+            "cancelled": False,
+            "lines": [{"position": 1, "drug_name": "合成薬SD-02", "kind": "daily", "usage": "夕食後", "days": 7, "started_on": "2028-01-04", "include_in_outlook": True, "residual_use": False}],
+        },
+        {
+            "prescription_id": "RX-YEAREND-001",
+            "patient_id": "HC003",
+            "issued_on": "2027-12-30",
+            "days": 14,
+            "institution": "医療機関記号A",
+            "prescriber": "医師記号D-01",
+            "kind": "regular",
+            "cancelled": False,
+            "lines": [{"position": 1, "drug_name": "合成薬YE-01", "kind": "daily", "usage": "朝食後", "days": 14, "started_on": "2027-12-31", "include_in_outlook": True, "residual_use": False}],
+        },
+    ])
 
     schedule_examples = [
         {"case_id": "SCH-001", "kind": "overlap", "expected_flag": "staff_overlap"},
@@ -486,13 +523,39 @@ def make_visit_schedule_dataset() -> dict:
             "gold_candidates": [{"kind": "absence.end.review", "patient_id": "HC003", "confidence_target": "hearsay"}],
         },
     ]
+    document_examples = [
+        {
+            "case_id": "DOC-RX-001",
+            "document_kind": "prescription",
+            "text": "【合成処方箋】台帳記号001 医療機関記号A 合成薬D-01 14日分 朝食後 服用開始2028-01-04",
+            "gold_candidates": [{"kind": "prescription.draft", "patient_id": "HC001", "started_on": "2028-01-04", "days": 14}],
+        },
+        {
+            "case_id": "DOC-INST-001",
+            "document_kind": "nursing_instruction",
+            "text": "【合成指示書】台帳記号002 訪問看護の指示期間は2028-01-31まで。",
+            "gold_candidates": [{"kind": "schedule.notice", "patient_id": "HC002", "due_on": "2028-01-31"}],
+        },
+        {
+            "case_id": "DOC-CARE-001",
+            "document_kind": "care_plan",
+            "text": "【合成ケアプラン】台帳記号003 週1回の訪問。家族への連絡は事前確認。",
+            "gold_candidates": [{"kind": "care_context.note", "patient_id": "HC003", "frequency": "weekly"}],
+        },
+    ]
     return {
         "schema": "hermes-mcs.visit-schedule-synthetic.v1",
         "synthetic": True,
         "notice": NOTICE,
         "seed": SEED,
         "base_date": BASE_DATE,
-        "scale": {"patients": 40, "staff": 8, "weeks": 12, "individual_home_patients": 24, "facility_patients": 16},
+        "scale": {
+            "patients": len(patients),
+            "staff": 8,
+            "weeks": 12,
+            "individual_home_patients": individual_patients,
+            "facility_patients": facility_patients,
+        },
         "staff": [{"staff_id": f"STF-SYN-V{index:02d}", "display_name": f"職員記号V-{index:02d}", "role": "pharmacist" if index <= 5 else "office"} for index in range(1, 9)],
         "patients": patients,
         "facilities_ref": "evaluation/v150_homecare/facility_synthetic.json",
@@ -500,6 +563,7 @@ def make_visit_schedule_dataset() -> dict:
         "prescription_outlook_boundary_cases": make_boundary_cases(),
         "schedule_examples": schedule_examples,
         "inference_examples": inference_examples,
+        "document_examples": document_examples,
         "generation": {"deterministic": True, "date_rule": "all dates are fixed absolute dates derived from the fixed base date"},
     }
 
@@ -531,14 +595,14 @@ def make_import_files() -> dict[str, bytes]:
     }
 
 
-def write_all(output: Path) -> dict:
+def write_all(output: Path, individual_patients=40) -> dict:
     output.mkdir(parents=True, exist_ok=True)
     import_dir = output.parent / "v150_import_files"
     import_dir.mkdir(parents=True, exist_ok=True)
     artifacts = {
         "facility_synthetic.json": canonical(make_facility_dataset()).encode("utf-8"),
         "resident_matching_cases.json": canonical(make_matching_cases()).encode("utf-8"),
-        "visit_schedule_synthetic.json": canonical(make_visit_schedule_dataset()).encode("utf-8"),
+        "visit_schedule_synthetic.json": canonical(make_visit_schedule_dataset(individual_patients)).encode("utf-8"),
     }
     for name, data in artifacts.items():
         (output / name).write_bytes(data)
@@ -591,13 +655,17 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=Path, default=Path(__file__).resolve().parents[3] / "evaluation" / "v150_homecare")
     parser.add_argument("--check", action="store_true")
+    parser.add_argument("--individual-patients", type=int, default=40,
+                        help="scale of the generated business; the checked default is 40 individual-home patients")
     args = parser.parse_args()
+    if args.individual_patients < 40:
+        parser.error("--individual-patients must be at least 40 so the fixed edge cases remain present")
     if not args.check:
-        write_all(args.output)
+        write_all(args.output, individual_patients=args.individual_patients)
         return 0
     with tempfile.TemporaryDirectory() as tmp:
         generated = Path(tmp) / "v150_homecare"
-        write_all(generated)
+        write_all(generated, individual_patients=args.individual_patients)
         problems = compare_trees(generated, args.output)
         problems += compare_trees(generated.parent / "v150_import_files", args.output.parent / "v150_import_files")
     if problems:
