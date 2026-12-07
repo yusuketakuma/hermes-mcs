@@ -325,7 +325,14 @@ def _release_frozen_intents(db, card_id, now) -> None:
     for event_id in events:
         db.execute("UPDATE notification_intent_cards SET state='suppressed' "
                    "WHERE event_id=? AND card_id=? AND state='pending'", (event_id, card_id))
-        complete_intent(db, event_id, now)
+        # Accepted when the other cards were delivered, not when this card stopped:
+        # the urgent re-notice and escalation count from the first delivery.
+        delivered_at = db.execute(
+            """SELECT MAX(a.finished_at) FROM notification_intent_cards i
+               JOIN notification_delivery_attempts a ON a.delivery_id=i.delivery_id
+               WHERE i.event_id=? AND i.state='delivered' AND a.state='delivered'""",
+            (event_id,)).fetchone()[0]
+        complete_intent(db, event_id, delivered_at if delivered_at is not None else now)
 
 
 def _render_needed(db, card, latest, gens, cfg, now, force, waiting=frozenset(),

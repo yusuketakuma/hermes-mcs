@@ -615,3 +615,21 @@ def test_a_reply_after_the_freeze_is_not_held_for_the_stopped_card(led, tmp_path
     _land(led, cfg, shared)
     assert _outbox_state(led, event["event_id"]) == "accepted"
     hc.close()
+
+
+def test_shared_delivery_before_the_freeze_keeps_its_own_acceptance_time(led, tmp_path, monkeypatch):
+    """The urgent escalation and re-notice count from the shared card's delivery, not the freeze."""
+    import notify_urgent
+    hc, cfg, event_id, card_id = _reply_waiting_at_the_freeze(led, tmp_path, monkeypatch, "keep")
+    shared = _card_row(led, "ch1")["card_id"]
+    _render_now(led, cfg, shared, NOW + 2)
+    _land(led, cfg, shared)           # receipts land at NOW
+    assert _outbox_state(led, event_id) == "pending"
+    _render_now(led, cfg, card_id, NOW + 50)
+    assert _intent_state(led, event_id, card_id) == "suppressed"
+    accepted_at = led.db.execute("SELECT updated_at FROM notify_outbox WHERE event_id=?", (event_id,)).fetchone()[0]
+    assert _outbox_state(led, event_id) == "accepted" and accepted_at == NOW
+    base, _initial = notify_urgent._base(led.db, {"project_id": 1, "message_id": 102, "content_hash": None},
+                                         NOW + 60)
+    assert base["event_id"] == event_id and base["updated_at"] == NOW
+    hc.close()
