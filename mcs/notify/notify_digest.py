@@ -510,7 +510,11 @@ def build(db, cfg, since: float, until: float, flt=None, *,
                 _own_unreacted(db, until, ok, room, self_id), fold=True)
 
     import notify_levels
-    due_review = [pid for pid in notify_levels.review_due(db, until) if ok(pid)]
+    try:
+        due_review = [pid for pid, _deadline in notify_levels.review_due(db, until) if ok(pid)]
+    except sqlite3.OperationalError:
+        # pre-v13 snapshots carry no patient_notify_levels table — the section is simply absent
+        due_review = []
     section(f"通知レベルの見直し {len(due_review)}件", [
         (f"・{room(pid)}", {pid}) for pid in due_review], fold=True)
 
