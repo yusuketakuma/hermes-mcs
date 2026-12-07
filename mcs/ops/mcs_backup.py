@@ -62,6 +62,7 @@ from safe_io import fdopen_owned  # noqa: E402
 import notify_spool
 from lifecycle_io import store_keychain  # noqa: E402
 import backup_evidence  # noqa: E402
+import backup_receipt_notice  # noqa: E402
 import held_restore  # noqa: E402
 
 MAGIC = b"MCSBKP1\n"
@@ -921,6 +922,8 @@ def main(argv: list[str] | None = None, *,
                     result = verify(args.bundle, args.sha256, policy, lambda: key,
                                     drill_destination=args.destination
                                     if args.action == "drill" else None)
+                if args.action == "offsite":
+                    backup_receipt_notice.write_receipt_handoff(str(records.root), result)
                 backup_evidence.record_success(records, state, args.action, result,
                                 key_source="keychain" if args.keychain else "key_fd",
                                 destination=args.destination if args.action in ("drill", "restore") else None,

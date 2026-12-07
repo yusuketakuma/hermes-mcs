@@ -865,6 +865,9 @@ def flush(ledger, limit: int = 10, deadline: float | None = None, *, arrivals_af
     cfg = _config()
     res = {"sent": 0, "failed": 0, "skipped": 0, "suppressed": 0, "batched": 0,
            "parked": 0}
+    import backup_receipt_notice
+    import notify_spool
+    backup_receipt_notice.enqueue_receipt_handoffs(ledger, notify_spool.data_root(ledger))
     import notify_batch
     released = notify_batch.release_immediate(ledger, cfg, time.time())
     if released:
@@ -1017,7 +1020,7 @@ def flush(ledger, limit: int = 10, deadline: float | None = None, *, arrivals_af
             res["failed"] += 1
             continue
         try:
-            aggregate_action, aggregate_event, aggregated_count = notify_ops_aggregation.prepare_update_notice(ledger, ev)
+            aggregate_action, aggregate_event, aggregated_count = notify_ops_aggregation.prepare_operational_notice(ledger, ev)
         except sqlite3.OperationalError as exc:
             if "locked" not in str(exc).lower():
                 raise

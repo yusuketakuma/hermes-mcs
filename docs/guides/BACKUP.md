@@ -316,11 +316,35 @@ ledger だけの新しい backup を作らず失敗する。
 homecare を使う環境では `--snapshot-dir` の日次backup形を使う。
 v2 では ledger と homecare の平文サイズ合計を `max_snapshot_bytes` に対して検査する。
 
-成功の receipt は stdout と `backup_state.json` に保存される。
+成功の receipt は stdout と `backup_state.json` に保存される。backup CLI は通知先へ
+直接送信せず、保存ごとの控えだけを私有の `backup_receipt_notices/` へ原子的に残す。
+この控えを私有記録へ残せない場合は、backup を成功として記録しない。
+定期実行では `--state-dir` が data ディレクトリなので、通知処理はこの控えを既存の
+通知 outbox へ登録し、運用の通知先（`notify_system_target`）へ bundle 名・SHA-256・
+作成日時・`policy_id` だけを送る。患者名・件数・ローカルパスは含めない。
+同じ日の繰り返しは運用通知の日次まとめに乗り、まとめ以降の同日分は省略され得る。
+省かれた分を確認するときは私有の `backup_state.json` か、承認済みの独立した保管先を使う。
+
 媒体側の `.mcsb` と照合できる SHA と世代情報を、承認済みの独立した保管先へ
 退避し、その保管が読めることを本人が確認する。鍵と receipt を暗号化媒体だけに
 同居させない。転送・同期を使う場合、その権限と移送完了確認は別工程。
 receipt の hash は検証時に媒体上のファイルから作り直して代用しない。
+
+通知に届いた控えは、`verify --sha256` へ渡す値の写しとして使える。
+通知の bundle 名・作成日時・`policy_id` が対象の保存に一致することを確認し、
+`SHA-256:` の64桁の小文字 hex を `TRUSTED_SHA256` へ写して次を実行する。
+
+```bash
+"$PY" "$REPO/mcs/ops/mcs_backup.py" verify \
+  --policy "$POLICY" --state-dir "$STATE_DIR" --keychain \
+  --bundle "$BUNDLE" --sha256 "$TRUSTED_SHA256"
+```
+
+ただし、この通知先を SHA の控えの正式な独立保管先として認めるかは
+オーナーの運用決定である。通知は控えの写しであり、MCS はその通知先を
+オーナー承認済みの独立保管先とはみなさない。認めない運用では、通知の値だけを
+正式な trusted receipt にせず、別の承認済み保管先へ退避した値と一致するかを
+確認してから使う。
 
 ```bash
 "$PY" "$REPO/mcs/ops/mcs_backup.py" status \

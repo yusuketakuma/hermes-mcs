@@ -126,7 +126,9 @@ def test_cli_record_lock_spans_action_and_success_evidence(tmp_path, monkeypatch
         locked()
         assert actual_policy is policy and read_key() == key
         calls.append("action")
-        return {"created_at": 100, "last_successful_run": 90}
+        return {"bundle": str(tmp_path / "medium" / ("snapshot-" + "b" * 32 + ".mcsb")),
+                "sha256": "a" * 64, "created_at": 100, "policy_id": "synthetic",
+                "last_successful_run": 90}
 
     def publish(path, writer, **kwargs):
         locked()

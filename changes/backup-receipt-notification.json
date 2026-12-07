@@ -1,0 +1,23 @@
+{
+  "category": "added",
+  "title": "暗号化backupのSHA控えを運用通知へ送る",
+  "summary": "offsite backupの成功記録から、運用の通知先へbundle名・SHA-256・作成日時・policy_idだけを通知します。患者情報・件数・ローカルパスは含みません。同じ日の繰り返しは運用通知の日次まとめに乗ります。",
+  "upgrade": "追加操作は不要です。通知は控えの写しで、正式な独立保管先と認めるかは従来どおりオーナーが決めます。認めない運用では別の承認済み保管先にもreceiptを退避してください。",
+  "details": [
+    "backup CLIは通知先へ直接送信せず、保存ごとの控えだけをfsync済みのbackup_receipt_noticesへ残します。この控えを残せない場合はbackupを成功として記録しません。通知処理が既存のoutboxへ冪等に登録し、既存の再試行と復元後の配送制御に従います。",
+    "verify --sha256には通知本文のSHA-256を写して使えますが、通知先を正式な独立保管先として承認したかどうかは別途確認します。",
+    "同日に繰り返したbackup receipt通知は確認だけでよい運用通知として日次まとめの対象です。まとめ以降の同日分は送信を省略し、outboxにsuppressed行として残ります。"
+  ],
+  "refs": [
+    "#811",
+    "mcs/notify/backup_receipt_notice.py",
+    "mcs/ops/mcs_backup.py",
+    "mcs/notify/notify_flush.py",
+    "mcs/notify/notify_ops_aggregation.py",
+    "mcs/notify/notify_system_text.py",
+    "tests/notify/test_backup_receipt_notice.py",
+    "docs/guides/BACKUP.md",
+    "mcs/notify/notify_sender.py",
+    "tests/ops/test_backup_evidence_ownership.py"
+  ]
+}

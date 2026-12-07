@@ -117,7 +117,7 @@ def test_aggregation_policy_partitions_every_update_notice_code(led):
 
 def test_aggregation_never_touches_patient_notification_rows(led):
     before = led.outbox_add("new_messages", 11, {"message_ids": [1]})
-    action, replacement, suppressed = notify_ops_aggregation.prepare_update_notice(
+    action, replacement, suppressed = notify_ops_aggregation.prepare_operational_notice(
         led, led.db.execute("SELECT * FROM notify_outbox WHERE event_id=?", (before,)).fetchone())
     assert (action, replacement, suppressed) == ("send", None, 0)
     row = led.db.execute("SELECT state,payload FROM notify_outbox WHERE event_id=?", (before,)).fetchone()
@@ -130,13 +130,16 @@ def test_operational_notification_policy_table_is_explicit():
     assert len(keys) == len(set(keys))
     by_key = dict(zip(keys, rows))
     assert {key for key, row in by_key.items() if row["classification"] == "daily_summary"} == {
-        ("update_notice", "available"), ("update_notice", "applied"), ("update_notice", "recovery_completed")}
+        ("update_notice", "available"), ("update_notice", "applied"), ("update_notice", "recovery_completed"),
+        ("system_alert", "backup_receipt")}
     assert {key[1] for key in keys if key[0] == "update_notice" and by_key[key]["classification"] == "immediate"} == {
         "aborted", "rolled_back", "rollback_failed", "recovery_required", "runtime_rolled_back",
         "gateway_restart_failed", "lineworks_restart_failed", "standalone_restart_failed",
         "delivery_reconcile_held", "drug_master_changed", "drug_insert_changed", "unknown"}
     assert {key[1] for key in keys if key[0] == "update_notice"} == set(notify_system_text._UPDATE_TEXT)
-    for kind in notify_sender.SYSTEM_ALERT_KINDS - {"update_notice"}:
+    assert by_key[("system_alert", "backup_receipt")]["classification"] == "daily_summary"
+    assert notify_ops_aggregation.operational_classification("system_alert", "backup_receipt") == "daily_summary"
+    for kind in notify_sender.SYSTEM_ALERT_KINDS - {"update_notice", "backup_receipt"}:
         assert by_key[("system_alert", kind)]["classification"] == "immediate"
         assert notify_ops_aggregation.operational_classification("system_alert", kind) == "immediate"
     assert by_key[("health_watch", "*")]["classification"] == "immediate"
