@@ -350,3 +350,54 @@ def test_assignment_disabled_never_freezes(led, tmp_path, monkeypatch):
     assert "更新を止めています" not in notify_render.card_content(led.db, card, cfg=plain)["containers"][0]["text"]
     hc.close()
 
+def assign_cfg_multi(shared="keep"):
+    """Two pharmacist routes plus the shared default."""
+    cfg = assign_cfg(shared)
+    cfg["notify"]["routes"] = list(cfg["notify"]["routes"]) + [
+        {"route_id": "assignee2", "transport": "discord", "profile": "mcs",
+         "application_id": "app1", "guild_id": "g1", "channel_id": "ch-assignee2"}]
+    cfg["notify"]["assignment"]["routes"]["discord:U200"] = "assignee2"
+    return cfg
+
+
+def test_never_assigned_patient_reaches_every_pharmacists_own_route(led, tmp_path, monkeypatch):
+    """Two pharmacists with distinct routes both receive a never-assigned patient's post."""
+    _seed_thread(led)
+    hc = homecare(tmp_path, monkeypatch, assigned=False)
+    with hc:
+        me2 = None
+        hc.execute("INSERT INTO staff(name,admin,active,version,created_at,updated_at) VALUES('合成 薬剤師2',0,1,1,?,?)", (NOW, NOW))
+        staff2 = hc.execute("SELECT staff_id FROM staff WHERE name='合成 薬剤師2'").fetchone()[0]
+        hc.execute("INSERT INTO staff_qualifications(staff_id,code) VALUES(?,?)", (staff2, "pharmacy.pharmacist"))
+        hc.execute("INSERT INTO staff_identities(staff_id,kind,external_id,verified_by,verified_at) VALUES(?,?,?,?,?)",
+                   (staff2, "discord_user", "U200", staff2, NOW))
+        hc.execute("INSERT INTO staff_identities(staff_id,kind,external_id,verified_by,verified_at) VALUES(?,?,?,?,?)",
+                   (1, "discord_user", "U100", 1, NOW))
+    ev = _intent(led, payload={"message_ids": [100]})
+    outcome = _dispatch(led, ev, cfg=assign_cfg_multi(), now=NOW)
+    assert outcome["dispatched"] is True
+    assert sorted(card["channel_id"] for card in cards(led)) == ["ch-assignee", "ch-assignee2", "ch1"]
+    hc.close()
+
+
+def test_ended_assignment_on_one_patient_does_not_strip_a_roommates_default(led, tmp_path, monkeypatch):
+    """Per-patient default: a roommate's ended care-team row never cancels the never-assigned patient's fallback."""
+    _seed_thread(led)
+    hc = homecare(tmp_path, monkeypatch, assigned=False)
+    with hc:
+        import homecare_catalog, homecare_records
+        registry = homecare_catalog.registry(["pharmacy"])
+        row = homecare_records.create(hc, "patient", {"name": "同居 患者", "phone": "000-0000-0000"},
+                                      actor=1, registry=registry)
+        other = row["patient_id"]
+        hc.execute("INSERT INTO patient_mcs_links(patient_id,project_id,action,actor_staff_id,at) VALUES(?,?,?,?,?)",
+                   (other, 1, "link", 1, NOW))
+        hc.execute("INSERT INTO care_team(patient_id,staff_id,role,started_at,started_by,ended_at,ended_by) VALUES(?,?,?,?,?,?,?)",
+                   (other, 1, "pharmacy.pharmacist", NOW - 100, 1, NOW - 50, 1))
+        hc.execute("INSERT INTO staff_identities(staff_id,kind,external_id,verified_by,verified_at) VALUES(?,?,?,?,?)",
+                   (1, "discord_user", "U100", 1, NOW))
+    import notify_assignment
+    rows = notify_assignment.assignee_staff_ids(hc, 1)
+    assert rows, "the never-assigned patient keeps the all-pharmacist default"
+    hc.close()
+
