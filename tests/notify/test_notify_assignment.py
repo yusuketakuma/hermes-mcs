@@ -68,9 +68,26 @@ def test_assigned_patient_reaches_assignee_and_shared_routes(led, tmp_path, monk
     hc.close()
 
 
-def test_unassigned_patient_uses_the_default_route_only(led, tmp_path, monkeypatch):
+def test_never_assigned_patient_is_every_pharmacists_by_default(led, tmp_path, monkeypatch):
+    """The office default: a patient with no care-team rows at all is every pharmacist's patient."""
     _seed_thread(led)
     hc = homecare(tmp_path, monkeypatch, assigned=False)
+    with hc:
+        hc.execute("INSERT INTO staff_identities(staff_id,kind,external_id,verified_by,verified_at) VALUES(?,?,?,?,?)",
+                   (1, "discord_user", "U100", 1, NOW))
+    ev = _intent(led, payload={"message_ids": [100]})
+    outcome = _dispatch(led, ev, cfg=assign_cfg(), now=NOW)
+    assert outcome["dispatched"] is True and outcome["cards"] == 2
+    assert sorted(card["channel_id"] for card in cards(led)) == ["ch-assignee", "ch1"]
+    hc.close()
+
+
+def test_deliberately_unassigned_patient_uses_the_default_route_only(led, tmp_path, monkeypatch):
+    _seed_thread(led)
+    hc = homecare(tmp_path, monkeypatch, assigned=False)
+    with hc:
+        hc.execute("INSERT INTO care_team(patient_id,staff_id,role,started_at,started_by,ended_at,ended_by) VALUES(?,?,?,?,?,?,?)",
+                   (1, 1, "pharmacy.pharmacist", NOW - 100, 1, NOW - 50, 1))
     ev = _intent(led, payload={"message_ids": [100]})
     outcome = _dispatch(led, ev, cfg=assign_cfg(), now=NOW)
     assert outcome["dispatched"] is True and outcome["cards"] == 1
@@ -193,3 +210,194 @@ def test_text_fallback_guard_holds_routine_posts_in_replace_mode(led, tmp_path, 
     ev = {"kind": "attachment_followup", "project_id": 1, "payload": jsonlib.dumps({"message_id": 100})}
     assert notify_flush._text_fallback_in_audience(assign_cfg(shared="replace"), ev, led.db) is False
     hc.close()
+
+def duty_homecare(tmp_path, monkeypatch, *, start_min, end_min):
+    """An unassigned patient, with one staff member on duty for the given window."""
+    import homecare_catalog
+    import homecare_records
+    import homecare_store
+    registry = homecare_catalog.registry(["pharmacy"])
+    hc = homecare_store.connect(tmp_path / "homecare.db", registry.modules)
+    me = homecare_records.create(hc, "staff", {"name": "合成 当番", "qualifications": ["pharmacy.pharmacist"]},
+                                 actor=None, registry=registry)
+    patient = homecare_records.create(hc, "patient", {"name": "合成 患者", "phone": "000-0000-0000"},
+                                      actor=me["staff_id"], registry=registry)
+    with hc:
+        hc.execute("INSERT INTO patient_mcs_links(patient_id,project_id,action,actor_staff_id,at) VALUES(?,?,?,?,?)",
+                   (patient["patient_id"], 1, "link", me["staff_id"], NOW))
+        hc.execute("INSERT INTO staff_identities(staff_id,kind,external_id,verified_by,verified_at) VALUES(?,?,?,?,?)",
+                   (me["staff_id"], "discord_user", "U100", me["staff_id"], NOW))
+        # an ended assignment row: the patient is deliberately unassigned, not the office default
+        hc.execute("INSERT INTO care_team(patient_id,staff_id,role,started_at,started_by,ended_at,ended_by) VALUES(?,?,?,?,?,?,?)",
+                   (patient["patient_id"], me["staff_id"], "pharmacy.pharmacist", NOW - 100, me["staff_id"], NOW - 50, me["staff_id"]))
+        hc.execute("INSERT INTO staff_duties(staff_id,start_min,end_min,created_by,created_at) VALUES(?,?,?,?,?)",
+                   (me["staff_id"], start_min, end_min, me["staff_id"], NOW))
+    monkeypatch.setattr(notify_assignment, "_open_homecare",
+                        lambda: homecare_store.connect_readonly(tmp_path / "homecare.db"))
+    return hc
+
+
+def test_duty_window_adds_the_duty_route_for_unassigned_patients(led, tmp_path, monkeypatch):
+    _seed_thread(led)
+    hc = duty_homecare(tmp_path, monkeypatch, start_min=0, end_min=1439)
+    ev = _intent(led, payload={"message_ids": [100]})
+    outcome = _dispatch(led, ev, cfg=assign_cfg(), now=NOW)
+    assert outcome["dispatched"] is True and outcome["cards"] == 2
+    assert sorted(card["channel_id"] for card in cards(led)) == ["ch-assignee", "ch1"]
+    hc.close()
+
+
+def test_outside_the_duty_window_unassigned_stays_on_the_shared_route(led, tmp_path, monkeypatch):
+    _seed_thread(led)
+    hc = duty_homecare(tmp_path, monkeypatch, start_min=1, end_min=2)
+    ev = _intent(led, payload={"message_ids": [100]})
+    outcome = _dispatch(led, ev, cfg=assign_cfg(), now=NOW)
+    assert outcome["dispatched"] is True and outcome["cards"] == 1
+    assert [card["channel_id"] for card in cards(led)] == ["ch1"]
+    hc.close()
+
+
+def test_ended_duty_window_stops_the_duty_copy(led, tmp_path, monkeypatch):
+    _seed_thread(led)
+    hc = duty_homecare(tmp_path, monkeypatch, start_min=0, end_min=1439)
+    hc.execute("UPDATE staff_duties SET ended_at=?, ended_by=1", (NOW,))
+    hc.commit()
+    ev = _intent(led, payload={"message_ids": [100]})
+    outcome = _dispatch(led, ev, cfg=assign_cfg(), now=NOW)
+    assert outcome["dispatched"] is True and outcome["cards"] == 1
+    hc.close()
+
+def test_facility_batch_reaches_the_duty_route_during_the_window(led, tmp_path, monkeypatch):
+    """A facility/unit batch is shared-route delivery, but the duty copy still applies."""
+    import notify_cards
+    hc = duty_homecare(tmp_path, monkeypatch, start_min=0, end_min=1439)
+    cfg = assign_cfg()
+    row = {"kind": "new_messages", "project_id": 1}
+    frozen = {"message_ids": [100], "group": ["facility", 1]}
+    routes = notify_cards._event_routes(led.db, cfg, row, frozen)
+    channels = sorted(r.get("channel_id") for r in routes)
+    assert channels == ["ch-assignee", "ch1"]
+    hc.close()
+
+
+def test_facility_batch_outside_the_window_stays_on_the_shared_route(led, tmp_path, monkeypatch):
+    import notify_cards
+    hc = duty_homecare(tmp_path, monkeypatch, start_min=1, end_min=2)
+    cfg = assign_cfg()
+    row = {"kind": "new_messages", "project_id": 1}
+    frozen = {"message_ids": [100], "group": ["unit", 1]}
+    routes = notify_cards._event_routes(led.db, cfg, row, frozen)
+    assert [r.get("channel_id") for r in routes] == ["ch1"]
+    hc.close()
+
+def _card_row(led, channel):
+    row = led.db.execute("SELECT * FROM notification_cards WHERE channel_id=?", (channel,)).fetchone()
+    assert row is not None
+    return row
+
+
+def test_duty_card_freezes_after_the_window_and_resumes_inside(led, tmp_path, monkeypatch):
+    _seed_thread(led)
+    hc = duty_homecare(tmp_path, monkeypatch, start_min=0, end_min=1439)
+    cfg = assign_cfg()
+    ev = _intent(led, payload={"message_ids": [100]})
+    assert _dispatch(led, ev, cfg=cfg, now=NOW)["dispatched"] is True
+    import notify_render
+    card = _card_row(led, "ch-assignee")
+    normal = notify_render.card_content(led.db, card, cfg=cfg)
+    assert "更新を止めています" not in normal["containers"][0]["text"]
+    # end the duty window: the same card re-renders to the terminal display
+    hc.execute("UPDATE staff_duties SET ended_at=?, ended_by=1", (NOW,))
+    hc.commit()
+    frozen = notify_render.card_content(led.db, card, cfg=cfg)
+    assert frozen["containers"][0]["text"] == "💬 更新を止めています"
+    assert frozen["shown"] == [] and frozen["pages"] == 1
+    assert "合成" not in frozen["containers"][1]["text"] and "患者" not in frozen["containers"][1]["text"]
+    # the shared-route card is unaffected
+    shared = _card_row(led, "ch1")
+    normal_shared = notify_render.card_content(led.db, shared, cfg=cfg)
+    assert "更新を止めています" not in normal_shared["containers"][0]["text"]
+    hc.close()
+
+
+def test_assignee_card_freezes_when_the_assignment_ends(led, tmp_path, monkeypatch):
+    _seed_thread(led)
+    hc = homecare(tmp_path, monkeypatch)
+    cfg = assign_cfg()
+    ev = _intent(led, payload={"message_ids": [100]})
+    assert _dispatch(led, ev, cfg=cfg, now=NOW)["dispatched"] is True
+    import notify_render
+    card = _card_row(led, "ch-assignee")
+    assert "更新を止めています" not in notify_render.card_content(led.db, card, cfg=cfg)["containers"][0]["text"]
+    hc.execute("UPDATE care_team SET ended_at=?, ended_by=1", (NOW,))
+    hc.commit()
+    frozen = notify_render.card_content(led.db, card, cfg=cfg)
+    assert frozen["containers"][0]["text"] == "💬 更新を止めています"
+    hc.close()
+
+
+def test_assignment_disabled_never_freezes(led, tmp_path, monkeypatch):
+    _seed_thread(led)
+    hc = homecare(tmp_path, monkeypatch)
+    cfg = assign_cfg()
+    ev = _intent(led, payload={"message_ids": [100]})
+    assert _dispatch(led, ev, cfg=cfg, now=NOW)["dispatched"] is True
+    hc.execute("UPDATE care_team SET ended_at=?, ended_by=1", (NOW,))
+    hc.commit()
+    plain = {"notify": dict(CFG["notify"]), "signals": dict(CFG["signals"]), "notify_target": "discord:ch1"}
+    import notify_render
+    card = _card_row(led, "ch-assignee")
+    assert "更新を止めています" not in notify_render.card_content(led.db, card, cfg=plain)["containers"][0]["text"]
+    hc.close()
+
+def assign_cfg_multi(shared="keep"):
+    """Two pharmacist routes plus the shared default."""
+    cfg = assign_cfg(shared)
+    cfg["notify"]["routes"] = list(cfg["notify"]["routes"]) + [
+        {"route_id": "assignee2", "transport": "discord", "profile": "mcs",
+         "application_id": "app1", "guild_id": "g1", "channel_id": "ch-assignee2"}]
+    cfg["notify"]["assignment"]["routes"]["discord:U200"] = "assignee2"
+    return cfg
+
+
+def test_never_assigned_patient_reaches_every_pharmacists_own_route(led, tmp_path, monkeypatch):
+    """Two pharmacists with distinct routes both receive a never-assigned patient's post."""
+    _seed_thread(led)
+    hc = homecare(tmp_path, monkeypatch, assigned=False)
+    with hc:
+        hc.execute("INSERT INTO staff(name,admin,active,version,created_at,updated_at) VALUES('合成 薬剤師2',0,1,1,?,?)", (NOW, NOW))
+        staff2 = hc.execute("SELECT staff_id FROM staff WHERE name='合成 薬剤師2'").fetchone()[0]
+        hc.execute("INSERT INTO staff_qualifications(staff_id,code) VALUES(?,?)", (staff2, "pharmacy.pharmacist"))
+        hc.execute("INSERT INTO staff_identities(staff_id,kind,external_id,verified_by,verified_at) VALUES(?,?,?,?,?)",
+                   (staff2, "discord_user", "U200", staff2, NOW))
+        hc.execute("INSERT INTO staff_identities(staff_id,kind,external_id,verified_by,verified_at) VALUES(?,?,?,?,?)",
+                   (1, "discord_user", "U100", 1, NOW))
+    ev = _intent(led, payload={"message_ids": [100]})
+    outcome = _dispatch(led, ev, cfg=assign_cfg_multi(), now=NOW)
+    assert outcome["dispatched"] is True
+    assert sorted(card["channel_id"] for card in cards(led)) == ["ch-assignee", "ch-assignee2", "ch1"]
+    hc.close()
+
+
+def test_ended_assignment_on_one_patient_does_not_strip_a_roommates_default(led, tmp_path, monkeypatch):
+    """Per-patient default: a roommate's ended care-team row never cancels the never-assigned patient's fallback."""
+    _seed_thread(led)
+    hc = homecare(tmp_path, monkeypatch, assigned=False)
+    with hc:
+        import homecare_catalog
+        import homecare_records
+        registry = homecare_catalog.registry(["pharmacy"])
+        row = homecare_records.create(hc, "patient", {"name": "同居 患者", "phone": "000-0000-0000"},
+                                      actor=1, registry=registry)
+        other = row["patient_id"]
+        hc.execute("INSERT INTO patient_mcs_links(patient_id,project_id,action,actor_staff_id,at) VALUES(?,?,?,?,?)",
+                   (other, 1, "link", 1, NOW))
+        hc.execute("INSERT INTO care_team(patient_id,staff_id,role,started_at,started_by,ended_at,ended_by) VALUES(?,?,?,?,?,?,?)",
+                   (other, 1, "pharmacy.pharmacist", NOW - 100, 1, NOW - 50, 1))
+        hc.execute("INSERT INTO staff_identities(staff_id,kind,external_id,verified_by,verified_at) VALUES(?,?,?,?,?)",
+                   (1, "discord_user", "U100", 1, NOW))
+    import notify_assignment
+    rows = notify_assignment.assignee_staff_ids(hc, 1)
+    assert rows, "the never-assigned patient keeps the all-pharmacist default"
+    hc.close()
+

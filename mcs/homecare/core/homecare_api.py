@@ -68,8 +68,10 @@ def _read(db, route, params, *, registry, mcs_patients, identity_candidates, fol
         return registry.describe()
     if route == "staff":
         items = records.staff_list(db)
+        import homecare_duties
         for row in items:
             row["identities"] = homecare_identities.identities_of(db, row["staff_id"])
+            row["duties"] = homecare_duties.duties_of(db, row["staff_id"])
         return {"items": items}
     if route == "identity-candidates":
         active = {(row["kind"], row["external_id"]) for row in db.execute(
@@ -307,6 +309,14 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
                                                      values.get("external_id"), actor=actor)}
     if op == "identity.end":
         return {"record": homecare_identities.end(db, _id(body.get("id")), actor=actor)}
+    if op == "duty.create":
+        import homecare_duties
+        values = body.get("values") if isinstance(body.get("values"), dict) else body
+        return {"record": homecare_duties.create(db, _id(values.get("staff_id")), values.get("start_min"),
+                                                 values.get("end_min"), actor=actor)}
+    if op == "duty.end":
+        import homecare_duties
+        return {"record": homecare_duties.end(db, _id(body.get("id")), actor=actor)}
     if op == "session.signout":
         # The member signs out the session token they hold; an empty or unknown token is simply not revoked.
         import homecare_sessions
