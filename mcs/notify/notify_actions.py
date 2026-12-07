@@ -602,19 +602,32 @@ def _thread_tasks(db, card, tok, now):
     if card["kind"] != "thread" or not positive(card["root_message_id"]) \
             or not positive(card["project_id"]):
         return [], {}
-    rows = db.execute(
-        """SELECT request_id,title,status,assignee,due_date,revision
-           FROM requests WHERE project_id=? AND status!='cancelled'
-           AND source_message_id IN (
-             SELECT message_id FROM messages
-             WHERE (message_id=? OR parent_id=?) AND (? IS NULL OR message_id=?))
-           ORDER BY CASE status WHEN 'open' THEN 0
-                    WHEN 'in_progress' THEN 1 ELSE 2 END,
-                    due_date IS NULL, due_date, request_id
-           LIMIT ?""",
-        (card["project_id"], card["root_message_id"],
-         card["root_message_id"], own_post(card), own_post(card),
-         TASK_VIEW_LIMIT)).fetchall()
+    from notify_card_identity import batch_message_ids
+    batch_ids = batch_message_ids(card)
+    if batch_ids is not None:
+        rows = db.execute(
+            """SELECT request_id,title,status,assignee,due_date,revision
+               FROM requests WHERE project_id=? AND status!='cancelled'
+               AND source_message_id IN (SELECT value FROM json_each(?))
+               ORDER BY CASE status WHEN 'open' THEN 0
+                        WHEN 'in_progress' THEN 1 ELSE 2 END,
+                        due_date IS NULL, due_date, request_id
+               LIMIT ?""",
+            (card["project_id"], json.dumps(batch_ids), TASK_VIEW_LIMIT)).fetchall()
+    else:
+        rows = db.execute(
+            """SELECT request_id,title,status,assignee,due_date,revision
+               FROM requests WHERE project_id=? AND status!='cancelled'
+               AND source_message_id IN (
+                 SELECT message_id FROM messages
+                 WHERE (message_id=? OR parent_id=?) AND (? IS NULL OR message_id=?))
+               ORDER BY CASE status WHEN 'open' THEN 0
+                        WHEN 'in_progress' THEN 1 ELSE 2 END,
+                        due_date IS NULL, due_date, request_id
+               LIMIT ?""",
+            (card["project_id"], card["root_message_id"],
+             card["root_message_id"], own_post(card), own_post(card),
+             TASK_VIEW_LIMIT)).fetchall()
     need = {"source_gen": tok["need_source_gen"],
             "manifest_id": tok["need_manifest_id"],
             "ui_rev": tok["need_ui_rev"]}

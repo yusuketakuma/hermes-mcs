@@ -201,3 +201,23 @@ def test_arrival_flushes_release_immediate_posts_before_due_batches(led, monkeyp
     monkeypatch.setattr(notify_flush.mcs_util, "hermes_exe", lambda *_: "/nonexistent/synthetic-hermes")
     result = notify_flush.flush(led, arrivals_after=0)
     assert calls and result["sent"] == 0
+
+
+def test_batch_body_plan_and_tasks_span_the_batch_not_one_thread(led):
+    import notify_parts
+    import notify_actions
+    from notify_testkit import _msg
+    _seed_thread(led)
+    _msg(led, 200, pid=1, body="別スレッドの投稿")
+    routine(led, 100, 200)
+    level(led)
+    led.db.execute("INSERT INTO requests(project_id,source_message_id,source_hash,title,status,revision,created_at,updated_at) "
+                   "VALUES(1,200,'h','別スレッドの依頼','open',1,?,?)", (NOW, NOW))
+    ev = _intent(led, payload={"message_ids": [100, 200], "_patient_batch": True})
+    assert _dispatch(led, ev, cfg=batch_cfg(), now=NOW)["dispatched"] is True
+    card = led.db.execute("SELECT * FROM notification_cards").fetchone()
+    plan = notify_parts._thread_plan_ids(led.db, card, [100], waiting=frozenset())
+    assert plan == [100, 200]
+    items, _tokens = notify_actions._thread_tasks(led.db, card,
+        {"need_source_gen": 0, "need_manifest_id": 0, "need_ui_rev": 0}, NOW)
+    assert [item["title"] for item in items] == ["別スレッドの依頼"]

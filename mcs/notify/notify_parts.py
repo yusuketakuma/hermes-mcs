@@ -13,7 +13,7 @@ from mcs_util import text_sha256, valid_hash
 from local_chat_vocabulary import ACQUISITION_STATES
 from notify_render import SECTION_RULE, card_body_text, presenter
 from notify_preview import notification_preview, preview_header, preview_privacy
-from notify_card_identity import own_post
+from notify_card_identity import batch_message_ids, own_post
 from notify_scope import active_transport, interactive_enabled, notify_cfg, scope_matches, stored_scope
 from notify_part_chunks import THREAD_PART_LIMIT as THREAD_PART_LIMIT, split_body_chunks as split_body_chunks
 from notify_attachment_identity import _confirmed_upload_identities as _confirmed_upload_identities, _manual_edit_receipts as _manual_edit_receipts, _part_resolution_request as _part_resolution_request, _same_thread_delivered_parts as _same_thread_delivered_parts, _sealed_attachment_identity as _sealed_attachment_identity, attachment_identity_witness as attachment_identity_witness
@@ -154,7 +154,16 @@ def _thread_plan_ids(db, card, shown, waiting=frozenset()) -> list:
     covered -= initial_import_state.quiet_notification_ids(db, card["project_id"], covered - set(shown))
     wanted = (covered | {m for m in shown if positive(m)}) - waiting
     # thread order, same query shape as the card face; ids outside
-    # this card's thread/project never enter the plan
+    # this card's thread/project never enter the plan. A patient batch
+    # spans threads, so its exact membership is the boundary instead.
+    batch_ids = batch_message_ids(card)
+    if batch_ids is not None:
+        return [r["message_id"] for r in db.execute(
+            "SELECT message_id FROM messages WHERE project_id=? "
+            "AND message_id IN (SELECT value FROM json_each(?)) "
+            "ORDER BY posted_at_ts, message_id",
+            (card["project_id"], json.dumps(batch_ids)))
+            if r["message_id"] in wanted]
     return [r["message_id"] for r in db.execute(
         "SELECT message_id FROM messages WHERE (message_id=? OR "
         "parent_id=?) AND project_id=? "
