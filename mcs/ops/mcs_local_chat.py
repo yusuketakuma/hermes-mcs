@@ -139,6 +139,8 @@ def response(snapshot, allowed, route, query):
     since = hc.one_param(params, "since")
     sort = hc.one_param(params, "sort", "activity")
     kinds = hc.one_param(params, "kinds")
+    filter_value = hc.one_param(params, "filter", "")
+    station = hc.one_param(params, "station", "")
     item_id = hc.one_param(params, "id")
     scope = hc.one_param(params, "scope", "all")
     actor = hc.one_param(params, "actor", "")
@@ -148,7 +150,9 @@ def response(snapshot, allowed, route, query):
     if scope != "all" and route not in ("patients", "followups", "summaries") or actor and scope == "all"             or item_id is not None and route != "item":
         raise ValueError("bad_arguments")
     since = None if since is None else int(since)
-    if route != "patients" and sort != "activity" or kinds is not None and route != "followups":
+    filters = [part for part in filter_value.split(",") if part]
+    if route != "patients" and sort != "activity" or kinds is not None and route != "followups" \
+            or (filter_value or station) and route != "patients":
         raise ValueError("bad_arguments")
     if route in ("sections", "drugs"):
         if project is not None or message is not None or cursor:
@@ -176,7 +180,8 @@ def response(snapshot, allowed, route, query):
     view = View(snapshot)
     try:
         if route == "patients":
-            return local_chat_view.patients(view, allowed, query=text, cursor=cursor, sort=sort)
+            return local_chat_view.patients(view, allowed, query=text, cursor=cursor, sort=sort,
+                                             filters=filters, station=station)
         if route == "followups":
             return local_chat_view.followups(view, allowed, cursor=cursor,
                                              kinds=None if kinds is None else kinds.split(","))
@@ -516,28 +521,52 @@ class ChatHandler(BaseHTTPRequestHandler):
         return self._audit("view", route, project_id=project, patients=patients, outcome=outcome, query=searched)
 
     def _scoped_allowed(self, route, query, allowed):
-        """The launch scope narrowed to one ledger scope, or None when no ledger scope is requested."""
+        """The launch scope narrowed to a ledger scope and patient-list assignment filters."""
         values = parse_qs(query, max_num_fields=10)
         scope = values.get("scope", ["all"])[0]
-        if scope == "all" or route not in ("patients", "followups", "summaries"):
+        filter_values = {part for part in values.get("filter", [""])[0].split(",") if part}
+        needs_ledger = scope != "all" or filter_values & {"mine", "unlinked"}
+        if not needs_ledger or route not in ("patients", "followups", "summaries"):
             return allowed
         if self.server.homecare is None:
             raise ValueError("bad_scope")
         actor_values = values.get("actor", [])
         actor = self.user and self.user.get("staff_id")
-        if actor is None and len(actor_values) == 1 and actor_values[0].isascii() and actor_values[0].isdigit():
-            actor = int(actor_values[0])
-        params = {"scope": scope}
-        if actor is not None:
-            params["actor"] = str(actor)
+        if actor is None and actor_values and actor_values[0]:
+            # A query parameter never supplies assignment authority. 担当の絞り込みは
+            # 職員セッション本人だけが使える。
+            raise ValueError("bad_scope")
+        if actor_values and actor_values[0] and str(actor) != actor_values[0]:
+            raise ValueError("bad_scope")
+        projects = None
         db = homecare_store.connect_readonly(self.server.homecare)
         try:
-            resolved = homecare_api.read(
-                db, "scope", params, registry=self.server.homecare_registry,
-                mcs_patients=lambda: hc.mcs_patients(self.server.snapshot, allowed))
+            if scope != "all":
+                params = {"scope": scope}
+                if actor is not None:
+                    params["actor"] = str(actor)
+                resolved = homecare_api.read(
+                    db, "scope", params, registry=self.server.homecare_registry,
+                    mcs_patients=lambda: hc.mcs_patients(self.server.snapshot, allowed))
+                projects = set(resolved["projects"])
+            if "mine" in filter_values:
+                if type(actor) is not int:
+                    raise ValueError("actor_required")
+                resolved = homecare_api.read(
+                    db, "scope", {"scope": "mine", "actor": str(actor)},
+                    registry=self.server.homecare_registry,
+                    mcs_patients=lambda: hc.mcs_patients(self.server.snapshot, allowed))
+                mine = set(resolved["projects"])
+                projects = mine if projects is None else projects & mine
+            if "unlinked" in filter_values:
+                import homecare_links
+                candidates = set(hc.mcs_patients(self.server.snapshot, allowed))
+                unlinked = candidates - set(homecare_links.current(db).values())
+                projects = unlinked if projects is None else projects & unlinked
         finally:
             db.close()
-        projects = set(resolved["projects"])
+        if projects is None:
+            return allowed
         if allowed is not None:
             projects &= set(allowed)
         # Positive ids only: one impossible id keeps the shared SQL scope valid when the ledger scope is empty.

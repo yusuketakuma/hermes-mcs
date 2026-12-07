@@ -69,11 +69,14 @@ def _preload_reply_rows(view, project_ids, cfg):
         store[("reply-stats", pid, digest)] = rows.get(pid)
 
 
-def patients(view, allowed, *, query="", cursor=None, sort="activity"):
+def patients(view, allowed, *, query="", cursor=None, sort="activity", filters=None, station=""):
     """The launch scope's patients, sorted before paging by activity, waiting work, or name."""
     if not isinstance(query, str) or len(query) > 200:
         raise ValueError("bad_query")
     if sort not in ("activity", "waiting", "name"):
+        raise ValueError("bad_arguments")
+    filters = set(filters or ())
+    if not filters <= {"waiting", "summary_missing", "summary_stale"} or len(station) > 120:
         raise ValueError("bad_arguments")
     settings = _settings()
     columns = {row[1] for row in view.db.execute("PRAGMA table_info(patients)")}
@@ -142,6 +145,8 @@ def patients(view, allowed, *, query="", cursor=None, sort="activity"):
         {count_sql} AS message_count,
         {latest_sql} AS latest_at,
         {waiting_sql} AS _waiting,
+        CASE WHEN ls.project_id IS NOT NULL THEN 1 ELSE 0 END AS _summary_seen,
+        CASE WHEN proof.artifact_id IS NOT NULL THEN 1 ELSE 0 END AS _summary_current,
         COALESCE(mcs_fold(p.patient_name),'') AS _name_key
         FROM patients p{message_join}{stats_joins}
         WHERE 1=1"""
@@ -156,6 +161,15 @@ def patients(view, allowed, *, query="", cursor=None, sort="activity"):
     # A patient with no dated post sorts after every dated one.
     sql = (f"SELECT * FROM (SELECT *,COALESCE(latest_at,{UNKNOWN_TIME}) AS _activity,project_id AS _key "
            f"FROM ({sql})) WHERE 1=1")
+    if "waiting" in filters:
+        sql += " AND _waiting_known=1 AND _waiting>0"
+    if "summary_missing" in filters:
+        sql += " AND _summary_seen=0"
+    if "summary_stale" in filters:
+        sql += " AND _summary_seen=1 AND _summary_current=0"
+    if station:
+        sql += " AND instr(COALESCE(station_name,''),?)>0"
+        params.append(station)
     if sort == "name":
         columns, key_fields, ascending = ["_name_key", "_key"], ("_name_key", "_key"), True
     elif sort == "waiting":
@@ -163,7 +177,7 @@ def patients(view, allowed, *, query="", cursor=None, sort="activity"):
         key_fields, ascending = ("_waiting_known", "_waiting", "_activity", "_key"), False
     else:
         columns, key_fields, ascending = ["_activity", "_key"], ("_activity", "_key"), False
-    page = view._page(sql, params, columns, ["local-chat-patients", sort, scope, query],
+    page = view._page(sql, params, columns, ["local-chat-patients", sort, scope, query, sorted(filters), station],
                       60, cursor, key_fields=key_fields, ascending=ascending)
     ids = [row["project_id"] for row in page["items"]]
     if not has_message_stats:
@@ -264,7 +278,8 @@ def followups(view, allowed, *, cursor=None, kinds=None):
         for row in followup_items.not_counted(view, allowed):
             label = _fetch_reason(row.pop("fetch_reason"))[1]  # the stored spelling itself is not returned
             uncounted.append({**row, "fetch_reason_label": label})
-    return {"snapshot": view.meta, **page, "not_counted": uncounted}
+    return {"snapshot": view.meta, **page, "counts": followup_items.counts(view, allowed),
+            "not_counted": uncounted}
 
 
 def _patient(view, row, signals, settings):

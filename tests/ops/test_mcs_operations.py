@@ -1441,6 +1441,66 @@ def test_unconfirmed_update_never_resolves_remote_pins(tmp_path, monkeypatch):
         db.close()
 
 
+def test_handled_outside_signal_is_a_record_not_a_dismissal(tmp_path):
+    db = Ledger(str(tmp_path / "ledger.db"))
+    try:
+        signal_id = db.artifact_add(
+            "signal_v1", json.dumps({"state": "open", "evidence": {"message_id": 1}, "type": "med_followup"}),
+            project_id=1, meta={"key": "synthetic-external-signal"})
+        command = _command(
+            "ops.handled_outside", target_kind="signal", signal_key="synthetic-external-signal",
+            expected_signal_artifact_id=signal_id, channel="phone", reason="電話で確認した")
+        receipt = mcs_requests.apply_command(db, command)
+        assert receipt["outcome"] == "applied"
+        assert len(db.artifacts("signal_v1", project_id=1)) == 1
+        rows = db.artifacts("external_handling_v1", project_id=1)
+        assert len(rows) == 1
+        record = json.loads(rows[0]["content"])
+        assert record["target_kind"] == "signal" and record["channel"] == "phone"
+        assert record["signal_artifact_id"] == signal_id
+        import mcs_signals
+        assert mcs_signals.dismiss_reason_counts(db.db) == {}
+        assert mcs_requests.apply_command(db, command) == receipt
+    finally:
+        db.close()
+
+
+def test_handled_outside_task_requires_the_displayed_revision(tmp_path):
+    db = Ledger(str(tmp_path / "ledger.db"))
+    try:
+        cur = db.db.execute(
+            "INSERT INTO requests(project_id,source_message_id,source_hash,title,status,revision,"
+            "created_at,updated_at) VALUES(1,1,'h','合成作業','open',2,1,1)")
+        request_id = cur.lastrowid
+        db.db.commit()
+        stale = _command("ops.handled_outside", target_kind="task", request_id=request_id,
+                         expected_revision=1, channel="fax", reason="FAXで回答した")
+        assert mcs_requests.apply_command(db, stale)["error"] == "request_changed"
+        current = _command("ops.handled_outside", target_kind="task", request_id=request_id,
+                           expected_revision=2, channel="fax", reason="FAXで回答した")
+        receipt = mcs_requests.apply_command(db, current)
+        assert receipt["outcome"] == "applied"
+        row = db.db.execute("SELECT status,revision FROM requests WHERE request_id=?", (request_id,)).fetchone()
+        assert tuple(row) == ("done", 3)
+        record = json.loads(db.artifacts("external_handling_v1", project_id=1)[0]["content"])
+        assert record["target_kind"] == "task" and record["request_id"] == request_id
+    finally:
+        db.close()
+
+
+def test_handled_outside_contract_rejects_unknown_or_missing_target_fields(tmp_path):
+    db = Ledger(str(tmp_path / "ledger.db"))
+    try:
+        extra = _command("ops.handled_outside", target_kind="signal", signal_key="k",
+                         expected_signal_artifact_id=1, channel="phone", reason="確認した", request_id=1)
+        assert mcs_requests.apply_command(db, extra)["error"] == "unknown_field"
+        missing = _command("ops.handled_outside", target_kind="loop", channel="other", reason="確認した")
+        assert mcs_requests.apply_command(db, missing)["error"] == "bad_loop_artifact_id"
+        assert db.db.execute("SELECT COUNT(*) FROM artifacts WHERE kind='external_handling_v1'").fetchone()[0] == 0
+    finally:
+        db.close()
+
+
 def test_signal_dismiss_rejects_corrupt_evidence_with_receipt(tmp_path):
     db = Ledger(str(tmp_path / "ledger.db"))
     try:

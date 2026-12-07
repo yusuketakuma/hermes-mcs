@@ -258,7 +258,7 @@ def _apply_notification_tx(db, req, cfg, now, specs, replay=None, measurement=No
         if (not isinstance(ref, dict) or attachment_feedback.target(
                 db, {"project_id": card["project_id"], **ref}, cfg=cfg) is None):
             return {**base, "outcome": "rejected", "error": "extraction_changed"}
-    if action in ("dismiss", "report"):
+    if action in ("dismiss", "handled_outside", "report"):
         return {**base, "outcome": "applied", "action": action,
                 "modal": True, "params": tok_params}
     if action == "request":

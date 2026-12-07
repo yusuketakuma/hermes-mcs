@@ -1,5 +1,7 @@
 """受信箱に出す対応待ち項目を派生表へ同期する。"""
+import json
 import secrets
+import sqlite3
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -25,7 +27,38 @@ def retention_s(cfg):
     return (days if type(days) is int and days > 0 else RETENTION_DAYS) * 86400
 
 
-def _desired(db, now):
+def _external_handled(db):
+    """Current targets closed by a human's off-MCS handling record.
+
+    The record is not a dismissal. It suppresses only the exact target generation it
+    names: a newer signal transition or task revision starts a new follow-up row.
+    Unreadable records are ignored rather than suppressing work."""
+    signals, loops, tasks = set(), set(), set()
+    rows = db.execute("SELECT artifact_id,content FROM artifacts "
+                      "WHERE kind='external_handling_v1' AND json_valid(content)").fetchall()
+    for row in rows:
+        try:
+            content = json.loads(row["content"])
+        except (ValueError, TypeError, RecursionError):
+            continue
+        if not isinstance(content, dict):
+            continue
+        if content.get("target_kind") == "signal" and isinstance(content.get("signal_key"), str) \
+                and (positive_int := content.get("signal_artifact_id")):
+            latest = db.execute(
+                "SELECT artifact_id FROM artifacts WHERE kind='signal_v1' AND json_valid(meta) "
+                "AND json_extract(meta,'$.key')=? ORDER BY artifact_id DESC LIMIT 1",
+                (content["signal_key"],)).fetchone()
+            if latest and latest[0] == positive_int:
+                signals.add(content["signal_key"])
+        elif content.get("target_kind") == "loop" and type(content.get("loop_artifact_id")) is int:
+            loops.add(content["loop_artifact_id"])
+        elif content.get("target_kind") == "task" and type(content.get("request_id")) is int:
+            tasks.add(content["request_id"])
+    return signals, loops, tasks
+
+
+def _desired(db, now, cfg=None):
     """Current machine-computed follow-up sources, without patient names or post bodies.
 
     Archived patients stay in, as in the daily digest; a failing source read raises, so an
@@ -34,6 +67,7 @@ def _desired(db, now):
     import followup_queue
     import self_identity
     latest = signal_store.latest_signal_states(db)
+    external_signals, external_loops, external_tasks = _external_handled(db)
     rows = {}
     archived = {r[0] for r in db.execute("SELECT project_id FROM patients WHERE COALESCE(is_archived,0)!=0")}
     patient_ids = {r[0] for r in db.execute("SELECT project_id FROM patients")}
@@ -41,31 +75,52 @@ def _desired(db, now):
     def known(pid):
         return pid in patient_ids
     for key, state in latest.items():
-        if not state or state["state"] != "open" or state["type"] in TASK_SIGNALS or not known(state["project_id"]):
+        if (not state or state["state"] != "open" or state["type"] in TASK_SIGNALS
+                or key in external_signals or not known(state["project_id"])):
             continue
         kind = "rx_period" if state["type"] in RX_PERIOD_SIGNALS else "signal"
+        # The inbox order is the triage order: urgent, addressed, overdue, due today,
+        # immediate signals, digest signals, prescription periods, then Loop candidates.
+        priority = 7 if kind == "rx_period" else (5 if signal_store._signal_tier(
+            (cfg or {}).get("signals"), state["type"]) == "immediate" else 6)
         rows[f"{kind}:{key}"] = dict(kind=kind, project_id=state["project_id"], signal_key=key,
-                                     priority=10 if kind == "signal" else 8)
+                                     priority=priority)
     self_id = self_identity.self_sender_id(db)
     addressed = followup_queue.addressed_unanswered_rows(
         db, now, known, self_id, True, archived, latest=latest)["rows"]
     for row in addressed:
         rows[f"mention:{row['message_id']}"] = dict(
-            kind="mention", project_id=row["project_id"], message_id=row["message_id"], priority=5)
+            kind="mention", project_id=row["project_id"], message_id=row["message_id"], priority=2)
     # The digest's calendar day, so 期限切れ・本日期限 agree with it on any host time zone.
     today = datetime.fromtimestamp(now, JST).date().isoformat()
     for task in followup_queue.task_due_rows(db, today, known):
+        if task["request_id"] in external_tasks:
+            continue
         if task["due_date"] and task["due_date"] <= today:
             rows[f"task:{task['request_id']}"] = dict(
                 kind="task", project_id=task["project_id"],
-                priority=4 if task["due_date"] < today else 6)
+                priority=3 if task["due_date"] < today else 4)
     for post in followup_queue.recent_posts(db, now, known, ""):
         if clinical_urgency.message_urgency(db, post["message_id"]):
             rows[f"urgent:{post['message_id']}"] = dict(
-                kind="urgent", project_id=post["project_id"], message_id=post["message_id"], priority=3)
+                kind="urgent", project_id=post["project_id"], message_id=post["message_id"], priority=1)
     for post in followup_queue.own_unreacted_rows(db, now, known, self_id)["rows"]:
         rows[f"own_unreacted:{post['message_id']}"] = dict(
             kind="own_unreacted", project_id=post["project_id"], message_id=post["message_id"], priority=20)
+    # Adoption-eligible Open Loop candidates are work waiting for a human decision. Like the
+    # other source reads, an unreadable candidate raises before anything is closed.
+    try:
+        from request_loops import effective_loop_states
+        candidates = db.execute(
+            "SELECT artifact_id,project_id,message_id,content,meta,created_at FROM artifacts "
+            "WHERE kind='loop_candidate' ORDER BY artifact_id DESC LIMIT 500").fetchall()
+        for candidate in effective_loop_states(db, candidates, eligible_only=True):
+            if known(candidate["project_id"]) and candidate["artifact_id"] not in external_loops:
+                rows[f"loop:{candidate['artifact_id']}"] = dict(
+                    kind="loop", project_id=candidate["project_id"], message_id=candidate.get("message_id"),
+                    priority=8)
+    except (sqlite3.Error, ValueError, TypeError, KeyError, json.JSONDecodeError):
+        raise
     return rows
 
 
@@ -74,7 +129,7 @@ def sync(db, cfg, now=None):
 
     ``last_seen_at`` is the time a row was opened, reopened or changed, so a steady row costs no write per tick."""
     now = time.time() if now is None else now
-    desired = _desired(db, now)
+    desired = _desired(db, now, cfg)
     current = {r["source_key"]: dict(r) for r in db.execute(
         "SELECT item_id,source_key,kind,project_id,message_id,signal_key,priority,closed_at FROM followup_items")}
     ids = {row["item_id"] for row in current.values()}
@@ -110,6 +165,7 @@ KIND_TITLES = {
     "task": ("期限のある作業", "依頼の期限が近いか過ぎています"),
     "rx_period": ("処方期間", "処方期間の終了が近いか過ぎています"),
     "own_unreacted": ("自分の投稿の反応", "自分の投稿に反応の記録が見つかりません"),
+    "loop": ("Loop候補", "採用の確認を待つLoop候補があります"),
 }
 
 
@@ -222,6 +278,17 @@ def item_projects(view, allowed, item_ids):
     rows = view.db.execute("SELECT item_id,project_id FROM followup_items WHERE item_id IN ("
                            + ",".join("?" for _ in ids) + ")", ids)
     return {row["item_id"]: row["project_id"] for row in rows if allowed is None or row["project_id"] in allowed}
+
+
+def counts(view, allowed):
+    """Open per-kind counts in the caller's scope, regardless of the page's kind filter."""
+    sql = "SELECT kind,count(*) FROM followup_items WHERE closed_at IS NULL"
+    params = []
+    if allowed is not None:
+        import scope_temp
+        sql += " AND project_id IN (SELECT project_id FROM " + scope_temp.project_table(view.db, sorted(allowed)) + ")"
+    sql += " GROUP BY kind"
+    return {row[0]: row[1] for row in view.db.execute(sql, params)}
 
 
 def not_counted(view, allowed):

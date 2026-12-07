@@ -1,0 +1,23 @@
+{
+  "category": "added",
+  "title": "対応待ち受信箱とMCS外対応の記録を追加する",
+  "summary": "今日の対応の受信箱は、種類ごとの件数を表示し、採用を確認するLoop候補も期限切れ・宛先・シグナルなどと同じ追跡対象に含めるようになりました。シグナル・Loop候補・期限のある作業について、電話・FAX・対面などMCSの外で済んだ対応を、却下ではなく人の対応記録として残せます。対象の状態が操作前に変わった場合は記録せず、操作には理由と受領記録が必要です。",
+  "upgrade": "既存の受信箱と通知は自動で移行されます。MCSの外で対応済みの記録を使うには、この版を適用した常駐画面または通知カードから操作してください。",
+  "details": [
+    "受信箱の並びは、緊急、自分や事業所宛、期限切れ、本日期限、即時シグナル、通常シグナル、処方期間、Loop候補の順です。種類ごとの件数は絞り込みに関係なく、現在の範囲の未完了件数を返します。",
+    "MCSの外で対応済みの記録は external_handling_v1 として保存し、シグナルを却下したことにはしません。シグナルは表示した版、タスクは表示した revision を確かめてから記録し、変わっていた場合は拒否します。",
+    "記録された対象だけが受信箱から外れ、シグナルの検出評価や不要だった件数の集計には混入しません。対象が新しい版へ変わった場合は、改めて対応待ちとして表示されます。"
+  ],
+  "refs": [
+    "#524",
+    "#526",
+    "mcs/views/followup_items.py",
+    "mcs/views/local_chat_view.py",
+    "mcs/notify/notify_digest.py",
+    "mcs/notify/notify_action_tokens.py",
+    "mcs/notify/notify_card_renders.py",
+    "mcs/notify/notify_actions.py",
+    "mcs/ops/commands/operation_contract.py",
+    "mcs/ops/commands/mcs_operations.py"
+  ]
+}

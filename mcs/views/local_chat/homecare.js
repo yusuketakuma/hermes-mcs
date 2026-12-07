@@ -1337,6 +1337,13 @@ async function showToday() {
       if (hc.actor != null) params.actor = hc.actor;
     }
     const data = await api("followups", params);
+    if (!cursor && data.counts) {
+      const total = Object.values(data.counts).reduce((sum, count) => sum + count, 0);
+      filter.options[0].textContent = `すべて（${total}件）`;
+      for (const option of filter.options) {
+        if (option.value) option.textContent = `${labels[option.value]}（${data.counts[option.value] || 0}件）`;
+      }
+    }
     await appendItems(data);
     if (!cursor && !data.items.length) list.append(el("p", "対応待ちの記録は見つかりませんでした。", "empty"));
     if (data.next_cursor) {
@@ -1668,6 +1675,12 @@ function currentScreenHash() {
     if (hc.patientView === "register" && hc.patient != null) params.set("patient", String(hc.patient));
     if (hc.patientView === "register" && hc.patientSection === "links") params.set("section", "links");
     if (hc.patientView === "mcs" && state.project != null) params.set("project", String(state.project));
+    if (hc.patientView === "mcs") {
+      const filter = $("patient-filter")?.value || "";
+      const station = $("patient-station")?.value.trim() || "";
+      if (filter) params.set("filter", filter);
+      if (station) params.set("station", station);
+    }
   } else if (hc.mode === "visits") {
     params.set("date", hc.day || siteToday());
   } else if (hc.mode === "office") {
@@ -1701,6 +1714,10 @@ function hashScreenRequest() {
     options.project = Number(project);
     if (!options.view) options.view = "mcs";
   }
+  const filter = params.get("filter");
+  if (["waiting", "mine", "unlinked", "summary_missing", "summary_stale"].includes(filter)) options.filter = filter;
+  const station = params.get("station");
+  if (station) options.station = station.slice(0, 120);
   const date = params.get("date");
   if (/^\d{4}-\d{2}-\d{2}$/.test(date || "")) options.date = date;
   const section = params.get("section");
@@ -1753,7 +1770,10 @@ async function loadScopeBar() {
   if (validScope(startup)) hc.scope = startup;
   let facilities = [];
   try {facilities = (await api("hc/facilities")).items || [];} catch {}
-  select.replaceChildren(new Option("全体", "all"), new Option("自分の担当", "mine"), new Option("個人宅", "home"));
+  const options = [new Option("全体", "all")];
+  if (hc.user) options.push(new Option("自分の担当", "mine"));
+  options.push(new Option("個人宅", "home"));
+  select.replaceChildren(...options);
   for (const facility of facilities) {
     select.append(new Option(`施設: ${facility.name}`, `facility:${facility.facility_id}`));
     for (const unit of facility.units || []) if (unit.active) select.append(new Option(`ユニット: ${facility.name} ${unit.name}`, `unit:${unit.unit_id}`));

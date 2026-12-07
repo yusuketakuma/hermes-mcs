@@ -111,7 +111,7 @@ document.addEventListener?.("input", markSnapshotInput, true);
 document.addEventListener?.("change", markSnapshotInput, true);
 function snapshotEditing() {
   return [...document.querySelectorAll("#panel-view input, #panel-view textarea, #panel-view select")]
-    .some(input => input.dataset.snapshotDirty === "1");
+    .some(input => input.dataset.snapshotDirty === "1" && dirtyInput(input));
 }
 async function reloadMcsSnapshotData() {
   await loadPatients();
@@ -258,14 +258,17 @@ async function rememberedPatient() {
 }
 async function loadPatients(more = false, {deferSelection = false} = {}) {
   if (!more) {
-    state.patientPage = {q: $("patient-search").value.trim(), sort: $("patient-sort")?.value || "activity", cursor: null};
+    state.patientPage = {q: $("patient-search").value.trim(), sort: $("patient-sort")?.value || "activity", filter: $("patient-filter")?.value || "", station: $("patient-station")?.value.trim() || "", cursor: null};
     $("more-patients").hidden = true;
   } else if (!state.patientPage.cursor) return;
   const request = ++state.patientRequest;
   if (!state.project) loadSideStatus();
   let data;
   try {
-    data = await api("patients", mcsScopeParams({...state.patientPage}));
+    const params = {...state.patientPage};
+    if (!params.filter) delete params.filter;
+    if (!params.station) delete params.station;
+    data = await api("patients", mcsScopeParams(params));
   } catch (error) {
     if (request !== state.patientRequest) return;
     if (more) {fail(error); return;}

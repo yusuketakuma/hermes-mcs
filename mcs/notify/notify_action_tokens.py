@@ -17,6 +17,7 @@ ACTIONS = {
     "meds":    ("薬剤を確認", "secondary", "view"),
     "drugsearch": ("薬剤を検索", "secondary", "view"),
     "dismiss": ("却下", "danger", "write"),
+    "handled_outside": ("MCSの外で対応済み", "primary", "write"),
     "stamp":   ("MCSスタンプ", "secondary", "write"),
     # one MCS stamp on the card's latest post, sent on a single press
     "stamp_press": ("MCSスタンプ", "secondary", "write"),
@@ -39,7 +40,7 @@ WRITE_ACTIONS = frozenset(
 
 
 # Live responses are recomputed after current authorization even on replay.
-LIVE_VIEWS = frozenset({"body", "summary", "request", "dismiss", "report", "stamp",
+LIVE_VIEWS = frozenset({"body", "summary", "request", "dismiss", "handled_outside", "report", "stamp",
                          "mytasks", "unacked", "search", "digest", "tasks",
                          "meds", "drugsearch"})
 
