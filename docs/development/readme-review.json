@@ -1,46 +1,50 @@
 {
-  "version": "1.3.6",
+  "version": "1.4.0",
   "sections": {
     "features": {
-      "notes": "v1.3.6の3件の変更記録を照合しました。いずれも v1.3.5 で加えた患者一覧の集計の不具合修正（集計行の無効化の条件、台帳トリガーの置き換え、保留解除の安全確認、返信確認の件数の期限）で、機能の追加・削除・既定値の変更はありません。READMEの機能表は変更不要です。",
+      "notes": "1.4.0の47件の変更記録（mainへの合流で追加された4件の修正を含む）を照合しました。まとめ配信（時刻ごとの専用チャンネル版と患者・施設ごとの時間窓版）と担当振分は通知を使う全導入先に関係するため「できること」の表へ2行追加しました。在宅ケアの施設・ユニット・巡回・入退院の管理は訪問薬剤管理の拡張ですが、その節は「現時点では利用を推奨していません」の位置付けのままなので、推奨機能としての表への追加は見送りました。患者一覧の並べ替え・未集計の解消・依頼宛て判定の共通化は既存行の説明と矛盾しません。",
       "sources": [
         "CHANGELOG.md",
         "README.md",
-        "changes/archive/1.3.6/patient-list-stats-churn.json",
-        "changes/archive/1.3.6/v135-ledger-trigger-audit-and-schema-churn.json",
-        "changes/archive/1.3.6/reply-count-expiry.json"
+        "changes/archive/1.4.0/facility-rounds-dispensing-periods.json",
+        "changes/archive/1.4.0/notify-assignment-routing.json",
+        "changes/archive/1.4.0/periodic-summary.json"
       ]
     },
     "demos": {
-      "notes": "通知カード・画面の構成や文言を変える変更はありません。返信確認の件数は数え直す時点が変わるだけで、表示する語と配置は v1.3.5 のままです。既存のSlack画面9組の再生成は不要です。",
+      "notes": "投稿要約の並び替えは通知カードの行の順序を変えますが、Slack画面9組は実装の生成コードから作る合成図のため generate_slack_gallery.py --check で9組すべて現行実装と一致することを検証しました（9 fictional Slack illustrations verified）。LINE WORKSの2組も generate_lineworks_gallery.py --check で一致を検証しました（2 synthetic LINE WORKS illustrations verified）。まとめ配信・担当振分のカードは既定オフまたは要設定のため、従来の画面例の表示条件は変わりません。",
       "sources": [
         "docs/screenshots/slack-gallery/README.md",
-        "changes/archive/1.3.6/reply-count-expiry.json",
+        "scripts/development/generate_slack_gallery.py",
+        "scripts/development/generate_lineworks_gallery.py",
         "CHANGELOG.md"
       ]
     },
     "quickstart": {
-      "notes": "導入・更新の手順と選択肢を変える変更はありません。更新後に必要なのは従来どおりの再起動（Hermes の gateway または standalone の常駐処理、常駐画面）で、台帳トリガー2つの置き換えは更新後の最初の起動で自動で行われます。INSTALLATION.md・UPGRADE_AGENT.md は変更不要です。",
+      "notes": "初期設定で機能のオン・オフをジャンル別に選ぶ段は既存の設定コマンドの質問の増減で、導入コマンドや事前チェック・postinstallの流れは変わりません。クイックスタートのコマンドと説明を照合し、修正が必要な箇所はありませんでした。更新時は従来どおりの再起動で、台帳のスキーマは最初に開いたとき自動で移行されます。",
       "sources": [
         "docs/guides/INSTALLATION.md",
         "docs/guides/UPGRADE_AGENT.md",
-        "changes/archive/1.3.6/patient-list-stats-churn.json"
+        "changes/archive/1.4.0/setup-feature-toggles.json",
+        "CHANGELOG.md"
       ]
     },
     "safety": {
-      "notes": "外部送信・既読化・人承認の条件を変える変更はありません。意味解析の保留解除は、台帳スキーマの正規の本文と一致する集計トリガーだけを許し、他のトリガーは従来どおり拒否します。READMEの安全性の説明と矛盾しません。",
+      "notes": "外部送信・既読化・人承認の条件を変える変更はありません。mainへの合流で追加された4件は既存機能の不具合修正で、不在期間の予定の一括取り消しは確認で示した予定だけを対象にし、画面の再読み直しを求める fail-closed の修正です。まとめ配信は抽出済みの保存だけから組み立て、施設・居室の情報は読取り専用で扱い、notify.preview_privacyがinitialまたはminimalの導入先では患者名などを伏せます。担当振分で対象から外れた経路のカードは更新を止め、担当者限定の患者は施設まとめへ混ぜません。READMEの安全性の説明と矛盾しません。",
       "sources": [
         "README.md",
         "SECURITY.md",
-        "changes/archive/1.3.6/v135-ledger-trigger-audit-and-schema-churn.json"
+        "changes/archive/1.4.0/periodic-summary-privacy.json",
+        "changes/archive/1.4.0/notify-assignment-routing.json"
       ]
     },
     "docs": {
-      "notes": "READMEの対象版とCHANGELOG・GitHub Releaseへのリンクを生成器で1.3.6へ更新しました。CHANGELOGの要約・更新時の注意・技術詳細の配置を確認し、README本文の記述に修正が必要な箇所はありませんでした。",
+      "notes": "READMEの対象版とCHANGELOG・GitHub Releaseへのリンクを生成器で1.4.0へ更新しました。CHANGELOGに以前・今回・メリットの比較表と説明図（合成図、PNGはリリース添付へ配置予定）を要約直後へ入れ、更新時の注意と技術詳細の配置を確認しました。README本文の記述にほかの修正が必要な箇所はありませんでした。",
       "sources": [
         "README.md",
         "CHANGELOG.md",
-        "docs/development/RELEASE_NOTES.md"
+        "docs/development/RELEASE_NOTES.md",
+        "docs/releases/v1.4.0/visual-source.json"
       ]
     }
   }
