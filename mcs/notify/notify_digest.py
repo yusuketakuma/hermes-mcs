@@ -144,8 +144,13 @@ def _scope_label(flt, name, meta=None) -> str:
 
 def _staff_details_for_actor(actor):
     """Verified active home-care staff ``(id, name)`` for a chat actor, or None."""
+    return _staff_lookup(actor)[0]
+
+
+def _staff_lookup(actor):
+    """``(details, ledger_state)``: the staff ``(id, name)`` or None, and how the ledger read."""
     if not actor:
-        return None
+        return None, "ok"
     def query(hc):
         import homecare_identities
         staff_id = homecare_identities.staff_for_actor(hc, actor)
@@ -154,13 +159,7 @@ def _staff_details_for_actor(actor):
         row = hc.execute("SELECT name FROM staff WHERE staff_id=?", (staff_id,)).fetchone()
         return None if row is None else (staff_id, row["name"])
 
-    return notify_homecare.read(query)
-
-
-def _staff_for_actor(actor):
-    """The verified home-care staff id for a chat actor, or None when unavailable."""
-    details = _staff_details_for_actor(actor)
-    return None if details is None else details[0]
+    return notify_homecare.read_with_state(query)
 
 
 def scope_projects(db, flt, name=None, allowed=None, *, scope_meta=None, actor=None) -> set | None:
@@ -173,8 +172,12 @@ def scope_projects(db, flt, name=None, allowed=None, *, scope_meta=None, actor=N
         keep = set(ids) if keep is None else keep & set(ids)
 
     if flt["mine"]:
-        staff_id = _staff_for_actor(actor)
+        details, ledger_state = _staff_lookup(actor)
+        staff_id = None if details is None else details[0]
         if staff_id is None:
+            if ledger_state == "unreadable" and scope_meta is not None:
+                # the identity could not be checked: say so rather than pass the name scope off as the caseload
+                scope_meta["homecare_state"] = ledger_state
             # Before an identity is registered, keep the legacy display-name task scope.
             mine = {r["project_id"] for r in db.execute(
                 "SELECT project_id, assignee FROM requests "

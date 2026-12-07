@@ -29,12 +29,17 @@ def open_readonly():
 def read(query, default=None):
     """``query(connection)`` on the read-only ledger, or ``default`` when the ledger is
     missing, unreadable, or lacks what the query reads (an older schema)."""
-    hc, _state = open_readonly()
+    return read_with_state(query, default)[0]
+
+
+def read_with_state(query, default=None):
+    """``(result, state)``: like ``read``, with ``"ok"``, ``"missing"`` or ``"unreadable"``."""
+    hc, state = open_readonly()
     if hc is None:
-        return default
+        return default, state
     try:
-        return query(hc)
+        return query(hc), "ok"
     except READ_ERRORS:
-        return default
+        return default, "unreadable"
     finally:
         hc.close()

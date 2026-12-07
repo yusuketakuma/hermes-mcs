@@ -574,7 +574,7 @@ def test_homecare_scope_query_failure_is_disclosed_in_the_on_demand_view(led, mo
 @pytest.mark.parametrize("opened", ["missing", "unreadable", "query_fails"])
 def test_mine_scope_ledger_read_failure_is_not_an_empty_care_list(led, monkeypatch, opened):
     broken = sqlite3.connect(":memory:")
-    monkeypatch.setattr(notify_digest, "_staff_for_actor", lambda actor: 7)
+    monkeypatch.setattr(notify_digest, "_staff_lookup", lambda actor: ((7, "合成"), "ok"))
     monkeypatch.setattr(notify_homecare, "open_readonly",
                         lambda: (broken, "ok") if opened == "query_fails" else (None, opened))
     flt = notify_digest.parse_scope("mine")
@@ -584,6 +584,27 @@ def test_mine_scope_ledger_read_failure_is_not_an_empty_care_list(led, monkeypat
     assert meta["homecare_state"] == state
     label = {"missing": "（在宅台帳なし）", "unreadable": "（在宅台帳を読めません）"}[state]
     assert notify_digest._scope_label(flt, "合成", meta).endswith(label)
+
+
+@pytest.mark.parametrize("opened", ["missing", "unreadable", "query_fails"])
+def test_mine_scope_identity_lookup_failure_keeps_name_scope_and_flags_unreadable(led, monkeypatch, opened):
+    broken = sqlite3.connect(":memory:")
+    monkeypatch.setattr(notify_homecare, "open_readonly",
+                        lambda: (broken, "ok") if opened == "query_fails" else (None, opened))
+    led.db.execute(
+        "INSERT INTO requests(project_id,source_message_id,source_hash,title,assignee,due_date,status,revision,created_at,updated_at) "
+        "VALUES(101,1,?,'t','合成','2026-10-01','open',1,0,0)", ("2" * 64,))
+    flt = notify_digest.parse_scope("mine")
+    meta = {}
+    kept = notify_digest.scope_projects(led.db, flt, name="合成", actor="slack:T:U", scope_meta=meta)
+    assert kept == {101}
+    assert "mine_authoritative" not in meta
+    if opened == "missing":
+        # no home-care ledger at all: the name scope is the only scope, nothing to flag
+        assert "homecare_state" not in meta
+    else:
+        assert meta["homecare_state"] == "unreadable"
+        assert notify_digest._scope_label(flt, "合成", meta).endswith("（在宅台帳を読めません）")
 
 
 def test_mine_scope_includes_verified_chat_actor_care_team(led, tmp_path, monkeypatch):
