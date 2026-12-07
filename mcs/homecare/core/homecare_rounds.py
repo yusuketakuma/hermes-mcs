@@ -86,12 +86,17 @@ def _clean(db, registry, values):
 
 
 def _choose(db, row, ids):
-    """The residents the round visits, with the absent ones it left out (default) or was asked to include."""
+    """The residents the round visits, with the ones it left out (default) or the absent ones it was asked to include.
+
+    By default only residents whose service is active and who are not absent go in; the others are left out
+    and named, each with its absence kind and patient status, as the facility candidates list shows them."""
     residents = {stay["patient_id"]: stay for stay in facilities.resident_rows(
         db, today=row["round_date"], facility_id=row["facility_id"], unit_id=row["unit_id"])}
     absent = homecare_absences.active_on(db, row["round_date"], list(residents))
     if ids is None:
-        ids, left_out = [patient for patient in residents if patient not in absent], list(absent)
+        ids = [patient for patient in residents
+               if patient not in absent and residents[patient]["patient_status"] == "active"]
+        left_out = [patient for patient in residents if patient not in ids]
     else:
         outside = [patient for patient in ids if patient not in residents]
         if outside:
@@ -101,7 +106,9 @@ def _choose(db, row, ids):
         raise records.InvalidFields(["patient_ids"])
 
     def note(patient):
-        return {"patient_id": patient, "name": residents[patient]["name"], "absence_kind": absent[patient]["kind"]}
+        return {"patient_id": patient, "name": residents[patient]["name"],
+                "absence_kind": absent[patient]["kind"] if patient in absent else None,
+                "patient_status": residents[patient]["patient_status"]}
     return ids, [note(patient) for patient in left_out], [note(patient) for patient in ids if patient in absent]
 
 
@@ -122,7 +129,8 @@ def _audited(row):
 def create(db, registry, values, *, actor):
     """Create one unit-level round and its checked per-patient visit rows in one transaction.
 
-    Without ``patient_ids`` absent residents are left out and listed in ``skipped``; absent residents chosen on
+    Without ``patient_ids`` absent residents and residents whose service is not active (suspended or ended) are
+    left out and listed in ``skipped``; absent residents chosen on
     purpose are listed in ``absent``.  A second planned round for the same place, day and time is refused.
     """
     if not isinstance(values, dict):
@@ -238,13 +246,14 @@ def add(db, registry, round_id, values, *, expected_version, actor):
 
 
 def candidates(db, round_date, *, facility_id, unit_id=None):
-    """The residents a round on ``round_date`` can visit, in round order, each with that day's absence kind."""
+    """The residents a round on ``round_date`` can visit, in round order, each with that day's absence kind and status."""
     if not records.calendar_date(round_date):
         raise ValueError("bad_request")
     facilities.require_facility(db, facility_id)
     rows = facilities.resident_rows(db, today=round_date, facility_id=facility_id, unit_id=unit_id)
     absent = homecare_absences.active_on(db, round_date, [row["patient_id"] for row in rows])
-    return [{key: row[key] for key in ("patient_id", "name", "kana", "birth_date", "unit_id", "room_label", "round_order")}
+    return [{key: row[key] for key in ("patient_id", "name", "kana", "birth_date", "unit_id", "room_label", "round_order",
+                                       "patient_status")}
             | {"absence_kind": absent[row["patient_id"]]["kind"] if row["patient_id"] in absent else None}
             for row in rows]
 
