@@ -146,7 +146,7 @@ def connector_settings(root, transport, *, require_interactive=True, target=None
             "data_root": str(root / "data"), "route_epoch": notify.get("route_epoch", 1),
             "snapshot": str(root / "data/snapshots/ledger-snapshot.db"),
             "inbox": str(root / "data/cmd"),
-            "allowed_chat_ids": frozenset(scope.get("allowed_chat_ids") or [scope["channel_id"]]) | route_channels,
+            "allowed_chat_ids": (frozenset(scope["allowed_chat_ids"]) if scope.get("allowed_chat_ids") else frozenset([scope["channel_id"]]) | route_channels),
             "allowed_user_ids": frozenset(users), "allowed_role_ids": frozenset(roles),
             "project_ids": frozenset(projects), "project_ids_auto": automatic}
 

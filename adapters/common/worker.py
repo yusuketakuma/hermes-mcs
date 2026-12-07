@@ -231,7 +231,13 @@ class DeliveryWorker(worker_journal.JournalMixin, PartsMixin):
                      if key != "channel_id"}
         app_path = os.path.join(self._dirs["state"],
                                 f"send-app-{registry.scope_key(app_scope)}.lock")
-        app_fd = os.open(app_path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            app_fd = os.open(app_path, os.O_RDWR | os.O_CREAT, 0o600)
+        except OSError:
+            with suppress(OSError):
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+            return False
         try:
             fcntl.flock(app_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:

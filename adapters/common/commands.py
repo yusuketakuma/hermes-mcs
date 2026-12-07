@@ -7,7 +7,7 @@ import threading
 
 from .dispatch import dispatch, parse
 from .mcs_api import deny
-from . import envelopes, paths
+from . import envelopes, paths, routes
 
 
 NATIVE_ADMISSION_CLOSED_TEXT = (
@@ -124,20 +124,22 @@ def answer(settings, raw, *, user, channel, authorized=None):
         return deny("native_context_rejected")
     if user not in settings.get("allowed_user_ids", ()):
         return deny("user_not_allowed")
-    if channel != settings.get("channel_id"):
+    if channel not in routes.channel_ids(settings, transport):
         return deny("chat_not_allowed")
     def current():
         if authorized is not None and authorized() is not True:
             return False
         flags = paths.read_flags(settings["data_root"])
-        return paths.route_open(flags, transport, settings.get("route_epoch"), scope=settings)
+        epoch = routes.epoch_for_channel(settings, channel)
+        scope = {**settings, "channel_id": channel}
+        return paths.route_open(flags, transport, epoch, scope=scope)
 
     if not current():
         return deny("interactive_off")
     identity = {"transport": transport, "user_id": user, "chat_id": channel,
                 "scope_id": settings["team_id"], "profile": settings["profile"],
                 "application_id": settings["application_id"],
-                "route_epoch": settings["route_epoch"]}
+                "route_epoch": routes.epoch_for_channel(settings, channel)}
     scoped = {**settings, "inbox": settings.get("inbox") or str(Path(settings["data_root"]) / "cmd"),
               "allowed_chat_ids": {channel}}
     # only a parse error is the caller's; a handler bug is operation_failed,
