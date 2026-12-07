@@ -254,7 +254,7 @@ class DeliveryWorker(worker_journal.JournalMixin, PartsMixin):
         paths.ensure_dirs(self._root, self._dirs)
 
     def release_scope_lock(self) -> None:
-        if self._app_lock_fd is not None:
+        if getattr(self, "_app_lock_fd", None) is not None:
             with suppress(OSError):
                 fcntl.flock(self._app_lock_fd, fcntl.LOCK_UN)
             os.close(self._app_lock_fd)
