@@ -171,7 +171,7 @@ def _find_signal_card(db, pid, keys, scope):
     return None
 
 
-def _card_for(db, target, scope, now) -> int:
+def _card_for(db, target, scope, now, *, force_scoped_key=False) -> int:
     if target["kind"] == "signal":
         found = _find_signal_card(db, target["project_id"],
                                   target["anchor"]["signal_keys"], scope)
@@ -188,7 +188,7 @@ def _card_for(db, target, scope, now) -> int:
                            (json.dumps({"signal_keys": merged},
                                        ensure_ascii=False), now, found))
             return found
-    key = _scoped_card_key(target["card_key"], scope)
+    key = _scoped_card_key(target["card_key"], scope, force=force_scoped_key)
     row = db.execute("SELECT card_id,project_id,delivery_state "
                      "FROM notification_cards WHERE card_key=?",
                      (key,)).fetchone()
@@ -225,10 +225,12 @@ def _card_for(db, target, scope, now) -> int:
     return cur.lastrowid
 
 
-def _scoped_card_key(key, scope):
-    if scope.get("transport") in ("slack", "lineworks"):
-        transport = scope["transport"]
-        version = notify_scope.TRANSPORT_VERSIONS[transport]
+def _scoped_card_key(key, scope, *, force=False):
+    # Multi-scope fan-out (assignment routing) needs distinct keys on every transport;
+    # the legacy single-scope discord key stays byte-identical without force.
+    if force or scope.get("transport") in ("slack", "lineworks"):
+        transport = scope.get("transport", "discord")
+        version = notify_scope.TRANSPORT_VERSIONS.get(transport, 1)
         key = f"v{version}|{transport}|{payload_hash(scope)}|{key.removeprefix('v1|')}"
     return key
 
@@ -390,9 +392,9 @@ def _resolve_targets(db, ev, payload, *, cfg=None) -> list:
     return []
 
 
-def _link_intent_card(db, event_id, target, scope, now):
+def _link_intent_card(db, event_id, target, scope, now, *, force_scoped_key=False):
     cid = (target["card_id"] if "card_id" in target
-           else _card_for(db, target, scope, now))
+           else _card_for(db, target, scope, now, force_scoped_key=force_scoped_key))
     db.execute(
         "INSERT OR IGNORE INTO notification_intent_cards("
         "event_id,card_id,coverage) VALUES(?,?,?)",
@@ -482,6 +484,25 @@ def dispatch_intent(ledger, ev, cfg, now=None) -> dict:
     notify_spool.publish_specs(db, dirs, specs, now)
     return outcome
 
+
+
+def _event_scopes(db, cfg, row, frozen):
+    """Delivery scopes this intent fans out to: the assignee's route plus the shared
+    copy the assignment config keeps (#546); the plain default route otherwise."""
+    import notify_assignment
+    default = notify_scope.delivery_scope(cfg)
+    if row["kind"] != "new_messages" or not isinstance(frozen, dict)             or not positive(row["project_id"]) or notify_assignment.settings(cfg) is None:
+        return [default] if default is not None else []
+    import notify_levels
+    ids = [m for m in (frozen.get("message_ids") or []) if positive(m)]
+    always_pass = not ids or any(
+        notify_levels.must_deliver_immediately(db, mid, cfg) for mid in ids)
+    scopes = []
+    for route in notify_assignment.routes_for_event(cfg, row["project_id"], always_pass=always_pass):
+        scope = notify_scope.route_scope(route)
+        if scope is not None and scope not in scopes:
+            scopes.append(scope)
+    return scopes or ([default] if default is not None else [])
 
 def _dispatch_intent_tx(ledger, ev, cfg, now, specs) -> dict:
     """Freeze one ordinary intent in the caller's write transaction."""
@@ -618,6 +639,10 @@ def _dispatch_intent_tx(ledger, ev, cfg, now, specs) -> dict:
         targets = _resolve_targets(db, row, frozen, cfg=cfg)
         if row["kind"] == "new_messages":
             targets = _split_reply_targets(db, targets, scope, cfg)
+        scopes = _event_scopes(db, cfg, row, frozen)
+        if not scopes:
+            return {"error": "delivery_scope_missing"}
+        scope = scopes[0]
         if row["kind"] == "attachment_followup":
             if positive(frozen.get("message_id")) and initial_import_state.quiet_notification_ids(
                     db, row["project_id"], [frozen["message_id"]]):
@@ -642,9 +667,11 @@ def _dispatch_intent_tx(ledger, ev, cfg, now, specs) -> dict:
              canonical(scope).decode() if notify_scope.active_transport(cfg) in ("slack", "lineworks") else None))
         card_ids = []
         covered = set()
-        for target in targets:
-            card_ids.append(_link_intent_card(db, event_id, target, scope, now))
-            covered.update(target["coverage"])
+        for fan_scope in scopes:
+            for target in targets:
+                card_ids.append(_link_intent_card(db, event_id, target, fan_scope, now,
+                                                  force_scoped_key=len(scopes) > 1))
+                covered.update(target["coverage"])
         if card_ids:
             for cid in card_ids:
                 issue_render(db, cid, cfg, now, specs,

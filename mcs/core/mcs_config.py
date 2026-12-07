@@ -391,6 +391,34 @@ def validate_notify(ntf: dict) -> list[str]:
                     err = _int_range(0, 23)(batch[key])
                     if err:
                         errors.append(f"notify.batch.{key}: {err}")
+    if "assignment" in ntf:
+        assignment = ntf["assignment"]
+        if not isinstance(assignment, dict):
+            errors.append("notify.assignment: JSONオブジェクト（キーと値の組）を指定してください")
+        else:
+            extra = sorted(set(assignment) - {"enabled", "shared", "routes"})
+            if extra:
+                errors.append(f"notify.assignment: 使えない項目があります（{', '.join(extra)}）")
+            if "enabled" in assignment and type(assignment["enabled"]) is not bool:
+                errors.append("notify.assignment.enabled: true（有効）かfalse（無効）を指定してください")
+            if "shared" in assignment and assignment["shared"] not in ("keep", "replace"):
+                errors.append("notify.assignment.shared: keep（共有経路にも残す）かreplace（担当経路だけ）を指定してください")
+            if "routes" in assignment:
+                amap = assignment["routes"]
+                if not isinstance(amap, dict):
+                    errors.append("notify.assignment.routes: 担当者IDをキー・経路名を値にしたJSONオブジェクトを指定してください")
+                else:
+                    known = set()
+                    entries = ntf.get("routes", [])
+                    if isinstance(entries, list):
+                        known = {e.get("route_id") for e in entries if isinstance(e, dict)}
+                    known.add("default")
+                    for actor_key, route_id in amap.items():
+                        if not isinstance(actor_key, str) or not actor_key.startswith(("slack:", "discord:", "lineworks:")):
+                            errors.append("notify.assignment.routes: キーは slack:/discord:/lineworks: で始まる利用者IDを指定してください")
+                            continue
+                        if not isinstance(route_id, str) or route_id.strip() not in known:
+                            errors.append(f"notify.assignment.routes: 経路名 {route_id!r} はnotify.routesにある経路名を指定してください")
     if "operator" in ntf:
         err = _nonempty_str(ntf["operator"])
         if err:
