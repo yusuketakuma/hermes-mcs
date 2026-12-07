@@ -20,7 +20,7 @@ import notify_action_context as action_context
 import notify_action_tokens as action_tokens
 from notify_drug_views import drug_search_available
 from notify_card_state import (
-    LIVE_RENDER, _cancel_open_renders, latest_render, _cancel_render, _card_parts_in_flight, _parts_in_flight, _restore_hold_active, resend_exhausted, unsettled_attempt
+    LIVE_RENDER, _cancel_open_renders, latest_render, _cancel_render, _card_parts_in_flight, _parts_in_flight, _restore_hold_active, complete_intent, resend_exhausted, unsettled_attempt
 )
 from notify_card_threads import (
     _bind_reply_thread, _bind_signal_thread, _clear_thread_hold, reply_thread_matches, signal_thread_target
@@ -305,6 +305,29 @@ def _ready_intent_ids(db, card, *, unbound=False, waiting=frozenset()):
     return sorted(ready)
 
 
+def _release_frozen_intents(db, card_id, now) -> None:
+    """A post that the default-route card also carries is not owed to a frozen card.
+
+    The frozen display binds no intent (_build_spec), so without this a post the shared
+    card already delivered would hold its notification open — and the urgent re-notice
+    that counts from its acceptance — until this route rejoins the audience. A post no
+    other live default-route card carries stays pending for the resumed card.
+    """
+    events = [row[0] for row in db.execute(
+        """SELECT DISTINCT i.event_id FROM notification_intent_cards i
+           WHERE i.card_id=? AND i.state='pending' AND EXISTS(
+             SELECT 1 FROM notification_intent_cards o
+             JOIN notification_cards c ON c.card_id=o.card_id
+             WHERE o.event_id=i.event_id AND o.card_id!=i.card_id
+               AND o.state IN ('pending','delivered')
+               AND c.route_id='default' AND c.delivery_state!='revoked')""",
+        (card_id,)).fetchall()]
+    for event_id in events:
+        db.execute("UPDATE notification_intent_cards SET state='suppressed' "
+                   "WHERE event_id=? AND card_id=? AND state='pending'", (event_id, card_id))
+        complete_intent(db, event_id, now)
+
+
 def _render_needed(db, card, latest, gens, cfg, now, force, waiting=frozenset(),
                    frozen=False) -> bool:
     """Whether the display model owes a new render — cancelling a
@@ -476,8 +499,9 @@ def _build_spec(db, card, content, op, rev, cfg, now, waiting=frozenset(), *,
              or (card["message_id"] and card["channel_id"])
              else configured_scope)
     # A frozen display carries no post body, so it never settles a post's intent:
-    # the intent stays pending for the render that shows the post once the
-    # route is back in the patient's audience.
+    # one the default-route card also carries is released (_release_frozen_intents),
+    # any other stays pending for the render that shows the post once the route is
+    # back in the patient's audience.
     event_ids = [] if content.get("frozen") else _ready_intent_ids(db, card, waiting=waiting)
     correlation = secrets.token_hex(16)
     spec = {
@@ -895,6 +919,8 @@ def issue_render(db, card_id, cfg, now, specs, force=False, *, _preflight_candid
             "AND body_state<>'deleted'",
             (card["project_id"], card["root_message_id"], card["root_message_id"]))], cfg=cfg, now=now)
     content = card_content(db, card, cfg=cfg, **content_options)
+    if content.get("frozen"):
+        _release_frozen_intents(db, card_id, now)
     if (card["transport"] == "lineworks" and card["kind"] == "thread"
             and not content.get("urgent")):
         from notify_render import progress_state

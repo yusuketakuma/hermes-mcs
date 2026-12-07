@@ -555,30 +555,28 @@ def _announces(spec, text="新しい返信をカードに追加しました"):
     return any(text in part for part in spec["parts"].get("thread_body_parts", []))
 
 
-def test_frozen_display_leaves_a_waiting_reply_for_the_resumed_card(led, tmp_path, monkeypatch):
+def test_frozen_display_hands_a_waiting_reply_to_the_shared_card(led, tmp_path, monkeypatch):
+    import notify_urgent
     hc, cfg, event_id, card_id = _reply_waiting_at_the_freeze(led, tmp_path, monkeypatch, "keep")
     frozen, = _render_now(led, cfg, card_id, NOW + 2)
     assert frozen["parts"]["preview_text"] == "MCS: スレッドの更新を止めています"
     assert frozen["delivery"]["intent_event_ids"] == [] and "合成の新しい返信" not in json.dumps(frozen, ensure_ascii=False)
+    # the shared-route card carries the reply, so the stopped route no longer owes it
+    assert _intent_state(led, event_id, card_id) == "suppressed"
     _land(led, cfg, card_id)
-    # the terminal display carried no post: the reply still waits on this route
-    assert _intent_state(led, event_id, card_id) == "pending"
-    # nor does it call for another frozen render, on the receipt or on a later sweep
+    # nor does the terminal display call for another frozen render on a later sweep
     assert _render_now(led, cfg, card_id, NOW + 3) == []
     assert led.db.execute("SELECT COUNT(*) FROM notification_renders WHERE card_id=? AND render_rev>?",
                           (card_id, frozen["render_rev"])).fetchone()[0] == 0
-    # the shared-route card is a separate card and receives the reply regardless
+    assert _outbox_state(led, event_id) == "pending"
     shared = _card_row(led, "ch1")["card_id"]
     assert _announces(_land(led, cfg, shared))
     assert _intent_state(led, event_id, shared) == "delivered"
-    assert _outbox_state(led, event_id) == "pending"
-    hc.execute("UPDATE care_team SET ended_at=NULL, ended_by=NULL")
-    hc.commit()
-    resumed, = _render_now(led, cfg, card_id, NOW + 4)
-    assert resumed["delivery"]["intent_event_ids"] == [event_id] and _announces(resumed)
-    _land(led, cfg, card_id)
-    assert _intent_state(led, event_id, card_id) == "delivered"
+    # accepted on the shared delivery alone: the urgent re-notice can count from it
     assert _outbox_state(led, event_id) == "accepted"
+    base, _initial = notify_urgent._base(led.db, {"project_id": 1, "message_id": 102, "content_hash": None},
+                                         NOW + 10)
+    assert base is not None and base["event_id"] == event_id
     hc.close()
 
 
@@ -597,4 +595,23 @@ def test_replace_mode_reply_waiting_at_the_freeze_is_not_accepted_unseen(led, tm
     assert _announces(resumed)
     _land(led, cfg, card_id)
     assert _outbox_state(led, event_id) == "accepted"
+    hc.close()
+
+
+def test_a_reply_after_the_freeze_is_not_held_for_the_stopped_card(led, tmp_path, monkeypatch):
+    from notify_testkit import _msg
+    from test_notify_batch import routine
+    hc, cfg, first, card_id = _reply_waiting_at_the_freeze(led, tmp_path, monkeypatch, "keep")
+    _render_now(led, cfg, card_id, NOW + 2)
+    _land(led, cfg, card_id)
+    _msg(led, 103, parent=100, body="合成の次の返信")
+    routine(led, 103)
+    event = _intent(led, payload={"message_ids": [103]})
+    assert _dispatch(led, event, cfg=cfg, now=NOW + 3)["dispatched"] is True
+    # the stopped route is no longer a destination: nothing is held for it
+    assert led.db.execute("SELECT 1 FROM notification_intent_cards WHERE event_id=? AND card_id=?",
+                          (event["event_id"], card_id)).fetchone() is None
+    shared = _card_row(led, "ch1")["card_id"]
+    _land(led, cfg, shared)
+    assert _outbox_state(led, event["event_id"]) == "accepted"
     hc.close()
