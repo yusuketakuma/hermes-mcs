@@ -196,8 +196,8 @@ def _new_control(
             if key in fields:
                 payload[key] = fields[key]
     elif command == "ops.patient_notify_level_set":
-        payload["level"] = fields["level"]
-        payload["reason"] = fields["reason"]
+        payload["level"] = fields.get("level")
+        payload["reason"] = fields.get("reason")
         if "review_after_days" in fields:
             payload["review_after_days"] = fields["review_after_days"]
     elif command in _REFERENCE_OPS:
