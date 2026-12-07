@@ -477,10 +477,11 @@ def test_check_uses_one_diagnostic_snapshot(monkeypatch, capsys):
     assert "設定確認: 正常" in capsys.readouterr().out
 
 
-def test_doctor_marks_bcp_warnings_without_echoing_command_output(local_config, monkeypatch, capsys):
+@pytest.mark.parametrize("output", ["json", "share"])
+def test_doctor_marks_bcp_warnings_without_echoing_command_output(local_config, monkeypatch, capsys, output):
     monkeypatch.setattr(environment_diagnostics, "bcp_power_warnings",
                         lambda *a, **k: ["synthetic-off", "synthetic-unknown"])
-    args = SimpleNamespace(json=True, share=False, probe=[])
+    args = SimpleNamespace(json=output == "json", share=output == "share", probe=[])
     assert mcs_setup.cmd_doctor(args) == 0
     report = json.loads(capsys.readouterr().out)
     assert report["checks"]["bcp"] == {"status": "warning", "errors": 0, "warnings": 2}
