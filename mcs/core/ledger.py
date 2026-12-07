@@ -56,7 +56,7 @@ from snapshots import publish_snapshot  # noqa: F401 - retained public ledger AP
 from writer_lock import TX_HOLD_REPORT_S as TX_HOLD_REPORT_S  # intake_tx_hold threshold; tests patch it here
 
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 # overlap between a verified boundary and an archived patient's final
 # head reconciliation walk
 HEAD_SYNC_OVERLAP_S = 120

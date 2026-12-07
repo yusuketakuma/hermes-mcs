@@ -509,6 +509,15 @@ def build(db, cfg, since: float, until: float, flt=None, *,
         section(f"反応がない自分の投稿（直近{OWN_POST_DAYS}日）",
                 _own_unreacted(db, until, ok, room, self_id), fold=True)
 
+    import notify_levels
+    try:
+        due_review = [pid for pid, _deadline in notify_levels.review_due(db, until) if ok(pid)]
+    except sqlite3.OperationalError:
+        # pre-v13 snapshots carry no patient_notify_levels table — the section is simply absent
+        due_review = []
+    section(f"通知レベルの見直し {len(due_review)}件", [
+        (f"・{room(pid)}", {pid}) for pid in due_review], fold=True)
+
     # 連携サマリー (#21): artifacts stored in the window that change an
     # earlier stored summary (a room's first fetch/backfill is not an
     # update) into a registered one; the comment never leaves the ledger

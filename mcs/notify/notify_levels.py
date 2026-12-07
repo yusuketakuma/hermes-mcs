@@ -20,10 +20,10 @@ def current_level(db, project_id: int) -> str:
     return level if level in LEVELS else DEFAULT_LEVEL
 
 
-def review_due(db, now: float) -> list[int]:
-    """Patient ids whose current non-default level is due for review."""
-    return [r[0] for r in db.execute(
-        """SELECT project_id FROM patient_notify_levels current
+def review_due(db, now: float) -> list[tuple[int, float]]:
+    """(project_id, review_after) pairs whose current non-default level is due for review."""
+    return [(r[0], r[1]) for r in db.execute(
+        """SELECT project_id, review_after FROM patient_notify_levels current
            WHERE change_id=(SELECT max(change_id) FROM patient_notify_levels
                             WHERE project_id=current.project_id)
              AND level!='all' AND review_after IS NOT NULL AND review_after<=?

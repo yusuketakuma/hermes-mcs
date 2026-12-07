@@ -188,7 +188,7 @@ FOLLOWUP_ITEMS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS followup_items(
   item_id TEXT PRIMARY KEY CHECK(length(item_id)=32),
   source_key TEXT NOT NULL UNIQUE,
-  kind TEXT NOT NULL CHECK(kind IN ('mention','signal','urgent','task','rx_period','own_unreacted')),
+  kind TEXT NOT NULL CHECK(kind IN ('mention','signal','urgent','task','rx_period','own_unreacted','notify_review')),
   project_id INTEGER NOT NULL,
   message_id INTEGER,
   signal_key TEXT,
