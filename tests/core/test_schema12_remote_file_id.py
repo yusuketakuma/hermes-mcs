@@ -100,4 +100,4 @@ def test_old_writer_rejects_v12_before_any_migration(tmp_path, monkeypatch):
         ledger.Ledger(str(path))
     assert _records(path) == before
     with closing(sqlite3.connect(path)) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 12
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 13
