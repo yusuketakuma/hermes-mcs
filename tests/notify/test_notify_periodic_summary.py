@@ -168,7 +168,7 @@ def test_once_per_slot_into_the_dedicated_channel_only(led):
     assert (record["since"], record["until"]) == (T - 3600, T)
     [ev] = _events(led)
     assert ev["route"] == "text" and ev["project_id"] is None
-    assert "新しい投稿はありません。" in _text(led)
+    assert "記録された新しい投稿はありません。" in _text(led)
     assert "12:03以降は次回（13:00）" in _text(led)
     assert notify_sender.target(ON, "periodic_summary") == "discord:2"
     assert notify_sender.target(ON, "new_messages") == "discord:1"
@@ -442,7 +442,7 @@ def test_tick_hook_and_text_relay(led, monkeypatch):
     [ev] = _events(led)
     monkeypatch.setattr(notify_flush, "_config", lambda: ON)
     text, files = notify_flush._format_event(led, ev)
-    assert text.startswith("## 🗒 MCS まとめ配信　10/1（木）12:00\n新しい投稿はありません。") and files == []
+    assert text.startswith("## 🗒 MCS まとめ配信　10/1（木）12:00\n記録された新しい投稿はありません。") and files == []
     # an older summary is still sent after a newer one was issued: each covers different posts
     led.outbox_add("periodic_summary", None, {"text": "newer", "slot": "x", "project_ids": []})
     assert notify_flush._format_event(led, ev)[0] == text

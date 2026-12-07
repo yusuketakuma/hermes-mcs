@@ -1627,14 +1627,14 @@ async function checkSummaryScreen() {
     // Older slots join the rail; the arrow keys move the pick, and an empty slot says nothing arrived.
     await find(panel, cls("load-more")).onclick();
     assert.deepEqual(asked, [["summaries", null], ["summaries", "2"]]);
-    assert.deepEqual(slots().map(node => node.children[1].textContent), ["7件", "新着なし"]);
+    assert.deepEqual(slots().map(node => node.children[1].textContent), ["7件", "新着の記録なし"]);
     assert.equal(rows().length, 4, "loading more keeps the picked slot");
     // The arrows start from the slot that holds the focus, which Tab can move away from the picked one.
     find(panel, cls("summary-slots")).onkeydown({key: "ArrowUp", target: slots()[1], preventDefault() {}});
     assert.equal(document.activeElement, slots()[0]); assert.equal(rows().length, 4);
     find(panel, cls("summary-slots")).onkeydown({key: "ArrowDown", preventDefault() {}});
     assert.equal(document.activeElement, slots()[1]);
-    assert.match(content(panel), /13:00 のまとめ[\s\S]*この時間帯に新しい投稿はありませんでした。/);
+    assert.match(content(panel), /13:00 のまとめ[\s\S]*この時間帯に記録された新しい投稿はありません。/);
     assert.equal(count("新着").tagName, "span"); assert.equal(rows().length, 0);
   } finally {sandbox.openMcs = realOpen;}
 }

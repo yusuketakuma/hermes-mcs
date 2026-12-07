@@ -97,7 +97,7 @@ function summaryPane(record, view, latest, redraw) {
   if (record.unfetched) counts.append(summaryCount("本文未取得", record.unfetched, {tone: "warn", title: "本文をまだ取得できていない投稿（内容は確認できていません）"}));
   nodes.push(counts);
   nodes.push(shown.length ? summaryList(shown, base, view.by)
-    : el("p", record.total ? "この時間帯に、一覧へ載せる投稿はありませんでした。" : "この時間帯に新しい投稿はありませんでした。", "empty"));
+    : el("p", record.total ? "この時間帯に、一覧へ載せる投稿はありませんでした。" : "この時間帯に記録された新しい投稿はありません。", "empty"));
   const notes = summaryNotes(record);
   if (notes) nodes.push(el("p", notes, "hc-quiet summary-notes"));
   return nodes;
@@ -111,7 +111,7 @@ function summaryRail(rail, records, onPick) {
     const slot = summarySlot(record);
     if (summaryDay(slot) !== day) {day = summaryDay(slot); rail.append(el("h3", summaryDayLabel(slot), "summary-day"));}
     const button = el("button", null, record.total ? "summary-slot" : "summary-slot summary-slot-empty"); button.type = "button";
-    button.append(el("b", summaryClock(slot)), el("span", record.total ? `${record.total}件` : "新着なし", "summary-slot-count"),
+    button.append(el("b", summaryClock(slot)), el("span", record.total ? `${record.total}件` : "新着の記録なし", "summary-slot-count"),
       el("span", record.sections.map(section => section.icon).join(""), "summary-slot-marks"));
     button.onclick = () => onPick(record);
     buttons.set(record, button); rail.append(button);

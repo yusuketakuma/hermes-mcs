@@ -234,7 +234,7 @@ def render_text(db, record, *, subtext: bool = False, places=None, privacy="full
         counts.append(f"その他 {record['other']}")
     lines = [markup.title(f"🗒 MCS まとめ配信　{slot.month}/{slot.day}（{'月火水木金土日'[slot.weekday()]}）{slot:%H:%M}"),
              f"新着 {record['total']}件" + ("　｜　" + "　".join(counts) if counts else "")
-             if record["total"] else "新しい投稿はありません。"]
+             if record["total"] else "記録された新しい投稿はありません。"]
     for key, entries in grouped.items():
         for entry in entries:
             who = plain_notice(project_display_name(db, entry["project_id"]), 40) or f"project {entry['project_id']}"
