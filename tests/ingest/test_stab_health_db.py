@@ -151,7 +151,8 @@ def test_housekeeping_passes_the_watchdog_deadline_and_records_a_skip(
     run_check._housekeeping(result)
     assert result == {"errors": [], "backup_skipped": "deadline"}
     assert seen["deadline"] == pytest.approx(
-        run_check._WATCHDOG_EXIT_AT - run_check.HARD_DEADLINE_MARGIN_S)
+        run_check._WATCHDOG_EXIT_AT - run_check.HARD_DEADLINE_MARGIN_S
+        - health_report.HEALTH_SQL_BUDGET_S - run_check.HEALTH_PUBLISH_RESERVE_S)
     db = _ledger(tmp_path)
     monkeypatch.setattr(local_backup, "newest_backup_age_s", lambda: None)
     health = health_report.build_health(db.db, dict(result, notify={}), "ok", cfg={})
@@ -163,6 +164,52 @@ def test_housekeeping_passes_the_watchdog_deadline_and_records_a_skip(
     assert "backup_deferred_deadline" not in health["state_reasons"]
     db.close()
 
+
+
+def test_housekeeping_deadline_leaves_health_observation_time(tmp_path, monkeypatch):
+    """A backup that consumes the housekeeping deadline still leaves the
+    health window after the snapshot decision."""
+    db = _ledger(tmp_path)
+    try:
+        source = db.db.execute("PRAGMA database_list").fetchone()[2]
+        _patch_run_check(monkeypatch, "DB", source)
+        monkeypatch.setattr(run_check, "_WATCHDOG_EXIT_AT", 540.0)
+        clock = [460.0]
+        monkeypatch.setattr(run_check.time, "monotonic", lambda: clock[0])
+        backup_deadlines = []
+
+        def backup_until_deadline(_path, *, deadline):
+            backup_deadlines.append(deadline)
+            clock[0] = deadline - 0.001       # the copy stops before its own bound
+            return None
+        monkeypatch.setattr(local_backup, "daily_backup", backup_until_deadline)
+        monkeypatch.setattr(local_backup, "daily_homecare_backup", lambda **_: None)
+        monkeypatch.setattr(maintenance, "db_maintenance", lambda *a, **k: None)
+        monkeypatch.setattr(maintenance, "prune_attachments", lambda *a: 0)
+        monkeypatch.setattr(maintenance, "prune_leftovers", lambda: 0)
+        result = {"errors": [], "incomplete": [], "notify": {}}
+        run_check._housekeeping(result)
+        assert backup_deadlines == [495.0]
+
+        import notify_cards
+        import notify_cmds
+        import notify_spool
+        monkeypatch.setattr(notify_cmds, "drain_int_commands", lambda *a, **k: None)
+        monkeypatch.setattr(notify_spool, "publish_flags", lambda *a, **k: None)
+        monkeypatch.setattr(notify_spool, "publish_restore_holds", lambda *a, **k: None)
+        monkeypatch.setattr(notify_cards, "snapshot_dirty", lambda _l: 0)
+        monkeypatch.setattr(maintenance, "refresh_snapshot", lambda *a, **k: "unchanged")
+        run_id = db.begin_run(None)
+        status = run_check._finish_run(db, {}, result, run_id, 530.0)
+        assert status == "ok"
+        assert not any(error.startswith("snapshot:") for error in result["errors"])
+        run_check._write_health(db, result, status, run_id=run_id, cfg={})
+        health = result["health"]
+        assert health["cards"]["status"] == "recorded"
+        assert health["stall_check"]["status"] == "recorded"
+        assert health["extract_v2_coverage"]["status"] == "recorded"
+    finally:
+        db.close()
 
 
 @pytest.mark.parametrize("age, alerted", [
