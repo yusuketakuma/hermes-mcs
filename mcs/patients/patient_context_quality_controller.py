@@ -27,6 +27,7 @@ _note = patient_context_refresh_state.record_quality_detail
 _FORMAT_REJECT_STATUSES = (400, 404, 422)
 _FORMAT_MODES = {}
 _NEXT_FORMAT = {"schema": "object", "object": "plain"}
+_FORMAT_PROBE_RETRY_S = 600
 
 
 # The coarse stop of a repair that ended without a candidate and named no finer gate.
@@ -1403,7 +1404,10 @@ def _ask(cfg, payload, deadline, admit, *, provider=None, evidence_out=None, loc
         # window applies from the send, and a turn won with less than a
         # call left is reported busy rather than sent to time out
         format_key = (endpoint, model)
-        fmt = _FORMAT_MODES.get(format_key)
+        cached = _FORMAT_MODES.get(format_key)
+        fmt = (cached[0] if cached is not None and
+               (cached[0] == "schema" or patient_context_refresh_state.time.monotonic() - cached[1] < _FORMAT_PROBE_RETRY_S)
+               else None)
         if fmt is None and schema is not None:
             probe_err: dict = {}
             probe = (local_llm.admitted_probe_format(
@@ -1421,7 +1425,8 @@ def _ask(cfg, payload, deadline, admit, *, provider=None, evidence_out=None, loc
                     "patient_context_turn_busy" if kind == "busy" else
                     "patient_context_endpoint_unavailable" if probe_err.get("status") == 503 else
                     "patient_context_endpoint_unsent")
-            fmt = _FORMAT_MODES[format_key] = probe
+            fmt = probe
+            _FORMAT_MODES[format_key] = (probe, patient_context_refresh_state.time.monotonic())
         fmt = fmt or "object"
         while True:
             response_format = ({"type": "json_schema",
@@ -1437,7 +1442,8 @@ def _ask(cfg, payload, deadline, admit, *, provider=None, evidence_out=None, loc
             if (response_format is not None and response is not None
                     and response.get("status") in _FORMAT_REJECT_STATUSES
                     and fmt in _NEXT_FORMAT):
-                fmt = _FORMAT_MODES[format_key] = _NEXT_FORMAT[fmt]
+                fmt = _NEXT_FORMAT[fmt]
+                _FORMAT_MODES[format_key] = (fmt, patient_context_refresh_state.time.monotonic())
                 continue
             break
     if response and response.get("admission"):

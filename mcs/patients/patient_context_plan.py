@@ -56,8 +56,7 @@ def scan_response_schema():
 def summary_response_schema():
     """The strict local response schema of a summary selection."""
     return {"type": "object", "additionalProperties": False,
-            "properties": {"fact_ids": {"type": "array", "items": {"type": "string"},
-                                        "minItems": 1, "maxItems": 12, "uniqueItems": True}},
+            "properties": {"fact_ids": {"type": "array", "items": {"type": "string"}}},
             "required": ["fact_ids"]}
 
 
@@ -137,7 +136,7 @@ def _shape_invalid(item) -> bool:
     details = item.get("details", [])
     if not isinstance(details, list):
         return True
-    return any(not isinstance(detail, dict) or set(detail) - {"key", "value", "evidence", "refers_to"}
+    return any(not isinstance(detail, dict) or set(detail) - {"key", "value", "evidence"}
                or detail.get("key") not in DETAIL_KEYS
                or not isinstance(detail.get("value"), str) or not isinstance(detail.get("evidence"), str)
                for detail in details)
