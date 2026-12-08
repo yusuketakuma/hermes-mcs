@@ -241,17 +241,20 @@ def test_context_backlog_probes_read_real_extraction_and_semantic_rows(tmp_path,
         assert module._extraction_pending(db, recent_only=False, admitted_ids={1}) is True
         assert module._extraction_pending(db, recent_only=False, shard=(0, 2)) is False
         assert module._extraction_pending(db, recent_only=False, shard=(1, 2)) is True
-        db.db.execute("DELETE FROM messages")
+        # semantic jobs; an empty admission set leaves the extraction side empty
+        nothing = {"admitted_ids": set()}
+        assert module._lane2_context_eligible(db, **nothing) is True
         _job(db, next_try=time.time() + 3600)
         assert module._semantic_pending(db, due_only=True) is False
         assert module._semantic_pending(db, due_only=False) is True
-        assert module._lane2_context_eligible(db) is False
-        _job(db, next_try=0)
+        assert module._lane2_context_eligible(db, **nothing) is False
+        db.db.execute("UPDATE fetch_jobs SET next_try=0 WHERE kind='semantic'")
         assert module._semantic_pending(db, due_only=True) is True
+        assert module._context_priority_pending(db, **nothing) is True
         # semantic jobs no feature reads stay queued unrun: they are not work for the lane
         _semantic_reader(monkeypatch, on=False)
         assert module._semantic_pending(db, due_only=False) is False
-        assert module._lane2_context_eligible(db) is True
+        assert module._lane2_context_eligible(db, **nothing) is True
     finally:
         db.close()
 
