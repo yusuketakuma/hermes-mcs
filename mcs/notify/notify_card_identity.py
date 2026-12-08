@@ -187,6 +187,12 @@ def batch_groups(card):
     return out or None
 
 
+def multi_project_batch(card):
+    """True when a batch card spans more than one resident project."""
+    groups = batch_groups(card)
+    return groups is not None and len(groups) > 1
+
+
 def batch_pairs(card, message_ids):
     """[(project_id, message_id)] of exact batch membership — group pairs when the
     batch spans projects, else the card's project for each id."""
