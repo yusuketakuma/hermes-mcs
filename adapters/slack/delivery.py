@@ -201,8 +201,9 @@ class SlackCardAdapter:
                 pass
             kinds[channel_id] = kind
             if kind in ("public", "unverified"):
-                # operator-actionable diagnostic: kind + opaque ID only,
-                # read back by mcs_setup check's warnings
+                # operator-actionable diagnostic: kind + opaque ID only.
+                # record-only for now — the setup check does not read these
+                # back yet (that surface is a separate work unit)
                 _log("slack_route_channel_" + kind,
                      channel_id=channel_id, channel_kind=kind)
         self._channel_kinds = kinds
