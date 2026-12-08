@@ -312,7 +312,7 @@ def _work_audit(u):
         result["source_occurrence_version"] = 1
         result["source_occurrence"] = patient_context_refresh_sources._source_occurrence(ledger.db, pid, source)
         staged = patient_context_refresh_sources._source_repair_chunks(
-            ledger.db, pid, source, context_artifacts.quality_binding(snapshot["route"]), accepted)
+            ledger.db, pid, source, context_artifacts.quality_binding(saved.get("_source_meta") or snapshot["route"]), accepted)
         result["_audited_chunk_ids"] = [part["_artifact_id"] for part in staged]
         result["facts"] = [fact for part in staged for fact in part["facts"]][:context_plan.MAX_SOURCE_FACTS]
         result["_chunks_sig"] = accepted["chunks_sig"]

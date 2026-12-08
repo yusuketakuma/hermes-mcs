@@ -232,6 +232,32 @@ def _current_scans(db, pid, sources, route, *, cfg=None, check_quality=True):
     return result
 
 
+def _scan_row_accepts(route, doc, meta):
+    """Accept a scan row across producing backends when its stored outcome is complete.
+
+    Incomplete rows stay producer-bound: their paid or model-specific partial chunks must not
+    become another backend's checkpoint. A complete row is input evidence under the same scan
+    contract, so the current route may read it without sending anything to that producer again."""
+    if context_artifacts.route_accepts(route, meta):
+        return True
+    return bool(isinstance(route, dict) and doc.get("complete") and meta.get("contract") == route.get("contract")
+                and context_artifacts.provenance(meta) is not None)
+
+
+def _scan_piece_accepts(route, meta):
+    """Accept a scan chunk/artifact when its contract and producer identity are valid.
+
+    The caller still requires the scan header's backend binding and unit markers, so this
+    admits exactly the pieces of the selected scan row, regardless of the current route."""
+    return bool(isinstance(route, dict) and meta.get("contract") == route.get("contract")
+                and context_artifacts.provenance(meta) is not None)
+
+
+def _scan_choice_rank(doc, meta):
+    """Quality-passed scans first, then cloud rows, then newer rows as a tie break."""
+    return (int(doc.get("audited") is True), int(meta.get("provider") is not None))
+
+
 def _binding(meta):
     return context_artifacts.backend_binding(meta)
 
@@ -255,16 +281,16 @@ def _current_scans_snapshot(db, pid, sources, route, *, cfg=None, check_quality=
             if type(key) not in (int, str):
                 continue
             source = by_key.get(key)
-            if source and meta.get("source_sig") == context_plan.source_signature(source) and context_artifacts.route_accepts(route, meta):
+            if source and meta.get("source_sig") == context_plan.source_signature(source) \
+                    and _scan_row_accepts(route, doc, meta):
                 prior = stored.get(key)
-                if (prior and prior[1].get("provider") and not meta.get("provider")
-                        and meta.get("local_fallback") is not True):
+                if prior and _scan_choice_rank(doc, meta) < _scan_choice_rank(*prior):
                     continue
                 stored[key] = (doc, meta)
     result = {}
     for key, source in by_key.items():
         doc, meta = stored.get(key, ({}, {}))
-        if meta.get("source_sig") == context_plan.source_signature(source) and context_artifacts.route_accepts(route, meta):
+        if meta.get("source_sig") == context_plan.source_signature(source) and _scan_row_accepts(route, doc, meta):
             result[key] = {**doc, "_source_meta":meta,
                            "_binding": _binding(meta),
                            **({"_provider_contract": meta["provider"]} if meta.get("provider") else {})}
@@ -286,7 +312,7 @@ def _current_scans_snapshot(db, pid, sources, route, *, cfg=None, check_quality=
             if type(key) not in (int, str):
                 continue
             source, scan = by_key.get(key), result.get(key, {})
-            if (source and meta.get("source_sig") == context_plan.source_signature(source) and context_artifacts.route_accepts(route, meta)
+            if (source and meta.get("source_sig") == context_plan.source_signature(source) and _scan_piece_accepts(route, meta)
                     and _binding(meta) == scan.get("_binding")
                     and _source_chunk_marker_matches(meta, scan)):
                 proofs.setdefault(key, []).append(patient_context_refresh_state._digest([meta.get("chunk_key"), row[5]]))
@@ -329,7 +355,7 @@ def _current_scans_snapshot(db, pid, sources, route, *, cfg=None, check_quality=
                 if (source and meta.get("invalidated") in (None, False, 0)
                         and meta.get("source_key") == context_plan.source_key(source)
                         and meta.get("source_sig") == context_plan.source_signature(source)
-                        and context_artifacts.route_accepts(route, meta)
+                        and _scan_piece_accepts(route, meta)
                         and _binding(meta) == scan.get("_binding")
                         and _source_chunk_marker_matches(meta, scan)):
                     hydrate_ids.setdefault(context_plan.source_key(source), []).append(row[0])
@@ -362,7 +388,7 @@ def _current_scans_snapshot(db, pid, sources, route, *, cfg=None, check_quality=
                 continue
         if scan.get("accepted_candidate_ref") is not None:
             try:
-                selected = _source_repair_chunks(db, pid, by_key[key], context_artifacts.quality_binding(route), scan["accepted_candidate_ref"],
+                selected = _source_repair_chunks(db, pid, by_key[key], context_artifacts.quality_binding(scan["_source_meta"]), scan["accepted_candidate_ref"],
                                                   occurrence=occurrence)
                 ranges[key] = [chunk["chunk_span"] for chunk in selected if chunk["part"] == 0]
                 scan["_chunks_sig"] = scan["accepted_candidate_ref"]["chunks_sig"]
@@ -528,7 +554,7 @@ def _scan_facts_sig(sources, scans):
 def _source_chunks(db, pid, source, route, scan, *, artifact_ids=None):
     """Read the explicit stored selection; unadopted stage never substitutes for original chunks."""
     if scan.get("accepted_candidate_ref") is not None:
-        yield from _source_repair_chunks(db, pid, source, context_artifacts.quality_binding(route), scan["accepted_candidate_ref"])
+        yield from _source_repair_chunks(db, pid, source, context_artifacts.quality_binding(scan["_source_meta"]), scan["accepted_candidate_ref"])
         return
     meta = scan.get("_source_meta") or {"source_sig":context_plan.source_signature(source), **scan.get("_binding", {})}
     rows = context_artifacts.original_rows(db, pid, context_plan.source_key(source), meta, scan,
@@ -542,7 +568,7 @@ def _source_chunk_rows(rows, source, route, scan):
         doc, meta = loads_dict(row[0]) or {}, loads_dict(row[1]) or {}
         if (meta.get("invalidated") in (None, False, 0)
                 and meta.get("source_key") == context_plan.source_key(source) and meta.get("source_sig") == context_plan.source_signature(source)
-                and context_artifacts.route_accepts(route, meta)
+                and _scan_piece_accepts(route, meta)
                 and _binding(meta) == scan.get("_binding")):
             if not isinstance(doc.get("facts"), list) or len(doc["facts"]) > context_plan.MAX_SOURCE_FACTS:
                 yield {"chunk_span": None, "facts": []}
@@ -574,7 +600,7 @@ def guard_cloud_sources(ledger, pid, sources, route, *, cfg, deadline):
         selected = 0
         for row in rows:
             origin = context_artifacts.decode_document(row['meta'], metadata=True)
-            if (not context_artifacts.route_accepts(route, origin) or _binding(origin) != scan.get('_binding')):
+            if (not _scan_piece_accepts(route, origin) or _binding(origin) != scan.get('_binding')):
                 continue
             selected += 1
             unit = 'scan:' + str(key)
@@ -853,7 +879,6 @@ def _source_quality_capture(db, pid, cfg, source_key, assessment, *, route=None,
             raise ValueError("patient_source_quality_source")
         source["_source_revision"] = revision if revision is not None else 1
     route = patient_context_refresh_state._route(cfg, pid) if route is None else route
-    qa_binding = context_artifacts.quality_binding(route)
     artifact_ids = None
     if scan_proof is None:
         scan = _current_scans(db, pid, sources, route, check_quality=False).get(source_key, {})
@@ -864,6 +889,7 @@ def _source_quality_capture(db, pid, cfg, source_key, assessment, *, route=None,
             raise ValueError("patient_source_quality_source_changed")
     if not scan.get("complete") or scan.get("failure"):
         raise ValueError("patient_source_quality_incomplete")
+    qa_binding = context_artifacts.quality_binding(scan.get("_source_meta") or route)
     if candidate_ref is not None:
         selected = _source_repair_chunks(db, pid, source, qa_binding, candidate_ref)
         scan = {**scan, "accepted_candidate_ref":candidate_ref, "_chunks_sig":candidate_ref["chunks_sig"]}
