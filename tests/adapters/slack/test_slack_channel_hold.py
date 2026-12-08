@@ -74,6 +74,7 @@ def test_external_shared_hold_resumes_same_spec_after_rebind(led):
             assert _drain(led, world.root) == 1       # begin grant
             await world.worker.tick()                  # pre-HTTP hold receipt
             assert _drain(led, world.root) >= 1        # receipt applied
+            assert not world.worker._reg.is_dead(render["delivery_id"])
             before = len(list((world.root / "cmd_int").glob("*.json")))
             await world.worker.tick()
             await world.worker.tick()

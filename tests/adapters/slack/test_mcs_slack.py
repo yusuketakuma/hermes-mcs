@@ -701,7 +701,9 @@ def test_slack_private_medication_pages_stay_within_selected_post(led):
             buttons = {button["text"]["text"]: button["value"]
                        for block in sent[0].get("blocks") or []
                        if block["type"] == "actions" for button in block["elements"]}
-            assert all("blocks" not in message for message in sent[1:])
+            assert all("blocks" in message and not any(
+                block["type"] == "actions" for block in message["blocks"])
+                for message in sent[1:])
             return "\n".join(message["text"] for message in sent), buttons
 
         text, buttons = await click_answer(token, private=False)

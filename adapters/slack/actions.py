@@ -453,19 +453,20 @@ class Actions:
             for index, chunk in enumerate(_ephemeral_chunks(text)):
                 if not await still_active():
                     return False
+                # chat.postEphemeral has no mrkdwn switch. The visible body
+                # therefore rides verbatim plain_text blocks; text is only the
+                # notification fallback.
                 kwargs = {"channel": channel, "user": user,
-                          "text": chunk, "link_names": False,
-                          # chat.postEphemeral accepts mrkdwn/parse per the
-                          # official method reference; the SDK passes kwargs
-                          # through. User-authored *x*/~y~ stays literal, as
-                          # in the thread posts (delivery.py).
-                          "mrkdwn": False, "parse": "none"}
+                          "text": chunk, "link_names": False}
                 if thread_ts:
                     kwargs["thread_ts"] = thread_ts
+                sections = text_sections(unescape(chunk))
                 if blocks and index == 0:
                     kwargs["blocks"] = blocks + controls
-                elif navigation and index == 0:
-                    kwargs["blocks"] = text_sections(unescape(chunk)) + controls
+                elif index == 0:
+                    kwargs["blocks"] = sections + controls
+                else:
+                    kwargs["blocks"] = sections
                 await call_native(client.chat_postEphemeral, retry_allowed=still_active, **kwargs)
                 if blocks:
                     break  # the blocks carry the content; later chunks would repeat it
@@ -696,7 +697,7 @@ class Actions:
         except commands.NativeAdmissionClosed:
             await self._native_refused(body)
 
-    async def _preview(self, pending, result):
+    async def _preview(self, pending, result, *, authorized=None):
         origin = pending["origin"]
         payload = envelopes.human_payload(
             pending["action"], pending["actor"], pending["context"],
@@ -705,7 +706,7 @@ class Actions:
         if isinstance(payload, str) or not self._allowed_pid(payload["project_id"]):
             await self._say(origin["channel_id"], pending["user"],
                             payload if isinstance(payload, str)
-                            else "対象が無効です。")
+                            else "対象が無効です。", authorized=authorized)
             return
         confirm_id = confirm.open_confirm(
             self._reg, token=pending["token"], actor=pending["actor"],
@@ -725,7 +726,8 @@ class Actions:
             blocks = text_sections(chunk)
             if index == len(chunks) - 1:
                 blocks.append(buttons)
-            if not await self._say(origin["channel_id"], pending["user"], chunk, blocks=blocks):
+            if not await self._say(origin["channel_id"], pending["user"], chunk, blocks=blocks,
+                                   authorized=authorized):
                 break  # never offer confirmation after an unreadable preview part
 
     # Reply rule (confirm and modal, as Discord's _on_confirm/_on_modal):
@@ -874,16 +876,28 @@ class Actions:
                 continue
             if not self._reg.drop_followup(cid):
                 continue    # a concurrent sweep took it during the read
+
+            async def followup_authorized():
+                # read_result may wait while the route is closed. Re-check the
+                # same authority immediately before every ephemeral send.
+                if not isinstance(channel, str) or not await self._interactive(channel_id=channel):
+                    return False
+                if rec["kind"] == "human" and "project_id" in rec:
+                    epoch = routes.epoch_for_channel(self._settings, channel)
+                    return (rec.get("route_epoch") == epoch
+                            and self._allowed_pid(rec["project_id"]))
+                return bool(self._pinned(rec["token"], {**origin, "actor": rec["actor"]}, rec["actor"]))
+
             if rec["kind"] == "modal":
                 pending = self._reg.modal(rec["modal_id"])
                 if pending is None or pending["actor"] != rec["actor"]:
                     continue
                 self._reg.drop_modal(rec["modal_id"])
                 if result.get("outcome") == "applied" and result.get("modal"):
-                    await self._preview(pending, result)
+                    await self._preview(pending, result, authorized=followup_authorized)
                 else:
                     await self._say(origin["channel_id"], rec["user"],
-                                    ja(result))
+                                    ja(result), authorized=followup_authorized)
                 continue
             pin = self._pinned(rec["token"], {**origin, "actor": rec["actor"]}, rec["actor"])
             measurement = bool(pin and pin.get("measurement_view") is True)
@@ -941,7 +955,8 @@ class Actions:
                                                            or not _TS.fullmatch(thread_ts)))):
                         await self._say(origin["channel_id"], rec["user"],
                                         "詳細を表示するスレッドの本文配信が確認できません。"
-                                        "配信完了を待つか、管理者にスレッド配信の状態確認を依頼してください。")
+                                        "配信完了を待つか、管理者にスレッド配信の状態確認を依頼してください。",
+                                        authorized=followup_authorized)
                         continue
                 # 📋 transition tokens must land before their buttons
                 token_ctx = result.get("token_ctx") or {}
@@ -985,22 +1000,23 @@ class Actions:
                 for index, (message, tasks) in enumerate(answer):
                     async def measurement_authorized():
                         return (self._native_command_current()
-                                and self._measurement_fresh(rec, processed_at)
                                 and rec["user"] in self._settings["allowed_user_ids"]
                                 and bool(self._pinned(rec["token"],
                                           {**origin, "actor": rec["actor"]}, rec["actor"]))
-                                and await self._interactive(require_epoch=True, channel_id=channel))
+                                and await self._interactive(require_epoch=True, channel_id=channel)
+                                and self._measurement_fresh(rec, processed_at))
 
                     await self._say(origin["channel_id"], rec["user"],
                                     message, blocks=cards or (
                                         _task_blocks(tasks) if tasks else None),
                                     thread_ts=thread_ts,
                                     navigation=navigation if index == 0 else None,
-                                    authorized=measurement_authorized if measurement else None)
+                                    authorized=measurement_authorized if measurement else followup_authorized)
                 if thread_ts:
                     # a threaded ephemeral shows only inside the thread: a
                     # click on the card face would otherwise look ignored
                     await self._say(origin["channel_id"], rec["user"],
                                     "💊 結果をこのカードのスレッドに表示しました。")
             elif rec["kind"] == "human" or result.get("outcome") != "applied":
-                await self._say(origin["channel_id"], rec["user"], ja(result))
+                await self._say(origin["channel_id"], rec["user"], ja(result),
+                                authorized=followup_authorized)

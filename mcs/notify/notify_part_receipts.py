@@ -110,6 +110,17 @@ def settle_part_receipt(db, req, now) -> dict:
         receipt = {"applied": False, "error": error,
                    "delivery_id": req["delivery_id"],
                    "part_id": req["part_id"]}
+    elif part["state"] == "unknown" and req["result"] == "not_sent" \
+            and req.get("error_code") == "channel_external_shared":
+        # UUID-order receipt draining can deliver an older external-share
+        # refusal after a newer attempt already became honestly unknown.
+        # Never erase that unknown back into an operator hold.
+        receipt = {"applied": False, "error": "part_conflict",
+                   "delivery_id": render["delivery_id"],
+                   "part_id": part["part_id"],
+                   "part_state": part["state"],
+                   "parts_state": notify_parts.rollup_state(
+                       db, render["delivery_id"])}
     elif part["state"] in ("delivered", "not_sent") or (
             part["state"] == "held" and part["error_code"] not in
             (None, "card_revoked", "channel_external_shared")):
@@ -144,13 +155,14 @@ def settle_part_receipt(db, req, now) -> dict:
              req.get("error_code"), req.get("attempt_id"), now,
              render["delivery_id"], part["part_id"]))
         if part_was_external_hold and req.get("error_code") != "channel_external_shared":
-            # A factual non-hold receipt proves this render is past the external-share
-            # pause. Parts not retried in this scan (notably a blocked file group)
-            # must not keep the old operator-hold reason forever.
+            # Only the group anchor can stay behind after its member retry is
+            # blocked. Broadly clearing body/attachment holds here is racy:
+            # UUID-order draining can apply an older private receipt after a
+            # newer external re-hold and wrongly reopen that part.
             db.execute(
                 "UPDATE notification_render_parts SET state='pending',error_code=NULL,"
-                "updated_at=? WHERE delivery_id=? AND state='held' "
-                "AND error_code='channel_external_shared' AND part_id!='card'",
+                "updated_at=? WHERE delivery_id=? AND kind='file_group' AND state='held' "
+                "AND error_code='channel_external_shared'",
                 (now, render["delivery_id"]))
         if '"file_group"' in (render["spec_json"] or ""):
             if render["transport"] == "discord" and part["kind"] == "body_part":
@@ -225,7 +237,8 @@ def settle_part_receipt(db, req, now) -> dict:
                 db.execute(
                     "UPDATE notification_render_parts SET state='held',"
                     "error_code=?,updated_at=? WHERE delivery_id=? AND idx>? "
-                    "AND state='pending' AND kind IN "
+                    "AND (state='pending' OR (state='held' AND error_code='channel_external_shared')) "
+                    "AND kind IN "
                     "('body_part','attachment_part','file_group')",
                     (req.get("error_code") if req.get("error_code") == "channel_external_shared" else None,
                      now, render["delivery_id"], part["idx"]))

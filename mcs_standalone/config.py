@@ -14,6 +14,7 @@ from mcs_runtime import mode
 from mcs_config import validate_notify, validate_standalone_scope
 import summary_schedule
 import notify_scope
+import chat_destination
 
 TOKENS = {"discord": ("DISCORD_BOT_TOKEN",), "slack": ("SLACK_BOT_TOKEN",)}
 SOCKET_TOKEN = "SLACK_APP_TOKEN"
@@ -140,9 +141,13 @@ def connector_settings(root, transport, *, require_interactive=True, target=None
     route_epochs = {route["channel_id"]: notify_scope.route_epoch(cfg, route["route_id"])
                     for route in route_entries}
     route_channels = frozenset(route_epochs)
-    patient_targets = {cfg.get("notify_target"), summary_schedule.configured_target(cfg)}
-    patient_bearing = (target is None or target in patient_targets
-                       or target != cfg.get("notify_system_target"))
+    patient_targets = {chat_destination.target_identity(value)
+                       for value in (cfg.get("notify_target"),
+                                     summary_schedule.configured_target(cfg))}
+    target_key = chat_destination.target_identity(target)
+    patient_bearing = (target is None or target_key in patient_targets
+                       or target_key != chat_destination.target_identity(
+                           cfg.get("notify_system_target")))
     return {**scope, "runtime_mode": "standalone", "transport": transport,
             "patient_bearing": patient_bearing,
             "channel_id": channel_id,
