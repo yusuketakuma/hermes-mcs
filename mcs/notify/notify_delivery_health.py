@@ -536,7 +536,7 @@ def health_cards(db, cfg=None, *, observation=None, latency=False) -> dict:
     channel_holds = db.execute(
         "SELECT COUNT(DISTINCT r.delivery_id) FROM notification_renders r "
         "JOIN notification_render_parts p ON p.delivery_id=r.delivery_id "
-        "WHERE r.state='held' AND p.part_id='card' AND p.state='held' "
+        "WHERE r.state='held' AND p.state='held' "
         "AND p.error_code='channel_external_shared'").fetchone()[0]
     if observation is not None:
         observation["phase"] = "result_assembly"

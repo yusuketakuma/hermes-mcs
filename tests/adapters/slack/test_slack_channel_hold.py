@@ -2,6 +2,8 @@
 import asyncio
 from types import SimpleNamespace
 
+import pytest
+
 import notify_cards
 import notify_delivery_health
 import notify_recovery_guidance
@@ -40,13 +42,16 @@ def _parts(led, delivery_id):
         "WHERE delivery_id=? ORDER BY part_id", (delivery_id,)).fetchall()
 
 
+@pytest.mark.thread_bodies
 def test_external_shared_hold_resumes_same_spec_after_rebind(led):
     _seed_thread(led)
+    led.db.execute("UPDATE messages SET body_text=?,content_hash=? WHERE message_id=100",
+                   ("SYNTHETIC-THREAD-BODY " + "x" * 4200, "d" * 64))
+    led.db.commit()
     assert _dispatch(led, _intent(led), SLACK)["dispatched"]
     world = _mkworld(led)
     _channel_info(world.client, "external")
     render = _latest_render(led)
-
     async def first_worker():
         assert await world.sender.bind()
         assert world.worker.acquire_scope_lock()
@@ -107,6 +112,9 @@ def test_external_shared_hold_resumes_same_spec_after_rebind(led):
             assert _drain(led, root) == 1               # same begin admitted
             await worker2.tick()                         # delivered + receipt
             assert _drain(led, root) >= 1
+            for _ in range(6):
+                await worker2.tick()
+                _drain(led, root)
         finally:
             worker2.release_scope_lock()
     asyncio.run(second_worker())
@@ -115,7 +123,12 @@ def test_external_shared_hold_resumes_same_spec_after_rebind(led):
                          (render["delivery_id"],)).fetchone()
     assert row["state"] == "delivered"
     creates = [kw for kind, kw in client2.calls if kind == "create"]
-    assert len(creates) == 1
+    assert len([kw for kw in creates if "thread_ts" not in kw]) == 1
+    parts = _parts(led, render["delivery_id"])
+    assert parts and all(p["state"] == "delivered" for p in parts)
+    assert row["parts_state"] == "complete"
+    assert any(kind == "create" and "thread_ts" in kw for kind, kw in client2.calls)
+    assert notify_delivery_health.health_cards(led.db, SLACK)["operator_holds"]["channel_external_shared"] == 0
     assert not reg2.is_dead(render["delivery_id"]) or row["state"] == "delivered"
 
 
@@ -289,6 +302,9 @@ def test_update_is_held_while_shared_and_resumes_after_rebind(led):
             assert _drain(led, world.root) == 1
             await worker3.tick()
             assert _drain(led, world.root) >= 1
+            for _ in range(6):
+                await worker3.tick()
+                _drain(led, world.root)
         finally:
             worker3.release_scope_lock()
     asyncio.run(resume_update())

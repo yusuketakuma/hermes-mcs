@@ -369,12 +369,17 @@ class DeliveryWorker(SlackFileParts, _BaseWorker):
             return {"result": "not_sent", "error_code": "channel_external_shared"}
         return None
 
+    def _scan_specs(self):
+        scanned = super()._scan_specs()
+        # one journal walk per spec scan, not one per held spec
+        self._held_ids = {str(row.get("delivery_id"))
+                          for row in journal.all_rows(self._jview.refresh())
+                          if self._resumable_result(row) and not row.get("part_id")}
+        return scanned
+
     def _held_before(self, delivery_id) -> bool:
         """Whether this worker plane already classified the render as held."""
-        return any(self._resumable_result(row)
-                   for row in journal.all_rows(self._jview.refresh())
-                   if str(row.get("delivery_id")) == str(delivery_id)
-                   and not row.get("part_id"))
+        return str(delivery_id) in getattr(self, "_held_ids", set())
 
     async def _fresh_claim(self, path, spec, now):
         """A channel held at bind time is not even begun while that worker lives.

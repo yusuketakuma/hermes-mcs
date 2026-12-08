@@ -106,10 +106,26 @@ def apply_transport_begin_tx(ledger, req, cfg, now, specs, unlinks) -> dict:
          None if reason is None else f"denied_{reason}",
          req["worker_id"], now, None if reason is None else now))
     if reason is None:
+        external_resume = db.execute(
+            "SELECT 1 FROM notification_renders r JOIN notification_render_parts p "
+            "ON p.delivery_id=r.delivery_id WHERE r.delivery_id=? AND r.state='held' "
+            "AND p.part_id='card' AND p.state='held' "
+            "AND p.error_code='channel_external_shared' LIMIT 1",
+            (req["delivery_id"],)).fetchone() is not None
         db.execute(
             "UPDATE notification_renders SET state='sending',"
             "updated_at=? WHERE delivery_id=? AND state IN ('queued','held')",
             (now, req["delivery_id"]))
+        if external_resume:
+            # The same admission that resumes the card also re-arms every
+            # dependent part parked only for the external share. Otherwise the
+            # card posts while its thread/body/file parts stay invisible forever.
+            db.execute(
+                "UPDATE notification_render_parts SET state='pending',error_code=NULL,"
+                "updated_at=? WHERE delivery_id=? AND state='held' "
+                "AND error_code='channel_external_shared'",
+                (now, req["delivery_id"]))
+            notify_parts.update_state(db, req["delivery_id"], now)
     reissued = []
     if reason in ("urgent_thread_changed", "history_notification_disabled"):
         # Retire this never-granted plan so the watchdog cannot republish it.
