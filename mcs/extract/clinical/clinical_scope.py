@@ -383,6 +383,11 @@ def source_current(body, start, end, limit):
     return bool(match and (match["now"] or match["cont"]))
 
 
+def axis_version_for_extraction(extract_version):
+    """Map a stored extraction generation to the source-axis rules used when it was made."""
+    return extract_version if type(extract_version) is int and extract_version >= 12 else 11
+
+
 def source_axes(body, start, end, *, default="patient", axis_version=11):
     """Return independent reported person and period axes for a grounded assertion."""
     subject, period = _source_scope_axes(body, start, end, default=default, axis_version=axis_version)

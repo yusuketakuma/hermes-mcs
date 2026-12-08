@@ -6,6 +6,7 @@ import post_summary
 import post_summary_tiers
 import structured_view
 from inference_version import CURRENT_VERSION, VERSION_KEY
+from semantic_projection import PROJECTION_VERSION
 
 
 def _frame(llm, body, **kwargs):
@@ -69,6 +70,53 @@ _POST = {
         {'category': 'living', 'text': '腰痛で通院中', 'evidence': '長女さん自身も腰痛で通院中',
          'subject': 'family'}],
 }
+
+
+def _axis_lines(tmp_path, version, *, canonical=False):
+    body = '次回の訪問診療予定日：12/10\n体温は36.5℃です。'
+    item = {'category': 'nutrition', 'text': '体温は36.5℃です。',
+            'evidence': '体温は36.5℃です。', 'subject': 'patient'}
+    _axis_lines.count = getattr(_axis_lines, "count", 0) + 1
+    store = ledger.Ledger(str(tmp_path / f"axis-{_axis_lines.count}.db"))
+    try:
+        with store.db:
+            store.db.execute("INSERT INTO messages(message_id,project_id,body_state,content_hash,body_text) "
+                             "VALUES(1,1,'full','synthetic-hash',?)", (body,))
+        meta = {'hash': 'synthetic-hash', VERSION_KEY: CURRENT_VERSION}
+        if version is not None:
+            meta['extract_version'] = version
+        store.artifact_add('extract_llm', json.dumps({'patient_context': [item]}),
+                           project_id=1, message_id=1, meta=meta)
+        if canonical:
+            store.artifact_add('canonical_projection', json.dumps({'patient_context': [item], 'canonical_facts': []}),
+                               project_id=1, message_id=1,
+                               meta={'hash': 'synthetic-hash', VERSION_KEY: CURRENT_VERSION,
+                                     'projection_version': PROJECTION_VERSION})
+        return structured_view.structured_lines(store.db, 1, plain=True, tiered=True)
+    finally:
+        store.close()
+
+
+def test_generation11_cards_are_byte_identical_and_generation12_narrows_the_plan_scope(tmp_path):
+    missing = _axis_lines(tmp_path, None)
+    gen11 = _axis_lines(tmp_path, 11)
+    gen12 = _axis_lines(tmp_path, 12)
+    assert gen11 == missing
+    assert gen12 != gen11
+    assert not any('体温は36.5℃です。(予定)' in line for line in gen12)
+    assert any('体温は36.5℃です。(予定)' in line for line in gen11)
+
+
+def test_canonical_projection_keeps_the_source_extract_generation_axis(tmp_path):
+    gen12 = _axis_lines(tmp_path, 12, canonical=True)
+    plain = _axis_lines(tmp_path, 12)
+    assert gen12 == plain
+    assert not any('体温は36.5℃です。(予定)' in line for line in gen12)
+
+
+def test_noninteger_or_missing_generation_falls_back_to_legacy_axis(tmp_path):
+    assert _axis_lines(tmp_path, '12') == _axis_lines(tmp_path, None)
+    assert _axis_lines(tmp_path, 12.0) == _axis_lines(tmp_path, None)
 
 
 def test_a_post_reads_summary_then_actions_then_changes_then_asides(tmp_path):

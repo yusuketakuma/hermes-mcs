@@ -14,7 +14,7 @@ import math
 import re
 import sqlite3
 
-from clinical_scope import source_axes, source_polarity
+from clinical_scope import axis_version_for_extraction, source_axes, source_polarity
 from patient_context import LABELS, extract_context
 from mcs_util import locate_quote_span, valid_hash
 from read_model import _records_coverage
@@ -216,6 +216,8 @@ def _evidence(db, project_id, *, cfg=None) -> dict:
                      "sender": senders.get(source["message_id"], (None, None))[0],
                      "profession": senders.get(source["message_id"], (None, None))[1],
                      "temporality": None, "discovery": None, "source": "chat"}
+            if type(source.get("extract_version")) is int:
+                entry["extract_version"] = source["extract_version"]
             if item.get("origin") == "explicit_heading":
                 source_key = (source["message_id"], source["content_hash"])
                 if source_key not in heading_groups:
@@ -599,7 +601,8 @@ def transition_course(ev) -> dict:
             left = max(quote.rfind(mark, 0, match.start()) for mark in "。！？!?;；\n") + 1
             stop = re.search(r"[。！？!?;；\n]", quote[match.end():])
             right = match.end() + stop.start() if stop else len(quote)
-            subject, period = source_axes(quote, match.start(), match.end())
+            subject, period = source_axes(quote, match.start(), match.end(),
+                                          axis_version=axis_version_for_extraction(i.get("extract_version")))
             scopes.append({"subject": subject, "period": period,
                            "negated": source_polarity(quote, left, right, target_end=match.end()),
                            "span": [match.start(), match.end()]})
