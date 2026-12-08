@@ -763,7 +763,7 @@ class Actions:
             payload = pending["payload"]
             # project scope (card and payload) and the interactive route gate
             # only 確定 — a 取消 drops the actor's own preview and queues nothing
-            if not cancel and not await self._interactive():
+            if not cancel and not await self._interactive(channel_id=origin["channel_id"]):
                 await self._say(origin["channel_id"], user, ERR_JA["interactive_off"])
                 return
             allowed = bool(cancel) or (bool(self._pinned(
@@ -851,8 +851,7 @@ class Actions:
                 allowed = bool(self._pinned(
                     rec["token"], {**origin, "actor": rec["actor"]},
                     rec["actor"]))
-                if rec["kind"] not in ("measurement", "measurement_guard"):
-                    allowed = interactive and allowed
+                allowed = interactive and allowed
             if not allowed:
                 self._reg.drop_followup(cid)
                 continue
@@ -890,7 +889,7 @@ class Actions:
                     await self._say(origin["channel_id"], rec["user"], ja(result))
                     continue
                 if not measurement or digest is None or not self._native_command_current() \
-                        or not await self._interactive(require_epoch=True):
+                        or not await self._interactive(require_epoch=True, channel_id=channel):
                     await self._say(origin["channel_id"], rec["user"], MEASUREMENT_UNCONFIRMED)
                     continue
                 if rec["kind"] != "measurement_guard":
@@ -982,7 +981,7 @@ class Actions:
                                 and rec["user"] in self._settings["allowed_user_ids"]
                                 and bool(self._pinned(rec["token"],
                                           {**origin, "actor": rec["actor"]}, rec["actor"]))
-                                and await self._interactive(require_epoch=True))
+                                and await self._interactive(require_epoch=True, channel_id=channel))
 
                     await self._say(origin["channel_id"], rec["user"],
                                     message, blocks=cards or (
