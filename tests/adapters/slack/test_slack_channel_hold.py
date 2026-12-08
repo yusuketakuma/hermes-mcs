@@ -618,6 +618,93 @@ def test_external_hold_skips_followup_failure_and_rearms_blocked_group(led, tmp_
 
 
 @pytest.mark.thread_bodies
+def test_external_rehold_mid_resume_has_no_duplicate_parts(led, tmp_path):
+    """A stop mid-resume followed by another external hold still resumes
+    exactly the unsent parts after the final private re-bind."""
+    from slack_testkit import _attach
+    _seed_thread(led)
+    attachment_ids = [_attach(led, tmp_path, name=f"synthetic-rehold-{i}.bin")[0]
+                      for i in range(2)]
+    led.db.execute("UPDATE messages SET body_text=?,content_hash=? WHERE message_id=100",
+                   ("SYNTHETIC-THREAD-BODY " + "x" * 4200, "d" * 64))
+    led.db.commit()
+    assert _dispatch(led, _intent(led), SLACK)["dispatched"]
+    world = _mkworld(led)
+    _channel_info(world.client, "private")
+    render = _latest_render(led)
+
+    async def crash_after_card():
+        assert await world.sender.bind()
+        assert world.worker.acquire_scope_lock()
+        try:
+            await world.worker.tick()
+            assert _drain(led, world.root) == 1
+            async def no_parts(*_args, **_kwargs):
+                raise RuntimeError("synthetic crash before dependent parts")
+            world.worker._deliver_parts = no_parts
+            try:
+                await world.worker.tick()
+            except RuntimeError:
+                pass
+            assert _drain(led, world.root) >= 1
+        finally:
+            world.worker.release_scope_lock()
+    asyncio.run(crash_after_card())
+
+    async def run_worker(sender, worker, *, expect_crash=False):
+        assert await sender.bind()
+        assert worker.acquire_scope_lock()
+        try:
+            await worker.reload_reconcile()
+            try:
+                for _ in range(10):
+                    await worker.tick()
+                    _drain(led, world.root)
+            except RuntimeError:
+                if not expect_crash:
+                    raise
+        finally:
+            worker.release_scope_lock()
+
+    client_ext, sender_ext, worker_ext = _replacement_worker(world, "external", worker_id="10")
+    asyncio.run(run_worker(sender_ext, worker_ext))
+
+    client_private, sender_private, worker_private = _replacement_worker(world, "private", worker_id="20")
+    original_attempt = worker_private._attempt_part
+
+    async def stop_after_second_body(claim, part, ctx):
+        await original_attempt(claim, part, ctx)
+        if part["part_id"] == "body:0002":
+            raise RuntimeError("synthetic stop after second body")
+
+    worker_private._attempt_part = stop_after_second_body
+    asyncio.run(run_worker(sender_private, worker_private, expect_crash=True))
+    assert len(client_private.thread_posts) == 2
+
+    client_ext2, sender_ext2, worker_ext2 = _replacement_worker(world, "external", worker_id="30")
+    asyncio.run(run_worker(sender_ext2, worker_ext2))
+    parts = {p["part_id"]: p for p in _parts(led, render["delivery_id"])}
+    remaining = [p for pid, p in parts.items()
+                 if pid.startswith(("body:", "attach:")) and p["state"] != "delivered"]
+    assert remaining and all(p["error_code"] == "channel_external_shared" for p in remaining)
+
+    client_final, sender_final, worker_final = _replacement_worker(world, "private", worker_id="40")
+    asyncio.run(run_worker(sender_final, worker_final))
+
+    clients = (client_ext, client_private, client_ext2, client_final)
+    assert sum(len(client.thread_posts) for client in clients) == 4
+    assert sum(len(client.upload_calls) for client in clients) == 2
+    group_updates = [kw for client in clients for kind, kw in client.calls
+                     if kind == "update" and "file_ids" in kw]
+    assert len(group_updates) == 1
+    parts = {p["part_id"]: p for p in _parts(led, render["delivery_id"])}
+    bodies = [p for pid, p in parts.items() if pid.startswith("body:")]
+    assert len(bodies) == 4 and all(p["state"] == "delivered" for p in bodies)
+    assert all(parts[f"attach:{aid:04d}"]["state"] == "delivered" for aid in attachment_ids)
+    assert parts["file_group"]["state"] == "delivered"
+
+
+@pytest.mark.thread_bodies
 def test_external_hold_reason_does_not_survive_later_thread_failure(led, tmp_path):
     """When the resumed thread itself fails for another reason, dependents
     keep that ordinary blocked state rather than the stale external-share hold."""
