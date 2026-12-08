@@ -435,7 +435,7 @@ def thread_notification_rows(db, card, rows, cfg):
     return [row for row in rows if row["message_id"] not in excluded]
 
 
-def source_fingerprint(db, card, *, legacy_scope=False) -> str:
+def source_fingerprint(db, card, *, legacy_scope=False, legacy_batch=False) -> str:
     """Fingerprint of the source material a card renders — a change here
     bumps source_generation."""
     card = dict(card)
@@ -446,13 +446,21 @@ def source_fingerprint(db, card, *, legacy_scope=False) -> str:
     if kind == "thread":
         own = own_post(card, legacy_scope=legacy_scope)
         batch_ids = batch_message_ids(card)
-        if batch_ids is not None:
+        from notify_card_identity import multi_project_batch
+        multi_batch = multi_project_batch(card) and not legacy_batch
+        if batch_ids is not None and multi_batch:
             from notify_card_identity import batch_where
             where, args = batch_where(card, batch_ids)
             msgs = db.execute(
                 "SELECT project_id,message_id,content_hash,body_state FROM messages "
                 f"WHERE {where} "
                 "ORDER BY posted_at_ts,message_id", args).fetchall()
+        elif batch_ids is not None:
+            msgs = db.execute(
+                "SELECT message_id,content_hash,body_state FROM messages "
+                "WHERE project_id=? AND message_id IN (SELECT value FROM json_each(?)) "
+                "ORDER BY posted_at_ts,message_id",
+                (card["project_id"], json.dumps(batch_ids))).fetchall()
         else:
             msgs = db.execute(
                 "SELECT message_id,content_hash,body_state FROM messages "
@@ -462,13 +470,13 @@ def source_fingerprint(db, card, *, legacy_scope=False) -> str:
                 (card["root_message_id"], card["root_message_id"],
                  card["project_id"], own, own)).fetchall()
         msgs = live_notification_rows(
-            db, None if batch_ids is not None else card["project_id"], msgs)
+            db, None if multi_batch else card["project_id"], msgs)
         # Selected artifact generations invalidate actions after corrections.
         ready = structured_view.fact_generations(
             db, [m["message_id"] for m in msgs])
         ocr = _ocr_generations(db, [m["message_id"] for m in msgs])
         msg_state = [
-            ((m["project_id"],) if batch_ids is not None else ()) +
+            ((m["project_id"],) if multi_batch else ()) +
             (m["message_id"], m["content_hash"], m["body_state"],
              ready.get(m["message_id"], {}))
             for m in msgs]
@@ -621,9 +629,8 @@ def card_body_text(db, card, man, max_chars=BODY_MAX_CHARS,
         head = ("↳ " if bare
                 else f"↳ {patient_heading(db, card['project_id'])} · ")
         shown_ids = [mid for mid in shown if positive(mid)]
-        from notify_card_identity import batch_groups, batch_message_ids, batch_pairs
-        groups = batch_groups(card)
-        multi_batch = groups is not None and len(groups) > 1
+        from notify_card_identity import batch_message_ids, batch_pairs, multi_project_batch
+        multi_batch = multi_project_batch(card)
         if batch_message_ids(card) is not None:
             pair_by_mid = {mid: pid for pid, mid in batch_pairs(card, shown_ids)}
         else:
@@ -882,7 +889,10 @@ def _card_content(db, card, *, cfg=None, waiting=frozenset(), visible_providers=
         if _provider_version == 4:
             containers[1]["visible_providers"] = list(visible_providers)
     source_fp = source_fingerprint(db, card, legacy_scope=legacy_scope)
-    generation = render_source_generation(card, source_fp)
+    from notify_card_identity import multi_project_batch
+    legacy_batch_fp = (source_fingerprint(db, card, legacy_scope=legacy_scope, legacy_batch=True)
+                       if multi_project_batch(card) else source_fp)
+    generation = render_source_generation(card, source_fp, legacy_batch_source_fp=legacy_batch_fp)
     # A long heading shares the old 800-character reserve with the footer.
     # Any physical truncation retains the existing explicit original/body link.
     reserve_rules = (layout >= 3 and not legacy_scope and "transport" in card.keys()
@@ -1007,7 +1017,8 @@ def _card_content(db, card, *, cfg=None, waiting=frozenset(), visible_providers=
     content = {"containers": containers, "footer": footer,
             "shown": shown, "shown_kind": shown_kind,
             "page": page, "pages": pages,
-            "source_fp": source_fp, "toggles": toggles,
+            "source_fp": source_fp, "legacy_batch_source_fp": legacy_batch_fp,
+            "toggles": toggles,
             "actor_fp": actor_fp,
             # outside content_fingerprint: a presentation hint (accent colour),
             # from the computed urgency verdict — never from text, which
@@ -1032,12 +1043,14 @@ def _card_content(db, card, *, cfg=None, waiting=frozenset(), visible_providers=
     return content
 
 
-def render_source_generation(card, source_fp) -> int:
+def render_source_generation(card, source_fp, *, legacy_batch_source_fp=None) -> int:
     """The source generation this content will render under — the
     drift bump ``_generation_drift`` applies right after this model is
-    built (the first observation only seeds the baseline)."""
+    built (the first observation only seeds the baseline). A multi-resident
+    batch fingerprint computed by the pre-#801 single-project scope is a
+    baseline migration, not a source edit."""
     gen = card["source_generation"]
-    if card["source_fp"] is not None and source_fp != card["source_fp"]:
+    if card["source_fp"] is not None and source_fp != card["source_fp"]             and card["source_fp"] != legacy_batch_source_fp:
         gen += 1
     return gen
 

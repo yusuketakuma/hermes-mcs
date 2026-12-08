@@ -271,8 +271,12 @@ def _generation_drift(card, content, cfg=None) -> dict:
     if card["source_fp"] is None:
         gens["source_fp"] = content["source_fp"]   # baseline, not a bump
     elif content["source_fp"] != card["source_fp"]:
-        gens["source_generation"] = card["source_generation"] + 1
-        gens["source_fp"] = content["source_fp"]
+        legacy_batch_fp = content.get("legacy_batch_source_fp")
+        if legacy_batch_fp is not None and card["source_fp"] == legacy_batch_fp:
+            gens["source_fp"] = content["source_fp"]   # #801 scope migration, not a bump
+        else:
+            gens["source_generation"] = card["source_generation"] + 1
+            gens["source_fp"] = content["source_fp"]
     if card["content_fp"] is None:
         gens["content_fp"] = pres_fp
     elif pres_fp != card["content_fp"]:
