@@ -17,6 +17,7 @@ from adapters.common.worker import SendNotAdmitted, WorkspaceDeliveryWorker as _
 
 from .cards import render, validate
 from .channel_kind import conversation_kind
+from .channel_kind_store import write_channel_kinds
 from .delivery_files import SlackFileParts, _file_problem
 from .emoji_text import slack_emoji_pattern
 from .presentation import escape_mrkdwn, mention_ids, thread_part_blocks
@@ -192,6 +193,10 @@ class SlackCardAdapter:
                 _log("slack_route_channel_" + kind,
                      channel_id=channel_id, channel_kind=kind)
         self._channel_kinds = kinds
+        try:
+            write_channel_kinds(self._root, kinds)
+        except OSError:
+            pass
 
     def channel_hold(self, channel_id) -> bool:
         """Whether sends to this channel are held as externally shared."""
