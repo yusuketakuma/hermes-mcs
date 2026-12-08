@@ -423,17 +423,17 @@ def _extract_quality_sql():
         "prompt_ms", "predicted_ms", "input_tokens", "output_tokens", "total_tokens",
         "prompt_tokens", "completion_tokens", "providers")
     meta_select = (
-        _meta_json('$.extract_version'),
-        _meta_json('$.integrity.validation.items_dropped'),
-        _meta_json('$.integrity.validation.evidence_dropped'),
-        _meta_json('$.integrity.calls'),
-        _meta_json('$.integrity.timings.prompt_ms'),
-        _meta_json('$.integrity.timings.predicted_ms'),
-        _meta_json('$.integrity.usage.input_tokens'),
-        _meta_json('$.integrity.usage.output_tokens'),
-        _meta_json('$.integrity.usage.total_tokens'),
-        _meta_json('$.integrity.usage.prompt_tokens'),
-        _meta_json('$.integrity.usage.completion_tokens'),
+        _meta_json('$.extract_version', numeric=True),
+        _meta_json('$.integrity.validation.items_dropped', numeric=True),
+        _meta_json('$.integrity.validation.evidence_dropped', numeric=True),
+        _meta_json('$.integrity.calls', numeric=True),
+        _meta_json('$.integrity.timings.prompt_ms', numeric=True),
+        _meta_json('$.integrity.timings.predicted_ms', numeric=True),
+        _meta_json('$.integrity.usage.input_tokens', numeric=True),
+        _meta_json('$.integrity.usage.output_tokens', numeric=True),
+        _meta_json('$.integrity.usage.total_tokens', numeric=True),
+        _meta_json('$.integrity.usage.prompt_tokens', numeric=True),
+        _meta_json('$.integrity.usage.completion_tokens', numeric=True),
         _meta_json('$.provider_provenance.providers'),
     )
     sql = """
@@ -463,8 +463,13 @@ def _finite_nonnegative(value):
     return type(value) in (int, float) and math.isfinite(value) and value >= 0
 
 
-def _meta_json(path):
-    return f"json_extract(CASE WHEN json_valid(a.meta) THEN a.meta END,'{path}')"
+def _meta_json(path, *, numeric=False):
+    source = "CASE WHEN json_valid(a.meta) THEN a.meta END"
+    value = f"json_extract({source},'{path}')"
+    if numeric:
+        return (f"CASE WHEN json_type({source},'{path}') IN ('integer','real') "
+                f"THEN {value} END")
+    return value
 
 
 def _extract_quality_rows(c, since, checkpoint):
