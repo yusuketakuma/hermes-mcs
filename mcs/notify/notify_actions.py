@@ -160,8 +160,7 @@ def _apply_notification_tx(db, req, cfg, now, specs, replay=None, measurement=No
         return {**base, "outcome": "rejected", "error": "card_missing"}
     base.update(card_id=card["card_id"], card_key=card["card_key"],
                 project_id=card["project_id"],
-                projects=[card["project_id"]] if card["project_id"]
-                else _digest_projects(db, card))
+                projects=_card_projects(db, card))
     if not scope_matches(card, origin):
         return {**base, "outcome": "rejected", "error": "scope_mismatch"}
     action = tok["action"]
@@ -689,6 +688,16 @@ def _thread_tasks(db, card, tok, now):
     return items, token_ctx
 
 
+def _card_projects(db, card) -> list:
+    """Every patient project a card view may return, not only its primary row."""
+    from notify_card_identity import batch_groups
+    groups = batch_groups(card)
+    if groups:
+        return sorted(groups)
+    return ([card["project_id"]] if positive(card["project_id"])
+            else _digest_projects(db, card))
+
+
 def _digest_projects(db, card) -> list:
     keys = anchor_keys(card)
     sigs = latest_signals(db, keys)
@@ -777,9 +786,7 @@ def apply_refresh(ledger, req, cfg, now=None) -> dict:
                        "card_id": card["card_id"],
                        "project_id": card["project_id"],
                        "outcome": "applied", "processed_at": now,
-                       "projects": ([card["project_id"]]
-                                    if card["project_id"]
-                                    else _digest_projects(db, card))}
+                       "projects": _card_projects(db, card)}
         db.execute(
             "INSERT INTO command_receipts VALUES(?,?,?,?,?,?,?)",
             (command_id, payload_hash(req), receipt.get("project_id"),

@@ -335,6 +335,7 @@ def facility_assignment_homecare(tmp_path, monkeypatch, *, assigned_project):
                    (me["staff_id"], 0, 1439, me["staff_id"], NOW))
     monkeypatch.setattr(notify_homecare, "open_readonly",
                         lambda: (homecare_store.connect_readonly(tmp_path / "homecare.db"), "ok"))
+    monkeypatch.setattr("time.time", lambda: NOW)
     return hc
 
 
