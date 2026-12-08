@@ -10,7 +10,7 @@
     "statusと健康監視は同一Mac、外付けSSD、クラウドごとの最新日時、世代数、書き換え不可世代数を返します。generation_retentionを明示しない限り世代不足を判定しません。proofの無い外付けSSDファイルは世代に数えず、証拠不明やscan失敗は正常扱いしません。",
     "定期復元訓練はsourceをcloudと明示した場合、read専用資格情報で取得したbundleが独立receiptと一致するときだけ復号・検査・隔離配置します。independent escrow drillの期限超過は鍵の値を含めず健康監視の理由に出ます。",
     "max_rpo_secondsを超えた世代の復元は、対象bundleと独立receiptを指定し、失われる範囲の構造化プレビューを確認して--confirm-humanと理由を付けた場合だけ許可されます。プレビューだけではdestinationを作らず、理由本文ではなくSHA-256を記録します。",
-    "復元採用のplan、approve、resumeはledgerだけでなく、grouped bundleのhomecareと添付全件のhash・inventoryをbundle_members.jsonへ束縛します。member evidenceは2 MiB+4 KiB上限のcanonical JSONで、配置後の改ざんや欠落はfail closedです。resume後の正当なlive DB書込みでconsentを取り消しません。",
+    "復元採用のplan、approve、初回resumeはledgerだけでなく、grouped bundleのhomecareと添付全件のhash・inventoryをbundle_members.jsonへ束縛します。member evidenceは2 MiB+4 KiB上限のcanonical JSONで、配置後の改ざんや欠落はfail closedです。採用後の正当なlive DB書込みや添付本体の通常pruneでconsentを取り消しません。",
     "外付けSSDの自動間引きは既定で無効です。有効化した場合も世代順は書き換え可能なmtimeではなく検証済みreceiptのcreated_atで決め、最新receiptを残し、全対象世代の検証記録と現在hashが揃わなければ削除しません。クラウド側はMCSから削除せず、Object Lockと事業者側ライフサイクルに任せます。"
   ],
   "refs": [

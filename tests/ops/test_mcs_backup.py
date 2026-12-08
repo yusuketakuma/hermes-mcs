@@ -614,6 +614,18 @@ def test_tampered_attachment_after_restore_blocks_adoption(world, tmp_path):
         mcs_restore.plan(str(target), source_sha256=receipt["sha256"])
 
 
+def test_missing_attachment_after_restore_blocks_adoption(world, tmp_path):
+    receipt = _create(world)
+    target = tmp_path / "new-terminal" / "data"
+    target.parent.mkdir(mode=0o700)
+    backup.restore(receipt["bundle"], receipt["sha256"], world[3],
+                   lambda: KEY, destination=str(target))
+    (target / "attachments" / "1").unlink()
+
+    with pytest.raises(mcs_restore.RestoreConsentError, match="restore_database_hash_mismatch"):
+        mcs_restore.plan(str(target), source_sha256=receipt["sha256"])
+
+
 def test_stale_snapshot_and_stale_receipt_fail_rpo(world, monkeypatch):
     receipt = _create(world)
     monkeypatch.setattr(backup.time, "time", lambda: NOW + 86401)

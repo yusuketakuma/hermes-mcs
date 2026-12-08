@@ -252,10 +252,11 @@ def _validate_member_evidence(path, fd, report: dict, *, static: bool) -> str | 
             ledger_count += 1
             if member["sha256"] != report["plain_sha256"]:
                 raise RestoreConsentError("restore_metadata_mismatch")
-        if role in ("ledger", "homecare") and not static:
-            # After consent consumption the databases are live. Rehashing them or
-            # rejecting WAL sidecars here would revoke consent on the first valid
-            # application write; the immutable evidence file itself remains bound.
+        if not static:
+            # After consent consumption the databases are live and attachment
+            # payloads remain subject to normal retention pruning. Rehashing or
+            # requiring member content here would revoke consent on valid writes
+            # or pruning; the immutable evidence file itself remains bound.
             continue
         if role in ("ledger", "homecare"):
             for suffix in ("-wal", "-shm", "-journal"):

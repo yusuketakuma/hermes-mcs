@@ -120,6 +120,7 @@ def test_grouped_writers_resumed_allows_normal_live_database_writes(world, monke
         db.execute("PRAGMA user_version=1")
     with sqlite3.connect(target / "homecare.db") as db:
         db.execute("PRAGMA user_version=1")
+    (target / "attachments" / "1").unlink()
 
     assert mcs_restore.writers_resumed(str(target)) is True
 
