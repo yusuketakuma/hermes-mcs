@@ -1001,3 +1001,28 @@ def test_slack_attachment_kill_switch_preserves_send_ownership(
             assert json.loads(row["progress"])["sending"] == 1
     assert not world.client.upload_calls
 
+
+def test_layout10_late_reply_attachment_uses_the_reply_card_not_the_root(led, tmp_path):
+    _seed_thread(led, mids=(100, 101))
+    assert _dispatch(led, _intent(led, payload={"message_ids": [100, 101]}), SLACK)["dispatched"]
+    layouts = {row["card_id"]: row["layout"] for row in
+               led.db.execute("SELECT card_id,layout FROM notification_cards")}
+    assert sorted(layouts.values()) == [10, 10]
+    path = tmp_path / "synthetic-reply-file"
+    path.write_bytes(b"synthetic reply file")
+    sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
+    aid = led.db.execute(
+        "INSERT INTO attachments(message_id,file_id,state,local_path,sha256) VALUES(101,'synthetic','downloaded',?,?)",
+        (str(path), sha256)).lastrowid
+    with led.db:
+        led.db.execute("UPDATE notification_intent_cards SET state='delivered'")
+        led.db.execute("UPDATE notify_outbox SET state='accepted'")
+        led.db.execute("UPDATE notification_cards SET delivery_state='delivered',thread_state='created',"
+                       "thread_id='synthetic-thread',message_id=101")
+    ev = {"kind": "attachment_followup", "project_id": 1,
+          "payload": {"attachment_id": aid, "message_id": 101}}
+    targets = notify_cards._resolve_targets(led.db, ev, ev["payload"])
+    assert len(targets) == 1
+    row = led.db.execute("SELECT anchor_key FROM notification_cards WHERE card_id=?",
+                         (targets[0]["card_id"],)).fetchone()
+    assert json.loads(row["anchor_key"]).get("source") == 101

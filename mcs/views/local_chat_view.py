@@ -546,7 +546,7 @@ def _message(view, row, reads):
                                  for item in row.get("patient_context") or []]
     result["parent_available"] = not row.get("parent_id") or row["parent_id"] in reads.parents
     result["body_text"] = None if deleted else row.get("body_text")
-    summary_lines, urgency, zones = tiered_summary(db, mid, drug_candidates=False)
+    summary_lines, urgency, zones = tiered_summary(db, mid, drug_candidates=False, clarity=True)
     result["summary_lines"] = [part for line in summary_lines for part in line.splitlines()]
     result["summary_zones"] = _summary_zones(zones, result["body_text"] or "")
     sender = reads.senders[mid]

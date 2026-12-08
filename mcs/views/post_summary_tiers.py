@@ -3,8 +3,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 import re
+import unicodedata
 
 from post_summary import _VITAL_LABEL, _field_text, _within_budget, hearsay_source
+
+# parting line inside the summary, above the original-check rows. It must never
+# equal notify_render.SECTION_RULE: notify_parts.py partitions the card body on the
+# first SECTION_RULE line and adapters/lineworks treat that exact line as the
+# structural boundary, so reusing it would split the summary itself. The dashed
+# glyph also reads as a lighter, inner parting next to the solid structural rules.
+SUMMARY_RULE = '\u2508' * 8
 
 
 @dataclass(frozen=True)
@@ -37,6 +45,7 @@ _CHANGE_ZONES = (
 )
 _CHANGE_KEYS = tuple(key for key, _, _ in _CHANGE_ZONES)
 _ASIDE_ZONES = (('hearsay', '🗣 伝聞'), ('others', '👪 ご家族・ほかの方'), ('unverified', '❔ 原文で確かめる'))
+_CLARITY_UNVERIFIED_LABEL = '🔎 本文で確認が必要'
 ASIDE_CAP = 3            # asides list their first rows and count the rest; the original keeps all of them
 _MED_SIGN = {'start': '＋', 'stop': '－', 'increase': '↑', 'decrease': '↓', 'change': '→'}
 _HEARSAY_KINDS = ('patient_context', 'symptom', 'event', 'event_record')
@@ -53,12 +62,25 @@ _INLINE_MAX = 24
 _NUMBER = re.compile(r'[0-9０-９]')
 _SUBJECT_MARK = '(対象:未確認)'
 _OTHER_SUBJECT = {'family': '(対象:家族)', 'other': '(対象:本人以外)'}
+_EVENT_DETAIL_FIELDS = ('date_text', 'actor', 'service_actor', 'care_detail', 'workflow_status')
+_POINT_HEADING = '要点: '
+_POINT_SEPARATOR = ' / '
+_COMPARE_DROP = re.compile(r'[\s　、。・/／()（）:：\[\]「」]+')
+_NEGATED_WORD = re.compile(r'(なし|ない|ありません|ません|消失)(?:[。、）)]|$)')
+_FAMILY_WORD = re.compile(r'長女|長男|次女|次男|息子|娘|妻|夫|母|父|家族|親族|兄弟|姉|妹')
+_OTHER_SUBJECT_WORD = re.compile(r'本人以外|ほかの方|他人')
+_UNKNOWN_SUBJECT_WORD = re.compile(r'対象不明|未確認|誰か')
 
 
-def _zone_labels():
+def _zone_labels(clarity=False):
     """Every zone's label, in reading order."""
-    return {_ACTION: '📌', _CONDITIONAL: '⏳', **{key: label for key, label, _ in _CHANGE_ZONES},
-            **dict(_ASIDE_ZONES)}
+    labels = {_ACTION: '📌', _CONDITIONAL: '⏳', **{key: label for key, label, _ in _CHANGE_ZONES},
+              **dict(_ASIDE_ZONES)}
+    if clarity:
+        # ⚠ already means the card's whole state in its heading; the check section gets
+        # the inspect mark instead, so one mark never carries both meanings.
+        labels['unverified'] = _CLARITY_UNVERIFIED_LABEL
+    return labels
 
 
 def _aside(row):
@@ -178,7 +200,110 @@ def _text(row, zone):
     return text
 
 
-def tiers(frame, carried=None):
+def _labelish_event(found):
+    """Whether every row is an event with no detail fields, including rows with status marks."""
+    return all(
+        row.kind in ('event', 'event_record')
+        and not any(row.fields.get(field) for field in _EVENT_DETAIL_FIELDS)
+        for row in found)
+
+
+def _label_only_event(found, zone):
+    """Whether one displayed line is exactly the event kind label in that zone."""
+    return _labelish_event(found) and all(
+        row.subject != 'unknown' and _text(row, zone) == str(row.fields.get('label') or '')
+        for row in found)
+
+
+def _type_label(row):
+    label = str(row.fields.get('label') or row.fields.get('event') or '出来事')
+    return label.removesuffix('の記載').removesuffix('記載')
+
+
+def _compare_text(text):
+    return _COMPARE_DROP.sub('', unicodedata.normalize('NFKC', str(text))).lower()
+
+
+def _point_subject(text):
+    if _UNKNOWN_SUBJECT_WORD.search(text):
+        return None
+    if _OTHER_SUBJECT_WORD.search(text):
+        return 'other'
+    if _FAMILY_WORD.search(text):
+        return 'family'
+    return 'patient'
+
+
+def _point_covered(point, rows):
+    """Whether one point only restates a zone row for the same subject and polarity."""
+    subject = _point_subject(point)
+    normalized = _compare_text(point)
+    if subject is None or not normalized:
+        return False
+    negated = bool(_NEGATED_WORD.search(point))
+    for row in rows:
+        if row.subject != subject:
+            continue
+        if bool((row.state or {}).get('negated')) != negated:
+            continue
+        text = _compare_text(_field_text(row))
+        at = text.find(normalized) if text else -1
+        if at >= 0:
+            following = text[at + len(normalized):at + len(normalized) + 1]
+            if normalized[-1:].isdigit() and following in '.0123456789':
+                continue
+            return True
+    return False
+
+
+def _filtered_point_headline(headline, zones, point_items=None):
+    """Drop only the point items whose wording a zone row already carries."""
+    if not headline or not headline[0].startswith(_POINT_HEADING):
+        return headline
+    points = point_items if point_items is not None else headline[0][len(_POINT_HEADING):].split(_POINT_SEPARATOR)
+    rows = [row for zone in zones if zone.key not in dict(_ASIDE_ZONES) for item in zone.items for row in item.rows]
+    kept = [point for point in points if not _point_covered(point, rows)]
+    if kept == points:
+        return headline
+    return ([_POINT_HEADING + _POINT_SEPARATOR.join(kept)] if kept else []) + list(headline[1:])
+
+
+def _consolidate_label_only_events(items, zone):
+    """Order content rows, status-marked bare event rows, then one aggregate.
+
+    Returns ``(visible_items, hidden_detail_count)``; one slot is reserved for
+    the aggregate when the detailed rows alone would fill the aside cap."""
+    detailed, marked, label_only = [], [], []
+    for item in items:
+        if _label_only_event(item[1], zone):
+            label_only.append(item)
+        elif _labelish_event(item[1]):
+            marked.append(item)
+        else:
+            detailed.append(item)
+    if not label_only:
+        return detailed + marked, 0
+    labels = []
+    rows = []
+    for _, found in label_only:
+        rows.extend(found)
+        for row in found:
+            label = _type_label(row)
+            if label not in labels:
+                labels.append(label)
+    count = len(label_only)
+    if count == 1:
+        aggregate = label_only[0]
+    else:
+        text = f"ほか: {'・'.join(sorted(labels))}の記載 {count}件"
+        aggregate = ((text, False), tuple(rows))
+    visible_details = detailed + marked
+    detail_cap = ASIDE_CAP - 1 if len(visible_details) + 1 > ASIDE_CAP else len(visible_details)
+    visible = visible_details[:detail_cap] + [aggregate]
+    return visible, len(visible_details) - detail_cap
+
+
+def tiers(frame, carried=None, clarity=False):
     """Sort the frame's rows into zones; rows that read the same in a zone are one item.
 
     ``carried`` maps a zone to detail lines the frame cannot represent; they close that zone unchanged."""
@@ -207,7 +332,7 @@ def tiers(frame, carried=None):
     shown = {(_field_text(row), row.subject) for zone, items in placed.items() if zone != 'unverified'
              for found in items.values() for row in found}
     zones = []
-    labels = _zone_labels()
+    labels = _zone_labels(clarity)
     for key in labels:
         items = placed.get(key, {})
         if key == 'unverified':
@@ -219,25 +344,36 @@ def tiers(frame, carried=None):
             if extra:
                 zones.append(TierZone(key, labels[key], extra))
             continue
-        # the count tells how much the original holds beyond the listed rows
-        label = labels[key] + (f' {len(items)}件' if key == 'unverified' else '')
+        # the count tells how much is actually listed, including rows one aggregate line stands for
+        item_count = len(items)
+        label = labels[key] + (f' {item_count}件' if key == 'unverified' else '')
         # a zone whose every row lacks a named subject says so once, on its label
         unnamed = all(unknown for _, unknown in items)
         if unnamed:
             label += '（対象未確認）'
         capped = key in dict(_ASIDE_ZONES)
-        listed = list(items.items())[:ASIDE_CAP] if capped else list(items.items())
+        ordered = list(items.items())
+        hidden_details = 0
+        if clarity and key in ('unverified', 'others'):
+            ordered, hidden_details = _consolidate_label_only_events(ordered, key)
+        listed = ordered[:ASIDE_CAP] if capped else ordered
         zones.append(TierZone(key, label, tuple(
             TierItem(text + (_SUBJECT_MARK if unknown and not unnamed else ''), tuple(found),
-                     inline=found[0].kind in _INLINE_KINDS and len(text) <= _INLINE_MAX)
-            for (text, unknown), found in listed) + extra, more=len(items) - len(listed)))
+                     inline=(found[0].kind in _INLINE_KINDS and len(text) <= _INLINE_MAX
+                             and not text.startswith('ほか: ')
+                             and not (clarity and key in ('unverified', 'others') and _label_only_event(found, key))))
+            for (text, unknown), found in listed) + extra,
+            more=hidden_details + len(ordered) - len(listed)))
     return tuple(zones)
 
 
-def zone_lines(zones):
+def zone_lines(zones, clarity=False):
     """The zones as summary lines: one line per request, one block per other zone."""
     lines = []
     for zone in zones:
+        if clarity and zone.key == 'unverified' and lines:
+            # the confirmed output sits above one rule line; the original-check rows below it
+            lines.append(SUMMARY_RULE)
         if zone.key in (_ACTION, _CONDITIONAL):
             lines.extend(f'{zone.label} {item.text}' for item in zone.items)
             continue
@@ -253,14 +389,16 @@ def zone_lines(zones):
     return lines
 
 
-def render_tiered(frame, headline=(), *, carried=None, max_chars=None, max_bytes=None):
+def render_tiered(frame, headline=(), *, carried=None, max_chars=None, max_bytes=None, clarity=False, point_items=None):
     """``(lines, zones)`` of the tiered summary: the headline, then the zones' lines.
 
     Returns the frame's legacy lines and no zones when it holds no rows or a line exceeds the budget."""
     if not frame.fits or not frame.groups:
         return list(frame.legacy_lines), ()
-    zones = tiers(frame, carried)
-    lines = [*headline, *zone_lines(zones)]
+    zones = tiers(frame, carried, clarity)
+    if clarity:
+        headline = _filtered_point_headline(headline, zones, point_items)
+    lines = [*headline, *zone_lines(zones, clarity)]
     if not _within_budget(lines, max_chars=max_chars, max_bytes=max_bytes):
         return list(frame.legacy_lines), ()
     return lines, zones
