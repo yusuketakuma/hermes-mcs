@@ -446,8 +446,8 @@ def _extract_quality_sql():
       LEFT JOIN json_each(CASE WHEN json_type(top.value) IN ('array','object')
                           THEN top.value ELSE '{}' END) item
       WHERE a.kind='extract_llm' AND a.created_at>=?
-        AND json_valid(a.content) AND substr(ltrim(a.content),1,1)='{'
-        AND json_valid(a.meta) AND substr(ltrim(a.meta),1,1)='{'
+        AND json_valid(a.content) AND substr(ltrim(a.content,char(9)||char(10)||char(13)||' '),1,1)='{'
+        AND json_valid(a.meta) AND substr(ltrim(a.meta,char(9)||char(10)||char(13)||' '),1,1)='{'
         AND json_extract(CASE WHEN json_valid(a.meta) THEN a.meta END,'$.error') IS NULL
       GROUP BY a.artifact_id,a.message_id,a.model,a.created_at
       ORDER BY a.created_at,a.artifact_id

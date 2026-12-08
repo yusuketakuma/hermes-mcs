@@ -713,6 +713,12 @@ def test_extract_quality_bad_json_is_not_counted_and_does_not_fail(tmp_path):
                         project_id=1, message_id=2, model="m", meta="{broken")
         out = semantic_observe._extract_quality_observation(db.db, 14, now=time.time())
         assert out["groups"] == []
+
+        db.artifact_add("extract_llm", "\n\t" + json.dumps({"meds": [{"name": "合成"}]}),
+                        project_id=1, message_id=2, model="m",
+                        meta="\r " + json.dumps(_quality_meta()))
+        out = semantic_observe._extract_quality_observation(db.db, 14, now=time.time())
+        assert len(out["groups"]) == 1 and out["groups"][0]["posts"] == 1
     finally:
         db.close()
 
