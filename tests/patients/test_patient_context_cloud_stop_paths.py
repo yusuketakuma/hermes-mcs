@@ -1827,10 +1827,6 @@ def test_a_paid_history_refusal_reports_the_stop_before_it_and_how_the_request_c
 _UNUSABLE_SCANS = {
     # the answer's shape is wrong and the chunk has no finer split
     'patient_context_invalid_items': lambda payload: {'patient_context': [], 'note': 'synthetic'},
-    # a quotation the source does not hold, again after the bounded repair
-    'patient_context_unsupported_items': lambda payload: {'patient_context': [{
-        'category': 'living', 'text': '合成の別の文。', 'evidence': '合成の別の文。',
-        'subject': 'unspecified', 'details': []}]},
     # more items than one answer may carry, and nothing finer to split into
     'patient_context_unsplittable_assertion': lambda payload: {
         'patient_context': [{}] * (plan.MAX_SCAN_ITEMS + 1)},
@@ -1865,7 +1861,6 @@ def test_paid_scan_answer_that_fails_validation_is_never_resent_and_local_replac
     ledger, clock, local_calls = runtime
     cfg, _ = real_cloud
     sent = _unusable_scan(runtime, cfg, monkeypatch, failure)
-    prompts = 2 if failure == 'patient_context_unsupported_items' else 1
     outcomes = []
     for _ in range(cloud_request_guard.FAILED_SEND_BILLED_LIMIT + 2):
         outcomes.append(step(runtime, cfg=cfg))
@@ -1883,18 +1878,17 @@ def test_paid_scan_answer_that_fails_validation_is_never_resent_and_local_replac
     assert [meta['failure_reason'] for meta in failures] == [failure]
     # The next pass sends nothing: the send guard refuses the same request at once, and that
     # definitive history stop lets local work answer the source and record the requests it replaced.
-    assert len([payload for payload in sent if 'source' in payload]) == prompts
+    assert len([payload for payload in sent if 'source' in payload]) == 1
     assert last['status'] == 'progressed' and last['cloud_refusal'] == 'repeat_failed', observed
     assert _local_sources(local_calls) and _local_fallback_scans(ledger)
     replaced = sorted(rid for rid, _ in _dispositions(ledger))
     assert set(dict(_dispositions(ledger)).values()) == {'superseded_local'}
     assert len(replaced) == len(set(replaced)) and set(replaced) <= set(_reservations(ledger, 'scan:1'))
-    if prompts == 1:
-        assert replaced == sorted(_reservations(ledger, 'scan:1'))
+    assert replaced == sorted(_reservations(ledger, 'scan:1'))
     paid = _usage(ledger)
     _drain(runtime, cfg)
     assert readiness.context_view_input(ledger.db, 1, cfg=cfg)
-    assert len([payload for payload in sent if 'source' in payload]) == prompts
+    assert len([payload for payload in sent if 'source' in payload]) == 1
     assert _usage(ledger)[:len(paid)] == paid
 
 

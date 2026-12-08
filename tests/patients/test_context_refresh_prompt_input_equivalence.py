@@ -52,9 +52,10 @@ def test_scan_requests_grounded_attributes_and_rejects_invented_values(tmp_path,
                     {'key': 'support_method', 'value': '一包化', 'evidence': body}]}]}
         monkeypatch.setattr(patient_context_quality_controller, '_ask', ask)
         if unsupported:
-            with pytest.raises(ValueError, match='^patient_context_unsupported_items$'):
-                patient_context_quality_controller._scan({}, source, {}, 'synthetic', 1000, lambda: True)
+            result = patient_context_quality_controller._scan({}, source, {}, 'synthetic', 1000, lambda: True)
             assert len(calls) == 2
+            assert result['complete'] and result['facts'] == []
+            assert result['dropped'] == {'unsupported': 1}
         else:
             result = patient_context_quality_controller._scan({}, source, {}, 'synthetic', 1000, lambda: True)
             assert result['complete'] and len(calls) == 1
