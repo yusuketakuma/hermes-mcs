@@ -310,6 +310,33 @@ def test_restart_drainers_wait_ignores_wall_clock_jump(rec, monkeypatch):
     assert rec.mcs_recovery_services._restart_drainers() == []
 
 
+@pytest.mark.parametrize("stop_answers,problems", [
+    # a transient print failure (-1) and a still-running pid are waited out until a confirmed stop
+    ([-1, 4242, None, None], []),
+    # an unknown answer that lasts to the deadline fails closed
+    ([-1] * 1000, ["ai.mcs.x"]),
+])
+def test_restart_drainers_waits_out_transient_print_failures(rec, monkeypatch, stop_answers, problems):
+    mono, answers, calls = [0.0], list(stop_answers), []
+
+    def agent_pid(label, unknown=None):
+        if unknown == -1:
+            return answers.pop(0)
+        return 4242                    # the replacement worker is up
+
+    def sleep(s):
+        mono[0] += s
+    monkeypatch.setattr(rec.mcs_recovery_services, "time", SimpleNamespace(
+        time=time.time, monotonic=lambda: mono[0], sleep=sleep))
+    monkeypatch.setattr(rec.mcs_recovery_services, "_launchctl", lambda args, **kw: calls.append(args[0]))
+    monkeypatch.setattr(rec.mcs_recovery_services, "_agent_pid", agent_pid)
+    monkeypatch.setattr(rec.mcs_recovery_core, "RESIDENT_LABELS", ("ai.mcs.x",))
+    assert rec.mcs_recovery_services._restart_drainers() == problems
+    assert calls == ["bootout"]
+    if problems:
+        assert mono[0] >= 15, "the stop wait used its whole budget before failing closed"
+
+
 @pytest.mark.parametrize("outcomes,late,problems,boots", [
     ([5, 0], False, [], 2),
     ([5, 5, 5], True, [], 3),
