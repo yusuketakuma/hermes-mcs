@@ -47,8 +47,8 @@ def _clean_line(line, bad, where):
     system, code = line.get("code_system") or None, line.get("drug_code") or None
     # A master code is kept with the system it belongs to, or not at all.
     if (system is None) != (code is None) or system is not None and (
-            not isinstance(system, str) or not _SYSTEM.match(system) or not isinstance(code, str)
-            or not _CODE.match(code)):
+            not isinstance(system, str) or not _SYSTEM.fullmatch(system) or not isinstance(code, str)
+            or not _CODE.fullmatch(code)):
         errors.append("drug_code")
     row["code_system"], row["drug_code"] = system, code
     row["days"] = line.get("days")

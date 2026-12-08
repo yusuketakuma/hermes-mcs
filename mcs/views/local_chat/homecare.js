@@ -21,7 +21,7 @@ const PATIENT_GROUPS = [
   ["利用状態", [["status", "利用状態", "select", PATIENT_STATUS]]]];
 const PATIENT_FORM = PATIENT_GROUPS.flatMap(([, fields]) => fields);
 const STAFF_FORM = [
-  ["name", "氏名（必須）"], ["kana", "フリガナ"], ["qualifications", "資格（1つ以上）", "qualifications"],
+  ["name", "氏名（必須）"], ["kana", "フリガナ"], ["qualifications", "資格", "qualifications"],
   ["tailscale_login", "Tailscale のログイン名"], ["admin", "管理者（職員の登録・変更ができる）", "checkbox", false],
   ["active", "在籍", "checkbox", true]];
 const HC_ERRORS = {version_conflict: "ほかの人が先に更新しました。最新を読み直してから、もう一度やり直してください。入力した内容は残しています。",

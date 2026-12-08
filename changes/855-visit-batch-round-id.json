@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "訪問の一括作成でラウンド指定を受け付けないように修正",
+  "summary": "将来の一括作成経路でも、ラウンドの確認を飛ばして訪問を作れないようにしました。現在の画面操作に変更はありません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "一括操作の create でも round_id を拒否します。",
+    "round_id の型が不正なときはラウンド検索の前に入力エラーへします。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_visit_batches.py",
+    "mcs/homecare/core/homecare_visits.py",
+    "tests/homecare/test_homecare_batches.py"
+  ]
+}

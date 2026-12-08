@@ -93,7 +93,7 @@ def apply_tx(db, registry, kind, operations, *, actor, source=None, request_key=
                 raise records.InvalidFields(["operations"])
             action = operation.get("op")
             values = operation.get("values")
-            if not isinstance(values, dict) or (action == "update" and ("patient_id" in values or "round_id" in values)):
+            if not isinstance(values, dict) or "round_id" in values or action == "update" and "patient_id" in values:
                 raise records.InvalidFields(["operations"])
             before = None
             if action == "create":

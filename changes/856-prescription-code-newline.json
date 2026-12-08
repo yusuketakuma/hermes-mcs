@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "処方の薬剤コードに末尾改行を保存できないように修正",
+  "summary": "処方の薬剤コード体系と薬剤コードは全体が形式に一致するときだけ保存され、末尾改行や前後の空白を含む値は入力エラーになります。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "改行付きの値は黙って修正せず、lines の drug_code エラーとして拒否します。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_prescriptions.py",
+    "tests/homecare/test_homecare.py"
+  ]
+}
