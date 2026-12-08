@@ -75,8 +75,9 @@ def _agent_pid(label: str, unknown: int | None = None) -> int | None:
 
 
 def _wait_stopped(label: str, until: float) -> bool:
-    """Wait out temporary launchctl print failures; only a confirmed absent
-    label is stopped. An unknown answer at the deadline fails closed."""
+    """Wait out temporary launchctl print failures; only a confirmed stop
+    counts (113, or rc 0 without a pid line). An unknown answer at the
+    deadline fails closed."""
     while time.monotonic() < until:
         if _agent_pid(label, unknown=-1) is None:
             break

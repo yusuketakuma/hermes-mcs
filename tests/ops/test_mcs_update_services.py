@@ -127,6 +127,11 @@ def test_restart_agents_survives_hung_launchctl(
     monkeypatch.setattr(mcs_update.subprocess, "run", fake)
     monkeypatch.setattr(service_launchd, "time",
                         SimpleNamespace(time=time.time, sleep=lambda s: None))
+    # The stop waits run on a stub clock: no real 15 s sleep per hung label.
+    clock = [0.0]
+    monkeypatch.setattr(update_services, "time", SimpleNamespace(
+        time=lambda: clock[0], monotonic=lambda: clock[0],
+        sleep=lambda s: clock.__setitem__(0, clock[0] + s)))
     monkeypatch.setattr(mcs_update, "AGENTS_DIR", str(tmp_path))
     monkeypatch.setattr(update_lifecycle_context, 'AGENTS_DIR', mcs_update.AGENTS_DIR)
     monkeypatch.setattr(update_preflight, 'AGENTS_DIR', mcs_update.AGENTS_DIR)
