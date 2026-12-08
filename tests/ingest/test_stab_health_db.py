@@ -166,7 +166,7 @@ def test_housekeeping_passes_the_watchdog_deadline_and_records_a_skip(
 
 
 
-def test_housekeeping_deadline_leaves_health_observation_time(tmp_path, monkeypatch):
+def test_housekeeping_deadline_leaves_health_observation_time(tmp_path, health_file, monkeypatch):
     """A backup that consumes the housekeeping deadline still leaves the
     health window after the snapshot decision."""
     db = _ledger(tmp_path)
@@ -199,6 +199,8 @@ def test_housekeeping_deadline_leaves_health_observation_time(tmp_path, monkeypa
         monkeypatch.setattr(notify_spool, "publish_restore_holds", lambda *a, **k: None)
         monkeypatch.setattr(notify_cards, "snapshot_dirty", lambda _l: 0)
         monkeypatch.setattr(maintenance, "refresh_snapshot", lambda *a, **k: "unchanged")
+        monkeypatch.setattr(local_backup, "local_backup_status", lambda **_: {
+            "state": "verified", "newest_age_s": 60, "observed_at": time.time()})
         run_id = db.begin_run(None)
         status = run_check._finish_run(db, {}, result, run_id, 530.0)
         assert status == "ok"
