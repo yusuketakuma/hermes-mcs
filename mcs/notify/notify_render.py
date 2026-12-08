@@ -476,7 +476,7 @@ def source_fingerprint(db, card, *, legacy_scope=False) -> str:
             db, [m["message_id"] for m in msgs])
         ocr = _ocr_generations(db, [m["message_id"] for m in msgs])
         msg_state = [
-            ((m["project_id"],) if multi_batch else ()) +
+            ((m["project_id"], patient_heading(db, m["project_id"])) if multi_batch else ()) +
             (m["message_id"], m["content_hash"], m["body_state"],
              ready.get(m["message_id"], {}))
             for m in msgs]
