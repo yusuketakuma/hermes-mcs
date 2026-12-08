@@ -18,7 +18,7 @@ from pathlib import Path
 import sqlite3
 import stat
 import sys
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -54,6 +54,7 @@ class Binding(TypedDict):
     marker_sha256: str
     marker_identity: dict[str, int]
     members_sha256: str | None
+    homecare_identity: NotRequired[dict[str, int]]
 
 
 class Plan(TypedDict):
@@ -175,7 +176,8 @@ def _read_member_evidence(fd, name):
     return evidence, digest.hexdigest(), _identity(after)
 
 
-def _validate_member_evidence(path, fd, report: dict, *, static: bool) -> str | None:
+def _validate_member_evidence(
+        path, fd, report: dict, *, static: bool) -> tuple[str | None, dict[str, int] | None]:
     """Bind every non-ledger grouped member into the consent decision.
 
     v3 evidence is the decrypted inner-manifest shape. Format v1 restores do
@@ -186,7 +188,7 @@ def _validate_member_evidence(path, fd, report: dict, *, static: bool) -> str | 
     except FileNotFoundError:
         if report.get("backup_format") == 3:
             raise RestoreConsentError("restore_metadata_mismatch") from None
-        return None
+        return None, None
     evidence, members_hash, _members_identity = _read_member_evidence(fd, "bundle_members.json")
     if (not isinstance(evidence, dict)
             or set(evidence) != {"v", "backup_format", "group", "members"}
@@ -222,6 +224,7 @@ def _validate_member_evidence(path, fd, report: dict, *, static: bool) -> str | 
     seen_files = set()
     seen_attachments = set()
     ledger_count = 0
+    homecare_identity = None
     for index, member in enumerate(members):
         if not isinstance(member, dict):
             raise RestoreConsentError("restore_metadata_mismatch")
@@ -252,11 +255,22 @@ def _validate_member_evidence(path, fd, report: dict, *, static: bool) -> str | 
             ledger_count += 1
             if member["sha256"] != report["plain_sha256"]:
                 raise RestoreConsentError("restore_metadata_mismatch")
+        if role == "homecare":
+            try:
+                homecare_st = os.stat(filename, dir_fd=fd, follow_symlinks=False)
+                _private_file(homecare_st)
+            except (FileNotFoundError, RestoreConsentError):
+                if not static:
+                    raise RestoreConsentError("restore_member_identity_mismatch") from None
+            else:
+                homecare_identity = _identity(homecare_st)
         if not static:
             # After consent consumption the databases are live and attachment
             # payloads remain subject to normal retention pruning. Rehashing or
             # requiring member content here would revoke consent on valid writes
-            # or pruning; the immutable evidence file itself remains bound.
+            # or pruning; only the homecare inode/device remains pinned because
+            # replacing that live database is not a valid write. Attachments get
+            # no identity binding because pruning may legitimately remove them.
             continue
         if role in ("ledger", "homecare"):
             for suffix in ("-wal", "-shm", "-journal"):
@@ -265,7 +279,7 @@ def _validate_member_evidence(path, fd, report: dict, *, static: bool) -> str | 
                 except FileNotFoundError:
                     continue
                 raise RestoreConsentError("restore_static_database_required")
-        _unused, digest, _identity = _member_file(fd, filename)
+        _unused, digest, _member_identity = _member_file(fd, filename)
         if digest != member["sha256"]:
             raise RestoreConsentError("restore_database_hash_mismatch")
         if static and role == "ledger":
@@ -280,7 +294,7 @@ def _validate_member_evidence(path, fd, report: dict, *, static: bool) -> str | 
         raise RestoreConsentError("restore_metadata_mismatch")
     if any(role == "homecare" for role in database_roles) and "homecare.db" not in seen_files:
         raise RestoreConsentError("restore_metadata_mismatch")
-    return members_hash
+    return members_hash, homecare_identity
 
 
 def _binding(path, fd, source_sha256, *, static=True) -> Binding:
@@ -334,13 +348,14 @@ def _binding(path, fd, source_sha256, *, static=True) -> Binding:
         st = os.stat("ledger.db", dir_fd=fd, follow_symlinks=False)
         _private_file(st)
         db_identity = _identity(st)
-    members_hash = _validate_member_evidence(path, fd, report, static=static)
+    members_hash, homecare_identity = _validate_member_evidence(
+        path, fd, report, static=static)
     if report.get("backup_format") == 3 and report["attachment_payloads_included"] is not True:
         raise RestoreConsentError("restore_metadata_mismatch")
     if report.get("backup_format") == 1 and report["attachment_payloads_included"] is not False:
         raise RestoreConsentError("restore_metadata_mismatch")
     _same_directory(path, fd)
-    return {
+    binding = {
         "purpose": PURPOSE, "destination": str(path),
         "destination_identity": _identity(os.fstat(fd)),
         "database_identity": db_identity,
@@ -350,6 +365,9 @@ def _binding(path, fd, source_sha256, *, static=True) -> Binding:
         "marker_sha256": marker_hash, "marker_identity": marker_identity,
         "members_sha256": members_hash,
     }
+    if homecare_identity is not None:
+        binding["homecare_identity"] = homecare_identity
+    return binding
 
 
 def plan(destination: str, *, source_sha256: str) -> Plan:

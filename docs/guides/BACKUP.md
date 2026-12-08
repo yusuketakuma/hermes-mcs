@@ -562,6 +562,7 @@ backup_with_escrow restore \
    `homecare.db` と添付全件のSHA・inventory・欠落を `bundle_members.json` と照合し、改ざんではfail closedになります。
    採用後のwriters_resumed・重複resumeでは、`bundle_members.json` 自体のcanonical/hashとbindingは維持しますが、
    正当なlive DB書込みや添付本体の通常pruneでconsentを取り消さないようmember本体を再照合しません。
+   ledgerに加えてhomecareもinode/deviceで束縛し、削除・別DBへの置換は拒否します。添付にはpruneを許すためinode/device束縛を付けません。
 7. [同意・稼働再開の境界](#consent)で停止する。成功した復号・配置を
    通知再開や原本上書きの許可として扱わない。
 
