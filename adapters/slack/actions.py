@@ -451,7 +451,12 @@ class Actions:
                 if not await still_active():
                     return False
                 kwargs = {"channel": channel, "user": user,
-                          "text": chunk, "link_names": False}
+                          "text": chunk, "link_names": False,
+                          # chat.postEphemeral accepts mrkdwn/parse per the
+                          # official method reference; the SDK passes kwargs
+                          # through. User-authored *x*/~y~ stays literal, as
+                          # in the thread posts (delivery.py).
+                          "mrkdwn": False, "parse": "none"}
                 if thread_ts:
                     kwargs["thread_ts"] = thread_ts
                 if blocks and index == 0:
@@ -537,6 +542,12 @@ class Actions:
                           or action.get("action_id") == STAMP_MENU_ACTION)
             if kind not in _KINDS or (stamp_only and kind not in ("stamp", "stamp_press")):
                 await self._say(origin["channel_id"], user, "操作できません。")
+                return
+            if not await self._interactive(channel_id=origin["channel_id"]):
+                # the runner refuses every click the same way — answering here
+                # first keeps the refusal definite even for views the runner
+                # would only reject after a publish round-trip
+                await self._say(origin["channel_id"], user, ERR_JA["interactive_off"])
                 return
             clicker = await self._clicker_name(body["user"]) \
                 if kind in ("mytasks", "request", "digest") else ""
@@ -632,6 +643,11 @@ class Actions:
             if not self._pinned(pending["token"],
                                 {**origin, "actor": actor}, actor):
                 await self._say(origin["channel_id"], user, "権限がありません。")
+                return
+            if not await self._interactive(channel_id=origin["channel_id"]):
+                # a form minted while the route was live must not complete
+                # after it moved — the runner would refuse the command too
+                await self._say(origin["channel_id"], user, ERR_JA["interactive_off"])
                 return
             values = view.get("state", {}).get("values", {})
             fields = {}
@@ -801,7 +817,6 @@ class Actions:
             return
         self._followup_cursor, window = confirm.followup_window(
             self._reg, self._followup_cursor)
-        interactive = None  # flags read at most once per sweep
         for cid, rec in window:
             if self._reg.followup(cid) is None:
                 continue
@@ -815,22 +830,29 @@ class Actions:
                     f"slack:{self._settings['team_id']}:{rec['user']}"):
                 self._reg.drop_followup(cid)
                 continue
+            channel = origin.get("channel_id")
+            interactive = await self._interactive(
+                channel_id=channel if isinstance(channel, str) else None)
             if rec["kind"] == "human" and "project_id" in rec:
                 # the applied mutation re-renders (and prunes) its card
                 # before the receipt is swept — pin current authority
                 # instead of the retired button token
-                channel = origin.get("channel_id")
                 epoch = routes.epoch_for_channel(self._settings, channel) if isinstance(channel, str) else None
-                interactive = await self._interactive(channel_id=channel)
                 allowed = (interactive
                            and rec.get("route_epoch") == epoch
                            and self._allowed_pid(rec["project_id"]))
             else:
                 # followups saved before route_epoch/project_id were
-                # recorded keep the token pin
+                # recorded keep the token pin — but a route that went dead
+                # since the click delivers nothing, whatever it computed.
+                # measurement views keep their own stricter delivery-time
+                # re-check below (require_epoch plus a definite refusal
+                # message), so the pin governs them as before
                 allowed = bool(self._pinned(
                     rec["token"], {**origin, "actor": rec["actor"]},
                     rec["actor"]))
+                if rec["kind"] not in ("measurement", "measurement_guard"):
+                    allowed = interactive and allowed
             if not allowed:
                 self._reg.drop_followup(cid)
                 continue

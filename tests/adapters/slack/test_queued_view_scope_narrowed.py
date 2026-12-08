@@ -42,6 +42,9 @@ async def _scenario(tmp_path, scope, expired):
         _patient(led, 2, "SYNTHETIC B")
         _add_request(led, "SYNTHETIC A TASK", "Synthetic Actor")
         dirs = ensure_dirs(str(root))
+        # interactive clicks re-check the runner flags — the route is live here
+        Path(dirs["flags"], "notify.json").write_text(
+            json.dumps({"interactive": True, "transport": "slack"}), encoding="utf-8")
         app = App()
 
         def instance(ids, reg):
