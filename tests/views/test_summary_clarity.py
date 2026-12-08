@@ -130,8 +130,18 @@ def test_label_only_rows_close_the_check_listing_as_one_counted_line():
     zone = _unverified_zone(post, _BODY)
     assert zone is not None
     assert zone.label.startswith('🔎 本文で確認が必要 3件')
-    assert [item.text for item in zone.items] == ['めまい', 'ほか: 介護・受診の記載 2件']
-    assert len(zone.items[-1].rows) == 2
+    assert [item.text for item in zone.items] == ['めまい', '介護(予定)', 'ほか: 受診の記載 1件']
+    assert len(zone.items[-1].rows) == 1
+
+
+def test_aggregation_reserve_slot_keeps_hidden_count_and_total_count_aligned():
+    events = [{'kind': kind, 'evidence': '昨夜から咳があります', 'unverified': True}
+              for kind in ('exam', 'visit', 'care')]
+    symptoms = [{'text': f'症状{n}', 'evidence': '昨夜から咳があります', 'unverified': True} for n in range(4)]
+    zone = _unverified_zone({'symptoms': symptoms, 'event_records': events}, _BODY)
+    assert zone.label.startswith('🔎 本文で確認が必要 7件')
+    assert [item.text for item in zone.items] == ['症状0', '症状1', 'ほか: 介護・受診・訪問の記載 3件']
+    assert zone.more == 2
 
 
 def test_label_only_rows_also_consolidate_in_the_others_zone():
@@ -141,7 +151,7 @@ def test_label_only_rows_also_consolidate_in_the_others_zone():
         {'kind': 'care', 'subject': 'family', 'evidence': '長女の介護の話です'}]}, body)
     _, zones = post_summary_tiers.render_tiered(frame, clarity=True)
     zone = next(zone for zone in zones if zone.key == 'others')
-    assert [item.text for item in zone.items] == ['ほか: 介護・受診の記載 2件']
+    assert [item.text for item in zone.items] == ['受診/検査', '介護']
 
 
 def _headline_lines(llm, body, points, clarity=True):
@@ -239,3 +249,14 @@ def test_summary_rule_never_collides_with_structural_section_split():
     assert '本文で確認が必要' in header
     structural = [line for line in body.split('\n') if line == notify_render.SECTION_RULE]
     assert len(structural) == 1
+
+
+def test_longer_points_and_aside_rows_never_drop_out():
+    body = '合成です。痛みがあります。薬剤師へ残薬を確認してください。めまいかもしれません。'
+    llm = {'symptoms': [
+        {'text': '痛み', 'evidence': '痛みがあります'},
+        {'text': 'めまい', 'evidence': 'めまいかもしれません', 'unverified': True}],
+        'requests': [{'to': '薬剤師', 'kind': 'request', 'action': '残薬を確認',
+                      'evidence': '残薬を確認してください'}]}
+    lines = _headline_lines(llm, body, ['痛み止めを増量', '残薬を確認し医師へ報告', 'めまいで転倒し救急搬送'])
+    assert lines[0] == '要点: 痛み止めを増量 / 残薬を確認し医師へ報告 / めまいで転倒し救急搬送'

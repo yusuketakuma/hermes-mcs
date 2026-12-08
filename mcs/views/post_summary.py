@@ -165,7 +165,6 @@ def _row(index, domain, kind, fields, body, quotes, *, subject='patient', time=N
 
 
 
-
 def _request_rows(llm, v1, body):
     rows = []
     for index, item in enumerate(_items(llm, 'requests')):
@@ -274,10 +273,9 @@ def _symptom_rows(llm, v1, context):
             if isinstance(item.get(key), str) and item[key]:
                 fields[key] = item[key]
         subject = item.get('subject') or 'patient'
-        status, negated = item.get('status'), bool(item.get('negated'))
         rows.append(_row(index, 'symptom_condition_pain', 'symptom', fields, body, (item.get('evidence'), item['text']),
                          subject=subject, time=item.get('onset'),
-                         state=_state(status, negated, None, verification),
+                         state=_state(item.get('status'), bool(item.get('negated')), None, verification),
                          priority=70))
     return rows
 
@@ -344,11 +342,10 @@ def _event_rows(llm, v1, context, selected_facts=False):
                 fields['date_text' if key == 'date_text' else key] = detail[key]
         verification = 'candidate' if item_unverified(item) else 'confirmed'
         subject = room_subject(item, context, subject=item.get('subject') or 'patient')
-        status, negated = item.get('status'), item.get('negated') is True
         row = _row(index, domain, 'event_record', fields, body, (item.get('evidence'),),
                    subject=subject,
                    time=item.get('date_text') or detail.get('date_text'),
-                   state=_state(status, negated, None, verification),
+                   state=_state(item.get('status'), item.get('negated') is True, None, verification),
                    priority=60)
         span = item.get('span')
         evidence = item.get('evidence')

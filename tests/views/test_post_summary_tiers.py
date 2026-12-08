@@ -107,7 +107,7 @@ def test_rows_that_read_the_same_are_one_item_and_a_confirmed_reading_drops_its_
     assert len(frame.groups[0].rows) == 6  # the IR keeps every record and its evidence
     assert post_summary_tiers.render_tiered(frame)[0] == [
         '👪 ご家族・ほかの方: 訪問',
-        '❔ 原文で確かめる 3件: 受診/検査(対象:家族) ・ 受診/検査(対象:未確認)']
+        '❔ 原文で確かめる 2件: 受診/検査(対象:家族) ・ 受診/検査(対象:未確認)']
     zones = {zone.key: zone for zone in post_summary_tiers.tiers(frame)}
     # one line still stands for each record it merged
     assert [len(item.rows) for item in zones['unverified'].items] == [2, 1]

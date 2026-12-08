@@ -115,10 +115,13 @@ from extraction_predicates import HOLD_PROGRESS_SET
 from mcs_util import canonical, payload_hash, positive
 from mcs_util import loads_dict, valid_hash
 from notify_render import card_content as card_content, content_fingerprint as content_fingerprint, live_notification_rows
-from notify_card_identity import anchor_keys, reply_layout, reply_source, own_post as own_post
+from notify_card_identity import REPLY_LAYOUTS, anchor_keys, reply_layout, reply_source, own_post as own_post
+
 import notify_parts
 from notify_card_notices import _close_notice as _close_notice, _dispatch_notice, _dispatch_urgent_notice, _notice_renders as _notice_renders, _notice_spec as _notice_spec, _notice_unsent as _notice_unsent, _persist_notice_render as _persist_notice_render
 from notify_card_maintenance import REMINDER_LIMIT as REMINDER_LIMIT, gc as gc, revoke_card as revoke_card, sweep as sweep, task_reminder_stale as task_reminder_stale, task_reminders as task_reminders
+
+_REPLY_LAYOUT_SQL = ",".join(str(layout) for layout in sorted(REPLY_LAYOUTS))
 
 
 # outbox kinds that become interactive cards when notify.interactive is
@@ -320,7 +323,7 @@ def _resolve_targets(db, ev, payload, *, cfg=None) -> list:
                      WHERE patient.project_id=m.project_id AND patient.is_archived=1)
                  AND c.kind='thread'
                  -- reply-card layouts: notify_card_identity.REPLY_LAYOUTS
-                 AND NOT (c.layout IN (4,5,6,8) AND m.message_id<>c.root_message_id
+                 AND NOT (c.layout IN (@REPLY_LAYOUTS@) AND m.message_id<>c.root_message_id
                           AND (NOT json_valid(c.anchor_key)
                                OR json_extract(c.anchor_key,'$.source') IS NULL))
                  AND c.delivery_state IN ('delivered','update_failed')
@@ -342,7 +345,8 @@ def _resolve_targets(db, ev, payload, *, cfg=None) -> list:
                  AND EXISTS(SELECT 1 FROM json_each(CASE WHEN json_valid(ic.coverage)
                      THEN ic.coverage ELSE '[]' END) x
                      WHERE x.type='integer' AND x.value=m.message_id)
-               ORDER BY c.card_id""", (aid, mid, ev["project_id"])).fetchall()
+               ORDER BY c.card_id""".replace("@REPLY_LAYOUTS@", _REPLY_LAYOUT_SQL),
+            (aid, mid, ev["project_id"])).fetchall()
         return [{"card_id": r["card_id"], "coverage": [mid],
                  "attachment_sha256": r["sha256"],
                  "text_fallback": r["thread_state"] == "failed"} for r in rows

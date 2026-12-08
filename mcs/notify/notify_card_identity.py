@@ -30,10 +30,9 @@ QUIET_STAMP_LAYOUT = 7
 TIERED_LAYOUT = 8
 
 
-# Layouts 10 and 11 keep the tiered faces and re-read each candidate row against the
-# post's current text at render time: rows whose evidence, wording and person/period/negation
-# axes all prove out leave the ❔ section, which a rule line then parts from the confirmed
-# output (post_summary._recheck, post_summary_tiers). Earlier cards keep their wording.
+# Layouts 10 and 11 keep the tiered faces and part the original-check rows from
+# the confirmed output with a rule line; their section label, counted bare-event rows,
+# and duplicate 要点 wording are render-time wording only. Earlier cards keep their wording.
 SUMMARY_CLARITY_LAYOUT = 10
 
 
