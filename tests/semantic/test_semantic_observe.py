@@ -656,15 +656,46 @@ def test_extract_quality_counts_drops_chunks_zero_time_and_missing_time_reasons(
         db.close()
 
 
+def test_extract_quality_20k_rows_complete_and_window_bounded(tmp_path):
+    """20k synthetic rows finish deterministically; no seconds threshold is asserted."""
+    db = Ledger(str(tmp_path / "ledger.db"))
+    count = 20_000
+    now = time.time()
+    content = json.dumps({"meds": [{"unverified": True}, {}],
+                          "vitals": {"hr": 80}, "_chunks_total": 1})
+    meta = json.dumps(_quality_meta(11))
+    try:
+        with db.db:
+            db.db.execute("INSERT OR IGNORE INTO patients(project_id,patient_name) VALUES(1,'合成')")
+            db.db.executemany(
+                "INSERT INTO messages(message_id,project_id,posted_at_ts,sender_name,"
+                "body_text,content_hash,body_state) VALUES(?,1,?,'n','合成','h','full')",
+                [(mid, now) for mid in range(1, count + 2)])
+            rows = [("extract_llm", 1, mid, content, "m", meta, now)
+                    for mid in range(1, count + 1)]
+            rows.append(("extract_llm", 1, count + 1, content, "m", meta,
+                         now - 20 * 86400))
+            db.db.executemany(
+                "INSERT INTO artifacts(kind,project_id,message_id,content,model,meta,created_at)"
+                " VALUES(?,?,?,?,?,?,?)", rows)
+        out = semantic_observe._extract_quality_observation(db.db, 14, now=now)
+        assert out["status"] == "complete"
+        assert len(out["groups"]) == 1
+        group = out["groups"][0]
+        assert group["posts"] == count
+        assert group["categories"]["meds"]["total"] == count * 2
+        assert group["categories"]["vitals"]["total"] == count
+    finally:
+        db.close()
+
+
 def test_extract_quality_window_scan_is_indexed(tmp_path):
     db = Ledger(str(tmp_path / "ledger.db"))
     try:
         rows = list(semantic_observe._extract_quality_rows(db.db, 0, lambda: None))
         assert rows == []
-        plan = db.db.execute(
-            "EXPLAIN QUERY PLAN SELECT a.artifact_id FROM artifacts a "
-            "INDEXED BY idx_artifacts_kind_created "
-            "WHERE a.kind='extract_llm' AND a.created_at>=0").fetchall()
+        plan = db.db.execute("EXPLAIN QUERY PLAN "
+                             + semantic_observe._extract_quality_sql()[0], (0,)).fetchall()
         text = "\n".join(" ".join(str(cell) for cell in row) for row in plan)
         assert "SEARCH" in text and "idx_artifacts_kind_created" in text
         assert "SCAN a" not in text
@@ -708,7 +739,8 @@ def test_extract_quality_reads_local_token_keys_and_matches_item_unverified(tmp_
         db.close()
 
 
-def test_extract_quality_failure_leaves_other_observation_parts(tmp_path, monkeypatch):
+@pytest.mark.parametrize("failure", ["size_limit", "sqlite_interrupted"])
+def test_extract_quality_failure_leaves_other_observation_parts(tmp_path, monkeypatch, failure):
     path = str(tmp_path / "ledger.db")
     db = Ledger(path)
     try:
@@ -716,13 +748,20 @@ def test_extract_quality_failure_leaves_other_observation_parts(tmp_path, monkey
     finally:
         db.close()
 
+    clock = {"now": time.monotonic()}
+    monkeypatch.setattr(semantic_observe.time, "monotonic", lambda: clock["now"])
+
     def fail(*args, **kwargs):
-        raise semantic_observe._ObservationLimit("observation_size_exceeded")
+        clock["now"] += semantic_observe.OBSERVE_BUDGET_S + 1
+        if failure == "size_limit":
+            raise semantic_observe._ObservationLimit("observation_size_exceeded")
+        raise sqlite3.OperationalError("interrupted")
 
     monkeypatch.setattr(semantic_observe, "_extract_quality_observation", fail)
     out = semantic_observe.observe(path, cfg=_cfg())
-    assert out["extract_quality_observation"] == {
-        "status": "unavailable", "reason": "observation_size_exceeded"}
+    reason = ("observation_size_exceeded" if failure == "size_limit"
+              else "observation_deadline_exceeded")
+    assert out["extract_quality_observation"] == {"status": "unavailable", "reason": reason}
     assert out["observation"]["status"] == "partial"
     assert "extract_quality_observation" in out["observation"]["unavailable_components"]
     assert "jobs" in out and out["current_quality"]["available"] is True
