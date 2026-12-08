@@ -42,6 +42,20 @@ def _parts(led, delivery_id):
         "WHERE delivery_id=? ORDER BY part_id", (delivery_id,)).fetchall()
 
 
+def _replacement_worker(world, kind):
+    client = type(world.client)()
+    _channel_info(client, kind)
+    sender = SlackCardAdapter(
+        SimpleNamespace(client=client), team_id=SCOPE["team_id"],
+        application_id=SCOPE["application_id"], channel_id=SCOPE["channel_id"],
+        profile=SCOPE["profile"])
+    reg = registry.Registry(world.dirs["state"], scope=SCOPE)
+    worker = DeliveryWorker(sender=sender, settings=SCOPE, root=str(world.root),
+                            reg=reg, worker_id=registry.new_worker_id(),
+                            log=lambda *_a, **_k: None)
+    return client, sender, worker
+
+
 @pytest.mark.thread_bodies
 def test_external_shared_hold_resumes_same_spec_after_rebind(led):
     _seed_thread(led)
@@ -434,3 +448,68 @@ def test_external_shared_hold_resumes_attachment_file_group(led, tmp_path):
     row = led.db.execute("SELECT state,parts_state FROM notification_renders WHERE delivery_id=?",
                          (render["delivery_id"],)).fetchone()
     assert tuple(row) == ("delivered", "complete")
+
+
+@pytest.mark.thread_bodies
+def test_dependent_part_external_hold_resumes_after_card_already_delivered(led):
+    """A crash after the card post must not strand thread/body parts on re-bind."""
+    _seed_thread(led)
+    led.db.execute("UPDATE messages SET body_text=?,content_hash=? WHERE message_id=100",
+                   ("SYNTHETIC-THREAD-BODY " + "x" * 4200, "d" * 64))
+    led.db.commit()
+    assert _dispatch(led, _intent(led), SLACK)["dispatched"]
+    world = _mkworld(led)
+    _channel_info(world.client, "private")
+    render = _latest_render(led)
+
+    async def crash_after_card():
+        assert await world.sender.bind()
+        assert world.worker.acquire_scope_lock()
+        try:
+            await world.worker.tick()
+            assert _drain(led, world.root) == 1
+            async def no_parts(*_args, **_kwargs):
+                raise RuntimeError("synthetic crash before dependent parts")
+            world.worker._deliver_parts = no_parts
+            try:
+                await world.worker.tick()
+            except RuntimeError:
+                pass
+            assert _drain(led, world.root) >= 1
+        finally:
+            world.worker.release_scope_lock()
+    asyncio.run(crash_after_card())
+    row = led.db.execute("SELECT state,parts_state FROM notification_renders WHERE delivery_id=?",
+                         (render["delivery_id"],)).fetchone()
+    assert tuple(row) == ("delivered", "pending")
+
+    for kind in ("external", "private", "private"):
+        client, sender, worker = _replacement_worker(world, kind)
+        async def run_worker():
+            assert await sender.bind()
+            assert worker.acquire_scope_lock()
+            try:
+                await worker.reload_reconcile()
+                for _ in range(8):
+                    await worker.tick()
+                    _drain(led, world.root)
+            finally:
+                worker.release_scope_lock()
+        asyncio.run(run_worker())
+        if kind == "external":
+            parts = {p["part_id"]: p for p in _parts(led, render["delivery_id"])}
+            assert parts["thread"]["state"] == "held"
+            assert parts["thread"]["error_code"] == "channel_external_shared"
+            bodies = [p for pid, p in parts.items() if pid.startswith("body:")]
+            assert bodies and all(p["state"] == "held" and
+                                  p["error_code"] == "channel_external_shared" for p in bodies)
+            assert notify_delivery_health.health_cards(led.db, SLACK)["operator_holds"]["channel_external_shared"] == 1
+
+    parts = {p["part_id"]: p for p in _parts(led, render["delivery_id"])}
+    assert parts["thread"]["state"] == "delivered"
+    bodies = [p for pid, p in parts.items() if pid.startswith("body:")]
+    assert bodies and all(p["state"] == "delivered" for p in bodies)
+    row = led.db.execute("SELECT state,parts_state FROM notification_renders WHERE delivery_id=?",
+                         (render["delivery_id"],)).fetchone()
+    assert tuple(row) == ("delivered", "complete")
+    assert notify_delivery_health.health_cards(led.db, SLACK)["operator_holds"]["channel_external_shared"] == 0

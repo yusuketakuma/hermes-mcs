@@ -111,7 +111,8 @@ def settle_part_receipt(db, req, now) -> dict:
                    "delivery_id": req["delivery_id"],
                    "part_id": req["part_id"]}
     elif part["state"] in ("delivered", "not_sent") or (
-            part["state"] == "held" and part["error_code"] not in (None, "card_revoked")):
+            part["state"] == "held" and part["error_code"] not in
+            (None, "card_revoked", "channel_external_shared")):
         # terminal already: same fact is idempotent, a different
         # fact is a conflict — never silently overwrite
         prior = part["state"]
@@ -131,11 +132,13 @@ def settle_part_receipt(db, req, now) -> dict:
                    "parts_state": notify_parts.rollup_state(
                        db, render["delivery_id"])}
     else:
+        stored_result = "held" if req["result"] == "not_sent" \
+            and req.get("error_code") == "channel_external_shared" else req["result"]
         db.execute(
             "UPDATE notification_render_parts SET state=?,"
             "remote_id=?,error_code=?,attempt_id=?,updated_at=? "
             "WHERE delivery_id=? AND part_id=?",
-            (req["result"], req.get("remote_id"),
+            (stored_result, req.get("remote_id"),
              req.get("error_code"), req.get("attempt_id"), now,
              render["delivery_id"], part["part_id"]))
         if '"file_group"' in (render["spec_json"] or ""):
@@ -198,10 +201,11 @@ def settle_part_receipt(db, req, now) -> dict:
                 # never 'not_sent'
                 db.execute(
                     "UPDATE notification_render_parts SET state='held',"
-                    "updated_at=? WHERE delivery_id=? AND idx>? "
+                    "error_code=?,updated_at=? WHERE delivery_id=? AND idx>? "
                     "AND state='pending' AND kind IN "
                     "('body_part','attachment_part','file_group')",
-                    (now, render["delivery_id"], part["idx"]))
+                    (req.get("error_code") if req.get("error_code") == "channel_external_shared" else None,
+                     now, render["delivery_id"], part["idx"]))
             if req["result"] == "not_sent":
                 # a failed thread never carries these files and the
                 # next render is card-only — hand each held file to
@@ -224,7 +228,7 @@ def settle_part_receipt(db, req, now) -> dict:
         receipt = {"applied": True,
                    "delivery_id": render["delivery_id"],
                    "part_id": part["part_id"],
-                   "part_state": req["result"],
+                   "part_state": stored_result,
                    "parts_state": notify_parts.update_state(
                        db, render["delivery_id"], now)}
     if receipt.get("applied") and render is not None and part is not None \

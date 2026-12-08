@@ -534,10 +534,8 @@ def health_cards(db, cfg=None, *, observation=None, latency=False) -> dict:
     inventory = layout_migration_counts(db)
     completion = _delivery_completion(db, cfg, now, observation, latency=latency)
     channel_holds = db.execute(
-        "SELECT COUNT(DISTINCT r.delivery_id) FROM notification_renders r "
-        "JOIN notification_render_parts p ON p.delivery_id=r.delivery_id "
-        "WHERE r.state='held' AND p.state='held' "
-        "AND p.error_code='channel_external_shared'").fetchone()[0]
+        "SELECT COUNT(DISTINCT delivery_id) FROM notification_render_parts "
+        "WHERE state='held' AND error_code='channel_external_shared'").fetchone()[0]
     if observation is not None:
         observation["phase"] = "result_assembly"
     return {

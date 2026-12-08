@@ -496,6 +496,19 @@ class DeliveryWorker(SlackFileParts, _BaseWorker):
             records = await asyncio.to_thread(self._jview.refresh)
             self._pin_active_thread(claim, ctx, records)
 
+    def _parts_drive_deferred(self, spec: dict, ctx: dict) -> bool:
+        delivery = spec.get("delivery") if isinstance(spec, dict) else None
+        channel = (delivery or {}).get("channel_id") or self._settings["channel_id"]
+        return isinstance(channel, str) and self._sender.channel_hold(channel)
+
+    def _part_result_resumable(self, spec: dict, part: dict, row: dict) -> bool:
+        """A pre-HTTP external-share refusal may retry after a safe re-bind."""
+        if row.get("error_code") != "channel_external_shared":
+            return False
+        delivery = spec.get("delivery") if isinstance(spec, dict) else None
+        channel = (delivery or {}).get("channel_id") or self._settings["channel_id"]
+        return not (isinstance(channel, str) and self._sender.channel_hold(channel))
+
     async def _perform_part(self, claim: dict, part: dict,
                             ctx: dict) -> dict:
         """Use the sealed source root or the delivered card's own root for dependent parts."""

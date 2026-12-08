@@ -146,21 +146,24 @@ class PartsMixin:
                                             part["part_id"])
             rows = records.get(aid, [])
             phases = {r["phase"] for r in rows if r.get("phase") in journal.PHASES}
-            if "receipt" not in phases and "result" in phases:
+            latest = next((r for r in reversed(rows)
+                           if r.get("phase") == "result"), None)
+            resumable = latest is not None and self._part_result_resumable(spec, part, latest)
+            if resumable:
+                # The refusal was journaled before HTTP, so its started marker is
+                # proof of no send rather than an ambiguous in-flight attempt.
+                phases = phases - {"started", "result", "receipt"}
+            if not resumable and "receipt" not in phases and "result" in phases:
                 await self._republish_part_receipt(claim, part, rows)
-            if phases & {"result", "receipt", "denied"}:
+            if not resumable and phases & {"result", "receipt", "denied"}:
                 if kind == "attachment_part":
-                    res = next((r for r in reversed(rows)
-                                if r.get("phase") == "result"), None)
-                    if (res and res.get("result") == "delivered"
-                            and isinstance(res.get("remote_id"), str) and res["remote_id"]):
-                        ctx.setdefault("part_remotes", {})[part["part_id"]] = str(res["remote_id"])
+                    if (latest and latest.get("result") == "delivered"
+                            and isinstance(latest.get("remote_id"), str) and latest["remote_id"]):
+                        ctx.setdefault("part_remotes", {})[part["part_id"]] = str(latest["remote_id"])
                 if kind == "thread":
-                    res = next((r for r in reversed(rows)
-                                if r.get("phase") == "result"), None)
-                    ctx["thread_id"] = str(res["remote_id"]) \
-                        if res and res.get("result") == "delivered" \
-                        and res.get("remote_id") else None
+                    ctx["thread_id"] = str(latest["remote_id"]) \
+                        if latest and latest.get("result") == "delivered" \
+                        and latest.get("remote_id") else None
                 continue
             if "started" in phases:
                 continue              # unknown — reconcile reports it
@@ -188,7 +191,12 @@ class PartsMixin:
             await self._attempt_part(claim, part, ctx)
             if blocked_group:
                 return  # The local stage_receipt_missing result is durable; stages remain unknown.
-        self._reg.put_parts_done(spec["delivery_id"])
+        if not self._parts_drive_deferred(spec, ctx):
+            self._reg.put_parts_done(spec["delivery_id"])
+
+    def _parts_drive_deferred(self, spec: dict, ctx: dict) -> bool:
+        """Whether an operator hold must keep this delivery in future resume scans."""
+        return False
 
     def _settle_blocked_group(self, spec: dict, manifest: list, missing: list,
                               ctx: dict, records: dict) -> None:
@@ -308,6 +316,10 @@ class PartsMixin:
             else:
                 ctx["thread"] = None
                 ctx["thread_id"] = None     # dependents hold, not retry
+
+    def _part_result_resumable(self, spec: dict, part: dict, row: dict) -> bool:
+        """Whether a factual pre-send part hold may be attempted again now."""
+        return False
 
     async def _perform_part(self, claim: dict, part: dict,
                             ctx: dict) -> dict:
