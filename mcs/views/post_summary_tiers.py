@@ -44,6 +44,7 @@ _CHANGE_ZONES = (
 )
 _CHANGE_KEYS = tuple(key for key, _, _ in _CHANGE_ZONES)
 _ASIDE_ZONES = (('hearsay', '🗣 伝聞'), ('others', '👪 ご家族・ほかの方'), ('unverified', '❔ 原文で確かめる'))
+_CLARITY_UNVERIFIED_LABEL = '🔎 本文で確認が必要'
 ASIDE_CAP = 3            # asides list their first rows and count the rest; the original keeps all of them
 _MED_SIGN = {'start': '＋', 'stop': '－', 'increase': '↑', 'decrease': '↓', 'change': '→'}
 _HEARSAY_KINDS = ('patient_context', 'symptom', 'event', 'event_record')
@@ -60,12 +61,18 @@ _INLINE_MAX = 24
 _NUMBER = re.compile(r'[0-9０-９]')
 _SUBJECT_MARK = '(対象:未確認)'
 _OTHER_SUBJECT = {'family': '(対象:家族)', 'other': '(対象:本人以外)'}
+_EVENT_DETAIL_FIELDS = ('date_text', 'actor', 'service_actor', 'care_detail', 'workflow_status')
 
 
-def _zone_labels():
+def _zone_labels(clarity=False):
     """Every zone's label, in reading order."""
-    return {_ACTION: '📌', _CONDITIONAL: '⏳', **{key: label for key, label, _ in _CHANGE_ZONES},
-            **dict(_ASIDE_ZONES)}
+    labels = {_ACTION: '📌', _CONDITIONAL: '⏳', **{key: label for key, label, _ in _CHANGE_ZONES},
+              **dict(_ASIDE_ZONES)}
+    if clarity:
+        # ⚠ already means the card's whole state in its heading; the check section gets
+        # the inspect mark instead, so one mark never carries both meanings.
+        labels['unverified'] = _CLARITY_UNVERIFIED_LABEL
+    return labels
 
 
 def _aside(row):
@@ -185,6 +192,42 @@ def _text(row, zone):
     return text
 
 
+def _label_only_event(found):
+    """Whether every row behind one displayed line is only an event kind label."""
+    return all(
+        row.kind in ('event', 'event_record')
+        and not any(row.fields.get(field) for field in _EVENT_DETAIL_FIELDS)
+        for row in found)
+
+
+def _type_label(row):
+    if row.fields.get('event') == 'exam':
+        return '受診'
+    return str(row.fields.get('label') or row.fields.get('event') or '出来事')
+
+
+def _consolidate_label_only_events(items):
+    """Move label-only event entries into one trailing counted line.
+
+    The entries already proved contentless apart from their event type; the count
+    stays in the aggregate line instead of repeating one bare row per type."""
+    detailed, label_only = [], []
+    for item in items:
+        (label_only if _label_only_event(item[1]) else detailed).append(item)
+    if not label_only:
+        return items
+    labels = []
+    rows = []
+    for _, found in label_only:
+        rows.extend(found)
+        for row in found:
+            label = _type_label(row)
+            if label not in labels:
+                labels.append(label)
+    count = len(label_only)
+    text = f"ほか: {'・'.join(sorted(labels))}の記載 {count}件"
+    return detailed + [((text, False), tuple(rows))]
+
 
 def _covered_by_shown(row, shown_rows):
     """Whether a candidate row only restates what a confirmed row already shows:
@@ -233,7 +276,7 @@ def tiers(frame, carried=None, clarity=False):
     shown_rows = [row for zone, items in placed.items() if zone != 'unverified'
                   for found in items.values() for row in found]
     zones = []
-    labels = _zone_labels()
+    labels = _zone_labels(clarity)
     for key in labels:
         items = placed.get(key, {})
         if key == 'unverified':
@@ -248,25 +291,22 @@ def tiers(frame, carried=None, clarity=False):
             if extra:
                 zones.append(TierZone(key, labels[key], extra))
             continue
-        # the count tells how much the original holds beyond the listed rows
-        label = labels[key] + (f' {len(items)}件' if key == 'unverified' else '')
+        # the count tells how much the original holds, including rows one aggregate line stands for
+        item_count = len(items)
+        label = labels[key] + (f' {item_count}件' if key == 'unverified' else '')
         # a zone whose every row lacks a named subject says so once, on its label
         unnamed = all(unknown for _, unknown in items)
         if unnamed:
             label += '（対象未確認）'
         capped = key in dict(_ASIDE_ZONES)
         ordered = list(items.items())
-        if clarity and key == 'unverified':
-            # rows that are only a kind label never lead the list; they still count toward it
-            ordered.sort(key=lambda pair: all(
-                row.kind in ('event', 'event_record')
-                and not any(row.fields.get(field) for field in ('date_text', 'actor', 'service_actor', 'care_detail', 'workflow_status'))
-                for row in pair[1]))
+        if clarity and key in ('unverified', 'others'):
+            ordered = _consolidate_label_only_events(ordered)
         listed = ordered[:ASIDE_CAP] if capped else ordered
         zones.append(TierZone(key, label, tuple(
             TierItem(text + (_SUBJECT_MARK if unknown and not unnamed else ''), tuple(found),
                      inline=found[0].kind in _INLINE_KINDS and len(text) <= _INLINE_MAX)
-            for (text, unknown), found in listed) + extra, more=len(items) - len(listed)))
+            for (text, unknown), found in listed) + extra, more=len(ordered) - len(listed)))
     return tuple(zones)
 
 

@@ -36,30 +36,30 @@ def _post(**overrides):
 def test_verbatim_symptom_with_clear_assertion_confirms():
     lines = _tiered(_post(), _BODY)
     assert any('咳' in line and '状態' in line for line in lines)
-    assert not any('原文で確かめる' in line for line in lines)
+    assert not any('本文で確認が必要' in line for line in lines)
 
 
 def test_same_row_stays_candidate_without_clarity():
     frame = _frame(_post(), _BODY, clarity=False)
     lines, _ = post_summary_tiers.render_tiered(frame, clarity=True)
-    assert any('原文で確かめる' in line for line in lines)
+    assert any('本文で確認が必要' in line for line in lines)
 
 
 def test_negated_symptom_confirms_with_negation_shown():
     post = _post(symptoms=[{'text': '頭痛', 'evidence': '頭痛はありません', 'unverified': True}])
     lines = _tiered(post, _BODY)
     assert any('頭痛なし' in line for line in lines)
-    assert not any('原文で確かめる' in line for line in lines)
+    assert not any('本文で確認が必要' in line for line in lines)
 
 
 def test_surface_outside_evidence_stays_candidate():
     post = _post(symptoms=[{'text': 'めまい', 'evidence': '昨夜から咳があります', 'unverified': True}])
-    assert any('原文で確かめる' in line for line in _tiered(post, _BODY))
+    assert any('本文で確認が必要' in line for line in _tiered(post, _BODY))
 
 
 def test_missing_evidence_stays_candidate():
     post = _post(symptoms=[{'text': '咳', 'unverified': True}])
-    assert any('原文で確かめる' in line for line in _tiered(post, _BODY))
+    assert any('本文で確認が必要' in line for line in _tiered(post, _BODY))
 
 
 def test_uncertain_wording_never_resolves():
@@ -83,20 +83,20 @@ def test_definite_family_scope_matching_row_subject_resolves():
 
 def test_stored_period_mismatch_stays_candidate():
     post = _post(symptoms=[{'text': '咳', 'evidence': '昨夜から咳があります', 'status': 'planned', 'unverified': True}])
-    assert any('原文で確かめる' in line for line in _tiered(post, _BODY))
+    assert any('本文で確認が必要' in line for line in _tiered(post, _BODY))
 
 
 def test_completed_visit_event_confirms():
     post = _post(symptoms=[], event_records=[
         {'kind': 'visit', 'date_text': '本日14時', 'evidence': '本日14時に訪問しました', 'unverified': True}])
     lines = _tiered(post, _BODY)
-    assert not any('原文で確かめる' in line for line in lines)
+    assert not any('本文で確認が必要' in line for line in lines)
 
 
 def test_label_only_event_stays_candidate():
     post = _post(symptoms=[], event_records=[
         {'kind': 'care', 'evidence': '12/10に受診予定です', 'unverified': True}])
-    assert any('原文で確かめる' in line for line in _tiered(post, _BODY))
+    assert any('本文で確認が必要' in line for line in _tiered(post, _BODY))
 
 
 def test_verbatim_request_stays_candidate_even_when_fully_written():
@@ -107,7 +107,7 @@ def test_verbatim_request_stays_candidate_even_when_fully_written():
         {'to': '薬剤師', 'kind': 'request', 'action': '一包化の確認',
          'evidence': '一包化の確認をお願いします', 'unverified': True}])
     lines = _tiered(post, _BODY)
-    assert any('原文で確かめる' in line for line in lines)
+    assert any('本文で確認が必要' in line for line in lines)
 
 
 def test_rule_line_parts_confirmed_output_from_check_zone():
@@ -116,8 +116,8 @@ def test_rule_line_parts_confirmed_output_from_check_zone():
     lines = _tiered(post, _BODY)
     assert SUMMARY_RULE in lines
     rule = lines.index(SUMMARY_RULE)
-    assert any('原文で確かめる' in line for line in lines[rule + 1:])
-    assert not any('原文で確かめる' in line for line in lines[:rule])
+    assert any('本文で確認が必要' in line for line in lines[rule + 1:])
+    assert not any('本文で確認が必要' in line for line in lines[:rule])
 
 
 def test_no_rule_line_without_check_zone():
@@ -132,6 +132,7 @@ def test_no_rule_line_without_clarity():
     lines, _ = post_summary_tiers.render_tiered(frame, clarity=False)
     assert SUMMARY_RULE not in lines
     assert any('原文で確かめる' in line for line in lines)
+    assert not any('本文で確認が必要' in line for line in lines)
 
 
 def test_candidate_contained_in_confirmed_line_drops_out():
@@ -143,16 +144,27 @@ def test_candidate_contained_in_confirmed_line_drops_out():
     assert zone is None
 
 
-def test_label_only_rows_never_lead_the_check_listing():
+def test_label_only_rows_close_the_check_listing_as_one_counted_line():
     post = _post(symptoms=[
         {'text': 'めまい', 'evidence': '昨夜から咳があります', 'unverified': True}],
         event_records=[
-            {'kind': 'care', 'evidence': '12/10に受診予定です', 'unverified': True},
+            {'kind': 'care', 'status': 'planned', 'evidence': '12/10に受診予定です', 'unverified': True},
             {'kind': 'exam', 'evidence': '昨夜から咳があります', 'unverified': True}])
     zone = _unverified_zone(post, _BODY)
     assert zone is not None
-    first = zone.items[0].text
-    assert 'めまい' in first
+    assert zone.label.startswith('🔎 本文で確認が必要 3件')
+    assert [item.text for item in zone.items] == ['めまい', 'ほか: 介護・受診の記載 2件']
+    assert len(zone.items[-1].rows) == 2
+
+
+def test_label_only_rows_also_consolidate_in_the_others_zone():
+    body = '合成です。長女が受診したそうです。長女の介護の話です。'
+    frame = _frame({'event_records': [
+        {'kind': 'exam', 'subject': 'family', 'evidence': '長女が受診したそうです'},
+        {'kind': 'care', 'subject': 'family', 'evidence': '長女の介護の話です'}]}, body, clarity=True)
+    _, zones = post_summary_tiers.render_tiered(frame, clarity=True)
+    zone = next(zone for zone in zones if zone.key == 'others')
+    assert [item.text for item in zone.items] == ['ほか: 介護・受診の記載 2件']
 
 
 def _padded_post(pad):
@@ -184,7 +196,7 @@ def test_negation_mismatch_candidate_survives_next_to_confirmed_negation():
         {'text': '発熱', 'unverified': True}])
     lines = _tiered(post, _BODY)
     assert any('発熱なし' in line for line in lines)
-    assert any('原文で確かめる' in line for line in lines)
+    assert any('本文で確認が必要' in line for line in lines)
 
 
 def test_summary_rule_never_collides_with_structural_section_split():
@@ -205,6 +217,6 @@ def test_summary_rule_never_collides_with_structural_section_split():
     assert divider
     assert original_side == original
     assert SUMMARY_RULE in header
-    assert '原文で確かめる' in header
+    assert '本文で確認が必要' in header
     structural = [line for line in body.split('\n') if line == notify_render.SECTION_RULE]
     assert len(structural) == 1
