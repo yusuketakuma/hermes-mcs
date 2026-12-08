@@ -526,15 +526,14 @@ def _act_task_status(db, base, card, tok, tok_params, cfg, now,
                     "title": row["title"]}
         return {**base, "outcome": "rejected",
                 "error": "stale_task", "hint": "tasks"}
-    # Refresh the cards that actually display this task, including an older
-    # collecting card. Stay inside the caller's borrowed-DB transaction.
+    # Refresh every card that displays this task — an older collecting card,
+    # and ordinary and batch cards showing the same post — plus the clicked
+    # face itself. Stay inside the caller's borrowed-DB transaction.
     new_render = None
-    for affected in db.execute(
-            "SELECT * FROM notification_cards WHERE kind='thread' "
-            "AND project_id=? AND root_message_id=? AND delivery_state!='revoked'",
-            (card["project_id"], card["root_message_id"])).fetchall():
-        if own_post(affected) not in (None, row["source_message_id"]):
-            continue
+    shown = cards.cards_showing_message(db, row["project_id"], row["source_message_id"])
+    if all(c["card_id"] != card["card_id"] for c in shown):
+        shown.append(card)
+    for affected in shown:
         rendered = cards.issue_render(db, affected["card_id"], cfg, now, specs)
         if affected["card_id"] == card["card_id"]:
             new_render = rendered

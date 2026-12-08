@@ -1,6 +1,8 @@
 """Patient-level batching coalesces routine posts without delaying urgent ones."""
 import json
 
+import pytest
+
 import mcs_config
 import notify_batch
 import notify_homecare
@@ -659,3 +661,79 @@ def test_turning_batching_off_releases_pending_batches_at_once(led):
     assert [json.loads(row["payload"])["message_ids"] for row in released] == [[100, 101]]
     assert released[0]["next_try"] == NOW + 30
     assert notify_batch.release_immediate(led, off, NOW + 60) == 0
+
+
+def _cards_sharing_one_task(led, tmp_path, monkeypatch):
+    """Resident B's thread root 200 on an ordinary card, its reply 201 (with a
+    task) and resident A's post 100 on one facility batch card."""
+    from notify_testkit import _add_request, _msg, _patient
+    facility_homecare(tmp_path, monkeypatch)
+    _seed_thread(led)
+    _patient(led, 2, name="患者B")
+    _msg(led, 200, pid=2, body="入居者Bの起点")
+    _msg(led, 201, pid=2, parent=200, body="入居者Bの返信")
+    _llm_extract(led, 200, {"urgency": "routine", "requests": []}, pid=2)
+    assert _dispatch(led, _intent(led, pid=2, payload={"message_ids": [200]}),
+                     now=NOW)["dispatched"] is True
+    _llm_extract(led, 100, {"urgency": "routine", "requests": []})
+    _llm_extract(led, 201, {"urgency": "routine", "requests": []}, pid=2)
+    ev = _intent(led, payload={"message_ids": [100, 201], "_patient_batch": True,
+                               "group": ["facility", 1], "groups": {"1": [100], "2": [201]}})
+    assert _dispatch(led, ev, cfg=batch_cfg("facility"), now=NOW)["dispatched"] is True
+    ordinary = dict(led.db.execute("SELECT * FROM notification_cards WHERE card_key=?",
+                                   ("v1|thread|2|200",)).fetchone())
+    batch = dict(led.db.execute("SELECT * FROM notification_cards "
+                                "WHERE card_key LIKE 'v1|facility-batch|%'").fetchone())
+    from notify_card_identity import batch_groups
+    assert batch_groups(batch) == {1: [100], 2: [201]}
+    rid = _add_request(led, title="合成の依頼", pid=2, src_mid=201)
+    return ordinary, batch, rid
+
+
+def _record_renders(monkeypatch):
+    import notify_card_maintenance
+    import notify_cards
+    refreshed = []
+
+    def issue(db, card_id, cfg, now, specs):
+        refreshed.append(card_id)
+        return f"synthetic-render-{card_id}"
+
+    for module in (notify_cards, notify_card_maintenance):
+        monkeypatch.setattr(module, "issue_render", issue)
+    return refreshed
+
+
+@pytest.mark.parametrize("clicked", ["batch", "ordinary"])
+def test_a_task_done_on_one_card_refreshes_every_card_showing_it(led, tmp_path, monkeypatch, clicked):
+    """#862: the transition redraws the other card in the same pass, not at a sweep."""
+    import notify_action_tokens
+    import notify_actions
+    from notify_testkit import ORIGIN
+    ordinary, batch, rid = _cards_sharing_one_task(led, tmp_path, monkeypatch)
+    face = batch if clicked == "batch" else ordinary
+    token = notify_action_tokens.mint(
+        led.db, face["card_id"], "task_status",
+        {"request_id": rid, "status": "done", "ephemeral": True},
+        {"source_gen": face["source_generation"], "request_rev": 1}, NOW)
+    led.db.commit()
+    refreshed = _record_renders(monkeypatch)
+    result = notify_actions.apply_notification(led, {
+        "version": 1, "op": "notification", "command_id": f"{token}:{'ab' * 8}",
+        "actor": "discord:1001", "token": token, "origin": ORIGIN,
+    }, batch_cfg("facility"), now=NOW + 1)
+    assert result["outcome"] == "applied" and result["status"] == "done", result
+    assert result["delivery_id"] == f"synthetic-render-{face['card_id']}"
+    assert sorted(set(refreshed)) == sorted({ordinary["card_id"], batch["card_id"]})
+
+
+def test_a_landed_task_refreshes_the_batch_card_holding_its_post(led, tmp_path, monkeypatch):
+    import notify_cards
+    ordinary, batch, _rid = _cards_sharing_one_task(led, tmp_path, monkeypatch)
+    refreshed = _record_renders(monkeypatch)
+    notify_cards.rerender_message_cards(led, batch_cfg("facility"), 2, 201, now=NOW + 1)
+    assert sorted(set(refreshed)) == sorted({ordinary["card_id"], batch["card_id"]})
+    refreshed.clear()
+    # resident A's post is on the batch card only
+    notify_cards.rerender_message_cards(led, batch_cfg("facility"), 1, 100, now=NOW + 1)
+    assert refreshed == [batch["card_id"]]
