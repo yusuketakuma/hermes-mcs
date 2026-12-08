@@ -1560,3 +1560,16 @@ def test_ephemeral_answers_never_parse_mrkdwn(tmp_path):
         assert all(m["mrkdwn"] is False and m["parse"] == "none"
                    and m["link_names"] is False for m in app.client.messages)
     asyncio.run(scenario())
+
+
+def test_plain_ephemeral_body_uses_verbatim_plain_text_blocks(tmp_path):
+    async def scenario():
+        actions, app, _, _dirs = fixture(tmp_path)
+        assert await actions._say(SCOPE["channel_id"], "U_OPERATOR", "~literal~ *star*")
+        message = app.client.messages[-1]
+        section = message["blocks"][0]
+        assert section["type"] == "section"
+        assert section["text"]["type"] == "plain_text"
+        assert section["text"]["text"] == "~literal~ *star*"
+        assert "mrkdwn" not in message["kwargs"]
+    asyncio.run(scenario())

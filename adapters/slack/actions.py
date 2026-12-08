@@ -453,18 +453,16 @@ class Actions:
             for index, chunk in enumerate(_ephemeral_chunks(text)):
                 if not await still_active():
                     return False
+                # chat.postEphemeral has no mrkdwn switch. The visible body
+                # therefore rides verbatim plain_text blocks; text is only the
+                # notification fallback.
                 kwargs = {"channel": channel, "user": user,
-                          "text": chunk, "link_names": False,
-                          # chat.postEphemeral accepts mrkdwn/parse per the
-                          # official method reference; the SDK passes kwargs
-                          # through. User-authored *x*/~y~ stays literal, as
-                          # in the thread posts (delivery.py).
-                          "mrkdwn": False, "parse": "none"}
+                          "text": chunk, "link_names": False}
                 if thread_ts:
                     kwargs["thread_ts"] = thread_ts
                 if blocks and index == 0:
                     kwargs["blocks"] = blocks + controls
-                elif navigation and index == 0:
+                elif index == 0:
                     kwargs["blocks"] = text_sections(unescape(chunk)) + controls
                 await call_native(client.chat_postEphemeral, retry_allowed=still_active, **kwargs)
                 if blocks:

@@ -294,6 +294,23 @@ def test_page_view_rejection_is_recomputed_after_interactive_returns(led):
     assert on.get("action") == "page"
 
 
+def test_page_double_click_same_target_is_absorbed_but_other_stale_page_is_rejected(led):
+    mids = tuple(range(100, 112))
+    _seed_thread(led, mids=mids)
+    _dispatch(led, _intent(led, payload={"message_ids": list(mids)}))
+    spec = _deliver(led)
+    token = _token_for(spec, "next")
+    first = _click(led, spec, "next", token=token, now=NOW + 1)
+    assert first["outcome"] == "applied" and first["action"] == "page"
+    replay = _click(led, spec, "next", token=token, now=NOW + 2)
+    assert (replay["outcome"], replay["action"], replay["absorbed"]) == ("applied", "page", True)
+    led.db.execute("UPDATE notification_cards SET ui_state=? WHERE card_id=1",
+                   (json.dumps({"page": 0}),))
+    led.db.commit()
+    stale = _click(led, spec, "next", token=token, now=NOW + 3)
+    assert (stale["outcome"], stale["error"], stale["hint"]) == ("rejected", "stale_ui", "refresh")
+
+
 def test_view_actions_apply_when_interactive(led):
     spec = _delivered_card(led)
     for action in ("body", "summary"):

@@ -167,3 +167,28 @@ def test_compacted_delivery_evidence_never_becomes_unsent(led, dependency):
     body = next(part for part in _parts(led, render) if part["part_id"] == "body:0001")
     assert body["state"] == "held"
     assert _latest_render(led)["delivery_id"] == render["delivery_id"]
+
+
+def test_stale_private_receipt_does_not_reopen_new_external_dependent_hold(led):
+    render, _req = _prepare(led, "thread")
+    assert _part_receipt(led, render, "body:0001", result="not_sent",
+                         remote_id=None, error_code="channel_external_shared", n=70)["applied"]
+    assert _part_receipt(led, render, "body:0002", result="not_sent",
+                         remote_id=None, error_code="channel_external_shared", n=71)["applied"]
+    assert _part_receipt(led, render, "body:0001", remote_id="synthetic-body", n=72)["applied"]
+    rows = {p["part_id"]: p for p in _parts(led, render)}
+    assert (rows["body:0001"]["state"], rows["body:0001"]["error_code"]) == ("delivered", None)
+    assert (rows["body:0002"]["state"], rows["body:0002"]["error_code"]) == (
+        "held", "channel_external_shared")
+
+
+def test_old_external_refusal_does_not_overwrite_unknown_part(led):
+    render, _req = _prepare(led, "thread")
+    led.db.execute("UPDATE notification_render_parts SET state='unknown',error_code='worker_crash' "
+                   "WHERE delivery_id=? AND part_id='body:0001'", (render["delivery_id"],))
+    led.db.commit()
+    out = _part_receipt(led, render, "body:0001", result="not_sent", remote_id=None,
+                        error_code="channel_external_shared", n=73)
+    assert not out["applied"] and out["error"] == "part_conflict"
+    row = next(p for p in _parts(led, render) if p["part_id"] == "body:0001")
+    assert (row["state"], row["error_code"]) == ("unknown", "worker_crash")
