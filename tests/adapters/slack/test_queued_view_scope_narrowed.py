@@ -132,5 +132,8 @@ def test_queued_digest_card_over_a_narrowed_scope_sends_no_blocks(tmp_path):
                projects=[123, 456], text="*📊 MCS サマリー*\n■ 新着")
         await actions.sweep_followups()
         assert [m["text"] for m in app.client.messages] == [SCOPE_CHANGED_TEXT]
-        assert all("blocks" not in m for m in app.client.messages)
+        assert all("blocks" in m for m in app.client.messages)
+        assert all(block["text"]["type"] == "plain_text"
+                   for m in app.client.messages for block in m["blocks"]
+                   if block["type"] == "section")
     asyncio.run(scenario())

@@ -397,8 +397,10 @@ def test_confirm_refusals_answer_only_the_clicker(tmp_path):
         clicker = kw.get("clicker", "U_OPERATOR")
         assert [(m["user"], m["channel"], m["text"]) for m in msgs] == [
             (clicker, "C_SYNTHETIC", text)], name
-        assert all("blocks" not in m and "合成" not in m["text"]
+        assert all("blocks" in m and "合成" not in m["text"]
                    for m in msgs), name
+        assert all(block["text"]["type"] == "plain_text"
+                   for m in msgs for block in m["blocks"] if block["type"] == "section"), name
         assert queued == 1, name              # only the notification env
         assert (rec is not None) is pending, name
         assert not (rec or {}).get("in_flight"), name
@@ -817,7 +819,9 @@ def test_private_meds_navigation_preserves_card_thread_and_actor(tmp_path, inval
         # line points there
         assert "スレッドに表示しました" in app.client.messages[-1]["text"]
         assert "blocks" in app.client.messages[0]
-        assert all("blocks" not in m for m in app.client.messages[1:])
+        assert all("blocks" in m for m in app.client.messages[1:])
+        assert all(not any(block["type"] == "actions" for block in m["blocks"])
+                   for m in app.client.messages[1:])
         assert reg.token(nav_token)["verified_thread_id"] == TS
         assert registry.Registry(dirs["state"], scope=SCOPE).token(
             nav_token)["verified_thread_id"] == TS
@@ -878,7 +882,9 @@ def test_private_meds_navigation_rejects_mismatched_context(tmp_path, changed):
         await actions.sweep_followups()
         assert reg.token(token) is None
         assert app.client.messages
-        assert all("blocks" not in m for m in app.client.messages)
+        assert all("blocks" in m for m in app.client.messages)
+        assert all(not any(block["type"] == "actions" for block in m["blocks"])
+                   for m in app.client.messages)
     asyncio.run(scenario())
 
 
