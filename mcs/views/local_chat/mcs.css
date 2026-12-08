@@ -100,6 +100,7 @@
 .zone-aside { color: var(--muted-ink); }
 .zone-aside .zone-label { font-weight: 400; }
 .zone-more { color: var(--muted); }
+.summary-rule { width: 100%; border: 0; border-top: 1px dashed var(--muted-line); margin: 3px 0; }
 @media (max-width: 640px) { .zone { flex-direction: column; gap: 0; } .zone-label { flex: none; } }
 .post-footer { display: flex; align-items: center; gap: 4px 8px; flex-wrap: wrap; font-size: var(--fs-xs); color: var(--muted); }
 .post-footer .chip { white-space: normal; overflow-wrap: anywhere; }

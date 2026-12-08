@@ -54,6 +54,7 @@ def runtime(tmp_path, monkeypatch):
     monkeypatch.setenv('MCS_LLM_ADMISSION', str(tmp_path / 'llm_admission.db'))
     monkeypatch.setattr(context_refresh.local_llm, '_BROKERS', {})
     monkeypatch.setattr(context_refresh.local_llm, 'chat', lambda *a, **k: pytest.fail('unstubbed chat'))
+    monkeypatch.setattr(context_refresh.local_llm, 'admitted_probe_format', lambda *a, **k: 'schema')
     calls = []
     def chat(_owner, text, **kwargs):
         assert not led.db.in_transaction, 'inference must not hold a write transaction'
@@ -1035,9 +1036,16 @@ def test_scan_invalid_output_never_publishes_partial_findings(runtime, monkeypat
                                 'evidence': '原文に存在しない合成引用'}]
         return {'status': 200, 'finish_reason': 'stop', 'text': json.dumps(answer)}
     monkeypatch.setattr(context_refresh.local_llm, 'admitted_chat', invalid)
-    assert step(runtime)['status'] == 'failed'
-    failed = document(led, patient_context_refresh_state.SCAN)
-    assert failed['attempts'] == 1 and not failed.get('complete') and not failed.get('facts')
+    if malformation == 'extra_response_key':
+        assert step(runtime)['status'] == 'failed'
+        failed = document(led, patient_context_refresh_state.SCAN)
+        assert failed['attempts'] == 1 and not failed.get('complete') and not failed.get('facts')
+    else:
+        assert step(runtime)['status'] == 'progressed'
+        scan = document(led, patient_context_refresh_state.SCAN)
+        assert scan['complete'] and not scan.get('facts')
+        assert scan['dropped'] == ({'unsupported': 0, 'invalid': 1} if malformation == 'extra_item_key'
+                                   else {'unsupported': 1, 'invalid': 0})
     assert document(led) == before and before is None
 
 
@@ -1416,24 +1424,40 @@ def test_unsupported_items_get_one_repair_with_reasons_but_no_text(runtime, monk
     finish(runtime)
     assert [p.get('rejected') for p in scans] == [None, [{'index': 0, 'reason': 'not_verbatim_or_invalid'}]]
     assert document(led, patient_context_refresh_state.SCAN)['complete']
-    assert document(led, patient_context_refresh_state.SCAN)['repairs'] == 1
+    scan = document(led, patient_context_refresh_state.SCAN)
+    assert scan['repairs'] == 1 and 'dropped' not in scan
+    assert len(scan['facts']) == 1 and scan['facts'][0]['evidence'] == scan['facts'][0]['text']
     assert patient_context_refresh_readiness.lane_metrics(led.db)['lanes']['B']['repair'] == 1
 
 
-def test_a_failed_repair_stays_an_unsupported_failure(runtime, monkeypatch):
+def test_invalid_items_at_the_finest_plan_keep_only_valid_items(runtime, monkeypatch):
+    led, _, _ = runtime
+    body = '合成の訪問で、ご本人は落ち着いていました。'
+    seed(led, body=body)
+    good = {'category': 'living', 'text': body, 'evidence': body,
+            'subject': 'unspecified', 'details': []}
+    bad = dict(good, extra='bad')
+    _scan_chat(monkeypatch, lambda p: {'status': 200, 'finish_reason': 'stop',
+        'text': json.dumps({'patient_context': [good, bad]})})
+    finish(runtime)
+    scan = document(led, patient_context_refresh_state.SCAN)
+    assert scan['complete'] and scan['dropped'] == {'unsupported': 0, 'invalid': 1}
+    assert len(scan['facts']) == 1 and 'extra' not in json.dumps(scan)
+
+
+def test_a_failed_repair_at_the_finest_plan_drops_only_the_unsupported_item(runtime, monkeypatch):
     led, _, _ = runtime
     seed(led, body='合成の訪問で、ご本人は落ち着いていました。')
     scans = _scan_chat(monkeypatch, lambda p: {'status': 200, 'finish_reason': 'stop', 'text': json.dumps(
         {'patient_context': [{'category': 'living', 'text': '合成の言い換え', 'evidence': '合成の言い換え',
                               'subject': 'unspecified', 'details': []}]})})
-    for _ in range(8):
-        result = step(runtime)
-        if result['status'] == 'failed':
-            break
-    assert result['reason'] == 'patient_context_unsupported_items'
+    finish(runtime)
     assert len(scans) == 2                           # one answer, one bounded repair
-    lanes = patient_context_refresh_readiness.lane_metrics(led.db)['lanes']
-    assert lanes['B']['unsupported'] == 1 and lanes['B']['repair'] == 0
+    scan = document(led, patient_context_refresh_state.SCAN)
+    assert scan['complete'] and scan['facts'] == []
+    assert scan['dropped'] == {'unsupported': 1, 'invalid': 0}
+    assert scan['rejected'] == {'not_verbatim_or_invalid': 1}
+    assert '合成の言い換え' not in json.dumps(scan, ensure_ascii=False)
 
 
 def test_a_failed_repair_on_a_dense_chunk_splits_instead_of_failing(runtime, monkeypatch):
@@ -1484,7 +1508,7 @@ def test_raw_malformed_json_on_a_dense_chunk_splits_instead_of_failing(runtime, 
     assert len(scans) > 1 and not any('rejected' in p for p in scans)
 
 
-def test_a_json_object_rejection_degrades_to_plain_and_completes_the_scan(runtime, monkeypatch):
+def test_a_json_schema_rejection_degrades_to_object_and_completes_the_scan(runtime, monkeypatch):
     led, _, _ = runtime
     seed(led, body='合成の訪問で、ご本人は落ち着いていました。')
     monkeypatch.setattr(context_refresh.local_llm, 'resolve',
@@ -1499,12 +1523,18 @@ def test_a_json_object_rejection_degrades_to_plain_and_completes_the_scan(runtim
         formats.append(kwargs.get('response_format'))
         if len(formats) == 1:
             return {'status': 400, 'finish_reason': None, 'text': ''}
-        return _quote(payload['source'])
+        return {**_quote(payload['source']), 'usage': {'prompt_tokens': 11, 'completion_tokens': 3}}
 
     monkeypatch.setattr(context_refresh.local_llm, 'admitted_chat', chat)
     finish(runtime)
-    assert formats[:2] == [{'type': 'json_object'}, None]
-    assert document(led, patient_context_refresh_state.SCAN)['complete']
+    assert formats[0]['type'] == 'json_schema'
+    assert formats[1] == {'type': 'json_object'}
+    scan = document(led, patient_context_refresh_state.SCAN)
+    assert scan['complete']
+    assert scan['llm_calls'][0]['format'] == 'object'
+    assert scan['llm_calls'][0]['input_tokens'] == 11 and scan['llm_calls'][0]['output_tokens'] == 3
+    assert scan['llm_calls'][0]['split'] == 0 and scan['llm_calls'][0]['repair'] is False
+    assert type(scan['llm_calls'][0]['seconds']) in (int, float)
 
 
 def test_a_repair_that_stops_at_the_budget_is_replanned_too(runtime, monkeypatch):
@@ -1542,10 +1572,7 @@ def test_a_repair_must_keep_what_the_first_answer_grounded(runtime, monkeypatch,
     results = [step(runtime) for _ in range(6)]
     reasons = [r.get('reason') for r in results if r['status'] == 'failed']
     scan = document(led, patient_context_refresh_state.SCAN)
-    if failed:   # the chunk is not completed by dropping what was grounded
-        assert reasons[:1] == ['patient_context_unsupported_items'] and not scan.get('complete')
-    else:
-        assert not reasons and scan['complete'] and len(scan['facts']) == 1
+    assert not reasons and scan['complete'] and len(scan['facts']) == 1
 
 
 def test_health_counts_context_progress_without_patients(runtime, monkeypatch):
@@ -1892,3 +1919,31 @@ def test_quality_held_scan_reopens_once_but_does_not_publish_without_quality_pas
     scans = patient_context_refresh_sources._current_scans(led.db, 1, snapshot['sources'], snapshot['route'], cfg=CFG)
     assert scans[1].get('_quality_held') or scans[1].get('quality_state') in ('held', 'unknown')
     assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG) is None
+
+def test_scan_acceptance_keeps_the_pre_f_contract_for_supported_answers():
+    import patient_context_scan
+    body = '合成の管理者が服薬を支援。'
+    reference = {'token': 'S1', 'key': 'medication_manager', 'value': '合成の管理者',
+                 'drug_names': [], 'project_id': 1, 'message_id': 1, 'content_hash': 'a' * 64,
+                 'fingerprint': 'b' * 64, 'parent_fingerprint': 'c' * 64, 'posted_at_ts': 1}
+    detail = {'key': 'medication_manager', 'value': '合成の管理者', 'evidence': body,
+              'refers_to': reference}
+    item = {'category': 'medication_management', 'text': body, 'evidence': body,
+            'subject': 'patient', 'details': [detail]}
+    source = {'body_text': body, 'items': [], 'content_hash': 'x', 'project_id': 1,
+              'message_id': 1, 'source': 'test'}
+    result = patient_context_scan.scan_source(
+        source, {}, 'w', answer_for=lambda payload: {'patient_context': [item]}, clock=lambda: 1)
+    assert result['complete'] and 'dropped' not in result
+    assert result['facts'][0]['details'][0]['refers_to'] == reference
+
+    missing_subject = dict(item)
+    missing_subject.pop('subject')
+    answers = []
+    def answer(payload):
+        answers.append(payload)
+        return {'patient_context': [item] if 'rejected' in payload else [missing_subject]}
+    result = patient_context_scan.scan_source(source, {}, 'w', answer_for=answer, clock=lambda: 1)
+    assert len(answers) == 2 and answers[1]['rejected'] == [
+        {'index': 0, 'reason': 'not_verbatim_or_invalid'}]
+    assert result['complete'] and 'dropped' not in result and result['repairs'] == 1

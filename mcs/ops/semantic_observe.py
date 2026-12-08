@@ -170,7 +170,9 @@ def _bounded_quality(c, cfg, checkpoint, deadline):
 def _bounded_extract_quality(c, days, now, checkpoint, deadline):
     """Isolate the extraction-quality scan so its budget failure cannot hide other diagnostics."""
     try:
-        return _extract_quality_observation(c, days, now=now, checkpoint=checkpoint)
+        result = _extract_quality_observation(c, days, now=now, checkpoint=checkpoint)
+        checkpoint()
+        return result
     except _ObservationLimit as exc:
         return {"status": "unavailable", "reason": str(exc)}
     except sqlite3.Error as exc:
@@ -402,7 +404,7 @@ def _extract_recent(c, *, checkpoint=lambda: None) -> dict:
 
 _QUALITY_ARRAY_FIELDS = ("meds", "symptoms", "labs", "requests", "event_records",
                          "patient_context", "allergies", "vital_readings")
-_UNVERIFIED_FIELDS = ("meds", "symptoms", "labs")
+_UNVERIFIED_FIELDS = ("meds", "symptoms", "labs", "requests", "event_records", "allergies")
 
 
 def _extract_quality_sql():
@@ -421,7 +423,8 @@ def _extract_quality_sql():
     meta_names = (
         "extract_version", "items_dropped", "evidence_dropped", "calls",
         "prompt_ms", "predicted_ms", "input_tokens", "output_tokens", "total_tokens",
-        "prompt_tokens", "completion_tokens", "providers")
+        "prompt_tokens", "completion_tokens", "cache_creation_input_tokens",
+        "cache_read_input_tokens", "batch", "batch_kind", "prefilter", "providers")
     meta_select = (
         _meta_json('$.extract_version', numeric=True),
         _meta_json('$.integrity.validation.items_dropped', numeric=True),
@@ -434,6 +437,11 @@ def _extract_quality_sql():
         _meta_json('$.integrity.usage.total_tokens', numeric=True),
         _meta_json('$.integrity.usage.prompt_tokens', numeric=True),
         _meta_json('$.integrity.usage.completion_tokens', numeric=True),
+        _meta_json('$.integrity.usage.cache_creation_input_tokens', numeric=True),
+        _meta_json('$.integrity.usage.cache_read_input_tokens', numeric=True),
+        _meta_json('$.integrity.batch', numeric=True),
+        _meta_type('$.integrity.batch'),
+        _meta_json('$.prefilter'),
         _meta_json('$.provider_provenance.providers'),
     )
     sql = """
@@ -463,6 +471,11 @@ def _finite_nonnegative(value):
     return type(value) in (int, float) and math.isfinite(value) and value >= 0
 
 
+def _meta_type(path):
+    source = "CASE WHEN json_valid(a.meta) THEN a.meta END"
+    return f"json_type({source},'{path}')"
+
+
 def _meta_json(path, *, numeric=False):
     source = "CASE WHEN json_valid(a.meta) THEN a.meta END"
     value = f"json_extract({source},'{path}')"
@@ -478,6 +491,24 @@ def _extract_quality_rows(c, since, checkpoint):
         checkpoint()
         yield dict(zip(("artifact_id", "message_id", "model", "created_at",
                         "chunks_total", *names, *meta_names), row))
+
+
+def _input_token_total(row):
+    """Input tokens in the provider's own definition; Anthropic cache input is input too."""
+    anthropic = _nonnegative_int(row.get("input_tokens"))
+    primary = row.get("input_tokens") if anthropic else row.get("prompt_tokens")
+    if not _nonnegative_int(primary):
+        return None
+    total = primary
+    if anthropic:
+        for key in ("cache_creation_input_tokens", "cache_read_input_tokens"):
+            value = row.get(key)
+            if value is None:
+                continue
+            if not _nonnegative_int(value):
+                return None
+            total += value
+    return total if _nonnegative_int(total) else None
 
 
 def _extract_quality_observation(c, days, *, now=None, checkpoint=lambda: None) -> dict:
@@ -509,8 +540,17 @@ def _extract_quality_observation(c, days, *, now=None, checkpoint=lambda: None) 
             "chunked_posts": 0,
             "timing_ms": [], "calls": [], "input_tokens": [], "output_tokens": [],
             "total_tokens": [], "timing_missing": {"cloud": 0, "reuse": 0, "unknown": 0},
+            "shared_batch_measurement_excluded": 0, "prefiltered_posts": 0,
         })
         group["posts"] += 1
+        batch_kind = row.get("batch_kind")
+        independent_measurement = (batch_kind is None or
+                                   (batch_kind == "integer" and row.get("batch") == 1))
+        if not independent_measurement:
+            group["shared_batch_measurement_excluded"] += 1
+        prefiltered = row.get("prefilter") == "no_signal"
+        if prefiltered:
+            group["prefiltered_posts"] += 1
         for field in _QUALITY_ARRAY_FIELDS:
             total = row.get(field + "_total")
             unverified = row.get(field + "_unverified")
@@ -532,35 +572,39 @@ def _extract_quality_observation(c, days, *, now=None, checkpoint=lambda: None) 
         chunks = row.get("chunks_total")
         if _nonnegative_int(chunks) and chunks >= 2:
             group["chunked_posts"] += 1
-        calls = row.get("calls")
-        prompt, predicted = row.get("prompt_ms"), row.get("predicted_ms")
-        if finite_number(prompt) and finite_number(predicted) and prompt >= 0 and predicted >= 0:
-            group["timing_ms"].append(prompt + predicted)
-        else:
-            try:
-                providers = json.loads(row.get("providers") or "[]")
-            except (ValueError, TypeError, RecursionError):
-                providers = []
-            if not isinstance(providers, list):
-                providers = []
-            if calls == 0:
-                group["timing_missing"]["reuse"] += 1
-            elif any(isinstance(p, str) and p != "local" for p in providers):
-                group["timing_missing"]["cloud"] += 1
+        if independent_measurement and not prefiltered:
+            calls = row.get("calls")
+            prompt, predicted = row.get("prompt_ms"), row.get("predicted_ms")
+            timing = (prompt + predicted
+                      if finite_number(prompt) and finite_number(predicted)
+                      and prompt >= 0 and predicted >= 0 else None)
+            if finite_number(timing):
+                group["timing_ms"].append(timing)
             else:
-                group["timing_missing"]["unknown"] += 1
-        if _nonnegative_int(calls):
-            group["calls"].append(calls)
-        token_values = (
-            ("input_tokens", row.get("input_tokens") if _nonnegative_int(row.get("input_tokens"))
-             else row.get("prompt_tokens")),
-            ("output_tokens", row.get("output_tokens") if _nonnegative_int(row.get("output_tokens"))
-             else row.get("completion_tokens")),
-            ("total_tokens", row.get("total_tokens")),
-        )
-        for target, value in token_values:
-            if _nonnegative_int(value):
-                group[target].append(value)
+                try:
+                    providers = json.loads(row.get("providers") or "[]")
+                except (ValueError, TypeError, RecursionError):
+                    providers = []
+                if not isinstance(providers, list):
+                    providers = []
+                if calls == 0:
+                    group["timing_missing"]["reuse"] += 1
+                elif any(isinstance(p, str) and p != "local" for p in providers):
+                    group["timing_missing"]["cloud"] += 1
+                else:
+                    group["timing_missing"]["unknown"] += 1
+            if _nonnegative_int(calls):
+                group["calls"].append(calls)
+            input_tokens = _input_token_total(row)
+            token_values = (
+                ("input_tokens", input_tokens),
+                ("output_tokens", row.get("output_tokens") if _nonnegative_int(row.get("output_tokens"))
+                 else row.get("completion_tokens")),
+                ("total_tokens", row.get("total_tokens")),
+            )
+            for target, value in token_values:
+                if _nonnegative_int(value):
+                    group[target].append(value)
     out_groups = []
     for (version, model), group in sorted(groups.items(), key=lambda item: (
             item[0][0] is None, item[0][0] or 0, item[0][1])):
@@ -580,7 +624,11 @@ def _extract_quality_observation(c, days, *, now=None, checkpoint=lambda: None) 
             "categories": categories,
             "dropped": group["dropped"],
             "chunked_posts": group["chunked_posts"],
-            "chunked_share": (group["chunked_posts"] / group["posts"] if group["posts"] else None),
+            "chunked_denominator": group["posts"] - group["prefiltered_posts"],
+            "chunked_share": (group["chunked_posts"] / (group["posts"] - group["prefiltered_posts"])
+                              if group["posts"] - group["prefiltered_posts"] else None),
+            "prefiltered_posts": group["prefiltered_posts"],
+            "shared_batch_measurement_excluded": group["shared_batch_measurement_excluded"],
             "llm_timing_ms": {"count": len(group["timing_ms"]),
                               "median": percentile(group["timing_ms"], 0.5),
                               "p90": percentile(group["timing_ms"], 0.90)},
@@ -743,7 +791,9 @@ def main() -> int:
                   f"{' / '.join(parts) if parts else '項目なし'} | "
                   f"落ちた項目 items={dropped.get('items', 0)} evidence={dropped.get('evidence', 0)} "
                   f"記録なし={dropped.get('not_recorded', 0)} | "
-                  f"分割{group.get('chunked_posts')}件（{_percent_text(group.get('chunked_share'))}） | "
+                  f"分割{group.get('chunked_posts')}件/{group.get('chunked_denominator')}件"
+                  f"（{_percent_text(group.get('chunked_share'))}・事前除外{group.get('prefiltered_posts')}件） | "
+                  f"共有バッチ計測除外{group.get('shared_batch_measurement_excluded')}件 | "
                   f"LLM処理時間 中央値{_ms_text(timing.get('median'))} p90={_ms_text(timing.get('p90'))} "
                   f"記録なし cloud={missing.get('cloud', 0)} reuse={missing.get('reuse', 0)} "
                   f"unknown={missing.get('unknown', 0)} | "

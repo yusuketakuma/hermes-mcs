@@ -531,6 +531,7 @@ def _summary_zones(zones, body):
         return [[len(body[:start].encode("utf-16-le")) // 2, len(body[:end].encode("utf-16-le")) // 2]
                 for start, end in merged]
     return [{"key": zone.key, "label": zone.label, "more": zone.more,
+             "total": zone.total if zone.total is not None else len(zone.items) + zone.more,
              "items": [{"text": item.text, "inline": item.inline, "spans": spans(item)} for item in zone.items]}
             for zone in zones]
 

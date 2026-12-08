@@ -780,11 +780,12 @@ def _summary(db, mid, *, drug_candidates, plain, request_first, grouped, tiered,
             point_items = list(dict.fromkeys(
                 point.strip() for point in _items(llm, "points") if isinstance(point, str) and point.strip()))
             tiered_lines, zones = post_summary_tiers.render_tiered(
-                frame, headline, carried=carried, max_chars=1000, clarity=clarity, point_items=point_items)
+                frame, headline, carried=carried, max_chars=1000, clarity=clarity, point_items=point_items,
+                point_headline=not has_summary)
             if not zones:
                 return lines, details, ()
             shown_headline = (post_summary_tiers._filtered_point_headline(headline, zones, point_items)
-                              if clarity else headline)
+                              if clarity and not has_summary else headline)
             lead = tuple(post_summary_tiers.TierZone(key, '', tuple(post_summary_tiers.TierItem(line, ()) for line in found))
                          for key, found in (('urgent', urgent), ('headline', shown_headline)) if found)
             return urgent + tiered_lines, details, lead + zones

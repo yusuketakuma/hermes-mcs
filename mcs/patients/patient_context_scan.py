@@ -21,6 +21,36 @@ def scan_source(source, saved, workday_id, *, answer_for, clock, metrics=None, s
     # passed bounded repairs on this source: a health/status count, never content
     repairs = saved.get("repairs", 0) if type(saved.get("repairs")) is int else 0
     prior_repairs = repairs
+    raw_rejected = saved.get("rejected")
+    rejected = ({str(reason): count for reason, count in raw_rejected.items()
+                 if type(count) is int and count > 0}
+                if isinstance(raw_rejected, dict) else {})
+    raw_dropped = saved.get("dropped")
+    dropped_total = ({key: count for key, count in raw_dropped.items()
+                      if key in ("unsupported", "invalid") and type(count) is int and count > 0}
+                     if isinstance(raw_dropped, dict) else {})
+    if dropped_total:
+        dropped_total = {"unsupported": 0, "invalid": 0, **dropped_total}
+
+    def add_dropped(counts):
+        for key, count in (counts or {}).items():
+            if key in ("unsupported", "invalid") and type(count) is int and count > 0:
+                dropped_total.setdefault("unsupported", 0)
+                dropped_total.setdefault("invalid", 0)
+                dropped_total[key] = dropped_total.get(key, 0) + count
+
+    def add_rejected(answer):
+        for reason, count in context_plan.rejected_counts(answer, chunk).items():
+            rejected[reason] = rejected.get(reason, 0) + count
+
+    def with_scan_marks(state):
+        if repairs:
+            state["repairs"] = repairs
+        if rejected:
+            state["rejected"] = rejected
+        if dropped_total:
+            state["dropped"] = dropped_total
+        return state
     original = (context_plan.source_facts(source, source["items"], workday_id=workday_id, discovery="new_report", found_at=clock())
                 if source_repair is None else source_repair["protected"])
     if source_repair is not None:
@@ -91,53 +121,61 @@ def scan_source(source, saved, workday_id, *, answer_for, clock, metrics=None, s
             if not finer:
                 raise
             # nothing was accepted from this chunk: resume on the finer plan, keeping facts
-            return None, {**finer, "complete": False, "facts": saved.get("facts", []), "audited": False,
-                          **({"repairs": repairs} if repairs else {})}
+            return None, with_scan_marks({**finer, "complete": False, "facts": saved.get("facts", []), "audited": False})
     answer, replan = asked(payload)
     if replan:
         return replan
+    dropped = None
     try:
         checked = context_plan.scan_items(answer, chunk)
     except ValueError as exc:
         if str(exc) == "patient_context_scan_capacity":
             finer = context_plan.split_scan(source, saved, cursor)
             if finer:
-                return {**finer, "complete": False, "facts": [], "audited": False, "repairs": repairs}
+                return with_scan_marks({**finer, "complete": False, "facts": [], "audited": False})
             raise ValueError("patient_context_unsplittable_assertion") from exc
         if str(exc) == "patient_context_invalid_items" and source_repair is None:
             # a malformed answer on an over-dense chunk gets the same finer
-            # re-plan as a length stop; each finer chunk is still validated whole
+            # re-plan as a length stop; at the finest plan only the malformed
+            # items are dropped, never the grounded part of the answer
             finer = context_plan.split_scan(source, saved, cursor)
             if finer:
-                return {**finer, "complete": False, "facts": saved.get("facts", []),
-                        "audited": False, **({"repairs": repairs} if repairs else {})}
+                return with_scan_marks({**finer, "complete": False, "facts": saved.get("facts", []),
+                                        "audited": False})
+            if set(answer) != {"patient_context"} or not isinstance(answer.get("patient_context"), list):
+                raise
+            checked, dropped = context_plan.partial_scan_items(answer, chunk)
+        elif str(exc) != "patient_context_unsupported_items" or source_repair is not None:
             raise
-        if str(exc) != "patient_context_unsupported_items" or source_repair is not None:
-            raise
-        # one bounded repair: name the refused items by index and fixed reason only;
-        # it must pass whole and keep every item that already passed on its own
-        kept = context_plan.grounded_items(answer, chunk)
-        if metrics is not None:
-            metrics["rejected"] = len(context_plan.rejected_items(answer, chunk))
-        answer, replan = asked({**payload, "instruction": payload["instruction"]
-                                + "前回の回答のrejectedの項目は、原文と完全一致しないか、属性が引用の中にありません。"
-                                "原文に完全一致する引用だけでJSON全体を返し直す。裏付けできない項目は含めない。",
-                                "rejected": context_plan.rejected_items(answer, chunk)})
-        if replan:
-            return replan
-        try:
-            checked = context_plan.scan_items(answer, chunk)
-            if any(item not in checked for item in kept):
-                raise ValueError("patient_context_unsupported_items")
-        except ValueError:
-            # the bounded repair could not ground this chunk either: resume on
-            # the finer plan instead of failing the whole source at this size
-            finer = context_plan.split_scan(source, saved, cursor)
-            if finer:
-                return {**finer, "complete": False, "facts": saved.get("facts", []),
-                        "audited": False, **({"repairs": repairs} if repairs else {})}
-            raise
-        repairs += 1
+        else:
+            # one bounded repair: name the refused items by index and fixed reason only
+            kept = context_plan.grounded_items(answer, chunk)
+            first_rejected = context_plan.rejected_items(answer, chunk)
+            first_answer = answer
+            add_rejected(answer)
+            if metrics is not None:
+                metrics["rejected"] = len(first_rejected)
+            answer, replan = asked({**payload, "instruction": payload["instruction"]
+                                    + "前回の回答のrejectedの項目は、原文と完全一致しないか、属性が引用の中にありません。"
+                                    "原文に完全一致する引用だけでJSON全体を返し直す。裏付けできない項目は含めない。",
+                                    "rejected": first_rejected})
+            if replan:
+                return replan
+            try:
+                checked = context_plan.scan_items(answer, chunk)
+                if any(item not in checked for item in kept):
+                    raise ValueError("patient_context_unsupported_items")
+            except ValueError:
+                # the bounded repair could not ground this chunk either: resume on
+                # the finer plan instead of failing the whole source at this size;
+                # only at the finest plan accept the items that pass every check
+                finer = context_plan.split_scan(source, saved, cursor)
+                if finer:
+                    return with_scan_marks({**finer, "complete": False, "facts": saved.get("facts", []),
+                                            "audited": False})
+                checked, dropped = context_plan.partial_repair_items(first_answer, answer, chunk)
+            repairs += 1
+    add_dropped(dropped)
     items += checked
     if metrics is not None:
         metrics.setdefault("rejected", 0)
@@ -157,6 +195,6 @@ def scan_source(source, saved, workday_id, *, answer_for, clock, metrics=None, s
                 raise ValueError("patient_context_source_repair_protected")
             continue  # Retain the original supported fact, including its bookkeeping.
         facts[fact["id"]] = fact
-    return {"chunk_span": [offset, offset + len(chunk)], "cursor": cursor + 1, "chunks": len(chunks), "complete": cursor + 1 == len(chunks),
-            "facts": list(facts.values()), "audited": False, **({"split": split} if split else {}),
-            **({"repairs": repairs} if repairs else {})}
+    return with_scan_marks({"chunk_span": [offset, offset + len(chunk)], "cursor": cursor + 1,
+            "chunks": len(chunks), "complete": cursor + 1 == len(chunks),
+            "facts": list(facts.values()), "audited": False, **({"split": split} if split else {})})
