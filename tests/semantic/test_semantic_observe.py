@@ -661,7 +661,7 @@ def test_extract_quality_20k_rows_complete_and_window_bounded(tmp_path):
     db = Ledger(str(tmp_path / "ledger.db"))
     count = 20_000
     now = time.time()
-    content = json.dumps({"meds": [{"unverified": True}, {}],
+    content = json.dumps({"urgency": "routine", "meds": [{"unverified": True}, {}],
                           "vitals": {"hr": 80}, "_chunks_total": 1})
     meta = json.dumps(_quality_meta(11))
     try:
@@ -685,6 +685,22 @@ def test_extract_quality_20k_rows_complete_and_window_bounded(tmp_path):
         assert group["posts"] == count
         assert group["categories"]["meds"]["total"] == count * 2
         assert group["categories"]["vitals"]["total"] == count
+    finally:
+        db.close()
+
+
+def test_extract_quality_production_shape_scalars_and_string_items_do_not_fail(tmp_path):
+    db = Ledger(str(tmp_path / "ledger.db"))
+    try:
+        db.save_messages([_message(1)])
+        content = {"urgency": "routine", "active": True, "note": None, "score": 0.5,
+                   "meds": ["合成", {"name": "薬", "unverified": True}]}
+        db.artifact_add("extract_llm", json.dumps(content), project_id=1, message_id=1,
+                        model="m", meta=_quality_meta())
+        out = semantic_observe._extract_quality_observation(db.db, 14, now=time.time())
+        assert out["status"] == "complete"
+        meds = out["groups"][0]["categories"]["meds"]
+        assert meds["total"] == 2 and meds["unverified"] == 1
     finally:
         db.close()
 

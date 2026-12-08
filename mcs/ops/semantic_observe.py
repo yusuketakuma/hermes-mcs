@@ -413,8 +413,8 @@ def _extract_quality_sql():
         names.extend((field + "_total", field + "_unverified"))
         select.extend((
             f"COUNT(CASE WHEN top.key='{field}' AND item.key IS NOT NULL THEN 1 END)",
-            f"COUNT(CASE WHEN top.key='{field}' AND item.type='object' "
-            "AND COALESCE(json_type(item.value,'$.unverified'),'false')!='false' THEN 1 END)",
+            f"COUNT(CASE WHEN top.key='{field}' AND item.type='object' THEN CASE WHEN "
+            "COALESCE(json_type(item.value,'$.unverified'),'false')!='false' THEN 1 END END)",
         ))
     names.append("vitals_total")
     select.append("COUNT(CASE WHEN top.key='vitals' AND item.type IN ('integer','real') THEN 1 END)")
@@ -443,7 +443,7 @@ def _extract_quality_sql():
       """ + ",".join(select) + "," + ",".join(meta_select) + """
       FROM artifacts a INDEXED BY idx_artifacts_kind_created
       LEFT JOIN json_each(CASE WHEN json_valid(a.content) THEN a.content ELSE '{}' END) top
-      LEFT JOIN json_each(CASE WHEN json_type(top.value) IN ('array','object')
+      LEFT JOIN json_each(CASE WHEN top.type IN ('array','object')
                           THEN top.value ELSE '{}' END) item
       WHERE a.kind='extract_llm' AND a.created_at>=?
         AND json_valid(a.content) AND substr(ltrim(a.content,char(9)||char(10)||char(13)||' '),1,1)='{'
