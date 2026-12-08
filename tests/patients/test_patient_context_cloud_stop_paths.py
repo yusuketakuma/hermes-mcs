@@ -1857,7 +1857,7 @@ def _unusable_scan(runtime, cfg, monkeypatch, failure):
     return _wire(monkeypatch, script)
 
 
-@pytest.mark.parametrize('failure', sorted(_UNUSABLE_SCANS))
+@pytest.mark.parametrize('failure', ['patient_context_invalid_items', 'patient_context_unsplittable_assertion'])
 def test_paid_scan_answer_that_fails_validation_is_never_resent_and_local_replaces_it(
         runtime, real_cloud, monkeypatch, failure):
     """Owner decision 2026-12-03: the same request is not sent again for a paid answer local
@@ -1865,7 +1865,6 @@ def test_paid_scan_answer_that_fails_validation_is_never_resent_and_local_replac
     ledger, clock, local_calls = runtime
     cfg, _ = real_cloud
     sent = _unusable_scan(runtime, cfg, monkeypatch, failure)
-    prompts = 2 if failure == 'patient_context_unsupported_items' else 1
     outcomes = []
     for _ in range(cloud_request_guard.FAILED_SEND_BILLED_LIMIT + 2):
         outcomes.append(step(runtime, cfg=cfg))
@@ -1883,19 +1882,40 @@ def test_paid_scan_answer_that_fails_validation_is_never_resent_and_local_replac
     assert [meta['failure_reason'] for meta in failures] == [failure]
     # The next pass sends nothing: the send guard refuses the same request at once, and that
     # definitive history stop lets local work answer the source and record the requests it replaced.
-    assert len([payload for payload in sent if 'source' in payload]) == prompts
+    assert len([payload for payload in sent if 'source' in payload]) == 1
     assert last['status'] == 'progressed' and last['cloud_refusal'] == 'repeat_failed', observed
     assert _local_sources(local_calls) and _local_fallback_scans(ledger)
     replaced = sorted(rid for rid, _ in _dispositions(ledger))
     assert set(dict(_dispositions(ledger)).values()) == {'superseded_local'}
     assert len(replaced) == len(set(replaced)) and set(replaced) <= set(_reservations(ledger, 'scan:1'))
-    if prompts == 1:
-        assert replaced == sorted(_reservations(ledger, 'scan:1'))
+    assert replaced == sorted(_reservations(ledger, 'scan:1'))
     paid = _usage(ledger)
     _drain(runtime, cfg)
     assert readiness.context_view_input(ledger.db, 1, cfg=cfg)
-    assert len([payload for payload in sent if 'source' in payload]) == prompts
+    assert len([payload for payload in sent if 'source' in payload]) == 1
     assert _usage(ledger)[:len(paid)] == paid
+
+
+def test_paid_scan_unsupported_remnant_completes_without_local_replacement(runtime, real_cloud, monkeypatch):
+    """A paid cloud scan gets the same bounded repair and partial acceptance as a local scan."""
+    ledger, clock, local_calls = runtime
+    cfg, _ = real_cloud
+    sent = _unusable_scan(runtime, cfg, monkeypatch, 'patient_context_unsupported_items')
+    outcome = step(runtime, cfg=cfg)
+    assert outcome['status'] == 'progressed', outcome
+    scan_prompts = [payload for payload in sent if 'source' in payload]
+    assert len(scan_prompts) == 2 and 'rejected' not in scan_prompts[0] and 'rejected' in scan_prompts[1]
+    content, meta = _scan_rows(ledger)[-1]
+    assert content['complete'] and content['dropped'] == {'unsupported': 1, 'invalid': 0}
+    assert content['rejected'] == {'not_verbatim_or_invalid': 1} and content['repairs'] == 1
+    assert not _validation_failures(ledger) and not _local_fallback_scans(ledger)
+    assert not local_calls and not _dispositions(ledger)
+    paid = _usage(ledger)
+    _drain(runtime, cfg)
+    assert _usage(ledger)[:len(paid)] == paid
+    clock.mono += refresh.HISTORY_WAIT_S + 1
+    outcome = step(runtime, cfg=cfg)
+    assert len([payload for payload in sent if 'source' in payload]) == 2
 
 
 def test_paid_scan_answer_that_fails_validation_without_local_capacity_waits_for_local_work(

@@ -22,10 +22,12 @@ import writer_lock
 _note = patient_context_refresh_state.record_quality_detail
 
 
-# Local servers vary in structured-output support. Start optimistically with json_object,
-# but remember a rejection per endpoint/model and degrade only that server to plain.
+# Local servers vary in structured-output support. Probe the shared schema/object/plain
+# ladder once per endpoint/model, and degrade one rung when a later call is rejected.
 _FORMAT_REJECT_STATUSES = (400, 404, 422)
 _FORMAT_MODES = {}
+_NEXT_FORMAT = {"schema": "object", "object": "plain"}
+_FORMAT_PROBE_RETRY_S = 600
 
 
 # The coarse stop of a repair that ended without a candidate and named no finer gate.
@@ -1379,12 +1381,14 @@ def _quality_step(ledger, pid, cfg, workday_id, doc, deadline, admit, *, cloud_m
         patient_context_quality_receipts._quality_release(ledger, pid, st.identity["input_key"], st.claim)
 
 
-def _ask(cfg, payload, deadline, admit, *, provider=None, evidence_out=None, local_guard=None):
+def _ask(cfg, payload, deadline, admit, *, provider=None, evidence_out=None, local_guard=None, schema=None, schema_name="patient_context_scan", call_metrics=None, split=0):
     if not admit() or patient_context_refresh_state.time.monotonic() + patient_context_refresh_state.CALL_SECONDS + patient_context_refresh_state.COMMIT_MARGIN > deadline:
         raise patient_context_refresh_state.Deferred("patient_context_capacity_or_deadline")
     prompt = json.dumps(payload, ensure_ascii=False)
     if len(prompt) > context_plan.MAX_PROMPT_CHARS:
         raise ValueError("patient_context_prompt_capacity")
+    started = patient_context_refresh_state.time.monotonic()
+    fmt = "plain"
     if provider is not None:
         selection = getattr(provider, "selection", None)
         import cloud_policy
@@ -1402,9 +1406,35 @@ def _ask(cfg, payload, deadline, admit, *, provider=None, evidence_out=None, loc
         # window applies from the send, and a turn won with less than a
         # call left is reported busy rather than sent to time out
         format_key = (endpoint, model)
-        fmt = _FORMAT_MODES.get(format_key, "object")
+        cached = _FORMAT_MODES.get(format_key)
+        fmt = (cached[0] if cached is not None and
+               (cached[0] == "schema" or patient_context_refresh_state.time.monotonic() - cached[1] < _FORMAT_PROBE_RETRY_S)
+               else None)
+        if fmt is None and schema is not None:
+            probe_err: dict = {}
+            probe = (local_llm.admitted_probe_format(
+                "mcs.extract", endpoint, model, schema, timeout=10, deadline=deadline,
+                slot=local_llm.request_slot(), error_out=probe_err,
+                verify=lambda text: loads_dict(text) is not None)
+                     if local_llm.admission_enabled() else
+                     local_llm.probe_format(
+                endpoint, model, schema, timeout=10, deadline=deadline,
+                slot=local_llm.request_slot(), error_out=probe_err,
+                verify=lambda text: loads_dict(text) is not None))
+            if probe is None or (probe == "plain" and probe_err.get("kind") == "transport"):
+                kind = probe_err.get("kind")
+                raise patient_context_refresh_state.Deferred(
+                    "patient_context_turn_busy" if kind == "busy" else
+                    "patient_context_endpoint_unavailable" if probe_err.get("status") == 503 else
+                    "patient_context_endpoint_unsent")
+            fmt = probe
+            _FORMAT_MODES[format_key] = (probe, patient_context_refresh_state.time.monotonic())
+        fmt = fmt or "object"
         while True:
-            response_format = {"type": "json_object"} if fmt == "object" else None
+            response_format = ({"type": "json_schema",
+                                "json_schema": {"name": schema_name, "schema": schema}}
+                               if fmt == "schema" and schema is not None else
+                               {"type": "json_object"} if fmt == "object" else None)
             response = chat(prompt,
                             endpoint=endpoint, model=model, timeout=patient_context_refresh_state.CALL_SECONDS,
                             max_tokens=context_plan.LOCAL_COMPLETION_TOKENS, deadline=deadline,
@@ -1412,10 +1442,23 @@ def _ask(cfg, payload, deadline, admit, *, provider=None, evidence_out=None, loc
                             extra_payload={"id_slot": local_llm.request_slot()},
                             error_out=err, turn_min_s=patient_context_refresh_state.CALL_SECONDS + patient_context_refresh_state.COMMIT_MARGIN)
             if (response_format is not None and response is not None
-                    and response.get("status") in _FORMAT_REJECT_STATUSES):
-                fmt = _FORMAT_MODES[format_key] = "plain"
+                    and response.get("status") in _FORMAT_REJECT_STATUSES
+                    and fmt in _NEXT_FORMAT):
+                fmt = _NEXT_FORMAT[fmt]
+                _FORMAT_MODES[format_key] = (fmt, patient_context_refresh_state.time.monotonic())
                 continue
             break
+    if call_metrics is not None and isinstance(response, dict):
+        usage = response.get("usage") if isinstance(response.get("usage"), dict) else {}
+        row = {"seconds": round(max(0.0, patient_context_refresh_state.time.monotonic() - started), 3),
+               "format": fmt, "split": split, "repair": isinstance(payload.get("rejected"), list)}
+        input_tokens = usage.get("input_tokens", usage.get("prompt_tokens"))
+        output_tokens = usage.get("output_tokens", usage.get("completion_tokens"))
+        if type(input_tokens) is int and input_tokens >= 0:
+            row["input_tokens"] = input_tokens
+        if type(output_tokens) is int and output_tokens >= 0:
+            row["output_tokens"] = output_tokens
+        call_metrics.append(row)
     if response and response.get("admission"):
         raise patient_context_refresh_state.Deferred("patient_context_admission_deferred")
     if provider is None and response is None and err.get("kind") in ("busy", "unreachable", "not_sent"):
@@ -1447,25 +1490,51 @@ def _summary(cfg, facts, deadline, admit, *, provider=None, metrics=None, source
             metrics.update(rejected=0, repairs=0)
         return []
     payload, reports, aliases, offered = context_selection.summary_input(facts, source_sig)
+    summary_calls = []
     answer = _ask(cfg, payload, deadline, admit,
-                  **({"provider": provider} if provider else {}), local_guard=local_guard)
+                  **({"provider": provider} if provider else {}), local_guard=local_guard,
+                  schema=context_plan.summary_response_schema(), schema_name="patient_context_summary",
+                  call_metrics=summary_calls)
     selected = context_selection.summary_selection(answer, offered)
     result = context_selection.summary_selection({'fact_ids': [aliases[row['fact_ids'][0]] for row in selected]}, reports)
     if metrics is not None:
         metrics.update(rejected=0, repairs=0)
+        if summary_calls:
+            metrics["llm_calls"] = summary_calls
     return result
 
 
 def _scan(cfg, source, saved, workday_id, deadline, admit, *, provider=None, metrics=None, source_repair=None,
           evidence_out=None, replay=None, local_guard=None, comparison=False):
+    scan_calls = []
     def answer(payload):
         if replay is not None:
             return replay(payload)
         return _ask(cfg, payload, deadline, admit, local_guard=local_guard, **({"provider": provider} if provider else {}),
-                    **({"evidence_out": evidence_out} if evidence_out is not None else {}))
+                    **({"evidence_out": evidence_out} if evidence_out is not None else {}),
+                    schema=context_plan.scan_response_schema(), schema_name="patient_context_scan",
+                    call_metrics=scan_calls, split=saved.get("split", 0) if isinstance(saved, dict) else 0)
     import extract_llm
     no_signal = (provider is None and source_repair is None and replay is None and not comparison
                  and extract_llm._low_signal(source.get("body_text"), extract_llm._rule_hints(source)))
-    return context_scan.scan_source(source, saved, workday_id, answer_for=answer, clock=patient_context_refresh_state.time.time,
-                                    metrics=metrics, source_repair=source_repair, skip_model=no_signal,
-                                    skip_guard=local_guard)
+    prior_calls = saved.get("llm_calls", []) if isinstance(saved, dict) else []
+
+    def merged_calls():
+        return [row for row in prior_calls if isinstance(row, dict)] + scan_calls
+    try:
+        result = context_scan.scan_source(source, saved, workday_id, answer_for=answer, clock=patient_context_refresh_state.time.time,
+                                          metrics=metrics, source_repair=source_repair, skip_model=no_signal,
+                                          skip_guard=local_guard)
+    except Exception:
+        # A failed unit is saved from ``saved`` rather than from scan_source's
+        # return value; keep the same count-only call evidence there.
+        calls = merged_calls()
+        if calls and isinstance(saved, dict):
+            saved["llm_calls"] = calls
+        raise
+    calls = merged_calls()
+    if calls:
+        result["llm_calls"] = calls
+    if metrics is not None and scan_calls:
+        metrics["llm_calls"] = scan_calls
+    return result
