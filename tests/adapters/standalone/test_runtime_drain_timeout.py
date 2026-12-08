@@ -71,6 +71,8 @@ def test_cancellation_ignoring_connector_times_out_instead_of_holding_the_single
     async def scenario():
         entered = asyncio.Event()
         ignored = asyncio.Event()
+        release = asyncio.Event()
+        finished = asyncio.Event()
 
         async def connector(root, stopping, *, native_admission, delivery_admission, delivery_identity):
             delivery_admission.connector_ready(delivery_identity)
@@ -79,7 +81,8 @@ def test_cancellation_ignoring_connector_times_out_instead_of_holding_the_single
                 await asyncio.Event().wait()
             except asyncio.CancelledError:
                 ignored.set()
-                await asyncio.Event().wait()
+                await release.wait()
+            finished.set()
 
         serving = asyncio.create_task(runtime.serve(host.root, host.cfg, connector))
         await asyncio.wait_for(entered.wait(), 1)
@@ -87,6 +90,8 @@ def test_cancellation_ignoring_connector_times_out_instead_of_holding_the_single
         with pytest.raises(SyntheticExit):
             await asyncio.wait_for(serving, 2)
         assert ignored.is_set()
+        release.set()
+        await asyncio.wait_for(finished.wait(), 1)
 
     asyncio.run(scenario())
     assert "connector_stop_timeout" in events
