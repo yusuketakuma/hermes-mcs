@@ -212,7 +212,7 @@ def _work_sources(u):
         for candidate in usable_sources:
             active = scans.get(context_plan.source_key(candidate), {})
             if not patient_context_refresh_sources._scan_improvement_due(
-                    active, snapshot["route"], cfg, cloud_available=u.mode == "on"):
+                    active, snapshot["route"], cfg):
                 continue
             improvement = active.get("_improvement_scan") or {}
             if improvement.get("complete"):

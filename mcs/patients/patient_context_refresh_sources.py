@@ -254,7 +254,7 @@ def _scan_piece_accepts(route, meta):
 
 
 def _scan_choice_rank(doc, meta, artifact_id=0):
-    """Quality-passed scans first, then cloud rows, then newer rows as a tie break."""
+    """Quality-passed complete scans first, then cloud rows, then newer rows."""
     return (int(doc.get("audited") is True), int(doc.get("complete") is True), int(meta.get("provider") is not None), artifact_id)
 
 
@@ -554,22 +554,9 @@ def _scan_publishable(scan):
                 and not patient_context_refresh_state.quality_unsettled(scan.get("quality_state")))
 
 
-def _scan_matches_current_producer(scan, route, *, cloud_available=True):
-    """Whether a complete scan was produced by the backend the current route would use."""
-    meta = scan.get("_source_meta") or {}
-    if route.get("provider") is not None:
-        return bool(cloud_available and meta.get("provider") == route.get("provider"))
-    return bool(meta.get("provider") is None and meta.get("route_provider") is None
-                and (meta.get("provenance") or {}).get("model") == route.get("local_model"))
-
-
-def _scan_improvement_due(scan, route, cfg, *, cloud_available=True):
-    """Whether a complete scan deserves a low-priority improvement rebuild."""
-    if not scan.get("complete"):
-        return False
-    if not _scan_matches_current_producer(scan, route, cloud_available=cloud_available):
-        return True
-    if not _scan_dropped(scan):
+def _scan_improvement_due(scan, route, cfg):
+    """Whether a complete scan with dropped items deserves a low-priority rebuild."""
+    if not scan.get("complete") or not _scan_dropped(scan):
         return False
     if scan.get("checks") != patient_context_refresh_state._checks() \
             or scan.get("retry_generation") != patient_context_refresh_state.RETRY_GENERATION:

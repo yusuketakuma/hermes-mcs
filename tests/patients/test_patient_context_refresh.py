@@ -1743,6 +1743,24 @@ def test_protected_hold_resumes_once_for_missing_or_old_retry_generation(field):
     assert not patient_context_refresh_readiness._ready(saved, 1001)
 
 
+def test_existing_unit_and_backend_slot_values_do_not_change_without_improvement():
+    meta = {'source_sig': 'a' * 64, 'contract': {'facts': 1},
+            'provenance': {'backend': 'local', 'model': 'm', 'profile': None},
+            'source_occurrence': {'source_binding': 'b' * 64}}
+    assert patient_context_refresh_state._stored_unit_key(meta, [0, 1]) == \
+        '6d6cfefe7af038ec3ab71ce1a9f3bc5c8f01af7f2eeaf9066259306d57c1145e'
+    artifact = patient_context_refresh_state._artifact_meta(
+        patient_context_refresh_state.SCAN, {**meta, 'source_key': 1}, 1)
+    assert artifact['backend_slot'] == '5914b959c9d2adeea93d5932997bf0317937c649d051c112aaa996e266e7e7a4'
+
+
+def test_zero_dropped_cross_origin_completed_scan_is_not_improvement_due():
+    scan = {'complete': True, 'dropped': {'unsupported': 0, 'invalid': 0},
+            'checks': 'old', 'retry_generation': 0,
+            '_source_meta': {'provider': {'backend': 'cloud'}, 'provenance': {'backend': 'cloud', 'model': 'cloud-model'}}}
+    assert not patient_context_refresh_sources._scan_improvement_due(scan, {'provider': None, 'local_model': 'local'}, None)
+
+
 def test_dropped_scan_improvement_is_due_only_after_a_retry_signal_change():
     scan = {'complete': True, 'dropped': {'unsupported': 1, 'invalid': 0},
             'checks': patient_context_refresh_state._checks(),

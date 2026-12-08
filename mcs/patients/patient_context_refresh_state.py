@@ -343,7 +343,8 @@ def _artifact_meta(kind, meta, mid):
         meta.setdefault("source_key", mid if mid is not None else 0)
     if kind == SCAN:
         meta['backend_slot'] = _digest([meta.get('contract'), meta.get('provider'),
-                                        meta.get('source_binding'), _local_producer(meta), meta.get('improvement')])
+                                        meta.get('source_binding'), _local_producer(meta)]
+                                        + ([meta.get('improvement')] if meta.get('improvement') is not None else []))
     return meta
 
 
@@ -357,7 +358,10 @@ def _unit_key(source_sig, chunk_span, contract, provider, local_model, occurrenc
 
     `provider` is the route's provider (a local fallback keeps its cloud route),
     so a fallback unit never collides with a plain local unit of the same model."""
-    return _digest([source_sig, chunk_span, contract, provider, local_model, occurrence, improvement])
+    values = [source_sig, chunk_span, contract, provider, local_model, occurrence]
+    if improvement is not None:
+        values.append(improvement)
+    return _digest(values)
 
 
 def _stored_unit_key(meta, chunk_span):
@@ -391,7 +395,7 @@ def _replace(ledger, kind, pid, content, meta, mid=None, *, write_count=None, ke
     return artifact_id
 
 
-def _retire_cloud_scan_tx(ledger, pid, mid, source_key, source_sig):
+def _retire_cloud_scan_tx(ledger, pid, mid, source_key, source_sig, improvement=None):
     """Take one source input's cloud scan and its units out of every selection.
 
     Local work replaced their paid requests, so their receipts can never verify again. The
@@ -404,8 +408,9 @@ def _retire_cloud_scan_tx(ledger, pid, mid, source_key, source_sig):
         + current_meta_pred("meta", target=CURRENT_VERSION)
         + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.source_key') IS ? "
         "AND json_extract(meta,'$.source_sig') IS ? AND json_type(meta,'$.provider')='object' "
-        "AND json_extract(meta,'$.invalidated') IS NOT 1 END",
-        (SCAN, CHUNK, pid, mid or None, source_key, source_sig))
+        "AND json_extract(meta,'$.invalidated') IS NOT 1 "
+        "AND COALESCE(json_extract(meta,'$.improvement'),0)=? END",
+        (SCAN, CHUNK, pid, mid or None, source_key, source_sig, int(improvement is True)))
 
 
 def _save_source_chunk_tx(ledger, pid, mid, source_key, chunk_span, facts, meta):
