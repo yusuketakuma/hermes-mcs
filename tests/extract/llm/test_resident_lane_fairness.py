@@ -8,7 +8,7 @@ import extract_llm_resident
 BUSY = {"done": 1, "failed": 0, "left": 1, "selected": 1}
 
 
-def _run_context_lane(monkeypatch, tmp_path, lane, extracted):
+def _run_context_lane(monkeypatch, tmp_path, lane, extracted, *, context_result=None, prepare=None):
     """Run a resident whose patient context is always due; return (event, clock, wait_s)."""
     import llm_slot_schedule
     module = extract_llm_resident
@@ -30,11 +30,13 @@ def _run_context_lane(monkeypatch, tmp_path, lane, extracted):
     monkeypatch.setattr(module.sys, "argv", ["extract", "--all", "--lane", lane, "--semantic",
                                              "--stop-after", "40"])
     monkeypatch.setattr(module, "_background_context_refresh", lambda *a, **k: events.append(
-        ("context", now[0], None)) or {"status": "complete", "done": 1})
+        ("context", now[0], None)) or (context_result or {"status": "complete", "done": 1}))
     monkeypatch.setattr(module, "run_pending", lambda *a, **k: events.append(
         ("extract", now[0], None)) or {**extracted, "carry": []})
     monkeypatch.setattr(module, "_background_semantic", lambda led, stop, wait_s: events.append(
         ("semantic", now[0], wait_s)) or {"errors": [], "job_metrics": []})
+    if prepare is not None:
+        prepare(module)
     assert module.main() == 0
     return events
 
@@ -64,3 +66,103 @@ def test_context_lane_goes_back_to_context_after_an_idle_extraction_turn(
         resumed = next(at for name, at, _ in events[i + 1:] if name == "context")
         assert resumed - events[i][1] <= 1
     assert all(events[i][2] == extract_llm_resident._RESIDENT_WRITE_WAIT_S for i in semantic)
+
+
+@pytest.mark.parametrize("lane", ["3", "1"])
+def test_incomplete_context_scan_continues_to_next_unit_until_cycle_bound(
+        monkeypatch, tmp_path, lane):
+    """A scan that selected but did not complete a unit tries the next unit in the same cycle,
+    bounded so extraction and semantic still get their turn."""
+    failed = {"status": "failed", "done": 0, "lane": "B"}
+    events = [name for name, _, _ in _run_context_lane(
+        monkeypatch, tmp_path, lane, BUSY, context_result=failed)]
+    bound = extract_llm_resident._CONTEXT_SCAN_CYCLE_MAX
+    assert events[:bound] == ["context"] * bound
+    assert events[bound:bound + 2] == ["extract", "semantic"]
+
+
+def test_run_lock_context_deferral_keeps_extraction_turn(monkeypatch, tmp_path):
+    """A run-lock deferral does not start another scan immediately; the old waiting shape stays."""
+    deferred = {"status": "deferred", "done": 0, "lane": "B", "reason": "run_lock"}
+    events = [name for name, _, _ in _run_context_lane(
+        monkeypatch, tmp_path, "3", BUSY, context_result=deferred)]
+    assert events[:3] == ["context", "extract", "semantic"]
+
+
+def test_fresh_extraction_goes_before_context_scan(monkeypatch, tmp_path):
+    """A recent unextracted arrival takes the lane before patient-context scanning."""
+
+    def fresh(module):
+        monkeypatch.setattr(module, "_extraction_pending", lambda led, *, recent_only: recent_only)
+        monkeypatch.setattr(module, "_semantic_pending", lambda led, *, due_only: False)
+
+    failed = {"status": "failed", "done": 0, "lane": "B"}
+    events = [name for name, _, _ in _run_context_lane(
+        monkeypatch, tmp_path, "3", BUSY, context_result=failed, prepare=fresh)]
+    assert events[:2] == ["extract", "semantic"]
+    assert events[2] == "context"
+
+
+def test_due_semantic_goes_before_context_scan(monkeypatch, tmp_path):
+    """A semantic job whose retry time has come takes the lane before patient-context scanning."""
+
+    def due(module):
+        monkeypatch.setattr(module, "_extraction_pending", lambda led, *, recent_only: False)
+        monkeypatch.setattr(module, "_semantic_pending", lambda led, *, due_only: due_only)
+
+    failed = {"status": "failed", "done": 0, "lane": "B"}
+    events = [name for name, _, _ in _run_context_lane(
+        monkeypatch, tmp_path, "3", BUSY, context_result=failed, prepare=due)]
+    assert events[:2] == ["extract", "semantic"]
+    assert events[2] == "context"
+
+
+def test_context_scan_share_cap_blocks_another_scan():
+    """The rolling-hour scan share stops at the configured cap."""
+    meter = extract_llm_resident._ContextScanShare(0.0, window_s=100.0, cap=0.70)
+    meter.periods.append((0.0, 69.0))
+    assert meter.allow_scan(100.0)
+    meter.periods.append((69.0, 70.0))
+    assert not meter.allow_scan(100.0)
+    obs = meter.observation(100.0)
+    assert obs["scan_s"] == 70.0 and obs["lane_s"] == 100.0
+
+
+@pytest.mark.parametrize("night,expected", [(True, True), (False, False)])
+def test_lane2_scans_only_at_night(monkeypatch, night, expected):
+    """Lane 2 is a patient-context scan lane only during the night window."""
+    import llm_slot_schedule
+    monkeypatch.setattr(llm_slot_schedule, "night", lambda: night)
+    assert extract_llm_resident.context_lane_active(
+        extract_llm_resident.local_llm.LANES[2]) is expected
+    assert extract_llm_resident.context_lane_active(
+        extract_llm_resident.local_llm.LANES[1]) is expected
+
+
+@pytest.mark.parametrize("eligible,first", [(True, "context"), (False, "extract")])
+def test_lane2_scans_only_after_extraction_and_semantic_are_empty(
+        monkeypatch, tmp_path, eligible, first):
+    """Lane 2 joins scanning only when its stricter empty-backlog gate passes."""
+
+    def gate(module):
+        monkeypatch.setattr(module, "_lane2_context_eligible", lambda led: eligible)
+
+    events = [name for name, _, _ in _run_context_lane(
+        monkeypatch, tmp_path, "2", BUSY, prepare=gate)]
+    assert events[0] == first
+
+
+def test_context_backlog_probes_read_real_extraction_and_semantic_rows(tmp_path):
+    """The scan gates read the same job kind names and extraction predicate as the drain."""
+    from extract_testkit import _ledger, _message
+    db = _ledger(tmp_path)
+    db.save_messages([_message(body="合成の本文です。" * 20)])
+    db.db.execute("UPDATE messages SET notified_at=?", (__import__("time").time(),))
+    assert extract_llm_resident._extraction_pending(db, recent_only=True)
+    assert extract_llm_resident._extraction_pending(db, recent_only=False)
+    db.db.execute("INSERT INTO fetch_jobs(kind,project_id,message_id,payload,state,next_try,created_at,updated_at) "
+                  "VALUES('semantic',1,1,'{}','pending',0,0,0)")
+    assert extract_llm_resident._semantic_pending(db, due_only=False)
+    assert extract_llm_resident._semantic_pending(db, due_only=True)
+    assert extract_llm_resident._lane2_context_eligible(db) is False
+    db.close()

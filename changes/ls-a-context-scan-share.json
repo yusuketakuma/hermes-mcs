@@ -1,0 +1,17 @@
+{
+  "category": "changed",
+  "title": "患者コンテキスト走査の lane 時間を増やす",
+  "summary": "患者コンテキストの走査は、未完了の単位の後も別の単位を続けて試すようになり、夜間は意味解析と抽出の残りがないときに lane 2 も加わります。新着の抽出と期限の来た意味解析はこれまでどおり優先し、走査は1サイクル最大8回・直近1時間の lane 時間の70%までに制限されます。",
+  "upgrade": "追加操作は不要です。抽出・意味解析のワーカーを再起動すると適用されます。`extract_llm_resident.py` は `semantic_candidate.candidate_fingerprint` の入力なので、`semantic.fact_source` が `shadow` または `canonical` の環境では方針 fingerprint が変わり、保存済みの semantic 結果と品質確認の承認は再確認が必要になります。`legacy` ではこの影響はありません。",
+  "details": [
+    "lane 3 は常時、lane 1 は夜間、lane 2 は夜間で抽出 backlog と pending の意味解析/QC job が両方ないときだけ走査します。昼間の slot 0 は走査しません。",
+    "失敗・延期・未完了になった走査単位の後は、選択できれば別の患者の単位を同じサイクルで試します。完了した単位は従来どおり最大3回まで続けます。",
+    "新着で未抽出の投稿、または next_try の来た意味解析/QC job があるときは走査を続けず、抽出・意味解析を先に行います。run lock で先送りされた後は従来の待ち方を変えません。",
+    "走査の連続は1サイクル最大8回で、走査時間が直近1時間の lane 時間の70%に達すると次の走査を始めません。各走査後の `context_scan_share` 観測行に `scan_s`・`lane_s`・`scan_share`・`cycle_units` を記録します。"
+  ],
+  "refs": [
+    "mcs/extract/llm/extract_llm_resident.py",
+    "tests/extract/llm/test_resident_lane_fairness.py",
+    "docs/specs/patient-context.md"
+  ]
+}

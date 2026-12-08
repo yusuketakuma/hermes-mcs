@@ -10,6 +10,7 @@ from pathlib import Path
 import sys
 import functools
 import time
+from collections import deque
 import semantic_runtime
 import semantic_policy
 import writer_lock
@@ -39,6 +40,10 @@ from extract_llm_errors import (
 )
 from extract_llm_provider import (
     _resolved_llm,
+)
+from extract_llm_qc import (
+    _retry_budget_sql,
+    pending_pred,
 )
 from extract_llm_runner import (
     run_pending,
@@ -202,13 +207,119 @@ _CONTEXT_PAUSE = "_context_pause"
 # The pause after a takeover pass whose patients all wait for a context child: the wait of a
 # pass that found another worker in the selection (``patient_context_selection_busy``).
 _CHILD_WAIT_PAUSE_S = 20
+# Patient-context scan sharing: consecutive tries in one turn, and the rolling-hour lane share.
+_CONTEXT_SCAN_CYCLE_MAX = 8
+_CONTEXT_SCAN_WINDOW_S = 3600.0
+_CONTEXT_SCAN_SHARE_CAP = 0.70
+
+
+class _ContextScanShare:
+    """Rolling-hour scan/lane time meter; only starts a scan while below the configured share."""
+
+    def __init__(self, started: float, *, window_s: float = _CONTEXT_SCAN_WINDOW_S,
+                 cap: float = _CONTEXT_SCAN_SHARE_CAP):
+        self.started = started
+        self.window_s = window_s
+        self.cap = cap
+        self.scanning_since = None
+        self.periods = deque()
+
+    def begin_scan(self, now: float):
+        if self.scanning_since is None:
+            self.scanning_since = now
+
+    def end_scan(self, now: float):
+        if self.scanning_since is not None and now > self.scanning_since:
+            self.periods.append((self.scanning_since, now))
+        self.scanning_since = None
+
+    def _prune(self, now: float):
+        cutoff = now - self.window_s
+        while self.periods and self.periods[0][1] <= cutoff:
+            self.periods.popleft()
+        if self.periods and self.periods[0][0] < cutoff:
+            self.periods[0] = (cutoff, self.periods[0][1])
+
+    def scan_seconds(self, now: float) -> float:
+        self._prune(now)
+        total = sum(end - start for start, end in self.periods)
+        if self.scanning_since is not None:
+            total += max(0.0, now - max(self.scanning_since, now - self.window_s))
+        return total
+
+    def lane_seconds(self, now: float) -> float:
+        return min(self.window_s, max(0.0, now - self.started))
+
+    def allow_scan(self, now: float) -> bool:
+        scan = self.scan_seconds(now)
+        return scan == 0 or scan < self.cap * self.lane_seconds(now)
+
+    def observation(self, now: float) -> dict:
+        scan = self.scan_seconds(now)
+        lane = self.lane_seconds(now)
+        return {"scan_s": scan, "lane_s": lane, "scan_share": scan / lane if lane else 0.0}
+
+
+def _extraction_pending(ledger, *, recent_only: bool) -> bool:
+    """Whether extraction work remains; ``recent_only`` limits it to the new-arrival priority window."""
+    try:
+        sql = ("SELECT 1 FROM messages m WHERE " + pending_pred(ledger.db) +
+               " AND " + _retry_budget_sql())
+        params = ()
+        if recent_only:
+            sql += " AND m.notified_at >= ?"
+            params = (time.time() - _ARRIVAL_CARRY_S,)
+        return ledger.db.execute(sql + " LIMIT 1", params).fetchone() is not None
+    except AttributeError:
+        return False
+    except Exception:
+        return True
+
+
+def _semantic_pending(ledger, *, due_only: bool) -> bool:
+    """Whether semantic/QC work remains; ``due_only`` counts only jobs whose retry time has come."""
+    try:
+        sql = ("SELECT 1 FROM fetch_jobs WHERE state='pending' "
+               "AND kind IN (?,?)")
+        params = (semantic_policy.JOB_KIND, semantic_policy.QC_JOB_KIND)
+        if due_only:
+            sql += " AND next_try <= ?"
+            params = (*params, time.time())
+        return ledger.db.execute(sql + " LIMIT 1", params).fetchone() is not None
+    except AttributeError:
+        return False
+    except Exception:
+        return True
+
+
+def _context_priority_pending(ledger) -> bool:
+    """Whether the scan must first yield to a fresh extraction or a due semantic job."""
+    return (_extraction_pending(ledger, recent_only=True)
+            or _semantic_pending(ledger, due_only=True))
+
+
+def _lane2_context_eligible(ledger) -> bool:
+    """Lane 2 scans only after both semantic jobs and extraction backlog are empty."""
+    if getattr(ledger, "db", None) is None:
+        return False
+    return not (_semantic_pending(ledger, due_only=False)
+                or _extraction_pending(ledger, recent_only=False))
+
+
+def _context_scan_may_remain(result: dict) -> bool:
+    """Whether a scan pass selected a unit whose outcome may leave another unit to try next."""
+    if result.get("reason") == "run_lock":
+        return False
+    return ("lane" in result
+            and result.get("status") in ("progressed", "failed", "deferred"))
 
 
 def context_lane_active(slot=None):
-    """Whether this resident lane serves patient context now: lane 3 always, lane 1 at night."""
+    """Whether this resident lane serves patient context now: lane 3 always, lanes 1/2 at night."""
     import llm_slot_schedule
     slot = extract_llm_call_context._SLOT_OVERRIDE if slot is None else slot
-    return slot == local_llm.LANES[3] or slot == local_llm.LANES[1] and llm_slot_schedule.night()
+    return (slot == local_llm.LANES[3]
+            or slot in (local_llm.LANES[1], local_llm.LANES[2]) and llm_slot_schedule.night())
 
 
 def _context_role(ledger, *, cloud_worker, cloud_on):
@@ -597,6 +708,9 @@ def _main() -> int:
             semantic_recent_turns = 0
             approved_recent_turns = 0
             context_turns = 0
+            context_scan_cycle = 0
+            scan_priority_yielded = False
+            scan_share = _ContextScanShare(time.monotonic())
             semantic_archive_turn = False
             context_state = writer_lock.updater_state()
             carry: list = []   # finished results waiting for the run lock
@@ -651,11 +765,21 @@ def _main() -> int:
                     total["stopped"] = "stop_after"
                     break
                 try:
-                    # Lane 3 serves patient context always, lane 1 only at night (context first,
-                    # extraction after a pass that completed no unit or after every
-                    # _CONTEXT_FIRST_TURNS-th that did). The role hold follows it, so that a
-                    # daytime lane 1 never hides local patients from the context children.
-                    context_lane = context_lane_active()
+                    # Lane 3 serves patient context always; lanes 1/2 do at night. Lane 2 joins
+                    # only after extraction and semantic are empty. Extraction and due semantic
+                    # priority can defer a scan for one extraction/semantic turn, but not starve it.
+                    scan_lane = context_lane_active()
+                    slot = extract_llm_call_context._SLOT_OVERRIDE
+                    lane2_context = scan_lane and slot == local_llm.LANES[2]
+                    context_lane = scan_lane and (not lane2_context or _lane2_context_eligible(led))
+                    scan_now = context_lane
+                    if scan_now and not lane2_context and not scan_priority_yielded:
+                        if _context_priority_pending(led):
+                            scan_now = False
+                            scan_priority_yielded = True
+                    if scan_now and not scan_share.allow_scan(time.monotonic()):
+                        scan_now = False
+                        context_scan_cycle = 0
                     if context_lane and local_role[0] is None:
                         local_role[0] = cloud_backlog.hold_role(HOME, cloud_backlog.ROLE_LOCAL)
                     elif not context_lane and local_role[0] is not None:
@@ -728,15 +852,12 @@ def _main() -> int:
                                                   **cloud_backlog_codes._exception_observation(error),
                                                   "pid": os.getpid(), "ts": time.time()}),
                                       file=sys.stderr, flush=True)
-                    if context_lane:
-                        # lane 3 serves patient context first; it yields to
-                        # semantic/extraction after every pass that completed no
-                        # unit (nothing due, deferred or failed), and after every
-                        # _CONTEXT_FIRST_TURNS-th pass that did, so a context
-                        # backlog cannot starve extraction. A
-                        # carried result gets its lock attempt first and its
-                        # claim lease renewed, so the context units it waits
-                        # through cannot outlive the claim.
+                    if scan_now:
+                        # A context scan keeps going after an incomplete unit so the next pass can
+                        # try a different patient, but yields when fresh extraction or due semantic
+                        # is waiting, when this cycle reaches its bound, or when scan time reached
+                        # the rolling-hour lane share cap. A run-lock deferral keeps the old wait:
+                        # it falls through here instead of retrying another unit immediately.
                         if writer_lock.updater_state() != context_state:
                             # an updater ran since the last pass: old code
                             # must not write the carried result either
@@ -747,7 +868,23 @@ def _main() -> int:
                             carry_waiting()
                             pause(2)
                             continue
-                        context_refresh = _background_context_refresh(led, context_state, stop)
+                        scan_priority_yielded = False
+                        scan_started = time.monotonic()
+                        scan_share.begin_scan(scan_started)
+                        try:
+                            context_refresh = _background_context_refresh(led, context_state, stop)
+                        finally:
+                            scan_share.end_scan(time.monotonic())
+                        scan_obs = scan_share.observation(time.monotonic())
+                        context_scan_cycle += 1
+                        print(json.dumps({
+                            "event": "context_scan_share", "lane": args.lane,
+                            "scan_s": round(scan_obs["scan_s"], 1),
+                            "lane_s": round(scan_obs["lane_s"], 1),
+                            "scan_share": round(scan_obs["scan_share"], 3),
+                            "window_s": int(scan_share.window_s), "cap": scan_share.cap,
+                            "cycle_units": context_scan_cycle,
+                            "pid": os.getpid(), "ts": time.time()}, ensure_ascii=False), flush=True)
                         if context_refresh.get("status") != "off":
                             # The same bounded record as a cloud child's pass: fixed codes and
                             # counts only, so no text a result may carry reaches the log.
@@ -757,12 +894,21 @@ def _main() -> int:
                             _settle_carry(led, carry, write=False)
                             return 0
                         context_done = context_refresh.get("done") or 0
+                        scan_more = False
                         if context_done:
                             context_turns += 1
-                            if context_turns < _CONTEXT_FIRST_TURNS:
-                                pause(1)
-                                continue
+                            scan_more = context_turns < _CONTEXT_FIRST_TURNS
+                        else:
+                            scan_more = _context_scan_may_remain(context_refresh)
+                        priority_clear = (_lane2_context_eligible(led) if lane2_context
+                                          else not _context_priority_pending(led))
+                        if (scan_more and priority_clear
+                                and context_scan_cycle < _CONTEXT_SCAN_CYCLE_MAX
+                                and scan_share.allow_scan(time.monotonic())):
+                            pause(1)
+                            continue
                         context_turns = 0
+                        context_scan_cycle = 0
                     # the inner batch must also honor --stop-after: its
                     # budget is the remaining allowance, not a fresh 3600 s
                     # (F13)
