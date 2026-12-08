@@ -218,7 +218,8 @@ def _work_scan(u):
     # A legacy partial checkpoint starts the new storage
     # occurrence at zero; retained legacy chunks are not lost.
     if saved.get("source_occurrence_version") != 1:
-        saved = u.saved = {key:value for key,value in saved.items() if key.startswith("_")}
+        saved = u.saved = {key:value for key,value in saved.items()
+                           if key.startswith("_") or key in ("checks", "retry_generation", "retry_model")}
     saved.update(source_occurrence_version=1, source_occurrence=u.selected_occurrence)
     meta.update(source_occurrence_version=1, source_occurrence=u.selected_occurrence,
                 source_binding=u.selected_occurrence["source_binding"])

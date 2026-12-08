@@ -1786,7 +1786,7 @@ def test_completed_cloud_scan_keeps_paid_history_protection_when_cloud_settings_
     # The scan itself is not rerun or replaced: its completed rows stay valid, no paid
     # request is repeated, and the already published context remains readable.
     assert readiness.context_view_input(ledger.db, 1, cfg=cfg)
-    assert not _local_sources(local_calls)
+    assert not local_calls
     assert len(posts) == count and _usage(ledger) == paid
     assert all(row_meta.get('invalidated') is not True for _, row_meta in _scan_rows(ledger) if row_meta.get('provider'))
 
