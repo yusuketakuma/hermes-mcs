@@ -1,0 +1,20 @@
+{
+  "category": "fixed",
+  "title": "患者検索などの読取りが中断や I/O エラーで失敗したとき、本当の原因を報告する",
+  "summary": "患者検索・添付の報告書の読取り・OCR 文書の読取りが、中断（期限での打切り）やディスク満杯・I/O エラーで失敗したとき、後始末の失敗（no such savepoint）が元の失敗を上書きし、本当の原因が呼び出し元に届かないことがありました。今後は元の失敗をそのまま返すので、期限切れなどの理由ごとの扱いが正しく働きます。読み取る内容と、読取り中に書き込みがあったら失敗させる検査は変わりません。",
+  "upgrade": "追加の操作は不要です。Hermes gateway（standalone では常駐ホスト）の再起動後に適用されます。patient_read_scope.py は意味解析の候補の指紋の対象なので、更新するとこのファイルの変更分だけ指紋が変わります。保存済みの抽出結果はそのまま使い、再抽出はしません。",
+  "details": [
+    "読取り専用のスナップショット（SAVEPOINT を借りて読み、書き込みがあれば失敗させて取り消す処理）を patient_read_scope.read_snapshot にまとめました。後始末の sqlite3.Error は握り、元の例外を保ちます。",
+    "移した呼出し元: patient_search（検索・原本の再表示）、attachment_report_reader.read_page、ocr_document_reader.read、patient_context_view.evidence、patient_timeline_view.care_events。後の2つは以前から保護されていたので、挙動は変わりません。",
+    "rollup・rollup_coverage・patient_context_refresh_sources の読取りは、独自の例外の読み替えや data_version の確認を持つため移していません。書込みの savepoint はこの変更の対象外です。"
+  ],
+  "refs": [
+    "#869",
+    "mcs/core/patient_read_scope.py",
+    "mcs/views/patient_search.py",
+    "mcs/patients/attachment_report_reader.py",
+    "mcs/patients/ocr_document_reader.py",
+    "mcs/views/patient_context_view.py",
+    "mcs/views/patient_timeline_view.py"
+  ]
+}

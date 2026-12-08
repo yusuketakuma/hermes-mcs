@@ -17,6 +17,7 @@ import sqlite3
 from clinical_scope import axis_version_for_extraction, source_axes, source_polarity
 import mcs_queries
 from patient_context import LABELS, extract_context
+from patient_read_scope import read_snapshot
 from mcs_util import locate_quote_span, valid_hash
 from read_model import _records_coverage
 from snapshot_access import snapshot_meta
@@ -177,22 +178,8 @@ def _historical_karte_items(db, project_id, context):
 
 def evidence(db, project_id, *, cfg=None) -> dict:
     """Read source evidence, published context and coverage in one borrowed snapshot."""
-    db.execute("SAVEPOINT patient_context_evidence_read")
-    changes = db.total_changes
-    try:
-        result = _evidence(db, project_id, cfg=cfg)
-        if db.total_changes != changes:
-            raise RuntimeError("patient_context_read_changed")
-    except BaseException:
-        try:
-            db.execute("ROLLBACK TO patient_context_evidence_read")
-            db.execute("RELEASE patient_context_evidence_read")
-        except sqlite3.Error:
-            pass
-        raise
-    else:
-        db.execute("RELEASE patient_context_evidence_read")
-        return result
+    with read_snapshot(db, "patient_context_evidence_read", "patient_context_read_changed"):
+        return _evidence(db, project_id, cfg=cfg)
 
 
 def _evidence(db, project_id, *, cfg=None) -> dict:

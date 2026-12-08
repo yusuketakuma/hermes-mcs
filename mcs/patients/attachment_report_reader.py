@@ -5,7 +5,7 @@ import time
 import attachment_extraction
 import attachment_ocr
 from mcs_util import positive
-from patient_read_scope import patient_scope_valid
+from patient_read_scope import patient_scope_valid, read_snapshot
 
 SCAN_LIMIT = 64
 READ_SECONDS = 1.0
@@ -160,15 +160,5 @@ def read_page(db, project_id, message_ids, *, cfg, cursor=None, limit=5):
             or not 0 < len(message_ids) <= 64 or any(not positive(mid) or mid >= 2**63 for mid in message_ids)
             or len(set(message_ids)) != len(message_ids) or type(limit) is not int or not 1 <= limit <= 5):
         raise ValueError('attachment_report_scope_invalid')
-    before = db.total_changes
-    db.execute('SAVEPOINT attachment_report_read')
-    try:
-        result = _read(db, project_id, list(message_ids), cfg, cursor, limit)
-        if db.total_changes != before:
-            raise RuntimeError('attachment_report_read_changed')
-    except BaseException:
-        db.execute('ROLLBACK TO attachment_report_read')
-        db.execute('RELEASE attachment_report_read')
-        raise
-    db.execute('RELEASE attachment_report_read')
-    return result
+    with read_snapshot(db, 'attachment_report_read', 'attachment_report_read_changed'):
+        return _read(db, project_id, list(message_ids), cfg, cursor, limit)
