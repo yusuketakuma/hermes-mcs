@@ -61,6 +61,10 @@ HEARTBEAT_S = 5
 # and the command intakes are never interrupted.
 DRAIN_CAP_S = 600
 STOP_GRACE_S = 10
+# Child work gets the drain cap plus its TERM/KILL grace; the connector then
+# keeps the same 30 s it had before. Past this one deadline the process must
+# abandon stuck owned work rather than keep standalone.lock forever.
+DRAIN_TOTAL_CAP_S = DRAIN_CAP_S + STOP_GRACE_S + 30
 # A marker without its live writer is re-checked at most this often.
 MARKER_PROBE_S = 60
 SCHEDULE_FILE = "standalone-schedule.json"
@@ -887,35 +891,62 @@ async def serve(root, cfg, connector=None, *, restart_provision=None):
         stopping = asyncio.Event()
         registered = []
         worker = None
+        drain_deadline = None
 
         async def drain():
+            deadline = drain_deadline
+            if deadline is None:
+                deadline = time.monotonic() + DRAIN_TOTAL_CAP_S
+            timed_out = False
             runtime.restarting = True
             runtime.native_admission.close()
             runtime.delivery_admission.close()
             try:
                 await runtime._close_restart_transport()
                 while runtime.children or runtime.orphan_candidates or runtime.identity_probe:
+                    if time.monotonic() >= deadline:
+                        timed_out = True
+                        break
                     with suppress(OSError):
                         runtime.tick(draining=True)
-                    await asyncio.sleep(1)
+                    await asyncio.sleep(min(1, max(0.0, deadline - time.monotonic())))
             finally:
                 stopping.set()
-                try:
-                    if worker is not None:
+                worker_done = worker is None
+
+                def note_worker_done():
+                    nonlocal worker_done
+                    if not worker_done and worker.done():
                         try:
-                            await asyncio.wait_for(worker, timeout=30)
-                        except asyncio.TimeoutError:
-                            log("connector_stop_timeout")
+                            worker.result()
                         except (Exception, asyncio.CancelledError) as exc:
                             log("connector_ended", code=_error_code(exc), stopping=True)
+                        worker_done = True
+                    return worker_done
+
+                try:
+                    if worker is not None and not note_worker_done():
+                        wait_s = min(30, max(0.0, deadline - time.monotonic()))
+                        if wait_s > 0:
+                            await asyncio.wait({worker}, timeout=wait_s)
+                        if not note_worker_done():
+                            log("connector_stop_timeout")
+                            worker.cancel()
                 finally:
                     # A cancelled waiter is not proof that its owned work ended.
                     while True:
                         native = runtime.native_admission.snapshot()
                         delivery = runtime.delivery_admission.snapshot()
-                        if not native["queued"] and not native["running"] and not delivery["active_passes"]:
+                        if (note_worker_done() and not native["queued"] and not native["running"]
+                                and not delivery["active_passes"]):
                             break
-                        await asyncio.sleep(0.05)
+                        if time.monotonic() >= deadline:
+                            timed_out = True
+                            break
+                        await asyncio.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
+                    if timed_out:
+                        log("connector_drain_timeout")
+                        os._exit(1)
                     if runtime._delivery_identity is not None:
                         runtime.delivery_admission.end_connector(runtime._delivery_identity)
                         runtime._delivery_identity = None
@@ -959,6 +990,11 @@ async def serve(root, cfg, connector=None, *, restart_provision=None):
                         runtime.connector_started(now)
                 if runtime.tick():
                     break
+                if runtime.restarting:
+                    if drain_deadline is None:
+                        drain_deadline = time.monotonic() + DRAIN_TOTAL_CAP_S
+                    elif time.monotonic() >= drain_deadline:
+                        break
                 runtime._respond_restart_planning(restart_provision)
                 await asyncio.sleep(1)
         finally:

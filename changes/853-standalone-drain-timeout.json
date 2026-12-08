@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "standalone 停止時に応答しない接続があっても単一ホストロックを残さない",
+  "summary": "runtime_mode=standalone で、停止中の接続や受付済み処理が戻らない場合でも、子プロセス・接続・配送処理の待機を合計640秒で打ち切り、connector_drain_timeout を記録してプロセスを終了します。OS が standalone.lock を解放するため、次回起動が「すでに実行中」で止まり続けることを防ぎます。",
+  "upgrade": "追加操作は不要です。実行中の処理が残ったまま期限に達した場合は connector_drain_timeout が記録され、その処理の通信結果は未確認として扱ってください。",
+  "details": [
+    "停止処理の子プロセス待ち、接続タスクの終了待ち、受付済みの native 操作と配送 pass の終了待ちに、停止開始から共通の上限を適用します。",
+    "従来どおり定期ジョブには600秒の完了猶予と10秒の停止猶予を与え、残り30秒を接続の終了待ちに使います。",
+    "接続タスクがキャンセルを吸収しても、asyncio.wait_for の完了を待たずに共通期限へ進みます。",
+    "上限内にすべての所有処理が終わった場合は、これまでどおり配送権限を閉じてからロックを解放します。"
+  ],
+  "refs": [
+    "mcs_standalone/runtime.py",
+    "tests/adapters/standalone/test_runtime_drain_timeout.py"
+  ]
+}
