@@ -79,6 +79,13 @@ def test_committed_malformed_delta_row_fails_closed(tmp_path, line):
         registry.Registry(str(tmp_path))
 
 
+@pytest.mark.parametrize("seq", ['"x"', "1.5", "true"])
+def test_non_integer_delta_seq_in_the_main_file_fails_closed(tmp_path, seq):
+    (tmp_path / "registry.json").write_text('{"delta_seq":' + seq + '}')
+    with pytest.raises(ValueError, match="registry_corrupt"):
+        registry.Registry(str(tmp_path))
+
+
 def test_lineworks_burst_rewrites_registry_once_and_retires_after_success(tmp_path, monkeypatch):
     w = world(tmp_path)
     worker = lw_worker(w)

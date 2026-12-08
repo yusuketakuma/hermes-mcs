@@ -102,19 +102,23 @@ def _locked(method):
 
 class _RegistryBatch:
     """Context manager returned by Registry.batch — defers save() calls
-    and flushes once on exit."""
+    and flushes once on exit. Depth, the dirty check and the flush run
+    under the registry lock: a to_thread mutator's save() that read the
+    open depth must land its dirty mark before the closing batch reads it."""
 
     def __init__(self, reg: Registry) -> None:
         self._reg = reg
 
     def __enter__(self):
-        self._reg._batch_depth += 1
+        with self._reg._lock:
+            self._reg._batch_depth += 1
         return self._reg
 
     def __exit__(self, *exc):
-        self._reg._batch_depth -= 1
-        if self._reg._batch_depth == 0 and self._reg._dirty:
-            self._reg.save()
+        with self._reg._lock:
+            self._reg._batch_depth -= 1
+            if self._reg._batch_depth == 0 and self._reg._dirty:
+                self._reg.save()
         return False
 
 
