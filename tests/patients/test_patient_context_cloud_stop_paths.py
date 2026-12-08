@@ -1354,6 +1354,8 @@ def test_removed_cloud_settings_with_an_unreadable_key_file_never_wait_for_the_c
     assert not state._route(cfg, 1)['provider']
     # Nothing would come back from a cloud this configuration does not ask. The completed
     # scan is evidence without asking that cloud again, so no scan wait or local rescan appears.
+    clock.wall += quota.INTERVAL
+    clock.mono += quota.INTERVAL
     outcome = step(runtime, cfg=cfg)
     assert (outcome['status'], outcome['lane'], outcome.get('reason')) == ('progressed', 'A', None), outcome
     assert outcome.get('cloud_refusal') != 'repeat_success'

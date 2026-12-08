@@ -58,7 +58,7 @@ def test_legacy_whole_retry_matches_only_the_identical_complete_cohort(runtime):
     assert all_sources['source_sig'] != stored['source_sig']
     assert same['held'] and same['attempts'] == 3 and not pending['A']
     _, subset, pending = readiness._pending(led.db, 1, CFG, now=clock.wall, source_keys=[1])
-    assert not subset['held'] and subset['attempts'] == 0 and pending['A']
+    assert not subset['held'] and subset['attempts'] == 0 and not pending['A']  # no usable scan evidence yet
     assert document(led, state.PROGRESS) == stored
 
 
@@ -91,7 +91,7 @@ def test_new_source_does_not_rearm_retry_of_the_frozen_old_subset(runtime):
     _, same, pending = readiness._pending(led.db, 1, CFG, now=clock.wall, source_keys=[1])
     assert same == stored and not pending['A']
     _, new, pending = readiness._pending(led.db, 1, CFG, now=clock.wall, source_keys=[1, 2])
-    assert new['attempts'] == 0 and not new['held'] and pending['A']
+    assert new['attempts'] == 0 and not new['held'] and not pending['A']  # no usable scan evidence yet
     # Selection is read-only: a new input neither deletes the older failure nor
     # releases any generation quota or financial receipt.
     assert document(led, state.PROGRESS) == stored

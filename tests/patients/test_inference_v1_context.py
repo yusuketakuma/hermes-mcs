@@ -425,8 +425,8 @@ def test_single_indivisible_oversized_value_is_explicitly_held_without_http_or_e
     scan = json.loads(scan_row['content'])
     assert scan['failure'] == 'patient_context_unsplittable_assertion' and scan['held'] is True
     waiting = step(runtime)
-    # R3 lets the overview lane advance around the held source; it must not scan that source.
-    assert waiting['status'] == 'progressed' and waiting['lane'] == 'A'
+    # A held source alone is not evidence for lane A; it must not scan that source either.
+    assert (waiting['status'], waiting.get('reason')) == ('deferred', 'patient_context_waiting'), waiting
     assert calls == []
     for _ in range(8):
         step(runtime)
