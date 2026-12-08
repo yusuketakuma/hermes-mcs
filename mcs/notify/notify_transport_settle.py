@@ -181,6 +181,7 @@ def settle_attempt_tx(db, attempt, render, result, now,
     aid = attempt["attempt_id"]
     card = (card_row(db, render["card_id"])
             if render["card_id"] is not None else None)
+    operator_hold = result == "not_sent" and error_code == "channel_external_shared"
     db.execute(
         "UPDATE notification_delivery_attempts SET state=?,"
         "message_id=?,error_code=?,finished_at=? WHERE attempt_id=?",
@@ -191,18 +192,25 @@ def settle_attempt_tx(db, attempt, render, result, now,
         "UPDATE notification_render_parts SET state=?,remote_id=?,"
         "error_code=?,attempt_id=?,updated_at=? WHERE delivery_id=? "
         "AND part_id='card'",
-        (result, message_id, error_code, aid, now,
+        ("held" if operator_hold else result, message_id, error_code, aid, now,
          render["delivery_id"]))
     if result != "delivered":
         if render["transport"] == "discord":
             _settle_group_dependents(db, render, "card", result, aid, error_code, now)
         # dependent parts have nothing to attach to — 'held' honestly
         # marks them planned-but-blocked instead of pending forever
-        db.execute(
-            "UPDATE notification_render_parts SET state='held',"
-            "updated_at=? WHERE delivery_id=? AND state='pending' "
-            "AND kind IN ('thread','body_part','attachment_part','file_group')",
-            (now, render["delivery_id"]))
+        if operator_hold:
+            db.execute(
+                "UPDATE notification_render_parts SET state='held',error_code=?,"
+                "updated_at=? WHERE delivery_id=? AND state='pending' "
+                "AND kind IN ('thread','body_part','attachment_part','file_group')",
+                (error_code, now, render["delivery_id"]))
+        else:
+            db.execute(
+                "UPDATE notification_render_parts SET state='held',"
+                "updated_at=? WHERE delivery_id=? AND state='pending' "
+                "AND kind IN ('thread','body_part','attachment_part','file_group')",
+                (now, render["delivery_id"]))
     elif '"file_group"' in (render["spec_json"] or ""):
         # the card surface's file group fans out from this same
         # factual receipt — members and the anchor settle with the
@@ -215,7 +223,7 @@ def settle_attempt_tx(db, attempt, render, result, now,
         db.execute(
             "UPDATE notification_renders SET state=?,updated_at=? "
             "WHERE delivery_id=?",
-            (result, now, render["delivery_id"]))
+            ("held" if operator_hold else result, now, render["delivery_id"]))
     if result == "delivered" and card is not None:
         applied = card["applied_render_rev"]
         conflict = False
@@ -254,22 +262,27 @@ def settle_attempt_tx(db, attempt, render, result, now,
         cov = "delivered"
     elif result == "not_sent":
         if card is not None:
-            state, unbind_mid = _not_sent_state(db, card, render,
-                                              error_code)
-            db.execute(
-                """UPDATE notification_cards SET delivery_state=?,
-                     message_id=?, thread_id=?, thread_state=?,
-                     last_delivery_error=?, updated_at=?
-                   WHERE card_id=?""",
-                (state,
-                 None if unbind_mid else card["message_id"],
-                 # the thread lived under the bound message — once the
-                 # message is proven gone its thread binding is stale
-                 # and must not carry into the re-created card
-                 None if unbind_mid else card["thread_id"],
-                 "none" if unbind_mid else card["thread_state"],
-                 error_code, now, card["card_id"]))
-        cov = "unbind"
+            if operator_hold:
+                db.execute(
+                    "UPDATE notification_cards SET last_delivery_error=?,updated_at=? "
+                    "WHERE card_id=?", (error_code, now, card["card_id"]))
+            else:
+                state, unbind_mid = _not_sent_state(db, card, render,
+                                                  error_code)
+                db.execute(
+                    """UPDATE notification_cards SET delivery_state=?,
+                         message_id=?, thread_id=?, thread_state=?,
+                         last_delivery_error=?, updated_at=?
+                       WHERE card_id=?""",
+                    (state,
+                     None if unbind_mid else card["message_id"],
+                     # the thread lived under the bound message — once the
+                     # message is proven gone its thread binding is stale
+                     # and must not carry into the re-created card
+                     None if unbind_mid else card["thread_id"],
+                     "none" if unbind_mid else card["thread_state"],
+                     error_code, now, card["card_id"]))
+        cov = "keep" if operator_hold else "unbind"
     else:  # unknown — never auto-resend; waits for reconcile/resolve
         if card is not None and card["delivery_state"] not in (
                 "revoked", "delivered"):

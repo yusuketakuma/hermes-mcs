@@ -7,6 +7,7 @@ import time
 import config_edit
 import slack_channel_setup as setup
 import slack_summary_channel as summary_channel
+from .channel_kind import channel_ext_shared
 from .wire import single_attempt
 
 
@@ -24,11 +25,6 @@ async def _call(client, method, **kwargs):
             return {'ok': False, 'error': 'response_unknown'}
     return response
 
-
-def channel_ext_shared(value) -> bool:
-    """Slack Connect or Enterprise Grid cross-workspace shared channel."""
-    return isinstance(value, dict) and (
-        value.get('is_shared') is True or value.get('is_ext_shared') is True)
 
 
 def _channel(value, channel_id, user, *, private=True):

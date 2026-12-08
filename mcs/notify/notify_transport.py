@@ -108,7 +108,7 @@ def apply_transport_begin_tx(ledger, req, cfg, now, specs, unlinks) -> dict:
     if reason is None:
         db.execute(
             "UPDATE notification_renders SET state='sending',"
-            "updated_at=? WHERE delivery_id=? AND state='queued'",
+            "updated_at=? WHERE delivery_id=? AND state IN ('queued','held')",
             (now, req["delivery_id"]))
     reissued = []
     if reason in ("urgent_thread_changed", "history_notification_disabled"):
@@ -200,6 +200,14 @@ def _unlink_spec(ledger, delivery_id, transport) -> None:
         os.unlink(os.path.join(
             notify_spool.notify_dirs(notify_spool.data_root(ledger))[transport + "_render"],
             str(delivery_id) + ".json"))
+def _channel_external_hold(db, render) -> bool:
+    """A render parked only because its Slack channel was externally shared."""
+    return render["state"] == "held" and db.execute(
+        "SELECT 1 FROM notification_render_parts WHERE delivery_id=? "
+        "AND part_id='card' AND state='held' AND error_code='channel_external_shared' LIMIT 1",
+        (render["delivery_id"],)).fetchone() is not None
+
+
 def _begin_check(db, req, cfg) -> str | None:
     if not notify_scope.interactive_enabled(cfg):
         return "interactive_off"
@@ -226,7 +234,7 @@ def _begin_check(db, req, cfg) -> str | None:
         return "scope_mismatch"
     if render["state"] == "cancelled":
         return "render_cancelled"
-    if render["state"] != "queued":
+    if render["state"] != "queued" and not _channel_external_hold(db, render):
         return "not_queued"
     card = card_row(db, render["card_id"]) \
         if render["card_id"] is not None else None

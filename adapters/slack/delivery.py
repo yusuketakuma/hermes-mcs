@@ -16,7 +16,7 @@ from adapters.common.spec import post_scoped, reply_card_key, token_map
 from adapters.common.worker import SendNotAdmitted, WorkspaceDeliveryWorker as _BaseWorker
 
 from .cards import render, validate
-from .provision import channel_ext_shared
+from .channel_kind import conversation_kind
 from .delivery_files import SlackFileParts, _file_problem
 from .emoji_text import slack_emoji_pattern
 from .presentation import escape_mrkdwn, mention_ids, thread_part_blocks
@@ -118,6 +118,7 @@ class SlackCardAdapter:
         self._bot_id = ""
         self._bot_user_id = ""
         self._names: OrderedDict = OrderedDict()
+        self._channel_kinds = {}
 
     async def display_name(self, uid):
         """The member's Slack display (or real) name via users.info —
@@ -183,22 +184,7 @@ class SlackCardAdapter:
         client = self._client
         for channel_id in sorted(routes.channel_ids(self._settings, "slack")):
             kind = "unverified"
-            try:
-                response = await asyncio.wait_for(
-                    client.conversations_info(channel=channel_id), timeout=10)
-                data = _payload(response)
-                channel = data.get("channel") if data.get("ok") is True else None
-                if isinstance(channel, dict):
-                    if channel_ext_shared(channel):
-                        kind = "external_shared"
-                    elif channel.get("is_im") is True or channel_id.startswith("D"):
-                        kind = "dm"
-                    elif channel.get("is_private") is True:
-                        kind = "private"
-                    else:
-                        kind = "public"
-            except Exception:
-                pass
+            kind = await conversation_kind(client, channel_id)
             kinds[channel_id] = kind
             if kind in ("public", "unverified"):
                 # operator-actionable diagnostic: kind + opaque ID only.
@@ -365,6 +351,18 @@ class DeliveryWorker(SlackFileParts, _BaseWorker):
 
     def _validate_spec(self, spec):
         validate(spec)
+
+    async def _fresh_claim(self, path, spec, now):
+        """A channel held at bind time is not even begun while that worker lives.
+
+        The spec stays readable for the next bind; the runner holds its render
+        after the first factual pre-HTTP receipt instead of spending resend budget.
+        """
+        delivery = spec.get("delivery") if isinstance(spec, dict) else None
+        channel = (delivery or {}).get("channel_id") or self._settings["channel_id"]
+        if isinstance(channel, str) and self._sender.channel_hold(channel):
+            return None
+        return await super()._fresh_claim(path, spec, now)
 
     def _retry_gate(self, spec):
         """RETRY_ALLOWED for one send: the current authority, logged

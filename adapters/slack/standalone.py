@@ -412,6 +412,8 @@ async def send(root, target, payload):
         problem = await _identity(client, settings)
         if problem:
             return {"result": "not_sent", "error_code": problem}
+        if await conversation_kind(client, settings["channel_id"]) == "external_shared":
+            return {"result": "not_sent", "error_code": "channel_external_shared"}
         try:
             # Slack parses explicit <!channel>/<@U…> even with parse=none.
             text, extra = payload["text"], {}
