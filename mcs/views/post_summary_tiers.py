@@ -6,6 +6,13 @@ import re
 
 from post_summary import _VITAL_LABEL, _field_text, _within_budget, hearsay_source
 
+# parting line inside the summary, above the original-check rows. It must never
+# equal notify_render.SECTION_RULE: notify_parts.py partitions the card body on the
+# first SECTION_RULE line and adapters/lineworks treat that exact line as the
+# structural boundary, so reusing it would split the summary itself. The dashed
+# glyph also reads as a lighter, inner parting next to the solid structural rules.
+SUMMARY_RULE = '\u2508' * 8
+
 
 @dataclass(frozen=True)
 class TierItem:
@@ -181,11 +188,13 @@ def _text(row, zone):
 
 def _covered_by_shown(row, shown_rows):
     """Whether a candidate row only restates what a confirmed row already shows:
-    its line for the same subject contains, or is contained in, the confirmed line.
-    Rows sharing one evidence quote still differ when their wording differs."""
+    same subject, same negation, and its line contains, or is contained in, the
+    confirmed line. A negation mismatch is a contradiction cue and always stays."""
     text = _field_text(row)
     for srow in shown_rows:
         if row.subject != srow.subject:
+            continue
+        if bool((row.state or {}).get('negated')) != bool((srow.state or {}).get('negated')):
             continue
         stext = _field_text(srow)
         if text and stext and (text in stext or stext in text):
@@ -267,7 +276,7 @@ def zone_lines(zones, clarity=False):
     for zone in zones:
         if clarity and zone.key == 'unverified' and lines:
             # the confirmed output sits above one rule line; the original-check rows below it
-            lines.append('─' * 12)
+            lines.append(SUMMARY_RULE)
         if zone.key in (_ACTION, _CONDITIONAL):
             lines.extend(f'{zone.label} {item.text}' for item in zone.items)
             continue

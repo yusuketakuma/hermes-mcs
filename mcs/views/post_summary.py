@@ -165,7 +165,7 @@ def _row(index, domain, kind, fields, body, quotes, *, subject='patient', time=N
 
 
 
-def _recheck(item, body, surface, subject, check_polarity=True):
+def _recheck(item, body, surface, subject):
     """``(status, negated)`` resolved from the current body when a stored candidate
     re-proves itself at read time, else None.
 
@@ -174,11 +174,7 @@ def _recheck(item, body, surface, subject, check_polarity=True):
     it, a definite person axis agrees with the row's subject (an unattributed
     clause keeps the room's default reading), the period is not uncertain, a
     stored period agrees, and the target-bound polarity reads definite and agrees
-    with a stored negation. Anything missing, ambiguous or disagreeing fails closed.
-    ``check_polarity=False`` (relayed requests) proves only that the written action is
-    really written: an imperative's surface is the content itself, so the assertion
-    polarity scan does not apply. A surface the scan still reads as negated fails
-    closed, since a negation cannot be shown on a request line."""
+    with a stored negation. Anything missing, ambiguous or disagreeing fails closed."""
     evidence = item.get('evidence') if isinstance(item.get('evidence'), str) else ''
     if not evidence.strip() or not body:
         return None
@@ -200,16 +196,14 @@ def _recheck(item, body, surface, subject, check_polarity=True):
     if stored in ('current', 'past', 'planned', 'conditional') and stored != source_status:
         return None
     polarity = source_polarity(body, span[0], span[1], target_end=target_end)
-    if polarity is True and not check_polarity:
-        return None
     if polarity is True and 'negated' in item and not item.get('negated'):
         return None
-    if check_polarity and (polarity is None or ('negated' in item and bool(item.get('negated')) != (polarity is True))):
+    if polarity is None or ('negated' in item and bool(item.get('negated')) != (polarity is True)):
         return None
     return source_status, polarity is True
 
 
-def _request_rows(llm, v1, body, clarity=False):
+def _request_rows(llm, v1, body):
     rows = []
     for index, item in enumerate(_items(llm, 'requests')):
         if not isinstance(item, dict) or not (item.get('to') or item.get('action')):
@@ -217,8 +211,6 @@ def _request_rows(llm, v1, body, clarity=False):
         verification = 'candidate' if item_unverified(item) else 'confirmed'
         fields = {key: item.get(key) for key in ('to', 'from', 'action', 'due', 'due_text', 'condition')
                   if item.get(key) not in (None, '')}
-        if clarity and verification == 'candidate' and _recheck(item, body, item.get('action'), 'patient', check_polarity=False) is not None:
-            verification = 'confirmed'
         rows.append(_row(index, 'request_instruction_progress', str(item.get('kind') or 'request'),
                          fields, body, (item.get('evidence'), item.get('action'), item.get('condition'), item.get('due_text')),
                          time=item.get('due') or item.get('due_text'),
@@ -545,7 +537,7 @@ def post_summary_from_documents(v1=None, llm=None, *, body='', patient_name=None
     if selected_facts is None:
         selected_facts = bool(llm)
     context = (body or '', patient_name, default_subject)
-    rows = [*_request_rows(llm, v1, body, clarity), *_vital_rows(llm, v1, context, selected_facts), *_lab_rows(llm, context),
+    rows = [*_request_rows(llm, v1, body), *_vital_rows(llm, v1, context, selected_facts), *_lab_rows(llm, context),
             *_symptom_rows(llm, v1, context, clarity), *_med_rows(llm, v1, context), *_event_rows(llm, v1, context, selected_facts, clarity),
             *_plan_rows(v1, context), *_canonical_rows(llm, context), *_patient_context_rows(llm, context)]
     if isinstance(sender, str) and sender.strip():

@@ -3,6 +3,7 @@ re-verification of candidate rows, the ❔ zone cleanup and the rule line partin
 it from the confirmed output. Fully synthetic fixtures only."""
 import post_summary
 import post_summary_tiers
+from post_summary_tiers import SUMMARY_RULE
 
 
 def _frame(llm, body, **kwargs):
@@ -98,27 +99,30 @@ def test_label_only_event_stays_candidate():
     assert any('原文で確かめる' in line for line in _tiered(post, _BODY))
 
 
-def test_verbatim_request_confirms():
+def test_verbatim_request_stays_candidate_even_when_fully_written():
+    # requests are outside read-time re-verification: the validator's reasons
+    # (foreign target, wording mismatch, adjacent cancellation, condition/due
+    # mismatch) cannot be re-judged from the surface alone
     post = _post(symptoms=[], requests=[
         {'to': '薬剤師', 'kind': 'request', 'action': '一包化の確認',
          'evidence': '一包化の確認をお願いします', 'unverified': True}])
     lines = _tiered(post, _BODY)
-    assert not any('原文で確かめる' in line for line in lines)
+    assert any('原文で確かめる' in line for line in lines)
 
 
 def test_rule_line_parts_confirmed_output_from_check_zone():
     post = _post()  # one confirming symptom; add a staying candidate
     post['symptoms'].append({'text': 'めまい', 'evidence': '昨夜から咳があります', 'unverified': True})
     lines = _tiered(post, _BODY)
-    assert '─' * 12 in lines
-    rule = lines.index('─' * 12)
+    assert SUMMARY_RULE in lines
+    rule = lines.index(SUMMARY_RULE)
     assert any('原文で確かめる' in line for line in lines[rule + 1:])
     assert not any('原文で確かめる' in line for line in lines[:rule])
 
 
 def test_no_rule_line_without_check_zone():
     lines = _tiered(_post(), _BODY)
-    assert '─' * 12 not in lines
+    assert SUMMARY_RULE not in lines
 
 
 def test_no_rule_line_without_clarity():
@@ -126,7 +130,7 @@ def test_no_rule_line_without_clarity():
     post['symptoms'].append({'text': 'めまい', 'evidence': '昨夜から咳があります', 'unverified': True})
     frame = _frame(post, _BODY, clarity=False)
     lines, _ = post_summary_tiers.render_tiered(frame, clarity=False)
-    assert '─' * 12 not in lines
+    assert SUMMARY_RULE not in lines
     assert any('原文で確かめる' in line for line in lines)
 
 
@@ -170,10 +174,37 @@ def test_within_budget_keeps_tiered_with_rule_line():
     lines, zones = post_summary_tiers.render_tiered(
         _frame(_padded_post(10), _BODY, clarity=True), clarity=True, max_chars=1000)
     assert zones != ()
-    assert '─' * 12 in lines
+    assert SUMMARY_RULE in lines
 
 
-def test_negated_surface_never_confirms_a_request():
-    body = '合成です。一包化の確認はしないでください。'
-    item = {'to': '薬剤師', 'action': '一包化の確認', 'evidence': '一包化の確認はしないでください', 'unverified': True}
-    assert post_summary._recheck(item, body, '一包化の確認', 'patient', check_polarity=False) is None
+def test_negation_mismatch_candidate_survives_next_to_confirmed_negation():
+    # candidate 発熱 (not negated) inside confirmed 発熱なし is a contradiction cue, never suppressed
+    post = _post(symptoms=[
+        {'text': '発熱', 'evidence': '発熱はありません', 'negated': True},
+        {'text': '発熱', 'unverified': True}])
+    lines = _tiered(post, _BODY)
+    assert any('発熱なし' in line for line in lines)
+    assert any('原文で確かめる' in line for line in lines)
+
+
+def test_summary_rule_never_collides_with_structural_section_split():
+    # notify_parts.py partitions the card body on the first SECTION_RULE line and
+    # adapters/lineworks/cards.py matches that exact line: the in-summary parting
+    # line must be a different string, and the original body must stay whole on its side
+    import notify_render  # noqa: PLC0415
+    assert SUMMARY_RULE != notify_render.SECTION_RULE
+    lines = _tiered(_post(), _BODY)  # confirming symptom only; add a staying candidate for the parting line
+    post = _post()
+    post['symptoms'].append({'text': 'めまい', 'evidence': '昨夜から咳があります', 'unverified': True})
+    lines = _tiered(post, _BODY)
+    assert SUMMARY_RULE in lines
+    assert notify_render.SECTION_RULE not in lines
+    original = 'ここから原文です。昨夜から咳があります。頭痛はありません。'
+    body = '\n'.join(lines) + '\n' + notify_render.SECTION_RULE + '\n' + original
+    header, divider, original_side = body.partition('\n' + notify_render.SECTION_RULE + '\n')
+    assert divider
+    assert original_side == original
+    assert SUMMARY_RULE in header
+    assert '原文で確かめる' in header
+    structural = [line for line in body.split('\n') if line == notify_render.SECTION_RULE]
+    assert len(structural) == 1
