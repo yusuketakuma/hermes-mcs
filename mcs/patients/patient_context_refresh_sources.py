@@ -270,7 +270,8 @@ def _select_scan_rows(rows):
     def best(candidates):
         return max(candidates, key=lambda row: _scan_choice_rank(row[1], row[2], row[0]), default=None)
     base = best([row for row in rows if row[2].get("improvement") is not True])
-    improvement = best([row for row in rows if row[2].get("improvement") is True])
+    improvement_rows = [row for row in rows if row[2].get("improvement") is True]
+    improvement = max(improvement_rows, key=lambda row: row[0], default=None)
     active = base
     if improvement is not None:
         idoc = improvement[1]
@@ -549,16 +550,36 @@ def _scan_dropped(scan):
 def _scan_publishable(scan):
     """Whether this source no longer blocks publication, while quality rules stay unchanged.
 
-    A usable scan is publishable. A scan that failed, is held, or verifiably dropped
-    part of its items is publishable only as an explicit gap: its facts stay unread,
-    and the display counts the source as unreflected. An incomplete scan with no such
-    settled outcome still blocks publication."""
+    A usable scan is publishable. A scan that failed or is held is publishable only
+    as an explicit gap whose facts stay unread. A scan that verifiably dropped part
+    of its items keeps the facts that passed validation, while the display counts
+    the source as unreflected. An incomplete scan with no such settled outcome
+    still blocks publication."""
     if _scan_usable(scan):
         return True
     gap = bool(scan.get("failure") or scan.get("held") or _scan_dropped(scan))
     return bool(gap and not scan.get("_quality_block") and not scan.get("_quality_held")
                 and scan.get("quality_state") not in ("held", "failed")
                 and not patient_context_refresh_state.quality_unsettled(scan.get("quality_state")))
+
+
+def _scan_improvement_signal_stale(scan, cfg):
+    """Whether a completed improvement checkpoint belongs to an older retry signal."""
+    meta = scan.get("_source_meta") if isinstance(scan.get("_source_meta"), dict) else {}
+    return meta.get("improvement_signal") != patient_context_refresh_state._improvement_signal(cfg)
+
+
+def _scan_improvement_candidate(scan, route, cfg):
+    """The improvement row lane B should continue, or ``{}`` when a new signal restarts it."""
+    if not _scan_improvement_due(scan, route, cfg):
+        return None
+    improvement = scan.get("_improvement_scan") or {}
+    if improvement.get("complete"):
+        if (not _scan_audit_settled(improvement)
+                or not _scan_improvement_signal_stale(improvement, cfg)):
+            return None
+        return {}
+    return improvement
 
 
 def _scan_improvement_due(scan, route, cfg):
@@ -656,7 +677,7 @@ def guard_cloud_sources(ledger, pid, sources, route, *, cfg, deadline):
 
 def _scan_fact_excluded(scan):
     """A scan whose settled gap must never leak the source's facts into an overview."""
-    return bool(scan.get("failure") or scan.get("held") or _scan_dropped(scan)
+    return bool(scan.get("failure") or scan.get("held")
                 or scan.get("_quality_block") or scan.get("_quality_held")
                 or scan.get("quality_state") in ("held", "failed"))
 

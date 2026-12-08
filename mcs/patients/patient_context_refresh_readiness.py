@@ -655,24 +655,31 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
                             and meta.get("provider") != snapshot["route"]["provider"]
                             and meta.get("local_fallback") is not True)
     scan_evidence_ready = not scans or any(patient_context_refresh_sources._scan_usable(scan) for scan in scans)
-    local_ready = (not quality_required
-                   or (source_keys is not None or snapshot["acquisition"]["complete"]) and snapshot["dependencies"]["complete"]
-                   and patient_context_refresh_state._sources_intact(snapshot["sources"]) and snapshot["attachment_coverage"]["complete"]
-                   and scan_evidence_ready
-                   and all(patient_context_refresh_sources._scan_publishable(scan) for scan in scans))
+    local_ready = (scan_evidence_ready
+                   and (not quality_required
+                        or (source_keys is not None or snapshot["acquisition"]["complete"]) and snapshot["dependencies"]["complete"]
+                        and patient_context_refresh_state._sources_intact(snapshot["sources"]) and snapshot["attachment_coverage"]["complete"]
+                        and all(patient_context_refresh_sources._scan_publishable(scan) for scan in scans)))
     cloud_ready = local_ready and all(patient_context_refresh_sources._scan_publishable(scan) for scan in required_scans)
     snapshot["unfinished"] = bool(summary_needed or cloud_summary_needed or not snapshot["acquisition"]["complete"]
         or snapshot.get('source_coverage', {}).get('unreflected')
         or not snapshot["dependencies"]["complete"] or not patient_context_refresh_state._sources_intact(snapshot["sources"])
         or not snapshot["attachment_coverage"]["complete"] or any(not patient_context_refresh_sources._scan_ready(scan) for scan in required_scans))
+    improvement_work = [patient_context_refresh_sources._scan_improvement_candidate(scan, snapshot["route"], cfg)
+                        for scan in scans]
+    improvement_audit = [scan.get("_improvement_scan") or {} for scan in scans]
     pending = {"A": (summary_needed or cloud_summary_needed and cloud_ready) and local_ready and _ready(summary_wait, now, cfg),
-               "B": any(not scan.get("complete") and _ready(scan, now, cfg) for scan in required_scans),
+               "B": any(not scan.get("complete") and _ready(scan, now, cfg) for scan in required_scans)
+                    or any(work is not None and _ready(work, now, cfg) for work in improvement_work),
                "C": any(scan.get("complete") and _ready(scan, now, cfg)
                         and (not patient_context_refresh_sources._scan_ready(scan)
                              # An estimate reads no key and asks nothing: a due question counts as work.
                              and (recheck["source"] or estimate or not patient_context_refresh_sources._reask_due(scan))
                              or recheck["source"] and scan.get("_audit_skipped"))
-                        for scan in scans)}
+                        for scan in scans)
+                    or any(improvement.get("complete") and _ready(improvement, now, cfg)
+                           and not patient_context_refresh_sources._scan_audit_settled(improvement)
+                           for improvement in improvement_audit)}
     return snapshot, progress, pending
 
 

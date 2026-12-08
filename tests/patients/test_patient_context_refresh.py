@@ -1889,3 +1889,68 @@ def test_reopened_failure_is_retried_before_untried_backlog_without_blocking_it(
     retry_at = next(i for i, body in enumerate(scan_bodies) if '再試行する' in body)
     backlog_at = next(i for i, body in enumerate(scan_bodies) if '未走査の古い' in body)
     assert retry_at < backlog_at
+
+
+def _mark_latest_scan_dropped(led, *, old_generation=True):
+    row = led.db.execute('SELECT artifact_id,content FROM artifacts WHERE kind=? AND project_id=1 ORDER BY artifact_id DESC LIMIT 1',
+                         (patient_context_refresh_state.SCAN,)).fetchone()
+    doc = json.loads(row['content'])
+    doc['dropped'] = {'unsupported': 1, 'invalid': 0}
+    if old_generation:
+        doc['retry_generation'] = patient_context_refresh_state.RETRY_GENERATION - 1
+    led.db.execute('UPDATE artifacts SET content=? WHERE artifact_id=?', (json.dumps(doc), row['artifact_id']))
+    led.db.commit()
+    return row['artifact_id']
+
+
+def test_dropped_completed_scan_uses_passed_facts_and_counts_unreflected(runtime):
+    led, _, _ = runtime
+    seed(led)
+    finish(runtime)
+    _mark_latest_scan_dropped(led, old_generation=False)
+    view = patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
+    assert view is not None and view['facts']
+    assert view['coverage']['unreflected'] >= 1 and view['coverage']['partial']
+
+
+def test_completed_dropped_scan_rebuilds_in_low_priority_and_keeps_old_scan_visible(runtime):
+    led, clock, _ = runtime
+    seed(led)
+    finish(runtime)
+    _mark_latest_scan_dropped(led)
+    snapshot, _, pending = patient_context_refresh_readiness._pending(led.db, 1, CFG, now=None)
+    assert pending['B'] and snapshot['sources']
+    result = step(runtime)
+    assert result['status'] == 'progressed' and result['lane'] == 'B'
+    view = patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
+    assert view is not None and view['facts']
+    assert view['coverage']['unreflected'] >= 1
+
+
+def test_rejected_improvement_waits_for_its_own_signal_change():
+    cfg = dict(CFG)
+    signal = patient_context_refresh_state._improvement_signal(cfg)
+    scan = {'complete': True, 'dropped': {'unsupported': 1, 'invalid': 0},
+            'checks': patient_context_refresh_state._checks(),
+            'retry_generation': patient_context_refresh_state.RETRY_GENERATION,
+            'retry_model': 'synthetic'}
+    improvement = {'complete': True, 'audited': True,
+                   '_source_meta': {'improvement_signal': signal}}
+    active = {**scan, '_improvement_scan': improvement}
+    assert patient_context_refresh_sources._scan_improvement_candidate(active, {'provider': None}, cfg) is None
+    stale = {**improvement, '_source_meta': {'improvement_signal': ['old']}}
+    active = {**scan, '_improvement_scan': stale}
+    assert patient_context_refresh_sources._scan_improvement_candidate(active, {'provider': None}, cfg) == {}
+
+
+def test_improvement_signal_changes_the_unit_but_plain_rows_keep_theirs():
+    meta = {'source_sig': 'a' * 64, 'contract': {'facts': 1},
+            'provenance': {'backend': 'local', 'model': 'm', 'profile': None},
+            'source_occurrence': {'source_binding': 'b' * 64}}
+    plain = patient_context_refresh_state._stored_unit_key(meta, [0, 1])
+    signalled = patient_context_refresh_state._stored_unit_key(
+        {**meta, 'improvement': True, 'improvement_signal': ['new']}, [0, 1])
+    other = patient_context_refresh_state._stored_unit_key(
+        {**meta, 'improvement': True, 'improvement_signal': ['other']}, [0, 1])
+    assert plain == '6d6cfefe7af038ec3ab71ce1a9f3bc5c8f01af7f2eeaf9066259306d57c1145e'
+    assert signalled != plain and signalled != other

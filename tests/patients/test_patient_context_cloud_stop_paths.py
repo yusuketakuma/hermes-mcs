@@ -9,6 +9,7 @@ import pytest
 
 import anthropic_client
 import cloud_backlog
+import cloud_backlog_codes
 import cloud_client
 import cloud_inference
 import cloud_policy
@@ -609,7 +610,7 @@ def test_overview_reuse_of_cloud_scans_does_not_rescan_or_replace_them(runtime, 
     assert not (set(scans) & replaced)
     assert all(row_meta.get('invalidated') is not True for _, row_meta in _scan_rows(ledger) if row_meta.get('provider'))
 
-def test_superseded_request_is_never_resent_when_cloud_returns(runtime, real_cloud, monkeypatch):
+def test_reused_cloud_scan_is_not_resent_or_replaced_when_cloud_returns(runtime, real_cloud, monkeypatch):
     ledger, clock, local_calls = runtime
     cfg, posts = real_cloud
     paid, scans, count = _cloud_context(runtime, real_cloud)
@@ -628,7 +629,7 @@ def test_superseded_request_is_never_resent_when_cloud_returns(runtime, real_clo
             clock.mono += quota.INTERVAL
     else:
         pytest.fail(repr((outcome, readiness.inference_coverage(ledger.db, 1, cfg)['status'])))
-    # No replaced request was sent again, and the patient is not left behind the old cloud scan.
+    # The reused completed scan is not sent or replaced again, and the patient is not left behind it.
     assert len(posts) == count and _usage(ledger) == paid and _dispositions(ledger) == replaced
     assert readiness.inference_coverage(ledger.db, 1, cfg)['complete']
     assert readiness.context_view_input(ledger.db, 1, cfg=cfg)
@@ -1353,12 +1354,10 @@ def test_removed_cloud_settings_with_an_unreadable_key_file_never_wait_for_the_c
     assert not state._route(cfg, 1)['provider']
     # Nothing would come back from a cloud this configuration does not ask. The completed
     # scan is evidence without asking that cloud again, so no scan wait or local rescan appears.
-    for _ in range(2):
-        outcome = step(runtime, cfg=cfg)
-        assert outcome['status'] in ('progressed', 'deferred', 'complete'), outcome
-        assert outcome.get('reason') != 'patient_context_cloud_not_sent'
-        assert outcome.get('cloud_refusal') != 'repeat_success'
-        clock.mono += 61
+    outcome = step(runtime, cfg=cfg)
+    assert (outcome['status'], outcome['lane']) == ('progressed', 'A'), outcome
+    assert outcome.get('reason') != 'patient_context_cloud_not_sent'
+    assert outcome.get('cloud_refusal') != 'repeat_success'
     assert not _local_sources(local_calls) and readiness.context_view_input(ledger.db, 1, cfg=cfg)
     # A new input of the same patient is finished locally like any other.
     seed(ledger, body=CHANGED)
@@ -1780,6 +1779,15 @@ def test_completed_cloud_scan_keeps_paid_history_protection_when_cloud_settings_
     assert seen is not None, 'the paid-history guard did not run'
     assert (seen['status'], seen['reason'], seen['cloud_refusal']) == (
         'deferred', 'patient_context_cloud_not_sent', 'repeat_success'), seen
+    assert seen['history_stop'] == 'env_file_unreadable', seen
+    assert seen['history_guard_match'] == 'logical_equal' and seen['history_unit_key_cmp'] == 'same'
+    record = cloud_backlog_codes._context_pass_observation(seen)
+    assert record['history_stop'] == 'env_file_unreadable'
+    assert {key: record[key] for key in record if key.startswith('history_')} == {
+        key: seen[key] for key in seen if key.startswith('history_')}
+    forged = cloud_backlog_codes._context_pass_observation({**seen, 'history_stop': 'synthetic/raw',
+                                                      'history_primary_reason': 'synthetic raw'})
+    assert forged['history_stop'] == 'unclassified' and forged['history_primary_reason'] == 'unknown'
     # The scan itself is not rerun or replaced: its completed rows stay valid, no paid
     # request is repeated, and the already published context remains readable.
     assert readiness.context_view_input(ledger.db, 1, cfg=cfg)

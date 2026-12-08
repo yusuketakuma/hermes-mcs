@@ -231,18 +231,17 @@ def _work_sources(u):
     if lane == "B" and u.source is None:
         for candidate in usable_sources:
             active = scans.get(context_plan.source_key(candidate), {})
-            if not patient_context_refresh_sources._scan_improvement_due(
-                    active, snapshot["route"], cfg):
+            improvement = patient_context_refresh_sources._scan_improvement_candidate(
+                active, snapshot["route"], cfg)
+            if improvement is None:
                 continue
-            improvement = active.get("_improvement_scan") or {}
-            if improvement.get("complete"):
-                continue                    # a rejected replacement waits for the next signal
             if improvement and not patient_context_refresh_readiness._ready(improvement, u.now, cfg):
                 continue
             meta["source_sig"] = context_plan.source_signature(candidate)
             meta["original_source_sig"] = context_plan.original_source_signature(candidate)
             meta["source_key"] = context_plan.source_key(candidate)
             meta["improvement"] = True
+            meta["improvement_signal"] = patient_context_refresh_state._improvement_signal(cfg)
             u.saved, u.source = improvement, candidate
             u.source = next(context_queries.patient_context_sources(
                 ledger.db, pid, mid=context_plan.source_key(candidate), cfg=cfg), None)
@@ -276,7 +275,8 @@ def _work_scan(u):
     # (its replaced cloud units keep their own keys).
     local_unit = not route["provider"] or saved.get("_source_meta", {}).get("local_fallback") is True
     prior_unit = patient_context_refresh_state._unit_key(meta["source_sig"], planned_span, meta["contract"],
-        route["provider"], route["local_model"] if local_unit else None, u.selected_occurrence, meta.get("improvement"))
+        route["provider"], route["local_model"] if local_unit else None, u.selected_occurrence,
+        meta.get("improvement"), meta.get("improvement_signal"))
     del planned
     if ledger.db.execute("SELECT 1 FROM artifacts WHERE kind=? AND project_id=? AND "
             + current_meta_pred("meta", target=patient_context_refresh_state.CURRENT_VERSION)
