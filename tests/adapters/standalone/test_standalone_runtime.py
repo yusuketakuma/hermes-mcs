@@ -121,13 +121,13 @@ def test_system_destination_retains_identity_and_grants(tmp_path, transport, sec
 
 @pytest.mark.parametrize("transport,target", [
     ("discord", "discord:1000000000000000001"),
-    ("slack", "slack:C0SYNTH")])
+    ("slack", "slack:C0SYNTH00")])
 @pytest.mark.parametrize("shared", ["notify", "summary"])
 def test_system_destination_overlapping_a_patient_destination_stays_patient_bearing(
         tmp_path, transport, target, shared):
     cfg = write_root(tmp_path, interactive="off", target=target)
     if transport == "slack":
-        cfg["notify"]["slack"]["channel_id"] = "C0SYNTH"
+        cfg["notify"]["slack"]["channel_id"] = "C0SYNTH00"
     if shared == "summary":
         target = ("discord:1000000000000000007" if transport == "discord"
                   else "slack:C0SUMMARY")

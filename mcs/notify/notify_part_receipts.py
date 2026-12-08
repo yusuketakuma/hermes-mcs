@@ -184,6 +184,16 @@ def settle_part_receipt(db, req, now) -> dict:
                     db, render, part["part_id"], req["result"],
                     req.get("remote_id"), req.get("attempt_id"),
                     req.get("error_code"), now)
+        if req["result"] == "not_sent" \
+                and req.get("error_code") == "channel_external_shared":
+            # The channel-wide hold applies to every later dependent part,
+            # whether the first refused part was the thread check or a body.
+            db.execute(
+                "UPDATE notification_render_parts SET state='held',"
+                "error_code=?,updated_at=? WHERE delivery_id=? AND idx>? "
+                "AND state='pending' AND kind IN "
+                "('body_part','attachment_part','file_group')",
+                (req["error_code"], now, render["delivery_id"], part["idx"]))
         if part["kind"] == "thread":
             # the durable path carries the card's thread binding —
             # same contract apply_thread_receipt holds for legacy
