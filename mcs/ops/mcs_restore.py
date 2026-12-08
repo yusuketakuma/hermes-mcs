@@ -375,6 +375,31 @@ def _validate_member_evidence(
     return members_hash, homecare_identity
 
 
+def _expired_override_ok(value) -> bool:
+    """Strict redacted shape of the age/loss boundary written for an approved old generation."""
+    if not isinstance(value, dict) or set(value) != {
+            "created_at", "last_successful_run", "preview_at",
+            "created_age_seconds", "source_age_seconds", "max_rpo_seconds",
+            "data_after_last_successful_run_not_in_bundle", "possible_missing_range"}:
+        return False
+    missing = value["possible_missing_range"]
+    def finite_or_none(item):
+        return item is None or (type(item) in (int, float) and finite_number(item))
+    return (type(value["created_at"]) in (int, float)
+            and finite_number(value["created_at"]) and value["created_at"] > 0
+            and finite_or_none(value["last_successful_run"])
+            and type(value["preview_at"]) in (int, float)
+            and finite_number(value["preview_at"]) and value["preview_at"] > 0
+            and finite_or_none(value["created_age_seconds"])
+            and finite_or_none(value["source_age_seconds"])
+            and type(value["max_rpo_seconds"]) is int and value["max_rpo_seconds"] > 0
+            and value["data_after_last_successful_run_not_in_bundle"] is True
+            and isinstance(missing, dict) and set(missing) == {
+                "after_last_successful_run", "through_preview_at"}
+            and missing["after_last_successful_run"] is True
+            and missing["through_preview_at"] == value["preview_at"])
+
+
 def _binding(path, fd, source_sha256, *, static=True) -> Binding:
     if not valid_hash(source_sha256):
         raise RestoreConsentError("restore_source_sha256_required")
@@ -383,13 +408,17 @@ def _binding(path, fd, source_sha256, *, static=True) -> Binding:
     legacy_keys = {"v", "sha256", "plain_sha256", "verified_at", "inventory",
                    "restore_pending", "attachment_payloads_included"}
     extended_keys = legacy_keys | {"backup_format"}
-    if not isinstance(report, dict) or set(report) not in (legacy_keys, extended_keys):
+    expired_keys = extended_keys | {"expired_generation_override"}
+    if not isinstance(report, dict) or set(report) not in (legacy_keys, extended_keys, expired_keys):
         raise RestoreConsentError("restore_metadata_mismatch")
     if set(report) == legacy_keys:
         format_ok = type(report["v"]) is int and report["v"] == 1
     else:
         format_ok = (type(report["v"]) is int and report["v"] == 2
                      and report.get("backup_format") in (1, 3))
+    if "expired_generation_override" in report and not _expired_override_ok(
+            report["expired_generation_override"]):
+        raise RestoreConsentError("restore_metadata_mismatch")
     # literal on purpose: the consent gate spells out held_restore.report's keys
     if (not format_ok
             or report["sha256"] != source_sha256

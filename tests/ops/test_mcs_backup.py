@@ -762,6 +762,29 @@ def test_expired_generation_requires_explicit_human_receipt_path(world, tmp_path
     assert "synthetic disaster recovery" not in json.dumps(state)
 
 
+def test_expired_generation_restore_can_complete_adoption(world, tmp_path, monkeypatch):
+    receipt = _create(world)
+    monkeypatch.setattr(backup.time, "time", lambda: NOW + 86401)
+    parent = tmp_path / "expired-adoption"
+    parent.mkdir(mode=0o700)
+    target = parent / "data"
+
+    report = backup.restore(receipt["bundle"], receipt["sha256"], world[3],
+                            lambda: KEY, destination=str(target), allow_expired=True)
+
+    assert report["expired_generation_override"]["data_after_last_successful_run_not_in_bundle"] is True
+    plan = mcs_restore.plan(str(target), source_sha256=receipt["sha256"])
+    approval = mcs_restore.approve(
+        str(target), source_sha256=receipt["sha256"], plan_sha256=plan["plan_sha256"],
+        confirm_human=True, actor="synthetic-owner", reason="synthetic expired recovery reviewed",
+        custody_ref="synthetic-custody", delivery_policy="hold_all")
+    resumed = mcs_restore.resume(
+        str(target), receipt_sha256=approval["receipt_sha256"], confirm_human=True,
+        actor="synthetic-owner", reason="synthetic expired recovery reviewed")
+    assert resumed["writers_resumed"] is True
+    assert mcs_restore.writers_resumed(str(target)) is True
+
+
 def test_missing_successful_run_cannot_claim_rpo(world):
     with closing(sqlite3.connect(world[0])) as db:
         db.execute("DELETE FROM runs")
