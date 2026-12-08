@@ -1548,9 +1548,8 @@ def test_followup_answer_is_dropped_when_route_died_since_click(tmp_path):
     asyncio.run(scenario())
 
 
-# Regression: every ephemeral chunk — first or later, with or without
-# blocks — opts out of mrkdwn/link parsing exactly like the thread posts,
-# so ~5mg~ or *中止* in clinical text can never render as strikethrough/bold.
+# Regression: every ephemeral chunk rides verbatim plain_text blocks, so
+# ~5mg~ or *中止* in clinical text can never render as strikethrough/bold.
 def test_ephemeral_answers_never_parse_mrkdwn(tmp_path):
     async def scenario():
         actions, app, reg, dirs = fixture(tmp_path)
@@ -1563,8 +1562,12 @@ def test_ephemeral_answers_never_parse_mrkdwn(tmp_path):
                    [{"project_id": 123, "text": "~5mg~ *中止* " * 400}]))
         await actions.sweep_followups()
         assert len(app.client.messages) > 1
-        assert all(m["mrkdwn"] is False and m["parse"] == "none"
+        assert all("mrkdwn" not in m and "parse" not in m
                    and m["link_names"] is False for m in app.client.messages)
+        assert all(block["text"]["type"] == "plain_text"
+                   for m in app.client.messages for block in m["blocks"]
+                   if block["type"] == "section")
+        assert "~5mg~ *中止*" in json.dumps(app.client.messages, ensure_ascii=False)
     asyncio.run(scenario())
 
 
