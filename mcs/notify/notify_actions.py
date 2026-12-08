@@ -384,11 +384,21 @@ def _stamp_command_id(click_command_id: str) -> str:
 
 
 def _act_page(db, base, card, tok, tok_params, cfg, now, specs) -> dict:
+    page = tok_params.get("page")
     if tok["need_ui_rev"] is not None \
             and tok["need_ui_rev"] != card["ui_revision"]:
+        try:
+            state = json.loads(card["ui_state"] or "{}")
+        except (TypeError, ValueError):
+            state = {}
+        if state.get("page") == page:
+            # A double click can arrive after the first click already moved
+            # the card to this token's target page. That replay is the same
+            # view decision, not a request to reuse stale surrounding UI.
+            return {**base, "outcome": "applied", "action": "page",
+                    "page": page, "absorbed": True}
         return {**base, "outcome": "rejected", "error": "stale_ui",
                 "hint": "refresh"}
-    page = tok_params.get("page")
     content = card_content(db, card, cfg=cfg)
     if type(page) is not int or not 0 <= page < content["pages"]:
         return {**base, "outcome": "rejected", "error": "bad_page"}
