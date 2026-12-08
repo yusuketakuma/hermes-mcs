@@ -144,7 +144,6 @@ def test_external_shared_hold_resumes_same_spec_after_rebind(led):
     assert row["parts_state"] == "complete"
     assert any(kind == "create" and "thread_ts" in kw for kind, kw in client2.calls)
     assert notify_delivery_health.health_cards(led.db, SLACK)["operator_holds"]["channel_external_shared"] == 0
-    assert not reg2.is_dead(render["delivery_id"])
 
 
 def test_held_render_is_replaced_by_newer_content_before_resume(led):

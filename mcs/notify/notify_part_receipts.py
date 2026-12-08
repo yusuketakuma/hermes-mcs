@@ -237,7 +237,8 @@ def settle_part_receipt(db, req, now) -> dict:
                 db.execute(
                     "UPDATE notification_render_parts SET state='held',"
                     "error_code=?,updated_at=? WHERE delivery_id=? AND idx>? "
-                    "AND state='pending' AND kind IN "
+                    "AND (state='pending' OR (state='held' AND error_code='channel_external_shared')) "
+                    "AND kind IN "
                     "('body_part','attachment_part','file_group')",
                     (req.get("error_code") if req.get("error_code") == "channel_external_shared" else None,
                      now, render["delivery_id"], part["idx"]))
