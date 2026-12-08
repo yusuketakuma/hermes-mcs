@@ -280,6 +280,21 @@ def test_patient_context_rows_use_verified_evidence_details_subject_time_and_neg
     assert '昼食は半分程度。食形態は刻み食。' in text and '（食形態:刻み食）' not in text
 
 
+def test_patient_context_rows_use_the_extraction_generation_axis():
+    body = '次回の訪問診療予定日：12/10\n体温は36.5℃です。'
+    llm = {'patient_context': [{'category': 'nutrition', 'text': '体温は36.5℃です。',
+                                'evidence': '体温は36.5℃です。', 'subject': 'patient'}]}
+
+    def status(version):
+        frame = post_summary.post_summary_from_documents({}, llm, body=body, extract_version=version)
+        row = next(row for group in frame.groups for row in group.rows if row.kind == 'patient_context')
+        return row.state['status']
+
+    assert status(None) == 'planned'
+    assert status(11) == 'planned'
+    assert status(12) == 'current'
+
+
 def test_reported_lab_date_without_sampling_date_is_not_measurement_time():
     frame = post_summary.post_summary_from_documents({}, {
         'labs': [{'name': 'CRP', 'value': 5.2, 'unit': 'mg/dL', 'measured_on': '11月29日',

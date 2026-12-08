@@ -136,7 +136,7 @@ def _ambiguous_context(body, anchor, target_end, subject):
     return bool(correction), bool(ambiguous_subject)
 
 
-def _contradictory_event(body, anchor, target_end, subject, kind):
+def _contradictory_event(body, anchor, target_end, subject, kind, *, axis_version=11):
     """Hold opposing assertions in one sentence or an explicit adjacent contrast."""
     if subject == 'unknown' or kind not in _DIRECT:
         return False
@@ -157,7 +157,7 @@ def _contradictory_event(body, anchor, target_end, subject, kind):
     matches = [m for m in candidates if _EVENT_IDENTITY.get(m.group(), m.group()) == identity]
     phases = {}
     for index, match in enumerate(matches):
-        owner, phase = source_axes(body, match.start(), match.end(), default='unknown')
+        owner, phase = source_axes(body, match.start(), match.end(), default='unknown', axis_version=axis_version)
         if owner != subject or phase not in ('current', 'past'):
             continue
         _, stop = _clause(body, match.start(), match.end())
@@ -205,7 +205,7 @@ _GLOBAL_CONTEXT = re.compile(
 
 
 def context_clean(body, start, end, *, kind=None, subject=None,
-                  status=None, negated=None, detail=None):
+                  status=None, negated=None, detail=None, axis_version=11):
     """True when the quote's whole context is a clean assertion.
 
     The sentences the quote touches — plus one neighbour sentence on each
@@ -266,7 +266,7 @@ def context_clean(body, start, end, *, kind=None, subject=None,
         if scanned > _EVENT_CANDIDATE_LIMIT:
             return False
         owner, phase = source_axes(body, match.start(), match.end(),
-                                   default='unknown')
+                                   default='unknown', axis_version=axis_version)
         if owner != subject or phase != status:
             continue
         _, clause_end = _clause(body, match.start(), match.end())
@@ -364,7 +364,7 @@ def _record_attribute_bound(quote, value, kind, match, target_end, *, actor=Fals
         pos = i + 1
 
 
-def validate_record(item, body):
+def validate_record(item, body, *, axis_version=11):
     """Keep a typed candidate even when its semantic or quotation support is unresolved."""
     if not isinstance(item, dict) or item.get('kind') not in EVENT_KINDS:
         return None
@@ -430,13 +430,13 @@ def validate_record(item, body):
                                    target_end - start, actor=actor):
             result[field] = value.strip()
     _, clause_end = _clause(body, anchor, target_end)
-    actual_subject, actual_status = source_axes(body, anchor, target_end, default='unknown')
+    actual_subject, actual_status = source_axes(body, anchor, target_end, default='unknown', axis_version=axis_version)
     actual_negated = _polarity(body, anchor, clause_end, target_end, actual_status)
     if item['kind'] == 'exam' and re.fullmatch(OUTPATIENT_CUE, match.group()):
         # Arrival alone does not prove that an examination took place.
         unresolved = True
     correction, ambiguous_subject = _ambiguous_context(body, anchor, target_end, actual_subject)
-    if correction or _contradictory_event(body, anchor, target_end, actual_subject, item['kind']):
+    if correction or _contradictory_event(body, anchor, target_end, actual_subject, item['kind'], axis_version=axis_version):
         actual_status, actual_negated, unresolved = 'unknown', None, True
     if ambiguous_subject:
         actual_subject, unresolved = 'unknown', True
@@ -459,14 +459,14 @@ def validate_record(item, body):
     return result
 
 
-def normalize_events(events, records, body, *, cues):
+def normalize_events(events, records, body, *, cues, axis_version=11):
     """Return safe enum projection, retained records and malformed-item count."""
     clean, dropped = [], 0
     if records is not None and not isinstance(records, list):
         dropped += 1
         records = []
     for item in records or []:
-        record = validate_record(item, body)
+        record = validate_record(item, body, axis_version=axis_version)
         if record is None:
             dropped += 1
         else:
@@ -490,7 +490,7 @@ def normalize_events(events, records, body, *, cues):
         for match in matches:
             start, end = _clause(body, match.start(), match.end())
             record = validate_record({'kind': kind, 'evidence': body[start:end],
-                                      'span': {'start': start, 'end': end}}, body)
+                                      'span': {'start': start, 'end': end}}, body, axis_version=axis_version)
             if record is not None:
                 clean.append(record)
     unique, seen = [], set()
@@ -532,7 +532,7 @@ def project_piece_records(document, records, piece, body, source_offset=None):
     return projected
 
 
-def canonical_record(fact, evidence, *, disputed=False):
+def canonical_record(fact, evidence, *, disputed=False, axis_version=11):
     """Project canonical event axes using existing evidence coordinates, without a source body."""
     statement = fact.get('statement') or ''
     kinds = [kind for kind, cue in _DIRECT.items() if cue.search(statement)]
@@ -572,12 +572,12 @@ def canonical_record(fact, evidence, *, disputed=False):
     if match is not None:
         if kind == 'exam' and re.fullmatch(OUTPATIENT_CUE, match.group()):
             mismatch = True
-        source_subject, source_status = source_axes(quote, match.start(), target_end, default='unknown')
+        source_subject, source_status = source_axes(quote, match.start(), target_end, default='unknown', axis_version=axis_version)
         if source_subject != subject:
             subject = 'unknown'
         source_negated = _polarity(quote, match.start(), len(quote), target_end, source_status)
         mismatch = mismatch or source_negated is None or source_negated != negated
-        if _contradictory_event(quote, match.start(), target_end, source_subject, kind):
+        if _contradictory_event(quote, match.start(), target_end, source_subject, kind, axis_version=axis_version):
             status, negated, mismatch = 'unknown', None, True
         elif source_status == 'unknown':
             status, mismatch = 'unknown', True

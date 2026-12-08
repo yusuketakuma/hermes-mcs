@@ -54,6 +54,26 @@ def test_detail_retains_context_despite_current_canonical_and_aggregate_has_coun
     assert all(record["project_id"] == 1 for record in detail["records"])
 
 
+def test_detail_source_does_not_expose_the_extract_generation(tmp_path):
+    import patient_context_view
+
+    db = _db(tmp_path, (1,))
+    body = '次回の訪問診療予定日：12/10\n本人は退院しました。'
+    db.db.execute("UPDATE messages SET body_text=? WHERE message_id=1", (body,))
+    db.db.commit()
+    item = {'category': 'course', 'text': '本人は退院しました。',
+            'evidence': body, 'subject': 'patient'}
+    _artifact(db, 'extract_llm', 1, {'patient_context': [item]},
+              {'hash': _hash_of(db, 1), 'extract_version': 12})
+    row = read_model.read_model(db.db, scope='detail', project_id=1)['records'][0]
+    assert 'extract_version' not in row['patient_context'][0]['source']
+    ev = patient_context_view.evidence(db.db, 1)
+    assert 'extract_version' not in ev['items'][0]
+    assert patient_context_view.transition_course(ev)['items'][0]['anchor_kind'] == 'reported'
+    assert patient_context_view.transition_course(ev, db=db.db)['items'][0]['anchor_kind'] == 'patient_current'
+    db.close()
+
+
 @pytest.mark.parametrize("fault", ["edited", "deleted", "foreign_project", "corrupt", "invalidated", "wrong_quote", "bad_category"])
 def test_noncurrent_or_invalid_context_never_enters_view(context_db, fault):
     db = context_db

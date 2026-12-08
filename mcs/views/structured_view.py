@@ -760,9 +760,11 @@ def _summary(db, mid, *, drug_candidates, plain, request_first, grouped, tiered)
         urgent = [line for line in lines
                   if line not in free_text and line.startswith(('🚨', '緊急度:', '急ぎの確認依頼'))]
         unsupported = any(line.startswith(('服薬管理（', '閾値超過の測定値')) for line in lines)
+        extract_version = (mcs_queries.current_message_extract_version(db, "extract_llm", mid)
+                           if db is not None else None)
         frame = post_summary.post_summary_from_documents(
             v1, llm, body=body or "", patient_name=patient_name, default_subject=default,
-            legacy_lines=lines, selected_facts=selected is not None)
+            legacy_lines=lines, selected_facts=selected is not None, extract_version=extract_version)
         if tiered:
             import post_summary_tiers
             # the summary sentence leads; 要点 restates the rows below it, so it only stands in for a missing summary
