@@ -173,7 +173,10 @@ def test_fit_item_field_shrinks_as_last_resort(led):
 
 def test_card_thread_shows_structured_lines(led, tmp_path):
     """A message renders its structured block under a header, not its body."""
-    _seed_thread(led)
+    body_marker = "合成の投稿本文XQ7"
+    _patient(led, 1)
+    _msg(led, 100, 1, body=body_marker)
+    _msg(led, 101, 1, parent=100, body=body_marker + "の返信")
     _extract(led, 100, {"v": 1, "symptoms": ["疼痛", "悪寒"],
                         "rx_actions": [{"action": "start",
                                         "ctx": "オキシコドン"}]})
@@ -192,7 +195,7 @@ def test_card_thread_shows_structured_lines(led, tmp_path):
     # the header line remains alongside the structured block; the raw
     # body itself stays off the card (📄本文表示 serves it)
     assert any("職員" in t for t in texts) and not any(
-        "本文" in t for t in texts)
+        body_marker in t for t in texts)
 
 
 def test_card_thread_structured_per_message(led, tmp_path):
