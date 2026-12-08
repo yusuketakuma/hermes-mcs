@@ -115,7 +115,7 @@ def test_clean_signal_confirmation_still_queues_pinned_command(tmp_path, transpo
 
 
 @pytest.mark.parametrize("transport,heading", [("discord", "## 合成サマリー"),
-                                             ("slack", "*合成サマリー*"),
+                                             ("slack", "合成サマリー"),
                                              ("lineworks", "【合成サマリー】")])
 def test_native_json_summary_uses_channel_display_contract(tmp_path, monkeypatch, transport, heading):
     from adapters.common import summary

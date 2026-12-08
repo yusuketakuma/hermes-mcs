@@ -660,7 +660,7 @@ def test_external_rehold_mid_resume_has_no_duplicate_parts(led, tmp_path):
                 for _ in range(10):
                     await worker.tick()
                     _drain(led, world.root)
-            except RuntimeError:
+            except (RuntimeError, asyncio.CancelledError):
                 if not expect_crash:
                     raise
         finally:
@@ -675,7 +675,7 @@ def test_external_rehold_mid_resume_has_no_duplicate_parts(led, tmp_path):
     async def stop_after_second_body(claim, part, ctx):
         await original_attempt(claim, part, ctx)
         if part["part_id"] == "body:0002":
-            raise RuntimeError("synthetic stop after second body")
+            raise asyncio.CancelledError("synthetic stop after second body")
 
     worker_private._attempt_part = stop_after_second_body
     asyncio.run(run_worker(sender_private, worker_private, expect_crash=True))
