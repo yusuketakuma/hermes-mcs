@@ -60,6 +60,8 @@ def test_held_part_keeps_spec_for_resume(led):
     body = led.db.execute("SELECT part_id FROM notification_render_parts WHERE delivery_id=? "
                           "AND kind='body_part' ORDER BY idx LIMIT 1", (render["delivery_id"],)).fetchone()[0]
     with led.db:
+        led.db.execute("UPDATE notification_renders SET state='delivered' WHERE delivery_id=?",
+                       (render["delivery_id"],))
         led.db.execute("UPDATE notification_render_parts SET state='held',error_code='channel_external_shared' "
                        "WHERE delivery_id=? AND part_id=?", (render["delivery_id"], body))
     spec = Path(notify_spool.notify_dirs(notify_spool.data_root(led))["discord_render"]) / (
