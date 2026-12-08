@@ -36,6 +36,31 @@ def scan_schema():
     return {"categories": sorted(CATEGORIES), "detail_keys": sorted(DETAIL_KEYS)}
 
 
+def scan_response_schema():
+    """The strict local response schema of one scan answer."""
+    detail = {"type": "object", "additionalProperties": False,
+              "properties": {"key": {"type": "string", "enum": sorted(DETAIL_KEYS)},
+                             "value": {"type": "string"}, "evidence": {"type": "string"}},
+              "required": ["key", "value", "evidence"]}
+    item = {"type": "object", "additionalProperties": False,
+            "properties": {"category": {"type": "string", "enum": sorted(CATEGORIES)},
+                           "text": {"type": "string"}, "evidence": {"type": "string"},
+                           "subject": {"type": "string", "enum": ["patient", "family", "other", "unspecified"]},
+                           "details": {"type": "array", "items": detail}},
+            "required": ["category", "text", "evidence", "subject", "details"]}
+    return {"type": "object", "additionalProperties": False,
+            "properties": {"patient_context": {"type": "array", "items": item}},
+            "required": ["patient_context"]}
+
+
+def summary_response_schema():
+    """The strict local response schema of a summary selection."""
+    return {"type": "object", "additionalProperties": False,
+            "properties": {"fact_ids": {"type": "array", "items": {"type": "string"},
+                                        "minItems": 1, "maxItems": 12, "uniqueItems": True}},
+            "required": ["fact_ids"]}
+
+
 def scan_plan(source, saved):
     """Choose one chunk (chunks, cursor, saved, already-found items); quoted text alone never proves fact coverage."""
     split = saved.get("split", 0)
@@ -73,6 +98,8 @@ def split_scan(source, saved, cursor):
 
 def _checked_item(item, chunk):
     """(grounded item, None) or (None, fixed refusal reason) for one scan item."""
+    if _shape_invalid(item):
+        return None, "not_verbatim_or_invalid"
     valid = context_items({"patient_context": [item]}, chunk)
     if not valid:
         return None, "not_verbatim_or_invalid"
@@ -95,6 +122,83 @@ def grounded_items(answer, chunk):
     """The items of a refused answer that pass the same checks on their own."""
     return [valid for valid in (_checked_item(item, chunk)[0]
                                 for item in answer.get("patient_context") or []) if valid]
+
+
+def _shape_invalid(item) -> bool:
+    """Whether a refused item violates the fixed answer shape rather than only grounding."""
+    if not isinstance(item, dict) or set(item) - {"category", "text", "evidence", "subject", "details"}:
+        return True
+    if not isinstance(item.get("category"), str) or item["category"] not in CATEGORIES:
+        return True
+    if not isinstance(item.get("text"), str) or not isinstance(item.get("evidence"), str):
+        return True
+    if item.get("subject") not in ("patient", "family", "other", "unspecified"):
+        return True
+    details = item.get("details", [])
+    if not isinstance(details, list):
+        return True
+    return any(not isinstance(detail, dict) or set(detail) - {"key", "value", "evidence", "refers_to"}
+               or detail.get("key") not in DETAIL_KEYS
+               or not isinstance(detail.get("value"), str) or not isinstance(detail.get("evidence"), str)
+               for detail in details)
+
+
+def partial_scan_items(answer, chunk):
+    """(valid items, dropped counts) of one refused answer, without item text."""
+    valid, dropped = [], {"unsupported": 0, "invalid": 0}
+    for item in answer.get("patient_context") or []:
+        if _shape_invalid(item):
+            dropped["invalid"] += 1
+            continue
+        checked, _ = _checked_item(item, chunk)
+        if checked is not None:
+            if checked not in valid:
+                valid.append(checked)
+        else:
+            dropped["unsupported"] += 1
+    return valid, {key: count for key, count in dropped.items() if count}
+
+
+def partial_repair_items(first_answer, repair_answer, chunk):
+    """Valid union and dropped counts after a bounded repair, without item text."""
+    valid = []
+    for answer in (first_answer, repair_answer):
+        for item in grounded_items(answer, chunk):
+            if item not in valid:
+                valid.append(item)
+    dropped = {"unsupported": 0, "invalid": 0}
+    repair_items = repair_answer.get("patient_context") or []
+    first_grounded = grounded_items(first_answer, chunk)
+    accounted = set()
+    for row in rejected_items(first_answer, chunk):
+        index = row["index"]
+        replacement = repair_items[index] if index < len(repair_items) else None
+        replacement_checked = (_checked_item(replacement, chunk)[0]
+                               if replacement is not None else None)
+        if (replacement_checked is not None and replacement_checked not in first_grounded):
+            accounted.add(index)
+            continue
+        first_items = first_answer.get("patient_context") or []
+        original = first_items[index] if index < len(first_items) else None
+        dropped["invalid" if _shape_invalid(original) else "unsupported"] += 1
+        accounted.add(index)
+    for index, item in enumerate(repair_items):
+        if index in accounted:
+            continue
+        if _shape_invalid(item):
+            dropped["invalid"] += 1
+        elif _checked_item(item, chunk)[0] is None:
+            dropped["unsupported"] += 1
+    return valid, {key: count for key, count in dropped.items() if count}
+
+
+def rejected_counts(answer, chunk):
+    """Fixed rejected-item reason counts, without item text."""
+    counts = {}
+    for row in rejected_items(answer, chunk):
+        reason = row["reason"]
+        counts[reason] = counts.get(reason, 0) + 1
+    return counts
 
 
 def scan_items(answer, chunk):
