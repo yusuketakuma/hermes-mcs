@@ -12,7 +12,6 @@
   "refs": [
     "mcs/notify/notify_render.py",
     "mcs/notify/notify_card_identity.py",
-    "mcs/notify/notify_card_renders.py",
     "tests/notify/test_notify_batch.py"
   ]
 }
