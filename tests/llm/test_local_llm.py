@@ -13,6 +13,7 @@ import json
 import os
 import threading
 import time
+import urllib.error
 
 import pytest
 
@@ -708,8 +709,10 @@ def test_bounded_request_logs_one_allowlisted_metric_line(monkeypatch):
     assert row["predicted_n"] == 12
     assert row["finish_reason"] == "stop"
     assert type(row["seconds"]) in (int, float) and row["seconds"] >= 0
+    assert row["prompt_ms"] == 30 and row["predicted_ms"] == 20
     assert set(row) <= {"event", "ts", "route", "seconds", "status",
                         "prompt_n", "cache_n", "predicted_n",
+                        "prompt_ms", "predicted_ms",
                         "finish_reason", "error"}
     encoded = json.dumps(row, ensure_ascii=False)
     assert secret not in encoded
@@ -814,3 +817,67 @@ def test_emit_call_record_appends_one_json_line_to_run_log(monkeypatch):
     assert os.path.basename(data_dir) == "data"
     assert payload.endswith(b"\n") and payload.count(b"\n") == 1
     assert json.loads(payload.decode("utf-8")) == record
+
+
+_CHAT_BODY = {"messages": [{"role": "user", "content": "synthetic"}]}
+
+
+def _failing_wire(monkeypatch, error):
+    def fail(endpoint, method, body, timeout, api_key=None, deadline=None):
+        raise error
+
+    monkeypatch.setattr(local_llm.bounded_http, "bounded_http_request", fail)
+
+
+@pytest.mark.parametrize("error,kind", [
+    (local_llm.bounded_http.NotSentTimeout("synthetic"), "not_sent"),
+    (ConnectionRefusedError("synthetic"), "unreachable"),
+    (urllib.error.URLError(ConnectionRefusedError("synthetic")), "unreachable"),
+    (ValueError("request_invalid"), "invalid"),
+    (TimeoutError("synthetic"), "transport"),
+    (OSError("synthetic"), "transport"),
+])
+def test_bounded_request_failure_record_tells_unsent_and_refused_from_transport(
+        monkeypatch, error, kind):
+    captured = []
+    monkeypatch.setattr(local_llm, "_emit_call_record", captured.append)
+    _failing_wire(monkeypatch, error)
+    with local_llm.call_route("extract"):
+        with pytest.raises(type(error)):
+            local_llm.bounded_request(local_llm.ENDPOINT, "POST", _CHAT_BODY, 5)
+    row, = captured
+    assert row["error"] == kind and row["status"] is None
+    assert row["prompt_n"] is None and row["predicted_n"] is None
+
+
+@pytest.mark.parametrize("error", [
+    local_llm.bounded_http.NotSentTimeout("synthetic"),
+    ConnectionRefusedError("synthetic"),
+    urllib.error.URLError(ConnectionRefusedError("synthetic")),
+    TimeoutError("synthetic"),
+    OSError("synthetic"),
+])
+def test_wire_failure_kind_matches_chat_error_kind(error):
+    def request_fn(*_a):
+        raise error
+
+    out = {}
+    assert local_llm.chat("p", request_fn=request_fn, error_out=out) is None
+    assert out["kind"] == local_llm._wire_failure_kind(error)
+
+
+def test_bounded_request_survives_a_failing_metric_sink(monkeypatch):
+    def broken(record):
+        raise RuntimeError("synthetic sink failure")
+
+    monkeypatch.setattr(local_llm, "_emit_call_record", broken)
+    raw = json.dumps(_response("{}")).encode()
+    monkeypatch.setattr(local_llm.bounded_http, "bounded_http_request",
+                        lambda *a, **k: (200, {"x": "y"}, raw))
+    assert local_llm.bounded_request(local_llm.ENDPOINT, "POST", _CHAT_BODY, 5) \
+        == (200, {"x": "y"}, raw)
+    refused = ConnectionRefusedError("synthetic")
+    _failing_wire(monkeypatch, refused)
+    with pytest.raises(ConnectionRefusedError) as caught:
+        local_llm.bounded_request(local_llm.ENDPOINT, "POST", _CHAT_BODY, 5)
+    assert caught.value is refused

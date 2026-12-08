@@ -696,6 +696,9 @@ def _emit_call_record(record: dict) -> None:
             print("local_llm_call_log_failed", file=sys.stderr, flush=True)
 
 
+_METRIC_TIMINGS = ("prompt_n", "cache_n", "predicted_n", "prompt_ms", "predicted_ms")
+
+
 def _record_wire_call(start: float, body, status=None, raw: bytes | None = None,
                       error: str | None = None) -> None:
     if not isinstance(body, dict) or not isinstance(body.get("messages"), list):
@@ -703,8 +706,7 @@ def _record_wire_call(start: float, body, status=None, raw: bytes | None = None,
     record = {"event": "local_llm_call", "ts": round(time.time(), 3),
               "route": _metric_route(), "seconds": round(time.monotonic() - start, 3),
               "status": status if type(status) is int else None,
-              "prompt_n": None, "cache_n": None, "predicted_n": None,
-              "finish_reason": None}
+              **dict.fromkeys(_METRIC_TIMINGS), "finish_reason": None}
     if error is not None:
         record["error"] = error
     if raw is not None:
@@ -714,7 +716,7 @@ def _record_wire_call(start: float, body, status=None, raw: bytes | None = None,
             payload = None
         if isinstance(payload, dict):
             timings = _timings_dict(payload.get("timings")) or {}
-            for key in ("prompt_n", "cache_n", "predicted_n"):
+            for key in _METRIC_TIMINGS:
                 record[key] = timings.get(key)
             choices = payload.get("choices")
             if isinstance(choices, list) and choices and isinstance(choices[0], dict):
@@ -723,6 +725,22 @@ def _record_wire_call(start: float, body, status=None, raw: bytes | None = None,
         _emit_call_record(record)
     except Exception:
         pass
+
+
+def _wire_failure_kind(error: BaseException) -> str:
+    """Metric label of a failed ``bounded_http_request``.
+
+    ``not_sent``/``unreachable``/``transport`` match the kinds ``chat``
+    reports on its exception path (its text is pinned, so it keeps its
+    own copy). ``invalid`` is a request ``bounded_http`` rejected while
+    validating it, before any worker started, so nothing was sent."""
+    if isinstance(error, bounded_http.NotSentTimeout):
+        return "not_sent"
+    if isinstance(getattr(error, "reason", error), ConnectionRefusedError):
+        return "unreachable"
+    if isinstance(error, ValueError):
+        return "invalid"
+    return "transport"
 
 
 def bounded_request(endpoint: str, method: str, body, timeout: float,
@@ -734,10 +752,10 @@ def bounded_request(endpoint: str, method: str, body, timeout: float,
     try:
         status, headers, raw = bounded_http.bounded_http_request(
             endpoint, method, body, timeout, api_key=None, deadline=deadline)
-    except Exception:
+    except Exception as error:
         if method == "POST":
             with suppress(Exception):
-                _record_wire_call(start, body, error="transport")
+                _record_wire_call(start, body, error=_wire_failure_kind(error))
         raise
     if method == "POST":
         with suppress(Exception):
