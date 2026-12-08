@@ -74,6 +74,16 @@ def _agent_pid(label: str, unknown: int | None = None) -> int | None:
     return int(m.group(1)) if m else None
 
 
+def _wait_stopped(label: str, until: float) -> bool:
+    """Wait out temporary launchctl print failures; only a confirmed absent
+    label is stopped. An unknown answer at the deadline fails closed."""
+    while time.monotonic() < until:
+        if _agent_pid(label, unknown=-1) is None:
+            break
+        time.sleep(0.5)
+    return _agent_pid(label, unknown=-1) is None
+
+
 def _stray_drainer_pids() -> list[int] | None:
     """Same-uid python processes running the drainer scripts — the
     pattern requires an interpreter argv0 so editors, test runners and
@@ -143,11 +153,7 @@ def _quiesce_for_mode(mode: str) -> list[str]:
     for label in service_contract.RESIDENT_LABELS:
         _run(["launchctl", "bootout", f"gui/{_uid()}/{label}"])
         deadline = time.monotonic() + 15
-        while time.monotonic() < deadline:
-            if _agent_pid(label, unknown=-1) is None:
-                break
-            time.sleep(0.5)
-        if _agent_pid(label, unknown=-1) is not None:
+        if not _wait_stopped(label, deadline):
             raise UpdateError(f"drainer_stop_failed: {label}")
         stopped.append(label)
     # stray sweep: helpers may have spawned drainers outside launchd
@@ -238,11 +244,7 @@ def restart_agents(bounce: bool = True) -> list[str]:
         for label in service_contract.RESIDENT_LABELS:
             _run(["launchctl", "bootout", f"gui/{_uid()}/{label}"])
             until = min(deadline, time.monotonic() + 15)
-            while time.monotonic() < until:
-                if _agent_pid(label, unknown=-1) in (None, -1):
-                    break
-                time.sleep(0.5)
-            if _agent_pid(label, unknown=-1) is not None:
+            if not _wait_stopped(label, until):
                 problems.append(f"drainer_stop_failed:{label}")
         if problems:
             return problems

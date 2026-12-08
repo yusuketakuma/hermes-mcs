@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "更新時のサービス再起動が launchctl の一時失敗で停止待ちを打ち切らない",
+  "summary": "Hermes モードの更新で、launchctl print がタイムアウトなどで一時的に結果を返せなくても、ドレーナーが停止したと誤認せず停止待ちを続けます。1回の一時失敗で更新が drainer_stop_failed に失敗し、常駐処理が停止したまま残る確率を下げます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "launchctl print の終了コード124や起動失敗127は「不明」として待機を続け、サービス不在を示す113だけを停止済みとして扱います。",
+    "停止待ちの期限と最終確認は変わりません。期限まで不明または起動中なら、これまでどおり drainer_stop_failed で失敗します。",
+    "quiesce と restart_agents に重複していた停止待ちを共通処理へそろえました。"
+  ],
+  "refs": [
+    "mcs/ops/update/update_services.py",
+    "tests/ops/test_mcs_update_services.py"
+  ]
+}
