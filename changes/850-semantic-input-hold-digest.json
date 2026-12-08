@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "意味解析の入力待ちジョブが同じ状態で繰り返し実行される問題を修正",
+  "summary": "候補・監査入力が変わっていない確定的な入力待ちジョブは、入力の digest が変わるか最長6時間が過ぎるまで実処理へ選ばれません。入力が変わった場合は従来どおり再開し、試行回数は消費しません。",
+  "upgrade": "追加操作は不要です。既存の待機ジョブは次回の意味解析 backlog 処理から自動で適用されます。",
+  "details": [
+    "監査入力と修復候補に関係する semantic artifact の状態を digest 化し、永続 scheduler state に保持します。患者本文や秘密値は保存しません。",
+    "digest が同じままのジョブは1時間ごとの確認だけを行い、実際の意味解析処理は最長6時間まで抑制します。",
+    "Jev の有償リクエストを使った処理、deadline、generation 検証、従来の試行回数会計は変更しません。"
+  ],
+  "refs": [
+    "mcs/semantic/semantic_drain.py",
+    "mcs/semantic/semantic_due_selection.py",
+    "mcs/semantic/semantic_scheduler_state.py",
+    "tests/semantic/test_free_defer_backoff.py"
+  ]
+}

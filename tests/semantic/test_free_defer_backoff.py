@@ -17,6 +17,7 @@ import anthropic_client
 import cloud_policy
 import cloud_request_guard
 import semantic_drain
+import semantic_due_selection
 import semantic_job_processor
 import semantic_job_summary
 import semantic_llm
@@ -138,6 +139,50 @@ def test_paid_or_llm_unavailable_defer_keeps_minute_and_slot(jobs_db, monkeypatc
     row = _row(jobs_db, held)
     assert row['attempts'] == 0
     assert row['next_try'] == row['updated_at'] + 60
+
+
+def _make_due(db, job_id):
+    with db.db:
+        db.db.execute("UPDATE fetch_jobs SET next_try=0 WHERE job_id=?", (job_id,))
+
+
+def test_same_input_hold_is_not_served_until_the_digest_changes(jobs_db, monkeypatch):
+    held = _job(jobs_db, 100)
+    _job(jobs_db, 999)
+    served = _processor(monkeypatch, code='empty_repair_candidate_binding')
+    first = _run(jobs_db)
+    assert served == [100, 999] and first['deferred'] == 1
+    before = _row(jobs_db, held)
+    served.clear()
+    _make_due(jobs_db, held)
+    out = _run(jobs_db)
+    assert served == []
+    assert out['input_holds'] == {'suppressed': 1, 'released': 0}
+    row = _row(jobs_db, held)
+    assert row['state'] == 'pending' and row['attempts'] == before['attempts'] == 0
+    assert row['next_try'] > time.time() + 3000
+    jobs_db.artifact_add('semantic_candidate', '{}', project_id=1, message_id=100,
+                         meta={'stage': 'empty_repair'})
+    _make_due(jobs_db, held)
+    out = _run(jobs_db)
+    assert served == [100]
+    assert out['input_holds'] == {'suppressed': 0, 'released': 1}
+    assert _row(jobs_db, held)['attempts'] == 0
+
+
+def test_input_hold_outer_bound_selects_the_unchanged_job_again(jobs_db, monkeypatch):
+    held = _job(jobs_db, 100)
+    served = _processor(monkeypatch, code='audit_empty_unverified')
+    _run(jobs_db)
+    key = str(held)
+    with semantic_due_selection._sched_update(jobs_db) as sched:
+        sched['input_holds'][key]['t'] = time.time() - semantic_due_selection.INPUT_HOLD_MAX_S
+    served.clear()
+    _make_due(jobs_db, held)
+    out = _run(jobs_db)
+    assert served == [100]
+    assert out['input_holds'] == {'suppressed': 0, 'released': 1}
+    assert _row(jobs_db, held)['attempts'] == 0
 
 
 def test_multi_target_free_hold_hands_slot_on_but_keeps_minute(jobs_db, monkeypatch):
