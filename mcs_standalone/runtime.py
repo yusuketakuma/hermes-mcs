@@ -924,12 +924,11 @@ async def serve(root, cfg, connector=None, *, restart_provision=None):
         async def drain():
             """Wait for owned work under one bound, then free the singleton.
 
-            Closing the restart transport gets CONNECTOR_DRAIN_S of its own.
-            Owned children get runtime.drain_hold_until: `update` and
-            cmd/cmd_int are never interrupted, so while one lives that is the
-            uninterrupted cap. The connector and its accepted work then share
-            the common deadline, or CONNECTOR_DRAIN_S once a held child ends
-            past it. Work still running at its bound is abandoned with
+            Closing the restart transport and owned children get
+            runtime.drain_hold_until: `update` and cmd/cmd_int are never
+            interrupted, so while one lives that is the uninterrupted cap.
+            The connector and its accepted work then share the common
+            deadline, or CONNECTOR_DRAIN_S once a held child ends past it. Work still running at its bound is abandoned with
             os._exit so the OS frees standalone.lock."""
             started = time.monotonic() if drain_started is None else drain_started
             deadline = started + DRAIN_TOTAL_CAP_S
@@ -939,24 +938,26 @@ async def serve(root, cfg, connector=None, *, restart_provision=None):
             runtime.delivery_admission.close()
             try:
                 closing = asyncio.create_task(runtime._close_restart_transport())
+                next_tick = time.monotonic()
                 try:
-                    done, _ = await asyncio.wait({closing}, timeout=CONNECTOR_DRAIN_S)
+                    while (not closing.done() or runtime.children or runtime.orphan_candidates
+                           or runtime.identity_probe):
+                        hold = hold_until(started)
+                        if time.monotonic() >= hold:
+                            timed_out = True
+                            break
+                        if time.monotonic() >= next_tick and (
+                                runtime.children or runtime.orphan_candidates or runtime.identity_probe):
+                            next_tick = time.monotonic() + 1
+                            with suppress(OSError):
+                                runtime.tick(draining=True)
+                        step = 1 if closing.done() else 0.05
+                        await asyncio.sleep(min(step, max(0.0, hold - time.monotonic())))
                 finally:
                     if not closing.done():
                         closing.cancel()
-                if closing in done:
+                if not timed_out:
                     closing.result()
-                else:
-                    timed_out = True
-                while not timed_out and (runtime.children or runtime.orphan_candidates
-                                         or runtime.identity_probe):
-                    hold = hold_until(started)
-                    if time.monotonic() >= hold:
-                        timed_out = True
-                        break
-                    with suppress(OSError):
-                        runtime.tick(draining=True)
-                    await asyncio.sleep(min(1, max(0.0, hold - time.monotonic())))
             finally:
                 if held_at is not None and held_at > deadline:
                     # A held child outlived the common deadline: the

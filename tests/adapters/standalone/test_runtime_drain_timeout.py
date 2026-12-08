@@ -264,6 +264,22 @@ def test_stuck_scheduled_job_still_ends_at_the_common_deadline(host, fake_clock,
     assert runtime.DRAIN_TOTAL_CAP_S <= at - started_at[0] < runtime.DRAIN_TOTAL_CAP_S + 1
 
 
+def test_stuck_transport_close_does_not_abandon_a_running_update(host, fake_clock, clock_exit, monkeypatch):
+    events, exits = clock_exit
+
+    async def never_closed():
+        await asyncio.Event().wait()
+
+    host._restart_carrier = SimpleNamespace(cancel=lambda: None, wait_closed=never_closed)
+    scenario, started_at = _serve_until_cancelled(
+        host, fake_clock, monkeypatch, child="update", ends_after=2000)
+    with pytest.raises(SyntheticExit):
+        asyncio.run(scenario())
+    [(code, at)] = exits
+    assert code == 1 and "connector_drain_timeout" in events
+    assert 2000 <= at - started_at[0] < 2000 + 2
+
+
 @pytest.mark.parametrize("platform", ["darwin", "linux"])
 def test_uninterrupted_drain_cap_fits_inside_the_service_stop_timeout(tmp_path, monkeypatch, platform):
     monkeypatch.setattr(service, "helper_path", lambda *a, **k: str(tmp_path / "helper.py"))
