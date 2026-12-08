@@ -25,12 +25,18 @@ async def _call(client, method, **kwargs):
     return response
 
 
+def channel_ext_shared(value) -> bool:
+    """Slack Connect or Enterprise Grid cross-workspace shared channel."""
+    return isinstance(value, dict) and (
+        value.get('is_shared') is True or value.get('is_ext_shared') is True)
+
+
 def _channel(value, channel_id, user, *, private=True):
     return (isinstance(value, dict) and value.get('id') == channel_id
             and (not private or value.get('is_private') is True)
             and value.get('is_archived') is False
             and value.get('is_member') is True
-            and value.get('is_shared') is not True and value.get('is_ext_shared') is not True
+            and not channel_ext_shared(value)
             and bool(user))
 
 

@@ -918,3 +918,45 @@ def test_post_scoped_and_header_part_match_the_former_inline_checks():
     for name, header in (("m:7:header#1", True), ("m:7#1", False), ("m:0:header#1", False),
                          ("m:7:header#2", False), (" m:7:header#1", False), ("m:7:header#1\n", False)):
         assert is_header_part(name) is header
+
+
+def test_external_shared_channel_holds_sends_until_unshared():
+    """RISK_ASSESSMENT R3: a channel shared externally or across workspaces
+    holds every send; removing the share resumes delivery at the next bind."""
+    async def scenario():
+        client = FakeClient()
+        info = {"channel": {"id": "C_SYNTHETIC", "is_private": True,
+                            "is_shared": True, "is_ext_shared": False}}
+
+        async def conversations_info(channel):
+            return {"ok": True, **info}
+        client.conversations_info = conversations_info
+        adapter = _adapter(client)
+        assert await adapter.bind()
+        out = await adapter.perform(_spec())
+        assert out == {"result": "not_sent", "error_code": "channel_external_shared"}
+        assert [k for k, _ in client.calls] == ["auth_test"]   # never posted
+        # revoke still passes: deleting patient content only shrinks exposure
+        revoked = await adapter.perform(_changed_spec("revoke"))
+        assert revoked == {"result": "delivered", "message_id": "1790000000.000001"}
+        info["channel"]["is_shared"] = False                  # share removed
+        assert await adapter.bind()
+        assert (await adapter.perform(_spec()))["result"] == "delivered"
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("kind", ["public", "unverified"])
+def test_public_or_unverified_channel_never_stops_sends(kind):
+    async def scenario():
+        client = FakeClient()
+        if kind == "public":
+            async def conversations_info(channel):
+                return {"ok": True, "channel": {"id": "C_SYNTHETIC",
+                                                "is_private": False}}
+            client.conversations_info = conversations_info
+        # unverified: no conversations_info on the client at all (missing
+        # scope or an SDK/gateway client without the method)
+        adapter = _adapter(client)
+        assert await adapter.bind()          # classification never breaks bind
+        assert (await adapter.perform(_spec()))["result"] == "delivered"
+    asyncio.run(scenario())

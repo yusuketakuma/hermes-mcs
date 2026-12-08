@@ -16,6 +16,7 @@ from adapters.common.spec import post_scoped, reply_card_key, token_map
 from adapters.common.worker import SendNotAdmitted, WorkspaceDeliveryWorker as _BaseWorker
 
 from .cards import render, validate
+from .provision import channel_ext_shared
 from .delivery_files import SlackFileParts, _file_problem
 from .emoji_text import slack_emoji_pattern
 from .presentation import escape_mrkdwn, mention_ids, thread_part_blocks
@@ -166,7 +167,44 @@ class SlackCardAdapter:
             self._bot_id = bot if isinstance(bot, str) else ""
             user = identity.get("user_id")
             self._bot_user_id = user if self._bot_id and isinstance(user, str) else ""
+        await self._classify_channels()
         return self._bound
+
+
+    async def _classify_channels(self):
+        """One conversations.info per route channel, cached until re-bind.
+
+        External/cross-workspace shared channels are the only kind that
+        holds sends; public and unverified are recorded for diagnostics
+        but never stop delivery. Failures of any single lookup — including
+        a client without conversations_info — leave that channel
+        unverified and never affect bind or the other channels."""
+        kinds = {}
+        client = self._client
+        for channel_id in sorted(routes.channel_ids(self._settings, "slack")):
+            kind = "unverified"
+            try:
+                response = await asyncio.wait_for(
+                    client.conversations_info(channel=channel_id), timeout=10)
+                data = _payload(response)
+                channel = data.get("channel") if data.get("ok") is True else None
+                if isinstance(channel, dict):
+                    if channel_ext_shared(channel):
+                        kind = "external_shared"
+                    elif channel.get("is_im") is True or channel_id.startswith("D"):
+                        kind = "dm"
+                    elif channel.get("is_private") is True:
+                        kind = "private"
+                    else:
+                        kind = "public"
+            except Exception:
+                pass
+            kinds[channel_id] = kind
+        self._channel_kinds = kinds
+
+    def channel_hold(self, channel_id) -> bool:
+        """Whether sends to this channel are held as externally shared."""
+        return getattr(self, "_channel_kinds", {}).get(channel_id) == "external_shared"
 
     def authored(self, message) -> bool:
         """True only for a message this bound bot/app posted — the
@@ -247,6 +285,12 @@ class SlackCardAdapter:
             if data.get("ok") is True or data.get("error") == "message_not_found":
                 return {"result": "delivered", "message_id": message_id}
             return {"result": "unknown", "error_code": "bad_slack_response"}
+        target_channel = delivery.get("channel_id") or self._settings["channel_id"]
+        if isinstance(target_channel, str) and self.channel_hold(target_channel):
+            # externally or cross-workspace shared — RISK_ASSESSMENT R3.
+            # holds until the share is removed and a re-bind reclassifies.
+            # revoke ops pass above: deleting only shrinks the exposure
+            return {"result": "not_sent", "error_code": "channel_external_shared"}
         try:
             uids = sorted(mention_ids(spec))[:16]
         except (AttributeError, TypeError):
@@ -422,6 +466,10 @@ class DeliveryWorker(SlackFileParts, _BaseWorker):
                             ctx: dict) -> dict:
         """Use the sealed source root or the delivered card's own root for dependent parts."""
         spec = claim["spec"]
+        delivery = spec.get("delivery") if isinstance(spec, dict) else None
+        channel = (delivery or {}).get("channel_id") or self._settings["channel_id"]
+        if isinstance(channel, str) and self._sender.channel_hold(channel):
+            return {"result": "not_sent", "error_code": "channel_external_shared"}
         if part["kind"] == "thread":
             mid = spec["delivery"].get("thread_id") or ctx.get("card_message_id")
             if not mid:
