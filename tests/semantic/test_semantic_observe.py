@@ -580,3 +580,82 @@ def test_human_progress_explains_unavailable_eta_without_exposing_unknown_reason
     assert 'insufficient_samples' in output.out
     assert 'PRIVATE_DIAGNOSTIC_CANARY' not in output.out + output.err
     assert '理由を確認できません' in output.out
+
+
+def _quality_meta(version=11, **integrity):
+    return {"extract_version": version, "integrity": {
+        "calls": 1, "timings": {"prompt_ms": 10, "predicted_ms": 20},
+        "usage": {"input_tokens": 3, "output_tokens": 4, "total_tokens": 7},
+        "validation": {"items_dropped": 0, "evidence_dropped": 0}, **integrity}}
+
+
+def test_extract_quality_groups_by_generation_model_and_uses_latest_duplicate(tmp_path):
+    db = Ledger(str(tmp_path / "ledger.db"))
+    try:
+        db.save_messages([_message(1), _message(2)])
+        old = {"meds": [{"name": str(i)} for i in range(5)]}
+        new = {"meds": [{"name": "新"}, {"name": "未", "unverified": True}]}
+        db.artifact_add("extract_llm", json.dumps(old), project_id=1, message_id=1,
+                        model="m1", meta=_quality_meta(11))
+        db.artifact_add("extract_llm", json.dumps(new), project_id=1, message_id=1,
+                        model="m1", meta=_quality_meta(11))
+        db.artifact_add("extract_llm", json.dumps({"symptoms": [{"text": "咳"}]}),
+                        project_id=1, message_id=2, model="m2", meta=_quality_meta(12))
+        out = semantic_observe._extract_quality_observation(db.db, 14, now=time.time())
+        groups = {(g["extract_version"], g["model"]): g for g in out["groups"]}
+        assert groups[(11, "m1")]["posts"] == 1
+        assert groups[(11, "m1")]["categories"]["meds"]["total"] == 2
+        assert groups[(11, "m1")]["categories"]["meds"]["unverified"] == 1
+        assert groups[(12, "m2")]["categories"]["symptoms"]["total"] == 1
+    finally:
+        db.close()
+
+
+def test_extract_quality_unverified_is_fail_closed_and_vitals_count_numeric_entries(tmp_path):
+    db = Ledger(str(tmp_path / "ledger.db"))
+    try:
+        db.save_messages([_message(1)])
+        meds = [{}, {"unverified": False}, {"unverified": True}, {"unverified": None},
+                {"unverified": "false"}, {"unverified": 0}]
+        content = {"meds": meds, "vitals": {"hr": 80, "sbp": 120, "note": "合成"}}
+        db.artifact_add("extract_llm", json.dumps(content), project_id=1, message_id=1,
+                        model="m", meta=_quality_meta())
+        group = semantic_observe._extract_quality_observation(db.db, 14, now=time.time())["groups"][0]
+        assert group["categories"]["meds"] == {"total": 6, "unverified": 4,
+                                               "unverified_share": 4 / 6}
+        assert group["categories"]["vitals"]["total"] == 2
+    finally:
+        db.close()
+
+
+def test_extract_quality_counts_drops_chunks_zero_time_and_missing_time_reasons(tmp_path):
+    db = Ledger(str(tmp_path / "ledger.db"))
+    try:
+        db.save_messages([_message(i) for i in range(1, 5)])
+        base = {"meds": [], "_chunks_total": 2}
+        valid = _quality_meta(timings={"prompt_ms": 0, "predicted_ms": 0},
+                              validation={"items_dropped": 2, "evidence_dropped": 1})
+        db.artifact_add("extract_llm", json.dumps(base), project_id=1, message_id=1, model="m", meta=valid)
+        invalid = _quality_meta(validation={"items_dropped": True, "evidence_dropped": 0})
+        invalid["integrity"].pop("timings")
+        db.artifact_add("extract_llm", "{}", project_id=1, message_id=2, model="m", meta=invalid)
+        reuse = _quality_meta(calls=0)
+        reuse["integrity"].pop("timings")
+        db.artifact_add("extract_llm", "{}", project_id=1, message_id=3, model="m", meta=reuse)
+        cloud = _quality_meta()
+        cloud["integrity"].pop("timings")
+        cloud["provider_provenance"] = {"providers": ["openai"], "complete": True, "version": 1, "stage": "extract"}
+        db.artifact_add("extract_llm", "{}", project_id=1, message_id=4, model="m", meta=cloud)
+        group = semantic_observe._extract_quality_observation(db.db, 14, now=time.time())["groups"][0]
+        assert group["dropped"] == {"items": 2, "evidence": 1, "invalid": 1}
+        assert group["llm_timing_ms"] == {"count": 1, "median": 0, "p90": 0}
+        assert group["timing_missing"] == {"cloud": 1, "reuse": 1, "unknown": 1}
+        assert group["chunked_posts"] == 1 and group["chunked_share"] == 1 / 4
+    finally:
+        db.close()
+
+
+def test_extract_quality_window_scan_is_indexed():
+    source = open("mcs/ops/semantic_observe.py", encoding="utf-8").read()
+    assert "FROM artifacts a INDEXED BY idx_artifacts_kind_created" in source
+    assert "WHERE a.kind='extract_llm' AND a.created_at>=?" in source
