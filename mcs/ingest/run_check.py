@@ -77,6 +77,7 @@ from writer_lock import RUN_LOCK, UPDATE_MARKER_NAME, RunLockLost, acquire_run_l
 import job_ops
 import collection_diagnostics
 import collection_stages
+import health_heartbeat
 import health_report
 import local_backup
 import maintenance
@@ -111,6 +112,17 @@ def _config() -> dict:
 # SUBSYSTEMS did. Monitors must read this file — a partial run exits 0
 # by design (work happened), so exit-status-only monitoring hides it.
 
+def _unread_collection_succeeded(result: dict, status: str) -> bool:
+    """Whether this tick actually completed its unread snapshot pass."""
+    snapshot_ts = result.get("snapshot_ts")
+    return (status not in ("failed", "session_expired")
+            and not result.get("jobs_only")
+            and not result.get("collection_skipped")
+            and isinstance(snapshot_ts, (int, float))
+            and not isinstance(snapshot_ts, bool)
+            and math.isfinite(snapshot_ts))
+
+
 def _write_health(ledger, result: dict, status: str,
                   run_id: int | None = None, *, cfg: dict | None = None) -> None:
     """Atomic health.json — monitoring consumes this file. A write
@@ -118,6 +130,11 @@ def _write_health(ledger, result: dict, status: str,
     must not be silent either: a durable 'health_write_failed' incident
     is queued so the gap is itself visible (GAP-1)."""
     try:
+        if "heartbeat" not in result and _unread_collection_succeeded(result, status):
+            heartbeat = health_heartbeat.send_configured_heartbeat(
+                cfg, deadline=_hard_deadline())
+            if heartbeat is not None:
+                result["heartbeat"] = heartbeat
         health = health_report.build_health(
             ledger.db, result, status, run_id=run_id, cfg=cfg,
             deadline=_hard_deadline())

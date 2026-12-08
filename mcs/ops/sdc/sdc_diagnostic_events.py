@@ -23,6 +23,7 @@ HEALTH_REASONS = MappingProxyType({
     'run_deadline_exceeded': ('scheduler', 'run', 'TIMEOUT', 'error'),
     'collection_incomplete': ('scheduler', 'receive', 'UNKNOWN', 'warning'),
     'session_expired': ('connectivity', 'receive', 'REJECTED', 'warning'),
+    'heartbeat_failed': ('connectivity', 'send', 'UNKNOWN', 'warning'),
     'notification_failed': ('notification', 'send', 'UNKNOWN', 'error'),
     'notification_deferred': ('notification', 'send', 'UNKNOWN', 'info'),
     'notification_parked': ('notification', 'send', 'UNKNOWN', 'warning'),
@@ -48,7 +49,7 @@ SOURCE_COVERAGE = MappingProxyType({
     'runtime': 'standalone owner presence only; Hermes is unobserved',
     'scheduler': 'health.json fixed run/collection reasons only',
     'notification': 'health.json fixed delivery reasons/state only',
-    'connectivity': 'health.json session_expired only; no network probe',
+    'connectivity': 'health.json session_expired and fixed heartbeat outcome only; no network probe',
     'update': 'unobserved; code_changed is not an update outcome',
     'storage': 'health.json fixed disk/ledger/backup fault observations only',
     'config': 'health.json backup configuration classification only',
@@ -152,6 +153,10 @@ def _health(value):
     backup = value.get('backup')
     if type(backup) is dict:
         observed.add('config')
+    heartbeat = value.get('heartbeat')
+    if (type(heartbeat) is dict and heartbeat.get('state') in ('sent', 'failed')
+            and _seconds(heartbeat.get('at')) is not None):
+        observed.add('connectivity')
     if type(backup) is dict and backup.get('state') == 'invalid':
         codes = backup.get('reasons')
         if (type(codes) is list and len(codes) <= 64

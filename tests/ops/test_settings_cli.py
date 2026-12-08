@@ -394,6 +394,10 @@ def test_scope_change_keeps_lineworks_user_ids_that_look_like_secret_names(conf)
      "notify.lineworks.user_names.client_secret"),
     ('notify.lineworks={"user_names":[{"bot_token":"SYNTHETIC-PRIVATE-MARKER"}]}',
      "notify.lineworks.user_names.bot_token"),
+    ('health.heartbeat_url="https://monitor.example/SYNTHETIC-PRIVATE-MARKER"',
+     "health.heartbeat_url"),
+    ('health={"heartbeat_url":"https://monitor.example/SYNTHETIC-PRIVATE-MARKER"}',
+     "health.heartbeat_url"),
 ])
 def test_forbidden_setting_message_names_the_item_without_its_value(conf, capsys, setting, item):
     before = conf.read_text()
