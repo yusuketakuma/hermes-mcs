@@ -38,9 +38,9 @@ def select_retained_generations(items: list[tuple[str, float]], *,
     return retained
 
 
-def _inventory(destination: Path) -> list[tuple[str, float]]:
+def _inventory(destination: Path) -> list[str]:
     backup_evidence.require_private_directory(destination)
-    items = []
+    names = []
     with os.scandir(destination) as entries:
         for count, entry in enumerate(entries, 1):
             if count > 10000:
@@ -50,8 +50,24 @@ def _inventory(destination: Path) -> list[tuple[str, float]]:
             st = entry.stat(follow_symlinks=False)
             if not stat.S_ISREG(st.st_mode):
                 raise backup_evidence.BackupError("backup_medium_inventory_type_invalid")
-            items.append((entry.name, st.st_mtime))
-    return items
+            names.append(entry.name)
+    return names
+
+
+def _proof_time(proof, path: Path) -> float | None:
+    """Validated receipt/proof creation time; mutable media mtimes are never evidence."""
+    if (not isinstance(proof, dict)
+            or set(proof) != {"sha256", "created_at", "verified_at", "format_version"}
+            or not isinstance(proof.get("sha256"), str)
+            or re.fullmatch(r"[0-9a-f]{64}", proof["sha256"]) is None
+            or not backup_evidence.finite_number(proof.get("created_at"))
+            or proof["created_at"] <= 0
+            or not backup_evidence.finite_number(proof.get("verified_at"))
+            or proof["verified_at"] <= 0
+            or proof.get("format_version") not in (1, 3)
+            or not path.exists() or file_sha256(path) != proof["sha256"]):
+        return None
+    return proof["created_at"]
 
 
 def prune_ssd_generations(records, policy, state) -> dict:
@@ -66,34 +82,38 @@ def prune_ssd_generations(records, policy, state) -> dict:
         return {"status": "disabled", "deleted": 0}
     settings.validate()
     destination = Path(policy.destination)
-    items = _inventory(destination)
+    names = _inventory(destination)
+    proofs = state.get("generation_receipts")
+    if not isinstance(proofs, dict):
+        proofs = {}
+    items = []
+    unverified = False
+    # Every bundle-shaped file must have a strict matching proof before any
+    # deletion decision. An unproven file is neither a new generation nor a
+    # deletion candidate; it stops the opt-in prune closed.
+    for name in names:
+        created_at = _proof_time(proofs.get(name), destination / name)
+        if created_at is None:
+            unverified = True
+            break
+        items.append((name, created_at))
+    if unverified:
+        result = {"status": "unverified", "deleted": 0,
+                  "error": "backup_prune_unverified_generation"}
+        records.write("backup_state.json", {
+            **backup_evidence.read_state(records, policy),
+            "last_ssd_prune_at": time.time(),
+            "last_ssd_prune_status": "unverified",
+            "last_ssd_prune_error": "backup_prune_unverified_generation"})
+        return result
     retained = select_retained_generations(
         items, daily=settings.daily, weekly=settings.weekly, monthly=settings.monthly)
     receipt = state.get("receipt")
     if isinstance(receipt, dict) and isinstance(receipt.get("bundle"), str):
         retained.add(Path(receipt["bundle"]).name)
-    proofs = state.get("generation_receipts")
-    if not isinstance(proofs, dict):
-        proofs = {}
-    for name in retained:
-        proof = proofs.get(name)
-        path = destination / name
-        if (not isinstance(proof, dict)
-                or not isinstance(proof.get("sha256"), str)
-                or re.fullmatch(r"[0-9a-f]{64}", proof["sha256"]) is None
-                or not proof.get("verified_at")
-                or not path.exists() or file_sha256(path) != proof["sha256"]):
-            result = {"status": "unverified", "deleted": 0,
-                      "error": "backup_prune_unverified_generation"}
-            records.write("backup_state.json", {
-                **backup_evidence.read_state(records, policy),
-                "last_ssd_prune_at": time.time(),
-                "last_ssd_prune_status": "unverified",
-                "last_ssd_prune_error": "backup_prune_unverified_generation"})
-            return result
     deleted = []
     errors = []
-    for name, _mtime in items:
+    for name, _created_at in items:
         if name in retained:
             continue
         try:

@@ -268,8 +268,13 @@ def backup_health(cfg: dict, now: float) -> dict:
     if isinstance(methods, dict):
         for method in ("offsite", "cloud"):
             evidence = methods.get(method)
-            if isinstance(evidence, dict) and evidence.get("meets_required_generations") is False:
+            if not isinstance(evidence, dict) or evidence.get("required_tier_counts") is None:
+                continue
+            if evidence.get("meets_required_generations") is False:
                 reasons.append("backup_generation_retention_short")
+                break
+            if evidence.get("meets_required_generations") is not True:
+                reasons.append("backup_generation_retention_unknown")
                 break
     if recorded.get("independent_escrow_overdue") is True:
         reasons.append("backup_escrow_drill_overdue")

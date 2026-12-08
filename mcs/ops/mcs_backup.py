@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 """Authenticated encrypted SQLite/attachment snapshots and isolated held restores.
 
-Formats v1/v2/v3: MAGIC | uint32be JSON length | canonical JSON | OpenSSL
+Formats v1/v3: MAGIC | uint32be JSON length | canonical JSON | OpenSSL
 Salted__ AES-256-CBC ciphertext (8-byte salt) | HMAC-SHA256. The MAC covers
 EVERYTHING before the tag, including lengths, algorithms, metadata and the
 salt deriving the IV. Encryption uses the hex encoding of a caller-supplied
 32-byte random key as the OpenSSL stdin password, PBKDF2-SHA256/600000. The
 independent MAC key uses PBKDF2-SHA256/600000 with a domain-separated random
 32-byte salt. Format v1 is one gzip-compressed legacy ledger snapshot. Format
-v2 is a legacy grouped ledger+homecare payload. New backups are format v3: one
-gzip-compressed payload with fixed magic, then ledger.db, optional same-day
-homecare.db, and current downloaded data/attachments/<id> payloads in manifest
-order. Authentication and a separately trusted full-file SHA256 receipt are
+v3 is the only grouped format and the only format newly created here: one
+gzip-compressed payload with fixed magic, an encrypted inner manifest, then
+ledger.db, optional same-day homecare.db, and current downloaded
+data/attachments/<id> payloads in manifest order. Authentication and a separately trusted full-file SHA256 receipt are
 checked BEFORE decryption; a receipt obtained from the same untrusted medium
 does not protect against replay. Credentials, config files, delivery journals
 and data/homecare_files are not collected.
@@ -74,9 +74,9 @@ ITERATIONS = 600000
 OPENSSL = "/usr/bin/openssl"
 CHUNK = 65536
 MAX_HEADER = 65536
+MAX_INNER_HEADER = 2 * 1024 * 1024
 MAX_REASON = 2000  # keeps the escrow witness well under MAX_HEADER
 SUITE = "aes-256-cbc+pbkdf2-sha256-600000+hmac-sha256"
-GROUP_PAYLOAD_MAGIC = b"MCSBKP2P\n"
 GROUP_PAYLOAD_MAGIC_V3 = b"MCSBKP3P\n"
 GROUP_KIND = "local_daily_generation"
 ATTACHMENT_PAYLOAD_SCOPE = "downloaded_current_payloads"
@@ -99,8 +99,6 @@ class _ManifestBase(TypedDict):
 class Manifest(_ManifestBase, total=False):
     plain_sha256: str
     plain_size: int
-    payload_sha256: str
-    payload_size: int
     inventory: backup_evidence.Inventory
     group: dict
     members: list[dict]
@@ -263,8 +261,8 @@ def _copy_checked(source: Path, plain: Path) -> tuple[str, int]:
 
 
 def _gzip_payload(plains: list[Path], compressed: Path, *, grouped: bool,
-                  payload_magic: bytes = GROUP_PAYLOAD_MAGIC) -> tuple[str, int]:
-    """Write the deterministic plaintext member concatenation as gzip."""
+                  inner_json: bytes | None = None) -> tuple[str, int]:
+    """Write the deterministic plaintext manifest/member concatenation as gzip."""
     digest = hashlib.sha256()
     size = 0
 
@@ -278,7 +276,10 @@ def _gzip_payload(plains: list[Path], compressed: Path, *, grouped: bool,
         compressed.chmod(0o600)
         with gzip.GzipFile(filename="", mode="wb", fileobj=dst, mtime=0) as gz:
             if grouped:
-                emit(payload_magic)
+                emit(GROUP_PAYLOAD_MAGIC_V3)
+                if inner_json is not None:
+                    emit(len(inner_json).to_bytes(4, "big"))
+                    emit(inner_json)
             for plain in plains:
                 with plain.open("rb") as src:
                     for chunk in iter(lambda: src.read(CHUNK), b""):
@@ -327,15 +328,44 @@ def offsite(snapshot: str, policy: backup_evidence.BackupPolicy,
             homecare_inventory = backup_evidence.homecare_inventory_snapshot(homecare_plain)
         attachment_members, attachment_copies = attachment_payloads.collect_attachment_payloads(
             plain, work, remaining_bytes=policy.max_snapshot_bytes - source_size - homecare_size)
-        # v3 is the only new format: its authenticated scope says exactly which
-        # attachment payloads are present even when that set is empty.
-        use_v3 = True
-        compressed_name = "payload.gz" if use_v3 else "ledger.gz"
+        # v3 is the only new grouped format: its authenticated scope says exactly
+        # which attachment payloads are present even when that set is empty.
+        generation = None
+        kind = "explicit_snapshot"
+        pairing = "none"
+        if grouped:
+            generation = _generation(source, "ledger")
+            if generation != _generation(homecare_source, "homecare"):
+                raise backup_evidence.BackupError("backup_homecare_generation_mismatch")
+            kind = GROUP_KIND
+            pairing = GROUP_PAIRING
+        db_members = [
+            {"role": "ledger", "file": "ledger.db",
+             "sha256": plain_sha256, "size": plain_size,
+             "inventory": inventory},
+        ]
+        if grouped:
+            db_members.append(
+                {"role": "homecare", "file": "homecare.db",
+                 "sha256": homecare_sha256, "size": homecare_size,
+                 "inventory": homecare_inventory})
+        group = {
+            "kind": kind, "generation": generation,
+            "pairing": pairing,
+            "attachment_payloads_included": True,
+            "attachment_payload_scope": ATTACHMENT_PAYLOAD_SCOPE,
+            "homecare_files_included": False,
+            "homecare_files_status": HOMECARE_FILES_STATUS,
+        }
+        members = [*db_members, *attachment_members]
+        inner_json = _canonical({"v": 1, "group": group, "members": members})
+        if len(inner_json) > MAX_INNER_HEADER:
+            raise backup_evidence.BackupError("backup_inner_manifest_too_large")
+        compressed_name = "payload.gz"
         compressed, encrypted = work / compressed_name, work / "cipher"
         plains = [plain] + ([homecare_plain] if grouped else []) + attachment_copies
-        payload_sha256, payload_size = _gzip_payload(
-            plains, compressed, grouped=use_v3,
-            payload_magic=GROUP_PAYLOAD_MAGIC_V3 if use_v3 else GROUP_PAYLOAD_MAGIC)
+        _gzip_payload(
+            plains, compressed, grouped=True, inner_json=inner_json)
         _openssl(compressed, encrypted, key)
         salt = os.urandom(32)
         common = {
@@ -344,45 +374,10 @@ def offsite(snapshot: str, policy: backup_evidence.BackupPolicy,
             "enc_sha256": file_sha256(encrypted),
             "enc_size": encrypted.stat().st_size,
         }
-        if use_v3:
-            generation = None
-            kind = "explicit_snapshot"
-            pairing = "none"
-            if grouped:
-                generation = _generation(source, "ledger")
-                if generation != _generation(homecare_source, "homecare"):
-                    raise backup_evidence.BackupError("backup_homecare_generation_mismatch")
-                kind = GROUP_KIND
-                pairing = GROUP_PAIRING
-            db_members = [
-                {"role": "ledger", "file": "ledger.db",
-                 "sha256": plain_sha256, "size": plain_size,
-                 "inventory": inventory},
-            ]
-            if grouped:
-                db_members.append(
-                    {"role": "homecare", "file": "homecare.db",
-                     "sha256": homecare_sha256, "size": homecare_size,
-                     "inventory": homecare_inventory})
-            manifest: Manifest = {
-                "v": 3, **common,
-                "payload_sha256": payload_sha256, "payload_size": payload_size,
-                "group": {
-                    "kind": kind, "generation": generation,
-                    "pairing": pairing,
-                    "attachment_payloads_included": True,
-                    "attachment_payload_scope": ATTACHMENT_PAYLOAD_SCOPE,
-                    "homecare_files_included": False,
-                    "homecare_files_status": HOMECARE_FILES_STATUS,
-                },
-                "members": [*db_members, *attachment_members],
-            }
-        else:
-            manifest = {
-                "v": 1, **common,
-                "plain_sha256": plain_sha256, "plain_size": plain_size,
-                "inventory": inventory,
-            }
+        # The plaintext outer header is deliberately small and constant-shape:
+        # patient counts, member names, hashes and attachment metadata are inside
+        # the encrypted payload instead.
+        manifest: Manifest = {"v": 3, **common}
         header = _canonical(manifest)
         prefix = MAGIC + len(header).to_bytes(4, "big") + header
         tag = hmac.new(_mac_key(key, salt), prefix, hashlib.sha256)
@@ -409,15 +404,14 @@ def offsite(snapshot: str, policy: backup_evidence.BackupPolicy,
                     "created_at": manifest["created_at"],
                     "policy_id": policy.policy_id,
                     "last_successful_run": inventory["last_successful_run"]}
-            if use_v3:
-                receipt["format_version"] = 3
-                if generation is not None:
-                    receipt["group_generation"] = generation
-                receipt["member_sha256"] = {
-                    "ledger": plain_sha256,
-                    **({"homecare": homecare_sha256} if grouped else {}),
-                    **{f"attachment:{member['attachment_id']}": member["sha256"]
-                       for member in attachment_members}}
+            receipt["format_version"] = 3
+            if generation is not None:
+                receipt["group_generation"] = generation
+            receipt["member_sha256"] = {
+                "ledger": plain_sha256,
+                **({"homecare": homecare_sha256} if grouped else {}),
+                **{f"attachment:{member['attachment_id']}": member["sha256"]
+                   for member in attachment_members}}
             return receipt
         except (OSError, backup_evidence.BackupError):
             # publish_tmp can replace successfully then fail its dir fsync.
@@ -432,7 +426,7 @@ def _valid_hash(value) -> bool:
 
 
 def _ledger_member(manifest: Manifest) -> dict:
-    """The ledger member shape shared by v1 and grouped v2 manifests."""
+    """The ledger member shape shared by v1 and grouped v3 manifests."""
     if manifest["v"] == 1:
         return {"role": "ledger", "file": "ledger.db", "sha256": manifest["plain_sha256"],
                 "size": manifest.get("plain_size"), "inventory": manifest["inventory"]}
@@ -440,7 +434,7 @@ def _ledger_member(manifest: Manifest) -> dict:
 
 
 def _normalized_decode(decoded, manifest: Manifest) -> tuple[dict[str, Path], Manifest]:
-    """Normalize v1's single ledger member and v2/v3's grouped member map."""
+    """Normalize v1's single ledger member and v3's grouped member map."""
     if isinstance(decoded, dict):
         return decoded, manifest
     return {"ledger": decoded}, {**manifest, "v": 1}
@@ -453,114 +447,128 @@ def _member_key(member: dict) -> str:
 
 
 def _expired_generation_evidence(manifest: Manifest, policy: backup_evidence.BackupPolicy) -> dict:
-    """Redacted age/loss boundary shown when a human approved an expired generation."""
+    """Redacted age/loss boundary for an explicitly pinned expired generation."""
     ledger = _ledger_member(manifest)
     now = time.time()
     source_at = ledger["inventory"].get("last_successful_run")
     created_at = manifest.get("created_at")
     return {"created_at": created_at,
             "last_successful_run": source_at,
+            "preview_at": now,
             "created_age_seconds": now - created_at if isinstance(created_at, (int, float)) else None,
             "source_age_seconds": now - source_at if isinstance(source_at, (int, float)) else None,
             "max_rpo_seconds": policy.max_rpo_seconds,
-            "data_after_last_successful_run_not_in_bundle": True}
+            "data_after_last_successful_run_not_in_bundle": True,
+            "possible_missing_range": {
+                "after_last_successful_run": True,
+                "through_preview_at": now}}
 
 
-def _validate_group(manifest: Manifest, policy: backup_evidence.BackupPolicy) -> list[dict]:
-    """Validate the exact authenticated v2/v3 grouped-member contract."""
+def expired_generation_preview(bundle: str, expected_sha256: str,
+                               policy: backup_evidence.BackupPolicy, key: bytes) -> dict:
+    """Authenticate/decrypt into temporary scratch only, then show the loss boundary.
+
+    Preview never creates nor publishes the requested drill/restore destination.
+    """
+    with tempfile.TemporaryDirectory(prefix="mcs-expired-preview-", dir=policy.scratch_dir) as work:
+        decoded, manifest = _decode(
+            Path(bundle), expected_sha256, key, policy, Path(work), allow_expired=True)
+        _normalized_decode(decoded, manifest)
+        return _expired_generation_evidence(manifest, policy)
+
+
+def _validate_group(manifest: Manifest, policy: backup_evidence.BackupPolicy, *,
+                    inner_size: int) -> list[dict]:
+    """Validate the exact authenticated v3 grouped-member contract.
+
+    v3 reaches here only after MAC verification and decryption, with
+    ``group``/``members`` merged from the encrypted inner header.
+    """
     try:
-        if set(manifest) != {"v", "suite", "mac_salt", "created_at", "policy_id",
-                             "payload_sha256", "payload_size", "enc_sha256", "enc_size",
-                             "group", "members"}:
+        if (manifest["v"] != 3
+                or set(manifest) != {"v", "suite", "mac_salt", "created_at", "policy_id",
+                                     "enc_sha256", "enc_size", "group", "members"}):
             raise backup_evidence.BackupError("backup_format_invalid")
         group = manifest["group"]
         members = manifest["members"]
         if not isinstance(group, dict) or not isinstance(members, list):
             raise backup_evidence.BackupError("backup_format_invalid")
-        if manifest["v"] == 2:
-            if (set(group) != {
-                    "kind", "generation", "pairing", "attachment_payloads_included",
-                    "homecare_files_included"}
-                    or group["kind"] != GROUP_KIND
-                    or re.fullmatch(r"\d{8}", group["generation"]) is None
-                    or group["pairing"] != GROUP_PAIRING
-                    or group["attachment_payloads_included"] is not False
-                    or group["homecare_files_included"] is not False
-                    or len(members) != 2):
+        if (set(group) != {
+                "kind", "generation", "pairing", "attachment_payloads_included",
+                "attachment_payload_scope", "homecare_files_included",
+                "homecare_files_status"}
+                or group["attachment_payloads_included"] is not True
+                or group["attachment_payload_scope"] != ATTACHMENT_PAYLOAD_SCOPE
+                or group["homecare_files_included"] is not False
+                or group["homecare_files_status"] != HOMECARE_FILES_STATUS):
+            raise backup_evidence.BackupError("backup_format_invalid")
+        if group["kind"] == GROUP_KIND:
+            if (re.fullmatch(r"\d{8}", group["generation"] or "") is None
+                    or group["pairing"] != GROUP_PAIRING):
                 raise backup_evidence.BackupError("backup_format_invalid")
-            expected = (("ledger", "ledger.db", f"ledger-{group['generation']}.db"),
-                        ("homecare", "homecare.db", f"homecare-{group['generation']}.db"))
-            total = len(GROUP_PAYLOAD_MAGIC)
-            for member, (role, filename, source_name) in zip(members, expected, strict=True):
-                if (not isinstance(member, dict) or set(member) != {
-                        "role", "file", "sha256", "size", "source_name", "inventory"}
+        elif group["kind"] == "explicit_snapshot":
+            if group["generation"] is not None or group["pairing"] != "none":
+                raise backup_evidence.BackupError("backup_format_invalid")
+        else:
+            raise backup_evidence.BackupError("backup_format_invalid")
+        if (not members or len(members) > attachment_payloads.MAX_ATTACHMENT_PAYLOADS + 2
+                or not isinstance(members[0], dict) or members[0].get("role") != "ledger"):
+            raise backup_evidence.BackupError("backup_format_invalid")
+        seen_attachments = set()
+        database_roles = ["ledger"] + (["homecare"] if group["kind"] == GROUP_KIND else [])
+        if len(members) < len(database_roles):
+            raise backup_evidence.BackupError("backup_format_invalid")
+        content_size = 0
+        for index, member in enumerate(members):
+            if not isinstance(member, dict):
+                raise backup_evidence.BackupError("backup_format_invalid")
+            if index < len(database_roles):
+                role = database_roles[index]
+                filename = role + ".db"
+                if (set(member) != {"role", "file", "sha256", "size", "inventory"}
                         or member["role"] != role or member["file"] != filename
-                        or member["source_name"] != source_name
                         or not _valid_hash(member["sha256"])
                         or type(member["size"]) is not int or member["size"] <= 0
                         or not isinstance(member["inventory"], dict)):
                     raise backup_evidence.BackupError("backup_format_invalid")
-                total += member["size"]
-            payload_magic = GROUP_PAYLOAD_MAGIC
-        else:
-            if (set(group) != {
-                    "kind", "generation", "pairing", "attachment_payloads_included",
-                    "attachment_payload_scope", "homecare_files_included",
-                    "homecare_files_status"}
-                    or group["attachment_payloads_included"] is not True
-                    or group["attachment_payload_scope"] != ATTACHMENT_PAYLOAD_SCOPE
-                    or group["homecare_files_included"] is not False
-                    or group["homecare_files_status"] != HOMECARE_FILES_STATUS):
-                raise backup_evidence.BackupError("backup_format_invalid")
-            if group["kind"] == GROUP_KIND:
-                if (re.fullmatch(r"\d{8}", group["generation"] or "") is None
-                        or group["pairing"] != GROUP_PAIRING):
-                    raise backup_evidence.BackupError("backup_format_invalid")
-            elif group["kind"] == "explicit_snapshot":
-                if group["generation"] is not None or group["pairing"] != "none":
-                    raise backup_evidence.BackupError("backup_format_invalid")
             else:
-                raise backup_evidence.BackupError("backup_format_invalid")
-            if not members or not isinstance(members[0], dict) or members[0].get("role") != "ledger":
-                raise backup_evidence.BackupError("backup_format_invalid")
-            total = len(GROUP_PAYLOAD_MAGIC_V3)
-            seen_attachments = set()
-            database_roles = ["ledger"] + (["homecare"] if group["kind"] == GROUP_KIND else [])
-            if len(members) < len(database_roles):
-                raise backup_evidence.BackupError("backup_format_invalid")
-            for index, member in enumerate(members):
-                if not isinstance(member, dict):
+                attachment_id = member.get("attachment_id")
+                if (set(member) != {"role", "attachment_id", "file", "sha256", "size"}
+                        or member["role"] != "attachment"
+                        or type(attachment_id) is not int or attachment_id < 1
+                        or attachment_id in seen_attachments
+                        or member["file"] != f"attachments/{attachment_id}"
+                        or not _valid_hash(member["sha256"])
+                        or type(member["size"]) is not int or member["size"] <= 0):
                     raise backup_evidence.BackupError("backup_format_invalid")
-                if index < len(database_roles):
-                    role = database_roles[index]
-                    filename = role + ".db"
-                    if (set(member) != {"role", "file", "sha256", "size", "inventory"}
-                            or member["role"] != role or member["file"] != filename
-                            or not _valid_hash(member["sha256"])
-                            or type(member["size"]) is not int or member["size"] <= 0
-                            or not isinstance(member["inventory"], dict)):
-                        raise backup_evidence.BackupError("backup_format_invalid")
-                else:
-                    attachment_id = member.get("attachment_id")
-                    if (set(member) != {"role", "attachment_id", "file", "sha256", "size"}
-                            or member["role"] != "attachment"
-                            or type(attachment_id) is not int or attachment_id < 1
-                            or attachment_id in seen_attachments
-                            or member["file"] != f"attachments/{attachment_id}"
-                            or not _valid_hash(member["sha256"])
-                            or type(member["size"]) is not int or member["size"] <= 0):
-                        raise backup_evidence.BackupError("backup_format_invalid")
-                    seen_attachments.add(attachment_id)
-                total += member["size"]
-            payload_magic = GROUP_PAYLOAD_MAGIC_V3
-        if (not _valid_hash(manifest["payload_sha256"])
-                or type(manifest["payload_size"]) is not int
-                or manifest["payload_size"] != total
-                or manifest["payload_size"] - len(payload_magic) > policy.max_snapshot_bytes):
+                seen_attachments.add(attachment_id)
+            content_size += member["size"]
+        if (type(inner_size) is not int or not 0 < inner_size <= MAX_INNER_HEADER
+                or content_size > policy.max_snapshot_bytes):
             raise backup_evidence.BackupError("backup_manifest_invalid")
     except (TypeError, KeyError, ValueError):
         raise backup_evidence.BackupError("backup_format_invalid") from None
     return members
+
+
+def _merge_v3_inner(outer: Manifest, inner_json: bytes,
+                    policy: backup_evidence.BackupPolicy) -> tuple[Manifest, list[dict]]:
+    """Merge a decrypted inner manifest into the authenticated outer header.
+
+    The outer header authenticates format/key/cipher metadata only. Member and
+    inventory data become trusted input to restore logic only after the bundle
+    MAC has passed, decryption has succeeded and this strict inner contract has
+    been validated; no database or attachment is opened before this point.
+    """
+    try:
+        inner = json.loads(inner_json)
+        if (not isinstance(inner, dict) or set(inner) != {"v", "group", "members"}
+                or inner["v"] != 1 or _canonical(inner) != inner_json):
+            raise backup_evidence.BackupError("backup_format_invalid")
+        merged: Manifest = {**outer, "group": inner["group"], "members": inner["members"]}
+    except (ValueError, TypeError, KeyError, RecursionError):
+        raise backup_evidence.BackupError("backup_format_invalid") from None
+    return merged, _validate_group(merged, policy, inner_size=len(inner_json))
 
 
 def _validate_v1_manifest(manifest: Manifest, policy: backup_evidence.BackupPolicy) -> None:
@@ -600,8 +608,17 @@ def _decode(bundle: Path, expected_sha256: str, key: bytes,
         try:
             manifest: Manifest = json.loads(header)
             if (not isinstance(manifest, dict) or _canonical(manifest) != header
-                    or manifest["v"] not in (1, 2, 3) or manifest["suite"] != SUITE
+                    or manifest["v"] not in (1, 3) or manifest["suite"] != SUITE
                     or re.fullmatch(r"[0-9a-f]{64}", manifest["mac_salt"]) is None):
+                raise backup_evidence.BackupError("backup_format_invalid")
+            if (manifest["v"] == 3 and (
+                    set(manifest) != {"v", "suite", "mac_salt", "created_at", "policy_id",
+                                      "enc_sha256", "enc_size"}
+                    or type(manifest["created_at"]) not in (int, float)
+                    or not backup_evidence.finite_number(manifest["created_at"])
+                    or manifest["created_at"] <= 0
+                    or not isinstance(manifest["policy_id"], str)
+                    or not _valid_hash(manifest["enc_sha256"]))):
                 raise backup_evidence.BackupError("backup_format_invalid")
             salt = bytes.fromhex(manifest["mac_salt"])
             cipher_size = manifest["enc_size"]
@@ -629,14 +646,15 @@ def _decode(bundle: Path, expected_sha256: str, key: bytes,
     try:
         if manifest["policy_id"] != policy.policy_id or file_sha256(encrypted) != manifest["enc_sha256"]:
             raise backup_evidence.BackupError("backup_manifest_invalid")
-        grouped = manifest["v"] in (2, 3)
-        members = _validate_group(manifest, policy) if grouped else None
+        grouped = manifest["v"] == 3
+        members = None
         if not grouped:
             _validate_v1_manifest(manifest, policy)
-        ledger = _ledger_member(manifest)
         if not allow_expired:
             backup_evidence.check_fresh(manifest["created_at"], policy)
-            backup_evidence.check_fresh(ledger["inventory"]["last_successful_run"], policy)
+            if manifest["v"] != 3:
+                ledger = _ledger_member(manifest)
+                backup_evidence.check_fresh(ledger["inventory"]["last_successful_run"], policy)
         with encrypted.open("rb") as src:
             if src.read(8) != b"Salted__":
                 raise backup_evidence.BackupError("backup_cipher_header_invalid")
@@ -665,15 +683,26 @@ def _decode(bundle: Path, expected_sha256: str, key: bytes,
                 raise backup_evidence.BackupError("backup_inventory_mismatch")
             return plain, manifest
 
-        payload_digest = hashlib.sha256()
-        payload_size = 0
-        payload_magic = GROUP_PAYLOAD_MAGIC_V3 if manifest["v"] == 3 else GROUP_PAYLOAD_MAGIC
+        payload_magic = GROUP_PAYLOAD_MAGIC_V3
         with gzip.open(compressed, "rb") as src:
             magic = src.read(len(payload_magic))
             if magic != payload_magic:
                 raise backup_evidence.BackupError("backup_payload_invalid")
-            payload_digest.update(magic)
-            payload_size += len(magic)
+            if manifest["v"] == 3:
+                inner_len_raw = src.read(4)
+                if len(inner_len_raw) != 4:
+                    raise backup_evidence.BackupError("backup_payload_invalid")
+                inner_size = int.from_bytes(inner_len_raw, "big")
+                if not 0 < inner_size <= MAX_INNER_HEADER:
+                    raise backup_evidence.BackupError("backup_format_invalid")
+                inner_json = src.read(inner_size)
+                if len(inner_json) != inner_size:
+                    raise backup_evidence.BackupError("backup_payload_invalid")
+                manifest, members = _merge_v3_inner(manifest, inner_json, policy)
+                if not allow_expired:
+                    ledger = _ledger_member(manifest)
+                    backup_evidence.check_fresh(
+                        ledger["inventory"]["last_successful_run"], policy)
             for member in members:
                 plain = work / member["file"]
                 if plain.parent != work:
@@ -688,8 +717,6 @@ def _decode(bundle: Path, expected_sha256: str, key: bytes,
                             raise backup_evidence.BackupError("backup_plain_size_mismatch")
                         dst.write(chunk)
                         member_digest.update(chunk)
-                        payload_digest.update(chunk)
-                        payload_size += len(chunk)
                         remaining -= len(chunk)
                 if member_digest.hexdigest() != member["sha256"]:
                     raise backup_evidence.BackupError("backup_plain_checksum_failed")
@@ -701,9 +728,6 @@ def _decode(bundle: Path, expected_sha256: str, key: bytes,
                 restored[_member_key(member)] = plain
             if src.read(1):
                 raise backup_evidence.BackupError("backup_plain_size_mismatch")
-        if (payload_size != manifest["payload_size"]
-                or payload_digest.hexdigest() != manifest["payload_sha256"]):
-            raise backup_evidence.BackupError("backup_plain_checksum_failed")
         return restored, manifest
     except (ValueError, TypeError, KeyError, EOFError, gzip.BadGzipFile, zlib.error):
         raise backup_evidence.BackupError("backup_payload_invalid") from None
@@ -711,7 +735,7 @@ def _decode(bundle: Path, expected_sha256: str, key: bytes,
 
 def _group_evidence(manifest: Manifest) -> dict | None:
     """Redacted grouped-member evidence retained beside a drill or restore."""
-    if manifest["v"] not in (2, 3):
+    if manifest["v"] != 3:
         return None
     return {"v": 1, "backup_format": manifest["v"], "group": manifest["group"],
             "members": manifest["members"]}
@@ -726,6 +750,16 @@ def _augment_report(report: held_restore.Verification, manifest: Manifest) -> di
             evidence["group"].get("attachment_payloads_included") is True,
             "backup_format": evidence["backup_format"],
             "group": evidence["group"], "members": evidence["members"]}
+
+
+def _encrypted_report(source_sha256: str, ledger_member: dict, manifest: Manifest,
+                      *, restore_pending: bool) -> held_restore.Verification:
+    """Build the consent metadata contract for encrypted-bundle restores."""
+    report = held_restore.report(source_sha256, ledger_member["sha256"],
+                                 ledger_member["inventory"], restore_pending=restore_pending)
+    report["v"] = 2
+    report["backup_format"] = manifest["v"]
+    return report
 
 
 def verify(bundle: str, expected_sha256: str, policy: backup_evidence.BackupPolicy,
@@ -762,8 +796,8 @@ def verify(bundle: str, expected_sha256: str, policy: backup_evidence.BackupPoli
             Path(bundle), expected_sha256, key, policy, Path(work), **decode_options)
         members, manifest = _normalized_decode(decoded, manifest)
         ledger_member = _ledger_member(manifest)
-        report = held_restore.report(expected_sha256, ledger_member["sha256"],
-                                     ledger_member["inventory"], restore_pending=target is not None)
+        report = _encrypted_report(expected_sha256, ledger_member, manifest,
+                           restore_pending=target is not None)
         if manifest["v"] == 3:
             report["attachment_payloads_included"] = True
         if allow_expired:
@@ -835,8 +869,8 @@ def restore(bundle: str, expected_sha256: str, policy: backup_evidence.BackupPol
             **({"allow_expired": True} if allow_expired else {}))
         members, manifest = _normalized_decode(decoded, manifest)
         ledger_member = _ledger_member(manifest)
-        report = held_restore.report(expected_sha256, ledger_member["sha256"],
-                                     ledger_member["inventory"], restore_pending=True)
+        report = _encrypted_report(expected_sha256, ledger_member, manifest,
+                           restore_pending=True)
         if manifest["v"] == 3:
             report["attachment_payloads_included"] = True
         if allow_expired:
@@ -993,10 +1027,8 @@ def main(argv: list[str] | None = None, *,
             or not args.reason.strip() or len(args.reason) > MAX_REASON):
         parser.error("independent escrow requires drill, key-fd, human confirmation and reason")
     if args.allow_expired_generation and (args.action not in ("verify", "drill", "restore")
-            or not args.confirm_human or not isinstance(args.reason, str)
-            or not args.reason.strip() or len(args.reason) > MAX_REASON
             or not args.bundle or not args.sha256):
-        parser.error("expired generation recovery requires an explicit bundle/receipt, human confirmation and reason")
+        parser.error("expired generation recovery requires an explicit bundle/receipt")
     if args.show_escrow and args.action != "keygen":
         parser.error("escrow display is keygen only")
     if args.action in ("verify", "drill", "restore") and not (
@@ -1062,6 +1094,17 @@ def main(argv: list[str] | None = None, *,
                         key = _key(lambda: handle.read(33))
                 else:
                     raise backup_evidence.BackupError("backup_key_required")
+                if args.allow_expired_generation:
+                    approved = (args.confirm_human is True and isinstance(args.reason, str)
+                                and bool(args.reason.strip()) and len(args.reason) <= MAX_REASON)
+                    if not approved:
+                        preview = expired_generation_preview(
+                            args.bundle, args.sha256, policy, key)
+                        print(json.dumps({
+                            "status": "rejected",
+                            "error": "backup_expired_generation_requires_human_approval",
+                            "expired_generation_preview": preview}, sort_keys=True))
+                        return 1
                 if args.action == "offsite":
                     snapshot = args.snapshot or (
                         backup_evidence.latest_snapshot(args.snapshot_dir)
@@ -1091,7 +1134,9 @@ def main(argv: list[str] | None = None, *,
                                 approval_reason=args.reason if args.allow_expired_generation else None)
                 if args.action == "offsite" and getattr(policy, "cloud", None) is not None:
                     try:
-                        uploaded = cloud_s3.put_object(getattr(policy, "cloud", None), Path(result["bundle"]))
+                        uploaded = cloud_s3.put_object(
+                            getattr(policy, "cloud", None), Path(result["bundle"]),
+                            expected_sha256=result["sha256"])
                         updated_state = backup_evidence.record_cloud_success(
                             records, updated_state, uploaded)
                         result = {**result, "cloud_upload": {

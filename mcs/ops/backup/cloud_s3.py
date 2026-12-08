@@ -194,19 +194,6 @@ def _finish(response: http.client.HTTPResponse, action: str, allowed=(200,)):
         response.close()
 
 
-def _file_checksums(path: Path) -> tuple[str, str, str, int]:
-    sha256 = hashlib.sha256()
-    md5 = hashlib.md5()  # required object-integrity header, not a security proof
-    size = 0
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(_CHUNK), b""):
-            sha256.update(chunk)
-            md5.update(chunk)
-            size += len(chunk)
-    return (sha256.hexdigest(), base64.b64encode(md5.digest()).decode("ascii"),
-            base64.b64encode(sha256.digest()).decode("ascii"), size)
-
-
 def _parse_lock_until(value: str | None) -> float | None:
     if not isinstance(value, str) or len(value) > 64:
         return None
@@ -228,31 +215,70 @@ def head_object(cloud, key: str, *, purpose="read") -> dict:
     except ValueError:
         size_value = -1
     return {"size": size_value, "checksum_sha256": headers.get("x-amz-checksum-sha256"),
+            "object_lock_mode": headers.get("x-amz-object-lock-mode"),
             "object_lock_retain_until": _parse_lock_until(
                 headers.get("x-amz-object-lock-retain-until-date")),
             "last_modified": headers.get("last-modified")}
 
 
-def put_object(cloud, bundle: Path) -> dict:
-    """Upload one encrypted bundle and prove size, checksum and lock retention by HEAD."""
-    if re.fullmatch(r"snapshot-[0-9a-f]{32}\.mcsb", bundle.name) is None:
+def _stream_checksums(stream) -> tuple[str, str, str, int]:
+    sha256 = hashlib.sha256()
+    md5 = hashlib.md5()  # required object-integrity header, not a security proof
+    size = 0
+    for chunk in iter(lambda: stream.read(_CHUNK), b""):
+        sha256.update(chunk)
+        md5.update(chunk)
+        size += len(chunk)
+    return (sha256.hexdigest(), base64.b64encode(md5.digest()).decode("ascii"),
+            base64.b64encode(sha256.digest()).decode("ascii"), size)
+
+
+def _file_stamp(st) -> tuple[int, int, int, int, int]:
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+def put_object(cloud, bundle: Path, *, expected_sha256: str) -> dict:
+    """Upload one pinned encrypted bundle and prove its retained remote identity.
+
+    The checksum pass and the upload body use the same open file description.
+    After PUT the file is hashed and stat-checked again, so replacement or
+    in-place mutation around the upload fails closed instead of binding cloud
+    success to a different local byte string. HEAD must report the same content
+    checksum and COMPLIANCE-mode retention; S3-compatible checksum behavior is
+    corroboration, not the only local binding.
+    """
+    if (re.fullmatch(r"snapshot-[0-9a-f]{32}\.mcsb", bundle.name) is None
+            or re.fullmatch(r"[0-9a-f]{64}", expected_sha256 or "") is None):
         raise backup_evidence.BackupError("backup_cloud_policy_required")
-    payload_sha256, content_md5, checksum_sha256, size = _file_checksums(bundle)
-    headers = {
-        "content-length": str(size),
-        "content-md5": content_md5,
-        "x-amz-checksum-sha256": checksum_sha256,
-    }
     with bundle.open("rb") as body:
+        before = os.fstat(body.fileno())
+        payload_sha256, content_md5, checksum_sha256, size = _stream_checksums(body)
+        if not hmac.compare_digest(payload_sha256, expected_sha256):
+            raise backup_evidence.BackupError("backup_cloud_bundle_changed")
+        stamp_before = _file_stamp(before)
+        headers = {
+            "content-length": str(size),
+            "content-md5": content_md5,
+            "x-amz-checksum-sha256": checksum_sha256,
+        }
+        body.seek(0)
         response = _request(cloud, "PUT", bundle.name, purpose="write",
                             payload_sha256=payload_sha256, body=body,
                             extra_headers=headers)
         _finish(response, "upload", allowed=(200,))
+        body.seek(0)
+        reread_sha256, _md5, _checksum, reread_size = _stream_checksums(body)
+        after = os.fstat(body.fileno())
+        if (reread_size != size or reread_sha256 != payload_sha256
+                or _file_stamp(after) != stamp_before):
+            raise backup_evidence.BackupError("backup_cloud_bundle_changed")
     head = head_object(cloud, bundle.name, purpose="read")
     if head["size"] != size:
         raise backup_evidence.BackupError("backup_cloud_size_mismatch")
     if head["checksum_sha256"] != checksum_sha256:
         raise backup_evidence.BackupError("backup_cloud_checksum_mismatch")
+    if head["object_lock_mode"] != "COMPLIANCE":
+        raise backup_evidence.BackupError("backup_cloud_object_lock_mode_invalid")
     retain_until = head["object_lock_retain_until"]
     if retain_until is None:
         raise backup_evidence.BackupError("backup_cloud_object_lock_missing")
@@ -261,6 +287,7 @@ def put_object(cloud, bundle: Path) -> dict:
     return {"object": bundle.name, "size": size, "sha256": payload_sha256,
             "checksum_sha256": checksum_sha256,
             "object_lock_retain_until": retain_until,
+            "object_lock_mode": "COMPLIANCE",
             "uploaded_at": time.time()}
 
 

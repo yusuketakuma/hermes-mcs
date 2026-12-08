@@ -110,12 +110,12 @@ FAILURE_CODES = frozenset({
     "backup_local_name_invalid", "backup_restore_copy_mismatch", "backup_restore_disk_low",
     "backup_homecare_schema_invalid", "backup_homecare_pair_required",
     "backup_homecare_generation_mismatch", "backup_group_size_exceeded",
-    "backup_attachment_payload_invalid", "backup_attachment_payload_missing",
+    "backup_inner_manifest_too_large", "backup_attachment_payload_invalid", "backup_attachment_payload_missing",
     "backup_cloud_policy_required", "backup_cloud_credential_unavailable",
     "backup_cloud_redirect_refused", "backup_cloud_upload_failed",
     "backup_cloud_download_failed", "backup_cloud_size_mismatch",
-    "backup_cloud_checksum_mismatch", "backup_cloud_object_lock_missing",
-    "backup_cloud_object_lock_retention_short",
+    "backup_cloud_checksum_mismatch", "backup_cloud_object_lock_missing", "backup_cloud_object_lock_mode_invalid",
+    "backup_cloud_object_lock_retention_short", "backup_cloud_bundle_changed",
     "backup_expired_generation_requires_human_approval",
     "backup_prune_unverified_generation", "backup_prune_policy_required",
 })
@@ -258,10 +258,58 @@ def _scan_generation_files(root: Path, pattern: str, *, limit: int = 10000) -> l
         return None
 
 
+def _scan_generation_names(root: Path, pattern: str, *, limit: int = 10000) -> list[str] | None:
+    try:
+        require_private_directory(root)
+        names = []
+        with os.scandir(root) as entries:
+            for count, entry in enumerate(entries, 1):
+                if count > limit:
+                    return None
+                if re.fullmatch(pattern, entry.name) is None:
+                    continue
+                st = entry.stat(follow_symlinks=False)
+                if stat.S_ISREG(st.st_mode):
+                    names.append(entry.name)
+        return names
+    except (OSError, BackupError):
+        return None
+
+
+def _proven_offsite_times(names: list[str] | None, proofs) -> tuple[list[float] | None, int | None]:
+    """Generation evidence from strict local receipts plus file existence.
+
+    This is a retention/inventory signal, not byte-level restorability proof;
+    verify/drill remains the byte-level check and prune rehashes before deletion.
+    """
+    if names is None:
+        return None, None
+    if not isinstance(proofs, dict):
+        proofs = {}
+    times = []
+    unproven = 0
+    for name in names:
+        proof = proofs.get(name)
+        if (not isinstance(proof, dict)
+                or set(proof) != {"sha256", "created_at", "verified_at", "format_version"}
+                or not isinstance(proof.get("sha256"), str)
+                or re.fullmatch(r"[0-9a-f]{64}", proof["sha256"]) is None
+                or not finite_number(proof.get("created_at")) or proof["created_at"] <= 0
+                or not finite_number(proof.get("verified_at")) or proof["verified_at"] <= 0
+                or proof.get("format_version") not in (1, 3)):
+            unproven += 1
+            continue
+        times.append(proof["created_at"])
+    return times, unproven
+
+
 def generation_methods(state_dir: str, policy: BackupPolicy, state) -> dict:
     """Redacted per-medium generation evidence without opening databases or network sockets."""
     local_times = _scan_generation_files(Path(state_dir) / "backups", r"ledger-[0-9]{8}\.db")
-    offsite_times = _scan_generation_files(Path(policy.destination), r"snapshot-[0-9a-f]{32}\.mcsb")
+    offsite_names = _scan_generation_names(
+        Path(policy.destination), r"snapshot-[0-9a-f]{32}\.mcsb")
+    offsite_times, unproven_offsite = _proven_offsite_times(
+        offsite_names, state.get("generation_receipts"))
     now = time.time()
     cloud_times: list[float] = []
     cloud_lock_until: list[float] = []
@@ -276,11 +324,14 @@ def generation_methods(state_dir: str, policy: BackupPolicy, state) -> dict:
             retain = value.get("object_lock_retain_until")
             if finite_number(uploaded) and 0 <= uploaded <= now:
                 cloud_times.append(uploaded)
-                if finite_number(retain):
+                if value.get("object_lock_mode") == "COMPLIANCE" and finite_number(retain):
                     cloud_lock_until.append(retain)
+    offsite_report = _method_report(offsite_times, [], policy, policy_evaluated=True)
+    offsite_report["evidence_basis"] = "strict_receipt_created_at_and_file_existence_not_byte_revalidation"
+    offsite_report["unproven_file_count"] = unproven_offsite
     methods = {
         "local": _method_report(local_times, [], policy, policy_evaluated=False),
-        "offsite": _method_report(offsite_times, [], policy, policy_evaluated=True),
+        "offsite": offsite_report,
     }
     if policy.cloud is not None:
         cloud_report = _method_report(
@@ -298,11 +349,13 @@ def validate_cloud_success(result) -> dict:
             or re.fullmatch(r"[0-9a-f]{64}", result["sha256"]) is None
             or type(result.get("size")) is not int or result["size"] < 1
             or not finite_number(result.get("uploaded_at"))
+            or result.get("object_lock_mode") != "COMPLIANCE"
             or not finite_number(result.get("object_lock_retain_until"))):
         raise BackupError("backup_record_invalid")
     return {"object": result["object"], "sha256": result["sha256"], "size": result["size"],
             "uploaded_at": result["uploaded_at"],
-            "object_lock_retain_until": result["object_lock_retain_until"]}
+            "object_lock_retain_until": result["object_lock_retain_until"],
+            "object_lock_mode": result["object_lock_mode"]}
 
 
 def record_cloud_success(records: Records, state, result) -> dict:

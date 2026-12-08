@@ -13,7 +13,8 @@ import local_backup
 import mcs_backup as backup
 import mcs_restore
 import pharmacy_module
-from test_mcs_backup import KEY, _cli_args, _create, _parts, _re_mac_bundle, world as world
+from test_mcs_backup import (KEY, _cli_args, _create, _read_v3_inner,
+                              _rewrite_v3_inner, world as world)
 
 
 def _paired_homecare(world, monkeypatch):
@@ -32,18 +33,18 @@ def test_grouped_roundtrip_drill_restores_same_generation_homecare(world, monkey
     _live, paired = _paired_homecare(world, monkeypatch)
     snapshot, _source, _attachment, policy = world
     receipt = _create(world)
-    manifest, _ciphertext = _parts(Path(receipt["bundle"]))
+    inner = _read_v3_inner(Path(receipt["bundle"]), Path(world[3].scratch_dir))
 
-    assert manifest["v"] == 3
-    assert manifest["group"] == {
+    assert receipt["format_version"] == 3
+    assert inner["group"] == {
         "kind": "local_daily_generation", "generation": "20261003",
         "pairing": "same_generation_date",
         "attachment_payloads_included": True,
         "attachment_payload_scope": "downloaded_current_payloads",
         "homecare_files_included": False,
         "homecare_files_status": "unsupported_format_absent"}
-    assert [member["role"] for member in manifest["members"]] == ["ledger", "homecare", "attachment"]
-    assert manifest["members"][1]["sha256"] == backup.file_sha256(paired)
+    assert [member["role"] for member in inner["members"]] == ["ledger", "homecare", "attachment"]
+    assert inner["members"][1]["sha256"] == backup.file_sha256(paired)
     assert receipt["format_version"] == 3
     assert receipt["group_generation"] == "20261003"
 
@@ -57,7 +58,7 @@ def test_grouped_roundtrip_drill_restores_same_generation_homecare(world, monkey
     assert backup.file_sha256(target / "homecare.db") == backup.file_sha256(paired)
     drill = json.loads((target / "drill.json").read_text())
     assert set(drill) == {"v", "sha256", "plain_sha256", "verified_at", "inventory",
-                          "restore_pending", "attachment_payloads_included"}
+                          "restore_pending", "attachment_payloads_included", "backup_format"}
     evidence = json.loads((target / "bundle_members.json").read_text())
     homecare = evidence["members"][1]
     assert homecare["file"] == "homecare.db"
@@ -82,7 +83,7 @@ def test_grouped_restore_places_homecare_beside_legacy_held_ledger(world, monkey
     assert backup.file_sha256(target / "homecare.db") == backup.file_sha256(paired)
     restore_report = json.loads((target / "restore.json").read_text())
     assert set(restore_report) == {"v", "sha256", "plain_sha256", "verified_at", "inventory",
-                                   "restore_pending", "attachment_payloads_included"}
+                                   "restore_pending", "attachment_payloads_included", "backup_format"}
     evidence = json.loads((target / "bundle_members.json").read_text())
     assert evidence["backup_format"] == 3
     assert evidence["group"]["pairing"] == "same_generation_date"
@@ -93,6 +94,37 @@ def test_grouped_restore_places_homecare_beside_legacy_held_ledger(world, monkey
         confirm_human=True, actor="synthetic-owner", reason="synthetic recovery reviewed",
         custody_ref="synthetic-custody", delivery_policy="hold_all")
     assert approval["receipt_sha256"]
+
+
+def test_tampered_grouped_homecare_blocks_restore_plan(world, monkeypatch, tmp_path):
+    _paired_homecare(world, monkeypatch)
+    policy = world[3]
+    receipt = _create(world)
+    parent = tmp_path / "tampered-terminal"
+    parent.mkdir(mode=0o700)
+    target = parent / "data"
+    backup.restore(receipt["bundle"], receipt["sha256"], policy,
+                   lambda: KEY, destination=str(target))
+    with (target / "homecare.db").open("r+b") as db:
+        db.write(b"tampered synthetic homecare prefix")
+
+    with pytest.raises(mcs_restore.RestoreConsentError, match="restore_database_hash_mismatch"):
+        mcs_restore.plan(str(target), source_sha256=receipt["sha256"])
+
+
+def test_missing_grouped_homecare_blocks_restore_plan(world, monkeypatch, tmp_path):
+    _paired_homecare(world, monkeypatch)
+    policy = world[3]
+    receipt = _create(world)
+    parent = tmp_path / "missing-terminal"
+    parent.mkdir(mode=0o700)
+    target = parent / "data"
+    backup.restore(receipt["bundle"], receipt["sha256"], policy,
+                   lambda: KEY, destination=str(target))
+    (target / "homecare.db").unlink()
+
+    with pytest.raises(mcs_restore.RestoreConsentError, match="restore_database_hash_mismatch"):
+        mcs_restore.plan(str(target), source_sha256=receipt["sha256"])
 
 
 def test_missing_same_generation_homecare_fails_closed(world, monkeypatch):
@@ -185,9 +217,9 @@ def test_signed_wrong_homecare_inventory_is_rejected(world, monkeypatch):
     _paired_homecare(world, monkeypatch)
     receipt = _create(world)
     path = Path(receipt["bundle"])
-    manifest, ciphertext = _parts(path)
-    manifest["members"][1]["inventory"]["counts"]["patients"] += 1
-    _re_mac_bundle(path, manifest, ciphertext)
+    _rewrite_v3_inner(
+        path, Path(world[3].scratch_dir),
+        lambda inner: inner["members"][1]["inventory"]["counts"].__setitem__("patients", 1))
 
     with pytest.raises(backup_evidence.BackupError, match="backup_inventory_mismatch"):
         backup.verify(str(path), backup.file_sha256(path), world[3], lambda: KEY)

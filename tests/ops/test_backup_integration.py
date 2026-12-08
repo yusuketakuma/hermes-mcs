@@ -132,7 +132,13 @@ def test_backup_health_surfaces_method_generations_immutability_and_escrow_overd
                  "snapshot-" + "a" * 32 + ".mcsb": {
                      "object": "snapshot-" + "a" * 32 + ".mcsb",
                      "sha256": "a" * 64, "size": 10, "uploaded_at": 100,
-                     "object_lock_retain_until": 200}}}
+                     "object_lock_retain_until": 200,
+                     "object_lock_mode": "COMPLIANCE"},
+                 "snapshot-" + "c" * 32 + ".mcsb": {
+                     "object": "snapshot-" + "c" * 32 + ".mcsb",
+                     "sha256": "c" * 64, "size": 10, "uploaded_at": 100,
+                     "object_lock_retain_until": 200,
+                     "object_lock_mode": "GOVERNANCE"}}}
     state_path = root / "data" / "backup_state.json"
     state_path.write_text(json.dumps(state))
     state_path.chmod(0o600)
@@ -140,13 +146,60 @@ def test_backup_health_surfaces_method_generations_immutability_and_escrow_overd
     health = health_report.backup_health(config, 100)
 
     assert health["methods"]["offsite"]["meets_required_generations"] is False
-    assert health["methods"]["cloud"]["generation_count"] == 1
+    assert health["methods"]["cloud"]["generation_count"] == 2
     assert health["methods"]["cloud"]["immutable_count"] == 1
     assert health["methods"]["cloud"]["latest_at"] == 100
     assert "backup_generation_retention_short" in health["reasons"]
     assert health["independent_escrow_overdue"] is True
     assert "backup_escrow_drill_overdue" in health["reasons"]
     assert "CLOUD_READ_SECRET" not in json.dumps(health)
+
+
+def _generation_health_state(root, config):
+    policy_path = root / "policy.json"
+    document = json.loads(policy_path.read_text())
+    document["generation_retention"] = {"daily": 1, "weekly": 1, "monthly": 1}
+    policy_path.write_text(json.dumps(document))
+    policy_path.chmod(0o600)
+    state = {"v": 1, "policy_id": "fictional", "last_offsite_at": 100,
+             "last_verify_at": 100, "last_drill_at": 100,
+             "source_last_successful_run": 100}
+    state_path = root / "data" / "backup_state.json"
+    state_path.write_text(json.dumps(state))
+    state_path.chmod(0o600)
+    return state_path
+
+
+def test_unproven_offsite_file_is_not_counted_as_generation_evidence(backup_settings):
+    root, config = backup_settings
+    _generation_health_state(root, config)
+    garbage = root.parent / "external" / ("snapshot-" + "b" * 32 + ".mcsb")
+    garbage.write_bytes(b"not a proven backup generation")
+    garbage.chmod(0o600)
+
+    health = health_report.backup_health(config, 100)
+
+    offsite = health["methods"]["offsite"]
+    assert offsite["generation_count"] == 0
+    assert offsite["unproven_file_count"] == 1
+    assert offsite["meets_required_generations"] is False
+    assert health["state"] == "degraded"
+    assert "backup_generation_retention_short" in health["reasons"]
+
+
+def test_offsite_scan_failure_is_retention_unknown_not_ok(backup_settings, monkeypatch):
+    root, config = backup_settings
+    _generation_health_state(root, config)
+    monkeypatch.setattr(backup_evidence, "_scan_generation_names", lambda *args, **kwargs: None)
+
+    health = health_report.backup_health(config, 100)
+
+    offsite = health["methods"]["offsite"]
+    assert offsite["generation_count"] is None
+    assert offsite["unproven_file_count"] is None
+    assert offsite["meets_required_generations"] is None
+    assert health["state"] == "degraded"
+    assert "backup_generation_retention_unknown" in health["reasons"]
 
 
 def test_backup_health_without_generation_policy_does_not_judge(backup_settings):

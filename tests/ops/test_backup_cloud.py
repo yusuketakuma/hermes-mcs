@@ -63,6 +63,9 @@ class _S3Stub(BaseHTTPRequestHandler):
         if not self.state.get("omit_checksum"):
             self.send_header("x-amz-checksum-sha256",
                              base64.b64encode(hashlib.sha256(body).digest()).decode())
+        lock_mode = self.state.get("lock_mode", "COMPLIANCE")
+        if lock_mode is not None:
+            self.send_header("x-amz-object-lock-mode", lock_mode)
         lock_until = self.state.get("lock_until", "2099-01-01T00:00:00Z")
         if lock_until is not None:
             self.send_header("x-amz-object-lock-retain-until-date", lock_until)
@@ -177,9 +180,15 @@ def cloud_stub(tmp_path, monkeypatch):
     server.server_close()
 
 
+def _put(policy, bundle):
+    return cloud_s3.put_object(
+        policy, bundle,
+        expected_sha256=hashlib.sha256(bundle.read_bytes()).hexdigest())
+
+
 def test_sigv4_upload_head_checksum_and_object_lock(cloud_stub):
     _server, state, policy, bundle = cloud_stub
-    result = cloud_s3.put_object(policy, bundle)
+    result = _put(policy, bundle)
 
     assert result["object"] == bundle.name
     assert result["size"] == bundle.stat().st_size
@@ -192,6 +201,8 @@ def test_sigv4_upload_head_checksum_and_object_lock(cloud_stub):
     assert headers["x-amz-content-sha256"] == payload_sha256
     assert headers["content-md5"] == base64.b64encode(hashlib.md5(body).digest()).decode()
     assert headers["x-amz-checksum-sha256"] == result["checksum_sha256"]
+    assert result["sha256"] == payload_sha256
+    assert result["object_lock_mode"] == "COMPLIANCE"
     authorization = headers["authorization"]
     assert "Credential=write-access/" in authorization
     assert "read-access" not in authorization
@@ -204,7 +215,7 @@ def test_sigv4_upload_head_checksum_and_object_lock(cloud_stub):
 
 def test_download_writes_new_private_bounded_file(cloud_stub):
     _server, _state, policy, bundle = cloud_stub
-    cloud_s3.put_object(policy, bundle)
+    _put(policy, bundle)
     target = bundle.parent / "downloaded.mcsb"
 
     result = cloud_s3.get_object(policy, bundle.name, target,
@@ -220,18 +231,54 @@ def test_redirect_is_never_followed(cloud_stub):
     state["redirect"] = True
 
     with pytest.raises(backup_evidence.BackupError, match="redirect_refused"):
-        cloud_s3.put_object(policy, bundle)
+        _put(policy, bundle)
 
 
 def test_missing_or_short_object_lock_fails_after_upload(cloud_stub):
     _server, state, policy, bundle = cloud_stub
     state["lock_until"] = None
     with pytest.raises(backup_evidence.BackupError, match="object_lock_missing"):
-        cloud_s3.put_object(policy, bundle)
+        _put(policy, bundle)
 
     state["lock_until"] = "2000-01-01T00:00:00Z"
     with pytest.raises(backup_evidence.BackupError, match="object_lock_retention_short"):
-        cloud_s3.put_object(policy, bundle)
+        _put(policy, bundle)
+
+
+def test_object_lock_mode_must_be_compliance(cloud_stub):
+    _server, state, policy, bundle = cloud_stub
+    for mode in (None, "GOVERNANCE"):
+        state["lock_mode"] = mode
+        with pytest.raises(backup_evidence.BackupError, match="object_lock_mode_invalid"):
+            _put(policy, bundle)
+
+
+def test_bundle_mutation_after_checksum_before_upload_fails_closed(cloud_stub, monkeypatch):
+    _server, _state, policy, bundle = cloud_stub
+    original_request = cloud_s3._request
+    original = bundle.read_bytes()
+
+    def poisoned_request(cloud, method, key, *, purpose, payload_sha256, body=None,
+                         extra_headers=None):
+        if method == "PUT":
+            mutated = bytearray(original)
+            mutated[-1] ^= 1
+            bundle.write_bytes(bytes(mutated))
+        return original_request(cloud, method, key, purpose=purpose,
+                                payload_sha256=payload_sha256, body=body,
+                                extra_headers=extra_headers)
+
+    monkeypatch.setattr(cloud_s3, "_request", poisoned_request)
+    with pytest.raises(backup_evidence.BackupError, match="cloud_bundle_changed"):
+        _put(policy, bundle)
+
+
+def test_expected_receipt_sha_is_required_before_upload(cloud_stub):
+    _server, state, policy, bundle = cloud_stub
+    before = len(state["requests"])
+    with pytest.raises(backup_evidence.BackupError, match="cloud_bundle_changed"):
+        cloud_s3.put_object(policy, bundle, expected_sha256="0" * 64)
+    assert len(state["requests"]) == before
 
 
 def test_checksum_mismatch_is_detected(cloud_stub):
@@ -239,4 +286,4 @@ def test_checksum_mismatch_is_detected(cloud_stub):
     state["omit_checksum"] = True
 
     with pytest.raises(backup_evidence.BackupError, match="checksum_mismatch"):
-        cloud_s3.put_object(policy, bundle)
+        _put(policy, bundle)

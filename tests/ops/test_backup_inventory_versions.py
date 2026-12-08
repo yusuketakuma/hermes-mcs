@@ -1,8 +1,6 @@
 """Versioned backup evidence uses only synthetic DBs, keys and local directories."""
 from contextlib import closing
 from copy import deepcopy
-import hashlib
-import hmac
 import json
 from pathlib import Path
 import sqlite3
@@ -14,7 +12,7 @@ import ledger
 import mcs_backup as backup
 import mcs_local_backup
 import mcs_restore as restore
-from test_mcs_backup import KEY, NOW
+from test_mcs_backup import KEY, NOW, _rewrite_v3_inner
 
 
 @pytest.fixture
@@ -72,16 +70,13 @@ def _bundle(source, policy, monkeypatch, legacy):
         return backup.offsite(str(source), policy, lambda: KEY)
 
 
-def _change_inventory(receipt, mutate):
+def _change_inventory(receipt, tmp_path, mutate):
     path = Path(receipt["bundle"])
-    raw = path.read_bytes()
-    length = int.from_bytes(raw[8:12], "big")
-    manifest = json.loads(raw[12:12 + length])
-    mutate(manifest.get("inventory") or manifest["members"][0]["inventory"])
-    header = backup._canonical(manifest)
-    signed = raw[:8] + len(header).to_bytes(4, "big") + header + raw[12 + length:-32]
-    tag = hmac.new(backup._mac_key(KEY, bytes.fromhex(manifest["mac_salt"])), signed, hashlib.sha256)
-    path.write_bytes(signed + tag.digest())
+
+    def mutate_inner(inner):
+        mutate(inner["members"][0]["inventory"])
+
+    _rewrite_v3_inner(path, tmp_path, mutate_inner)
     return backup.file_sha256(path)
 
 
@@ -131,7 +126,8 @@ def test_old_and_new_bundle_verify_and_held_consent_preserve_data(inventory_worl
 def test_version_cannot_be_added_or_removed_to_reinterpret_authenticated_inventory(inventory_world, monkeypatch, legacy):
     source, policy = inventory_world
     receipt = _bundle(source, policy, monkeypatch, legacy)
-    digest = _change_inventory(receipt, lambda value: value.update(v=2) if legacy else value.pop("v"))
+    digest = _change_inventory(receipt, Path(policy.scratch_dir),
+                               lambda value: value.update(v=2) if legacy else value.pop("v"))
     with pytest.raises(backup_evidence.BackupError, match="backup_inventory_mismatch"):
         backup.verify(receipt["bundle"], digest, policy, lambda: KEY)
 

@@ -18,7 +18,7 @@ from pathlib import Path
 import shutil
 import stat
 import time
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 import backup_evidence
 from mcs_util import file_sha256
@@ -36,6 +36,7 @@ class Verification(TypedDict):
     inventory: backup_evidence.Inventory
     restore_pending: bool
     attachment_payloads_included: bool
+    backup_format: NotRequired[int]
 
 
 def report(source_sha256: str, plain_sha256: str, inventory: backup_evidence.Inventory, *,
