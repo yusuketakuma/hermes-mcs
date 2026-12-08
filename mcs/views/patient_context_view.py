@@ -15,6 +15,7 @@ import re
 import sqlite3
 
 from clinical_scope import axis_version_for_extraction, source_axes, source_polarity
+import mcs_queries
 from patient_context import LABELS, extract_context
 from mcs_util import locate_quote_span, valid_hash
 from read_model import _records_coverage
@@ -593,18 +594,16 @@ def transition_course(ev, *, db=None) -> dict:
     current patient transitions open a posting-time window, never family/plans/unknowns."""
     by_post = {}
     extract_versions = {}
-    if db is not None:
-        import mcs_queries
     for i in ev["items"]:
         extract_version = None
         mid = i.get("message_id")
-        if db is not None and type(mid) is int:
-            if mid not in extract_versions:
-                extract_versions[mid] = mcs_queries.current_message_extract_version(db, "extract_llm", mid)
-            extract_version = extract_versions[mid]
         quote = i.get("quote") or i.get("text") or ""
         scopes = []
         for match in _TRANSITION.finditer(quote):
+            if db is not None and type(mid) is int:
+                if mid not in extract_versions:
+                    extract_versions[mid] = mcs_queries.current_message_extract_version(db, "extract_llm", mid)
+                extract_version = extract_versions[mid]
             left = max(quote.rfind(mark, 0, match.start()) for mark in "。！？!?;；\n") + 1
             stop = re.search(r"[。！？!?;；\n]", quote[match.end():])
             right = match.end() + stop.start() if stop else len(quote)
