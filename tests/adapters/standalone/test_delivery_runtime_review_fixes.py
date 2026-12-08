@@ -46,8 +46,11 @@ def test_slack_consumed_followup_still_registers_tokens_and_answers(tmp_path, mo
     async def say(channel, user, text, **kwargs):
         said.append(text)
         return True
-    action = Actions(None, settings, {'cmd_results': str(tmp_path)}, reg, None,
-                     lambda *a, **k: None, native_admission=gate)
+    (tmp_path / 'flags').mkdir()
+    (tmp_path / 'flags' / 'notify.json').write_text(
+        '{"interactive": true, "transport": "slack", "route_epoch": 1}')
+    action = Actions(None, settings, {'cmd_results': str(tmp_path), 'flags': str(tmp_path / 'flags')},
+                     reg, None, lambda *a, **k: None, native_admission=gate)
     action._active = True
     monkeypatch.setattr(action, '_pinned', lambda *a: pin)
     monkeypatch.setattr(action, '_say', say)

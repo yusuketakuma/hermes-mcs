@@ -111,7 +111,8 @@ def test_system_destination_retains_identity_and_grants(tmp_path, transport, sec
     base = config.connector_settings(tmp_path, transport, require_interactive=False)
     selected = config.connector_settings(tmp_path, transport, require_interactive=False,
                                          target=secondary)
-    assert selected == {**base, "channel_id": secondary.split(":", 1)[1]}
+    assert selected == {**base, "channel_id": secondary.split(":", 1)[1],
+                        "patient_bearing": False}
     with pytest.raises(ValueError, match="destination_not_configured"):
         config.connector_settings(tmp_path, transport, require_interactive=False,
                                   target=secondary + "9")

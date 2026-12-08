@@ -387,8 +387,11 @@ class Actions:
 
     async def _interactive(self, *, require_epoch=False, channel_id=None):
         """The effective flags still route interactive cards to Slack."""
+        flag_dir = self._dirs.get("flags")
+        if not isinstance(flag_dir, str):
+            return False
         flags = await self._offload(
-            paths.read_flags, os.path.dirname(self._dirs["flags"]))
+            paths.read_flags, os.path.dirname(flag_dir))
         scope = self._settings
         epoch = self._settings.get("route_epoch")
         if channel_id in routes.channel_ids(self._settings, "slack"):
@@ -845,13 +848,15 @@ class Actions:
                 # followups saved before route_epoch/project_id were
                 # recorded keep the token pin — but a route that went dead
                 # since the click delivers nothing, whatever it computed.
-                # measurement views keep their own stricter delivery-time
-                # re-check below (require_epoch plus a definite refusal
-                # message), so the pin governs them as before
-                allowed = bool(self._pinned(
+                # measurement views are the one exception: they must reach
+                # their stricter delivery-time re-check below so a dead route
+                # still gets the fixed unconfirmed refusal
+                pinned = self._pinned(
                     rec["token"], {**origin, "actor": rec["actor"]},
-                    rec["actor"]))
-                allowed = interactive and allowed
+                    rec["actor"])
+                allowed = bool(pinned)
+                if not (pinned and pinned.get("measurement_view") is True):
+                    allowed = interactive and allowed
             if not allowed:
                 self._reg.drop_followup(cid)
                 continue
