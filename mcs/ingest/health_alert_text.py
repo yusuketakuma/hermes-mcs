@@ -149,6 +149,8 @@ _REASON_JA = {
                               "data/access_log の所有者と権限（MCSを動かすユーザーだけ、フォルダ700・ファイル600）と空き容量を確認。"
                               "書き込めるようになると次の閲覧から自動で再開し、その閲覧の記録が書けた時点でこの警報も消えます"
                               f"（直しただけでは消えません。{_COMPLIANCE_GUIDE}）"),
+    "heartbeat_failed": ("外部死活監視への合図を送れませんでした",
+                         "監視サービスの稼働とネットワーク、health.heartbeat_url の設定を確認。URLはログやチャットへ貼らない"),
     "external_transfer_unreadable": ("施設の外部AI確認記録（external_transfer.json）を読み取れない、または見つからないため、"
                                      "外部AIとJevへの送信をすべて止めています",
                                      "記録は削除しないでください。"
@@ -263,7 +265,8 @@ _AREA_JA = (("run_lock", "収集の開始"), ("semantic", "意味チェック（
             ("local_llm", "要約の抽出"), ("llm_endpoint", "要約の抽出"),
             ("notification", "通知"), ("card_delivery", "通知"),
             ("collection_incomplete", "一部患者の記録取得"), ("disk_low", "保存"),
-            ("ledger", "保存データ"), ("backup", "バックアップ"), ("access_log", "閲覧・操作記録"))
+            ("ledger", "保存データ"), ("backup", "バックアップ"), ("access_log", "閲覧・操作記録"),
+            ("heartbeat", "外部死活監視"))
 
 
 def _jst(ts, *, with_year: bool = False) -> str:

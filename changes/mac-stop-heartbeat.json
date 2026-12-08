@@ -1,0 +1,20 @@
+{
+  "category": "security",
+  "title": "Mac停止を外部死活監視で検知できるようにする",
+  "summary": "health.heartbeat_url を設定した場合だけ、未読収集の snapshot を取れた tick から監視サービスへ本文なし GET を1回送り、合図が途絶えた停止を外部で検知できるようになります。MCS は患者情報・患者件数・hostname を足さず、URL にもそれらを入れない運用です。既定では送信しません。",
+  "upgrade": "利用する場合は、施設が決めた監視サービスで ping 用 URL と警報の受取人・手段を設定し、config.json の health.heartbeat_url を権限を保ったまま直接編集してください。URL には患者名・施設名・件数・hostname を入れず、秘密として扱います。mcs settings では値を設定できません。未設定または null の環境では追加操作と外部送信はありません。",
+  "details": [
+    "送信は設定した1 URLへの本文なし GET で、no-proxy・no-redirect・短い timeout の既存 bounded HTTP 経路を使います。",
+    "送信失敗は収集を止めず、URL を含めない固定理由として health.json の heartbeat_failed に残ります。",
+    "URL 検証では通常の外部送信を https に限定し、http は loopback のみ許可します。",
+    "URL は秘密として扱い、設定変更 receipt に残る mcs settings では値を設定できないようにしました。",
+    "中央監視の正式受入後に寄せられるよう、送信先の解釈を health_heartbeat へ集約し、SDC 診断でも固定分類だけを使えるようにしました。"
+  ],
+  "refs": [
+    "#813",
+    "mcs/core/runtime/health_heartbeat.py",
+    "mcs/ingest/run_check.py",
+    "docs/guides/BCP.md",
+    "docs/specs/lifecycle-spec.md"
+  ]
+}

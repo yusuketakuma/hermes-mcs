@@ -23,6 +23,7 @@ import maintenance
 import backlog_health
 import ocr_health
 from health_observation import _observation_failure
+import health_heartbeat
 import semantic_intake_unstored   # top-level: keep first-import compile out of the deadline-bound tail
 
 HEALTH_FILE = os.path.join(HOME, HEALTH_REL)
@@ -1048,7 +1049,7 @@ def _last_ok_at(overall: str, now: float) -> float | None:
 def _state_reasons(status: str, errors: list, real_errors: list, coll: dict, notify: dict,
                    ocr: dict, stalls: list, *, run_overdue: bool, guard_violations: bool,
                    backup_bad: bool, ocr_bad: bool, disk_low: bool, backup_deferred: bool,
-                   backup_local_overdue: bool, access_bad: bool) -> list:
+                   backup_local_overdue: bool, access_bad: bool, heartbeat_bad: bool) -> list:
     """Fixed reason codes for every fault present, in their stable order, then the stall reasons."""
     notify_res = notify["result"]
     return [
@@ -1075,6 +1076,7 @@ def _state_reasons(status: str, errors: list, real_errors: list, coll: dict, not
             ("backup_deferred_deadline", backup_deferred),
             ("backup_local_overdue", backup_local_overdue),
             ("access_log_unwritable", access_bad),
+            ("heartbeat_failed", heartbeat_bad),
         ) if present] + stalls
 
 
@@ -1093,6 +1095,18 @@ def _recovery_breakdown(db, incomplete_parts: dict, active_part_rows: list, cfg,
             db, incomplete_parts, active_part_rows, cfg, now, seconds=remaining())
         if breakdown is not None:
             incomplete_parts["recovery_breakdown"] = breakdown
+
+
+def _heartbeat_evidence(value) -> dict | None:
+    """Only the fixed URL-free heartbeat fields may cross into health.json."""
+    if type(value) is not dict or not finite_number(value.get("at")):
+        return None
+    if value.get("state") == "sent":
+        return {"state": "sent", "at": value["at"]}
+    if (value.get("state") == "failed"
+            and value.get("reason") in health_heartbeat.HEARTBEAT_FAILURE_REASONS):
+        return {"state": "failed", "reason": value["reason"], "at": value["at"]}
+    return None
 
 
 def build_health(db, result: dict, status: str,
@@ -1180,16 +1194,20 @@ def build_health(db, result: dict, status: str,
     local_age = backup["local"].get("newest_age_s")
     backup_local_overdue = (not backup_deferred and finite_number(local_age)
                             and local_age > local_backup.BACKUP_OVERDUE_S)
+    heartbeat = _heartbeat_evidence(result.get("heartbeat"))
+    heartbeat_bad = heartbeat is not None and heartbeat["state"] == "failed"
     overall = _overall(status, real_errors=real_errors, collection_ok=coll["collection"] == "ok",
                        notify_state=notify["state"], stalls=stalls,
                        degraded=bool(run_overdue or guard_violations or backup_bad or ocr_bad
-                                     or backup_deferred or backup_local_overdue or access_bad))
+                                     or backup_deferred or backup_local_overdue or access_bad
+                                     or heartbeat_bad))
     last_ok_at = _last_ok_at(overall, now)
     state_reasons = _state_reasons(
         status, errors, real_errors, coll, notify, ocr, stalls, run_overdue=run_overdue,
         guard_violations=guard_violations, backup_bad=backup_bad, ocr_bad=ocr_bad,
         disk_low=disk_low, backup_deferred=backup_deferred,
-        backup_local_overdue=backup_local_overdue, access_bad=access_bad)
+        backup_local_overdue=backup_local_overdue, access_bad=access_bad,
+        heartbeat_bad=heartbeat_bad)
     report = {
         "overall": overall, "run_status": status,
         "last_ok_at": last_ok_at,
@@ -1198,6 +1216,7 @@ def build_health(db, result: dict, status: str,
         "run": run,
         "ledger_guards": guards,
         "backup": backup,
+        **({"heartbeat": heartbeat} if heartbeat is not None else {}),
         "attachment_ocr": ocr,
         "access_log": access,
         "at": now,
