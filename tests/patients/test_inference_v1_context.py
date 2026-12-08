@@ -418,9 +418,23 @@ def test_single_indivisible_oversized_value_is_explicitly_held_without_http_or_e
     result = step(runtime)
     assert result['status'] == 'failed' and result['lane'] == 'B'
     assert result['reason'] == 'patient_context_unsplittable_assertion'
+    scan_row = led.db.execute(
+        'SELECT artifact_id,content FROM artifacts WHERE kind=? AND project_id=1 ORDER BY artifact_id DESC LIMIT 1',
+        (patient_context_refresh_state.SCAN,)).fetchone()
+    scan_before = (scan_row['artifact_id'], scan_row['content'])
+    scan = json.loads(scan_row['content'])
+    assert scan['failure'] == 'patient_context_unsplittable_assertion' and scan['held'] is True
     waiting = step(runtime)
-    assert waiting['status'] == 'deferred' and waiting['reason'] == 'patient_context_waiting'
-    assert waiting['done'] == 0 and calls == []
+    # R3 lets the overview lane advance around the held source; it must not scan that source.
+    assert waiting['status'] == 'progressed' and waiting['lane'] == 'A'
+    assert calls == []
+    for _ in range(8):
+        step(runtime)
+        assert not [payload for payload in calls if 'source' in payload]
+        row = led.db.execute(
+            'SELECT artifact_id,content FROM artifacts WHERE kind=? AND project_id=1 ORDER BY artifact_id DESC LIMIT 1',
+            (patient_context_refresh_state.SCAN,)).fetchone()
+        assert (row['artifact_id'], row['content']) == scan_before
     coverage = patient_context_refresh_readiness.inference_coverage(led.db, 1, CFG)
     assert coverage['status'] == 'held' and not coverage['complete'] and coverage['sources']['held'] == 1
     assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG) is None
