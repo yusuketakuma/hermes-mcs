@@ -397,8 +397,10 @@ def test_confirm_refusals_answer_only_the_clicker(tmp_path):
         clicker = kw.get("clicker", "U_OPERATOR")
         assert [(m["user"], m["channel"], m["text"]) for m in msgs] == [
             (clicker, "C_SYNTHETIC", text)], name
-        assert all("blocks" not in m and "合成" not in m["text"]
+        assert all("blocks" in m and "合成" not in m["text"]
                    for m in msgs), name
+        assert all(block["text"]["type"] == "plain_text"
+                   for m in msgs for block in m["blocks"] if block["type"] == "section"), name
         assert queued == 1, name              # only the notification env
         assert (rec is not None) is pending, name
         assert not (rec or {}).get("in_flight"), name
@@ -817,7 +819,9 @@ def test_private_meds_navigation_preserves_card_thread_and_actor(tmp_path, inval
         # line points there
         assert "スレッドに表示しました" in app.client.messages[-1]["text"]
         assert "blocks" in app.client.messages[0]
-        assert all("blocks" not in m for m in app.client.messages[1:])
+        assert all("blocks" in m for m in app.client.messages[1:])
+        assert all(not any(block["type"] == "actions" for block in m["blocks"])
+                   for m in app.client.messages[1:])
         assert reg.token(nav_token)["verified_thread_id"] == TS
         assert registry.Registry(dirs["state"], scope=SCOPE).token(
             nav_token)["verified_thread_id"] == TS
@@ -878,7 +882,9 @@ def test_private_meds_navigation_rejects_mismatched_context(tmp_path, changed):
         await actions.sweep_followups()
         assert reg.token(token) is None
         assert app.client.messages
-        assert all("blocks" not in m for m in app.client.messages)
+        assert all("blocks" in m for m in app.client.messages)
+        assert all(not any(block["type"] == "actions" for block in m["blocks"])
+                   for m in app.client.messages)
     asyncio.run(scenario())
 
 
@@ -1542,9 +1548,8 @@ def test_followup_answer_is_dropped_when_route_died_since_click(tmp_path):
     asyncio.run(scenario())
 
 
-# Regression: every ephemeral chunk — first or later, with or without
-# blocks — opts out of mrkdwn/link parsing exactly like the thread posts,
-# so ~5mg~ or *中止* in clinical text can never render as strikethrough/bold.
+# Regression: every ephemeral chunk rides verbatim plain_text blocks, so
+# ~5mg~ or *中止* in clinical text can never render as strikethrough/bold.
 def test_ephemeral_answers_never_parse_mrkdwn(tmp_path):
     async def scenario():
         actions, app, reg, dirs = fixture(tmp_path)
@@ -1557,6 +1562,74 @@ def test_ephemeral_answers_never_parse_mrkdwn(tmp_path):
                    [{"project_id": 123, "text": "~5mg~ *中止* " * 400}]))
         await actions.sweep_followups()
         assert len(app.client.messages) > 1
-        assert all(m["mrkdwn"] is False and m["parse"] == "none"
+        assert all("mrkdwn" not in m and "parse" not in m
                    and m["link_names"] is False for m in app.client.messages)
+        assert all(block["text"]["type"] == "plain_text"
+                   for m in app.client.messages for block in m["blocks"]
+                   if block["type"] == "section")
+        assert "~5mg~ *中止*" in json.dumps(app.client.messages, ensure_ascii=False)
+    asyncio.run(scenario())
+
+
+def test_plain_ephemeral_body_uses_verbatim_plain_text_blocks(tmp_path):
+    async def scenario():
+        actions, app, _, _dirs = fixture(tmp_path)
+        assert await actions._say(SCOPE["channel_id"], "U_OPERATOR", "~literal~ *star*")
+        message = app.client.messages[-1]
+        section = message["blocks"][0]
+        assert section["type"] == "section"
+        assert section["text"]["type"] == "plain_text"
+        assert section["text"]["text"] == "~literal~ *star*"
+        assert "mrkdwn" not in message
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("close_route", [False, True])
+def test_normal_followup_rechecks_route_after_result_read(tmp_path, monkeypatch, close_route):
+    async def scenario():
+        actions, app, _, dirs = fixture(tmp_path)
+        await actions._action(ack, *click())
+        env = command(dirs)
+        result(dirs, env["request_id"], request_id=env["request_id"],
+               outcome="applied", action="body", body="ROUTE-RECHECK-SYNTHETIC")
+        original = slack_actions.paths.read_result
+
+        def read_then_maybe_close(results_dir, command_id):
+            got = original(results_dir, command_id)
+            if close_route:
+                Path(dirs["flags"], "notify.json").write_text(json.dumps(
+                    {"interactive": False, "transport": "slack"}))
+            return got
+
+        monkeypatch.setattr(slack_actions.paths, "read_result", read_then_maybe_close)
+        await actions.sweep_followups()
+        assert bool(app.client.messages) is not close_route
+        if not close_route:
+            assert "ROUTE-RECHECK-SYNTHETIC" in app.client.messages[0]["text"]
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("close_route", [False, True])
+def test_modal_preview_rechecks_route_after_result_read(tmp_path, monkeypatch, close_route):
+    async def scenario():
+        actions, app, _, dirs = fixture(tmp_path, kind="request")
+        await actions._action(ack, *click())
+        env = command(dirs)
+        modal_id = app.client.views[0]["view"]["private_metadata"]
+        view_body, view = submitted(modal_id, task="合成依頼", assignee="", due_date="")
+        await actions._modal(ack, view_body, view)
+        result(dirs, env["request_id"], request_id=env["request_id"],
+               outcome="applied", modal=True, params={"project_id": 123})
+        original = slack_actions.paths.read_result
+
+        def read_then_maybe_close(results_dir, command_id):
+            got = original(results_dir, command_id)
+            if close_route:
+                Path(dirs["flags"], "notify.json").write_text(json.dumps(
+                    {"interactive": False, "transport": "slack"}))
+            return got
+
+        monkeypatch.setattr(slack_actions.paths, "read_result", read_then_maybe_close)
+        await actions.sweep_followups()
+        assert bool(app.client.messages) is not close_route
     asyncio.run(scenario())

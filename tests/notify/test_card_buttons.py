@@ -294,6 +294,43 @@ def test_page_view_rejection_is_recomputed_after_interactive_returns(led):
     assert on.get("action") == "page"
 
 
+def test_page_double_click_same_target_is_absorbed_but_other_stale_page_is_rejected(led):
+    mids = tuple(range(100, 112))
+    _seed_thread(led, mids=mids)
+    _dispatch(led, _intent(led, payload={"message_ids": list(mids)}))
+    _deliver(led)
+    spec = _spec(led)
+    token = _token_for(spec, "prev")
+    first = _click(led, spec, "prev", token=token, now=NOW + 1)
+    assert first["outcome"] == "applied" and first["action"] == "page"
+    replay = _click(led, spec, "prev", token=token, now=NOW + 2)
+    assert (replay["outcome"], replay["action"], replay["absorbed"]) == ("applied", "page", True)
+    led.db.execute("UPDATE notification_cards SET ui_state=? WHERE card_id=1",
+                   (json.dumps({"page": 99}),))
+    led.db.commit()
+    stale = _click(led, spec, "prev", token=token, now=NOW + 3)
+    assert (stale["outcome"], stale["error"], stale["hint"]) == ("rejected", "stale_ui", "refresh")
+
+
+def test_page_token_without_int_page_is_never_absorbed_as_applied(led):
+    mids = tuple(range(100, 112))
+    _seed_thread(led, mids=mids)
+    _dispatch(led, _intent(led, payload={"message_ids": list(mids)}))
+    _deliver(led)
+    card = led.db.execute("SELECT ui_revision,ui_state FROM notification_cards WHERE card_id=1").fetchone()
+    tok = notify_action_tokens.mint(led.db, 1, "next", {},
+                                    {"source_gen": None, "manifest_id": None,
+                                     "ui_rev": card["ui_revision"] + 1, "request_rev": None}, NOW)
+    led.db.execute("UPDATE notification_cards SET ui_state='{}' WHERE card_id=1")
+    led.db.commit()
+    req = {"version": 1, "op": "notification",
+           "command_id": f"{tok}:{'ab' * 8}", "actor": A,
+           "token": tok, "origin": dict(ORIGIN, message_id="m-9")}
+    assert notify_cmds.validate_int(req) is None
+    out = notify_actions.apply_notification(led, req, CFG, now=NOW)
+    assert out["outcome"] == "rejected" and out["error"] in ("stale_ui", "bad_page")
+
+
 def test_view_actions_apply_when_interactive(led):
     spec = _delivered_card(led)
     for action in ("body", "summary"):

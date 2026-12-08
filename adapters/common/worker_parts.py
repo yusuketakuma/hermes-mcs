@@ -13,8 +13,13 @@ from . import envelopes, journal
 from . import spec as spec_mod
 
 
-def _latest_result(rows):
-    """Latest result by journal timestamp; scan order only breaks ties.
+def _journal_key(row, order):
+    """Causal sort key across per-worker journal files: timestamp, then scan order."""
+    return (row.get("ts", 0), order)
+
+
+def _latest_result_entry(rows):
+    """Latest result entry by journal timestamp; scan order only breaks ties.
 
     Per-worker journal files sort by worker id, not time, so file order is
     not causal order once a delivery is resumed by another worker.
@@ -23,7 +28,18 @@ def _latest_result(rows):
                if row.get("phase") == "result"]
     if not results:
         return None
-    return max(results, key=lambda item: (item[1].get("ts", 0), item[0]))[1]
+    return max(results, key=lambda item: _journal_key(item[1], item[0]))
+
+
+def _latest_result(rows):
+    entry = _latest_result_entry(rows)
+    return entry[1] if entry is not None else None
+
+
+def _has_phase_after(rows, phase, key) -> bool:
+    """Whether ``phase`` appears after the given causal journal position."""
+    return any(row.get("phase") == phase and _journal_key(row, order) > key
+               for order, row in enumerate(rows))
 
 
 class PartsMixin:
@@ -160,15 +176,24 @@ class PartsMixin:
                                             part["part_id"])
             rows = records.get(aid, [])
             phases = {r["phase"] for r in rows if r.get("phase") in journal.PHASES}
-            latest = _latest_result(rows)
-            resumable = latest is not None and self._part_result_resumable(spec, part, latest)
+            latest_entry = _latest_result_entry(rows)
+            latest = latest_entry[1] if latest_entry is not None else None
+            latest_key = _journal_key(*reversed(latest_entry)) \
+                if latest_entry is not None else None
+            # A started marker after the latest factual result belongs to a
+            # newer attempt. Its outcome is honestly unknown until reconcile;
+            # an older resumable hold or delivered result must not erase it.
+            later_started = latest_key is not None and _has_phase_after(rows, "started", latest_key)
+            resumable = latest is not None and not later_started \
+                and self._part_result_resumable(spec, part, latest)
             if resumable and kind != "thread" and thread_failed:
                 resumable = False
             if resumable:
                 # The refusal was journaled before HTTP, so its started marker is
                 # proof of no send rather than an ambiguous in-flight attempt.
                 phases = phases - {"started", "result", "receipt"}
-            if not resumable and "receipt" not in phases and "result" in phases:
+            if (not resumable and latest_entry is not None and not later_started
+                    and not _has_phase_after(rows, "receipt", latest_key)):
                 await self._republish_part_receipt(claim, part, rows)
             if not resumable and phases & {"result", "receipt", "denied"}:
                 if kind == "attachment_part":
