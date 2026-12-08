@@ -1517,13 +1517,24 @@ def _scan(cfg, source, saved, workday_id, deadline, admit, *, provider=None, met
     import extract_llm
     no_signal = (provider is None and source_repair is None and replay is None and not comparison
                  and extract_llm._low_signal(source.get("body_text"), extract_llm._rule_hints(source)))
-    result = context_scan.scan_source(source, saved, workday_id, answer_for=answer, clock=patient_context_refresh_state.time.time,
-                                      metrics=metrics, source_repair=source_repair, skip_model=no_signal,
-                                      skip_guard=local_guard)
     prior_calls = saved.get("llm_calls", []) if isinstance(saved, dict) else []
-    calls = [row for row in prior_calls if isinstance(row, dict)] + scan_calls
+
+    def merged_calls():
+        return [row for row in prior_calls if isinstance(row, dict)] + scan_calls
+    try:
+        result = context_scan.scan_source(source, saved, workday_id, answer_for=answer, clock=patient_context_refresh_state.time.time,
+                                          metrics=metrics, source_repair=source_repair, skip_model=no_signal,
+                                          skip_guard=local_guard)
+    except Exception:
+        # A failed unit is saved from ``saved`` rather than from scan_source's
+        # return value; keep the same count-only call evidence there.
+        calls = merged_calls()
+        if calls and isinstance(saved, dict):
+            saved["llm_calls"] = calls
+        raise
+    calls = merged_calls()
     if calls:
-        result["llm_calls"] = calls[-40:]
+        result["llm_calls"] = calls
     if metrics is not None and scan_calls:
         metrics["llm_calls"] = scan_calls
     return result

@@ -1036,9 +1036,16 @@ def test_scan_invalid_output_never_publishes_partial_findings(runtime, monkeypat
                                 'evidence': '原文に存在しない合成引用'}]
         return {'status': 200, 'finish_reason': 'stop', 'text': json.dumps(answer)}
     monkeypatch.setattr(context_refresh.local_llm, 'admitted_chat', invalid)
-    assert step(runtime)['status'] == 'failed'
-    failed = document(led, patient_context_refresh_state.SCAN)
-    assert failed['attempts'] == 1 and not failed.get('complete') and not failed.get('facts')
+    if malformation == 'extra_response_key':
+        assert step(runtime)['status'] == 'failed'
+        failed = document(led, patient_context_refresh_state.SCAN)
+        assert failed['attempts'] == 1 and not failed.get('complete') and not failed.get('facts')
+    else:
+        assert step(runtime)['status'] == 'progressed'
+        scan = document(led, patient_context_refresh_state.SCAN)
+        assert scan['complete'] and not scan.get('facts')
+        assert scan['dropped'] == ({'unsupported': 0, 'invalid': 1} if malformation == 'extra_item_key'
+                                   else {'unsupported': 1, 'invalid': 0})
     assert document(led) == before and before is None
 
 
