@@ -343,7 +343,7 @@ def _artifact_meta(kind, meta, mid):
         meta.setdefault("source_key", mid if mid is not None else 0)
     if kind == SCAN:
         meta['backend_slot'] = _digest([meta.get('contract'), meta.get('provider'),
-                                        meta.get('source_binding'), _local_producer(meta)])
+                                        meta.get('source_binding'), _local_producer(meta), meta.get('improvement')])
     return meta
 
 
@@ -352,19 +352,19 @@ def _local_producer(meta):
     return None if meta.get("provider") else (meta.get("provenance") or {}).get("model")
 
 
-def _unit_key(source_sig, chunk_span, contract, provider, local_model, occurrence):
+def _unit_key(source_sig, chunk_span, contract, provider, local_model, occurrence, improvement=None):
     """One source unit per input, scan contract and producing backend.
 
     `provider` is the route's provider (a local fallback keeps its cloud route),
     so a fallback unit never collides with a plain local unit of the same model."""
-    return _digest([source_sig, chunk_span, contract, provider, local_model, occurrence])
+    return _digest([source_sig, chunk_span, contract, provider, local_model, occurrence, improvement])
 
 
 def _stored_unit_key(meta, chunk_span):
     """The unit key of a stored source unit, from its own backend identity."""
     return _unit_key(meta["source_sig"], chunk_span, meta["contract"],
                      meta.get("provider") or meta.get("route_provider"),
-                     _local_producer(meta), meta["source_occurrence"])
+                     _local_producer(meta), meta["source_occurrence"], meta.get("improvement"))
 
 
 def _replace(ledger, kind, pid, content, meta, mid=None, *, write_count=None, keep=None):

@@ -160,8 +160,8 @@ def _quality_publication_allowed(db, pid, cfg, doc, meta, *, read_proof=None, cu
 
 
 def _needs_cloud_scan(scan, cloud_scan):
-    """Keep verified local fallback eligibility identical for scheduling and progress."""
-    return (cloud_scan and not scan.get('_provider_contract')
+    """Whether this source still needs an ordinary cloud scan rather than only an idle upgrade."""
+    return (cloud_scan and not scan.get('complete') and not scan.get('_provider_contract')
             and scan.get('_source_meta', {}).get('local_fallback') is not True)
 
 
@@ -262,7 +262,7 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
     # unchanged because `_scan_publishable` does not admit an unsettled quality state.
     eligible = bool(not patient_context_refresh_state._out_of_scope(snapshot)
                     and patient_context_refresh_state.options(cfg)["enabled"]
-                    and acquired_empty and counts["eligible"] == publishable and usable
+                    and acquired_empty and counts["eligible"] == publishable and (usable or not counts["eligible"])
                     and not counts["incomplete"]
                     and (source_keys is not None and progress.get('source_sig') != snapshot['source_sig']
                          or not progress.get("held") and not progress.get("failure"))
@@ -276,7 +276,7 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
         eligible = bool(not patient_context_refresh_state._out_of_scope(snapshot)
                         and patient_context_refresh_state.options(cfg)["enabled"]
                         and acquired_empty
-                        and counts["eligible"] == publishable and usable
+                        and counts["eligible"] == publishable and (usable or not counts["eligible"])
                         and not counts["incomplete"]
                         and (progress.get('source_sig') != snapshot['source_sig']
                              or not progress.get("held") and not progress.get("failure"))

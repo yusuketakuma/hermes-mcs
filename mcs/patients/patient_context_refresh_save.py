@@ -542,7 +542,7 @@ def _save_overview(u):
     saved_scans = patient_context_refresh_sources._current_scans(ledger.db, pid, snapshot["sources"], snapshot["route"], cfg=cfg)
     scan_rows = [saved_scans.get(context_plan.source_key(s), {})
                  for s in snapshot["sources"] if context_plan.source_usable(s)]
-    usable = bool(scan_rows) and any(patient_context_refresh_sources._scan_usable(scan) for scan in scan_rows) \
+    usable = (not scan_rows or any(patient_context_refresh_sources._scan_usable(scan) for scan in scan_rows)) \
         and all(patient_context_refresh_sources._scan_publishable(scan) for scan in scan_rows)
     intact = patient_context_refresh_state._sources_intact(snapshot["sources"]) and snapshot["attachment_coverage"]["complete"]
     prior_failure = patient_context_quality_receipts._has_prior_quality_failure(ledger.db, pid)

@@ -1623,6 +1623,7 @@ def test_initial_context_unit_can_start_at_any_hour(runtime, at):
 @pytest.mark.parametrize('field', ['held', '_quality_held'])
 def test_daily_retry_never_releases_protected_holds(field):
     progress = {'attempts': 5, 'checks': patient_context_refresh_state._checks(),
+                'retry_generation': patient_context_refresh_state.RETRY_GENERATION,
                 'failure': 'context_timeout', 'next_try': 1000, 'failure_at': 1000, field: True}
     assert not patient_context_refresh_readiness._ready(progress, 1000 + 10 * 86400)
 
@@ -1630,6 +1631,7 @@ def test_daily_retry_never_releases_protected_holds(field):
 @pytest.mark.parametrize('attempts', [5, 6, 100])
 def test_daily_retry_legacy_schedule_and_new_attempt_boundary(attempts):
     progress = {'attempts': attempts, 'checks': patient_context_refresh_state._checks(),
+                'retry_generation': patient_context_refresh_state.RETRY_GENERATION,
                 'failure': 'context_timeout', 'next_try': 1000}
     assert not patient_context_refresh_readiness._ready(progress, 1000 + 86400 - 1)
     assert patient_context_refresh_readiness._ready(progress, 1000 + 86400)
@@ -1643,12 +1645,14 @@ def test_daily_retry_legacy_schedule_and_new_attempt_boundary(attempts):
     ('failure_at', True), ('failure_at', '1000'), ('failure_at', 10**1000)])
 def test_daily_retry_keeps_unverified_dates_and_counters_waiting(field, value):
     progress = {'attempts': 5, 'checks': patient_context_refresh_state._checks(),
+                'retry_generation': patient_context_refresh_state.RETRY_GENERATION,
                 'failure': 'context_timeout', 'next_try': 1000, 'failure_at': 1000, field: value}
     assert not patient_context_refresh_readiness._ready(progress, 1e9)
 
 
 def test_other_lanes_cannot_postpone_an_exhausted_summary_daily_retry():
     progress = {'attempts': 5, 'checks': patient_context_refresh_state._checks(),
+                'retry_generation': patient_context_refresh_state.RETRY_GENERATION,
                 'failure': 'context_timeout', 'failure_at': 1000,
                 'next_try': 1000 + 86400, 'last_attempt': 1000 + 86399}
     assert patient_context_refresh_readiness._ready(progress, 1000 + 86400)
@@ -1727,6 +1731,44 @@ def test_retry_opens_immediately_when_contract_or_local_model_changes(monkeypatc
     assert patient_context_refresh_readiness._ready(changed_checks, 1001, {})
 
 
+@pytest.mark.parametrize('field', ['held', '_quality_held'])
+def test_protected_hold_resumes_once_for_missing_or_old_retry_generation(field):
+    progress = {'attempts': 5, 'checks': patient_context_refresh_state._checks(),
+                'failure': 'context_timeout', 'failure_at': 1000,
+                'next_try': 1000 + 86400, field: True}
+    assert patient_context_refresh_readiness._ready(progress, 1001)
+    old = {**progress, 'retry_generation': patient_context_refresh_state.RETRY_GENERATION - 1}
+    assert patient_context_refresh_readiness._ready(old, 1001)
+    saved = {**progress, 'retry_generation': patient_context_refresh_state.RETRY_GENERATION}
+    assert not patient_context_refresh_readiness._ready(saved, 1001)
+
+
+def test_dropped_scan_improvement_is_due_only_after_a_retry_signal_change():
+    scan = {'complete': True, 'dropped': {'unsupported': 1, 'invalid': 0},
+            'checks': patient_context_refresh_state._checks(),
+            'retry_generation': patient_context_refresh_state.RETRY_GENERATION,
+            '_source_meta': {'provenance': {'backend': 'local', 'model': 'synthetic-local'}}}
+    route = {'provider': None, 'local_model': 'synthetic-local', 'contract': {}}
+    assert not patient_context_refresh_sources._scan_improvement_due(scan, route, None)
+    old = {**scan, 'retry_generation': patient_context_refresh_state.RETRY_GENERATION - 1}
+    assert patient_context_refresh_sources._scan_improvement_due(old, route, None)
+
+
+def test_dropped_scan_rebuild_keeps_the_old_scan_until_it_drops_no_more():
+    meta = {'contract': {}, 'provenance': {'backend': 'local', 'model': 'synthetic-local'}}
+    base = (1, {'complete': True, 'dropped': {'unsupported': 2, 'invalid': 0}}, meta)
+    improvement_meta = {**meta, 'improvement': True}
+    incomplete = (2, {'complete': False, 'cursor': 1}, improvement_meta)
+    active, parallel = patient_context_refresh_sources._select_scan_rows([base, incomplete])
+    assert active is base and parallel is incomplete
+    worse = (3, {'complete': True, 'dropped': {'unsupported': 3, 'invalid': 0}}, improvement_meta)
+    active, _ = patient_context_refresh_sources._select_scan_rows([base, worse])
+    assert active is base
+    same = (4, {'complete': True, 'dropped': {'unsupported': 2, 'invalid': 0}}, improvement_meta)
+    active, parallel = patient_context_refresh_sources._select_scan_rows([base, same])
+    assert active is same and parallel is None
+
+
 def test_scan_publishable_admits_failure_hold_and_dropped_but_not_unfinished_or_quality_hold():
     publishable = patient_context_refresh_sources._scan_publishable
     assert publishable({'complete': True, 'audited': True})
@@ -1787,6 +1829,8 @@ def test_reopened_failure_is_retried_before_untried_backlog_without_blocking_it(
             break
     else:
         pytest.fail('synthetic scan failure was not recorded')
+    monkeypatch.setattr(patient_context_refresh_state, 'RETRY_GENERATION',
+                        patient_context_refresh_state.RETRY_GENERATION + 1)
     # Insert older, never-scanned history after the failure. Its message id makes
     # it the first ordinary backlog row, so the next scan proves the priority.
     seed(led, 1, body='生活環境: 合成の未走査の古い記録。')

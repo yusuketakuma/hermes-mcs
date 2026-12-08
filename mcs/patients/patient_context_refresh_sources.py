@@ -253,9 +253,27 @@ def _scan_piece_accepts(route, meta):
                 and context_artifacts.provenance(meta) is not None)
 
 
-def _scan_choice_rank(doc, meta):
+def _scan_choice_rank(doc, meta, artifact_id=0):
     """Quality-passed scans first, then cloud rows, then newer rows as a tie break."""
-    return (int(doc.get("audited") is True), int(meta.get("provider") is not None))
+    return (int(doc.get("audited") is True), int(doc.get("complete") is True), int(meta.get("provider") is not None), artifact_id)
+
+
+def _select_scan_rows(rows):
+    """Select the readable scan and expose a parallel improvement checkpoint.
+
+    Improvement rows never displace the scan they are rebuilding until complete;
+    even then they replace it only when they did not drop more items."""
+    def best(candidates):
+        return max(candidates, key=lambda row: _scan_choice_rank(row[1], row[2], row[0]), default=None)
+    base = best([row for row in rows if row[2].get("improvement") is not True])
+    improvement = best([row for row in rows if row[2].get("improvement") is True])
+    active = base
+    if improvement is not None:
+        idoc = improvement[1]
+        if base is None or (idoc.get("complete")
+                and _scan_dropped(idoc) <= _scan_dropped(base[1])):
+            active = improvement
+    return active, None if improvement is active else improvement
 
 
 def _binding(meta):
@@ -268,32 +286,35 @@ def _current_scans_snapshot(db, pid, sources, route, *, cfg=None, check_quality=
     prior_failure = False
     by_key = {context_plan.source_key(source): source for source in sources}
     source_failure_kind = patient_context_refresh_state._quality_kind(patient_context_refresh_state.QUALITY_FAIL, {'purpose': 'source'})
-    with closing(db.execute("SELECT message_id,content,meta, "
+    with closing(db.execute("SELECT artifact_id,message_id,content,meta, "
                           "EXISTS(SELECT 1 FROM artifacts f WHERE f.project_id=? AND f.kind=?) "
                           "FROM artifacts WHERE kind=? AND project_id=? AND "
                           + current_meta_pred("meta", target=patient_context_refresh_state.CURRENT_VERSION)
                           + " AND COALESCE(json_extract(CASE WHEN json_valid(meta) THEN meta END,'$.invalidated'),0)=0 ORDER BY artifact_id",
                           (pid, source_failure_kind, patient_context_refresh_state.SCAN, pid))) as rows:
         for row in rows:
-            prior_failure = bool(row[3])
-            doc, meta = loads_dict(row[1]) or {}, loads_dict(row[2]) or {}
-            key = meta.get("source_key", row[0] if row[0] is not None else 0)
+            prior_failure = bool(row[4])
+            doc, meta = loads_dict(row[2]) or {}, loads_dict(row[3]) or {}
+            key = meta.get("source_key", row[1] if row[1] is not None else 0)
             if type(key) not in (int, str):
                 continue
             source = by_key.get(key)
             if source and meta.get("source_sig") == context_plan.source_signature(source) \
                     and _scan_row_accepts(route, doc, meta):
-                prior = stored.get(key)
-                if prior and _scan_choice_rank(doc, meta) < _scan_choice_rank(*prior):
-                    continue
-                stored[key] = (doc, meta)
+                stored.setdefault(key, []).append((row[0], doc, meta))
     result = {}
     for key, source in by_key.items():
-        doc, meta = stored.get(key, ({}, {}))
-        if meta.get("source_sig") == context_plan.source_signature(source) and _scan_row_accepts(route, doc, meta):
-            result[key] = {**doc, "_source_meta":meta,
-                           "_binding": _binding(meta),
-                           **({"_provider_contract": meta["provider"]} if meta.get("provider") else {})}
+        active, improvement = _select_scan_rows(stored.get(key, []))
+        if active is None:
+            continue
+        _, doc, meta = active
+        scan = {**doc, "_source_meta":meta,
+                "_binding": _binding(meta),
+                **({"_provider_contract": meta["provider"]} if meta.get("provider") else {})}
+        if improvement is not None:
+            _, idoc, imeta = improvement
+            scan["_improvement_scan"] = {**idoc, "_source_meta":imeta, "_binding":_binding(imeta)}
+        result[key] = scan
     # Coverage and content digests are batched; fact JSON is decoded only
     # when the caller consumes a completed source.
     ranges, units, proofs = {}, {}, {}
@@ -531,6 +552,32 @@ def _scan_publishable(scan):
     gap = bool(scan.get("failure") or scan.get("held") or _scan_dropped(scan))
     return bool(gap and not scan.get("_quality_block")
                 and not patient_context_refresh_state.quality_unsettled(scan.get("quality_state")))
+
+
+def _scan_matches_current_producer(scan, route, *, cloud_available=True):
+    """Whether a complete scan was produced by the backend the current route would use."""
+    meta = scan.get("_source_meta") or {}
+    if route.get("provider") is not None:
+        return bool(cloud_available and meta.get("provider") == route.get("provider"))
+    return bool(meta.get("provider") is None and meta.get("route_provider") is None
+                and (meta.get("provenance") or {}).get("model") == route.get("local_model"))
+
+
+def _scan_improvement_due(scan, route, cfg, *, cloud_available=True):
+    """Whether a complete scan deserves a low-priority improvement rebuild."""
+    if not scan.get("complete"):
+        return False
+    if not _scan_matches_current_producer(scan, route, cloud_available=cloud_available):
+        return True
+    if not _scan_dropped(scan):
+        return False
+    if scan.get("checks") != patient_context_refresh_state._checks() \
+            or scan.get("retry_generation") != patient_context_refresh_state.RETRY_GENERATION:
+        return True
+    if cfg is None:
+        return False
+    import local_llm
+    return scan.get("retry_model") != local_llm.resolve(cfg)[1]
 
 
 def _scan_facts_sig(sources, scans):
