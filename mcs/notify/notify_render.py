@@ -447,11 +447,12 @@ def source_fingerprint(db, card, *, legacy_scope=False) -> str:
         own = own_post(card, legacy_scope=legacy_scope)
         batch_ids = batch_message_ids(card)
         if batch_ids is not None:
+            from notify_card_identity import batch_where
+            where, args = batch_where(card, batch_ids)
             msgs = db.execute(
-                "SELECT message_id,content_hash,body_state FROM messages "
-                "WHERE project_id=? AND message_id IN (SELECT value FROM json_each(?)) "
-                "ORDER BY posted_at_ts,message_id",
-                (card["project_id"], json.dumps(batch_ids))).fetchall()
+                "SELECT project_id,message_id,content_hash,body_state FROM messages "
+                f"WHERE {where} "
+                "ORDER BY posted_at_ts,message_id", args).fetchall()
         else:
             msgs = db.execute(
                 "SELECT message_id,content_hash,body_state FROM messages "
@@ -460,15 +461,18 @@ def source_fingerprint(db, card, *, legacy_scope=False) -> str:
                 "ORDER BY posted_at_ts,message_id",
                 (card["root_message_id"], card["root_message_id"],
                  card["project_id"], own, own)).fetchall()
-        msgs = live_notification_rows(db, card["project_id"], msgs)
+        msgs = live_notification_rows(
+            db, None if batch_ids is not None else card["project_id"], msgs)
         # Selected artifact generations invalidate actions after corrections.
         ready = structured_view.fact_generations(
             db, [m["message_id"] for m in msgs])
         ocr = _ocr_generations(db, [m["message_id"] for m in msgs])
-        return payload_hash({**({"attachment_ocr": ocr} if ocr else {}), "k": "t", "msgs": [
+        msg_state = [
+            ((m["project_id"],) if batch_ids is not None else ()) +
             (m["message_id"], m["content_hash"], m["body_state"],
              ready.get(m["message_id"], {}))
-            for m in msgs],
+            for m in msgs]
+        return payload_hash({**({"attachment_ocr": ocr} if ocr else {}), "k": "t", "msgs": msg_state,
             "name": project_display_name(db, card["project_id"]),
             "drug_dictionary": structured_view.generation_signature(db), "drug_view_version": 2,
             "drug_thread_unavailable": card.get("transport") == "slack"
@@ -616,21 +620,32 @@ def card_body_text(db, card, man, max_chars=BODY_MAX_CHARS,
                 and not presenter(card["transport"]).THREAD_HEAD_PATIENT)
         head = ("↳ " if bare
                 else f"↳ {patient_heading(db, card['project_id'])} · ")
-        for mid in shown:
-            if not positive(mid):
+        shown_ids = [mid for mid in shown if positive(mid)]
+        from notify_card_identity import batch_groups, batch_message_ids, batch_pairs
+        groups = batch_groups(card)
+        multi_batch = groups is not None and len(groups) > 1
+        if batch_message_ids(card) is not None:
+            pair_by_mid = {mid: pid for pid, mid in batch_pairs(card, shown_ids)}
+        else:
+            pair_by_mid = {mid: card["project_id"] for mid in shown_ids}
+        for mid in shown_ids:
+            pid = pair_by_mid.get(mid)
+            if pid is None:
                 continue
             m = db.execute(
                 "SELECT sender_id,sender_name,profession,organization,"
                 "posted_at,body_text,body_state "
                 "FROM messages WHERE message_id=? AND project_id=?",
-                (mid, card["project_id"])).fetchone()
+                (mid, pid)).fetchone()
             if m is None:
                 continue
-            states = (processing_route.provider_states(db, card["project_id"], mid, cfg=cfg,
+            states = (processing_route.provider_states(db, pid, mid, cfg=cfg,
                                                        bundle_cache=bundle_cache)
                       if m["body_state"] != "deleted" and include_summary else None)
+            row_head = (f"↳ {patient_heading(db, pid)} · " if multi_batch
+                        else head)
             lines.append(_message_post(db, mid, m, _sender_tag(m, db),
-                                       head=head, stamps=stamps, cfg=cfg,
+                                       head=row_head, stamps=stamps, cfg=cfg,
                                        include_summary=include_summary, layout=layout, stamp_time=stamp_time,
                                        provider_states=states, visible_providers=visible_providers,
                                        include_progress=False))

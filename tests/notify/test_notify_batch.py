@@ -326,6 +326,60 @@ def test_facility_batch_dispatches_one_card_across_projects(led, tmp_path, monke
     hc.close()
 
 
+def test_facility_batch_fingerprint_follows_every_resident_project(led, tmp_path, monkeypatch):
+    """#801: a non-primary resident's edit or deletion bumps the batch card fingerprint."""
+    import notify_render
+    from notify_testkit import _msg, _patient
+    hc = facility_homecare(tmp_path, monkeypatch)
+    _seed_thread(led)
+    _patient(led, 2, name="患者B")
+    _msg(led, 200, pid=2, body="別の入居者")
+    _llm_extract(led, 100, {"urgency": "routine", "requests": []})
+    _llm_extract(led, 200, {"urgency": "routine", "requests": []}, pid=2)
+    ev = _intent(led, payload={"message_ids": [100, 200], "_patient_batch": True,
+                               "group": ["facility", 1], "groups": {"1": [100], "2": [200]}})
+    assert _dispatch(led, ev, cfg=batch_cfg("facility"), now=NOW)["dispatched"] is True
+    card = dict(led.db.execute("SELECT * FROM notification_cards").fetchone())
+    before = notify_render.source_fingerprint(led.db, card)
+    led.db.execute("UPDATE messages SET body_text=?,content_hash=? WHERE message_id=200",
+                   ("別の入居者の訂正", "0" * 63 + "1"))
+    led.db.commit()
+    after_other = notify_render.source_fingerprint(led.db, card)
+    assert after_other != before
+    led.db.execute("UPDATE messages SET body_state='deleted' WHERE message_id=200")
+    led.db.commit()
+    after_delete = notify_render.source_fingerprint(led.db, card)
+    assert after_delete != after_other
+    led.db.execute("UPDATE messages SET body_text=?,content_hash=? WHERE message_id=100",
+                   ("先頭の入居者の訂正", "0" * 63 + "2"))
+    led.db.commit()
+    assert notify_render.source_fingerprint(led.db, card) != after_delete
+    hc.close()
+
+
+def test_facility_batch_body_text_includes_every_resident_post(led, tmp_path, monkeypatch):
+    """#802: the body action serves the whole multi-project batch, not only the first resident."""
+    import notify_render
+    from notify_testkit import _msg, _patient
+    hc = facility_homecare(tmp_path, monkeypatch)
+    _seed_thread(led)
+    led.db.execute("UPDATE messages SET body_text=? WHERE message_id=100", ("先頭の入居者",))
+    led.db.commit()
+    _patient(led, 2, name="患者B")
+    _msg(led, 200, pid=2, body="別の入居者")
+    _llm_extract(led, 100, {"urgency": "routine", "requests": []})
+    _llm_extract(led, 200, {"urgency": "routine", "requests": []}, pid=2)
+    ev = _intent(led, payload={"message_ids": [100, 200], "_patient_batch": True,
+                               "group": ["facility", 1], "groups": {"1": [100], "2": [200]}})
+    assert _dispatch(led, ev, cfg=batch_cfg("facility"), now=NOW)["dispatched"] is True
+    card = dict(led.db.execute("SELECT * FROM notification_cards").fetchone())
+    _title, text = notify_render.card_body_text(led.db, card, {"shown": json.dumps([100, 200])},
+                                                cfg=batch_cfg("facility"))
+    assert "先頭の入居者" in text and "別の入居者" in text
+    assert "患者A" in text and "患者B" in text
+    hc.close()
+
+
 def test_replace_mode_assignee_batch_stays_patient_keyed(led, tmp_path, monkeypatch):
     import notify_assignment
     hc = facility_homecare(tmp_path, monkeypatch)
