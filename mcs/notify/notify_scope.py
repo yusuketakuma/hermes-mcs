@@ -244,29 +244,3 @@ def retired_transports(cfg) -> tuple[str, ...]:
         return ()
     active = active_transport(cfg)
     return tuple(t for t in SUPPORTED_TRANSPORTS if t != active)
-
-
-# Compatibility for a running gateway that still holds v1.3.3 code and lazily
-# imports these names from their old home (added in v1.3.4); new code imports
-# the owning module directly. Remove in v1.4.0.
-_MOVED = {
-    **dict.fromkeys((
-        "OUTBOX_PENDING_WHERE", "PENDING_ATTENTION_S", "RESEAT_REASONS",
-        "_delivery_completion", "_delivery_latency", "_incomplete_part_rows",
-        "_pending_reason", "active_incomplete_part_rows", "health_cards",
-        "incomplete_parts_health", "layout_migration_counts", "pending_breakdown",
-        "unresolved_length_deliveries"), "notify_delivery_health"),
-    **dict.fromkeys((
-        "ATTACHMENT_IDENTITY_WITNESS_SQL", "BODY_COVERAGE_WITNESS_SQL", "_LENGTH_ERRORS",
-        "_attachment_identity_witness_proofs", "_body_render_identity",
-        "_body_witness_proofs", "body_coverage_witness"), "notify_body_coverage"),
-}
-
-
-def __getattr__(name):
-    module = _MOVED.get(name)
-    if module is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    import importlib
-    return getattr(importlib.import_module(module), name)
-

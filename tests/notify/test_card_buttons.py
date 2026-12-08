@@ -34,6 +34,7 @@ from notify_testkit import (
     _intent, _latest_render, _llm_extract, _msg, _patient, _seed_thread,
     _signal_row, _spec, led, pinned_clock)
 from notify_testkit import _button_ids as _ids
+from notify_testkit import _token_for
 import clinical_urgency
 import mcs_queries
 
@@ -252,6 +253,57 @@ def test_legacy_defer_keeps_write_action_guards(led, gate, expected):
     assert out["outcome"] == "rejected" and out["error"] == expected
     assert "defer" not in _ids(spec)
     assert led.db.execute("SELECT COUNT(*) FROM notification_triage").fetchone()[0] == 0
+
+
+# Regression: with interactivity withdrawn or the transport moved, read-only
+# view clicks are refused exactly like writes — the click hands back no
+# patient content at all.
+@pytest.mark.parametrize("action", ["body", "summary", "search"])
+@pytest.mark.parametrize("gate", ["off", "transport"])
+def test_view_actions_rejected_when_interactive_withdrawn(led, action, gate):
+    spec = _delivered_card(led)
+    tok = _token_for(spec, action)
+    req = {"version": 1, "op": "notification",
+           "command_id": f"{tok}:{'cd' * 8}", "actor": A,
+           "token": tok, "origin": dict(ORIGIN, message_id="m-9")}
+    assert notify_cmds.validate_int(req) is None
+    cfg = CFG_OFF if gate == "off" else {
+        **CFG, "notify": {**CFG["notify"], "interactive": "slack"}}
+    out = notify_actions.apply_notification(led, req, cfg, now=NOW)
+    assert out["outcome"] == "rejected" and out["error"] == "interactive_off"
+    assert "body" not in out and "title" not in out and "tasks" not in out
+
+
+def test_page_view_rejection_is_recomputed_after_interactive_returns(led):
+    mids = tuple(range(100, 112))
+    _seed_thread(led, mids=mids)
+    _dispatch(led, _intent(led, payload={"message_ids": list(mids)}))
+    _deliver(led)
+    tok = notify_action_tokens.mint(led.db, 1, "next", {"page": 0},
+                                    {"source_gen": None, "manifest_id": None,
+                                     "ui_rev": None, "request_rev": None}, NOW)
+    led.db.commit()
+    req = {"version": 1, "op": "notification",
+           "command_id": f"{tok}:{'ef' * 8}", "actor": A,
+           "token": tok, "origin": dict(ORIGIN, message_id="m-9")}
+    assert notify_cmds.validate_int(req) is None
+    off = notify_actions.apply_notification(led, req, CFG_OFF, now=NOW)
+    assert off["outcome"] == "rejected" and off["error"] == "interactive_off"
+    on = notify_actions.apply_notification(led, req, CFG, now=NOW)
+    assert on["outcome"] == "applied", on.get("error")
+    assert on.get("action") == "page"
+
+
+def test_view_actions_apply_when_interactive(led):
+    spec = _delivered_card(led)
+    for action in ("body", "summary"):
+        tok = _token_for(spec, action)
+        req = {"version": 1, "op": "notification",
+               "command_id": f"{tok}:{action.encode().hex():0<16}", "actor": A,
+               "token": tok, "origin": dict(ORIGIN, message_id="m-9")}
+        assert notify_cmds.validate_int(req) is None
+        out = notify_actions.apply_notification(led, req, CFG, now=NOW)
+        assert out["outcome"] == "applied", (action, out.get("error"))
 
 
 @pytest.mark.parametrize("transport", ["slack", "discord", "lineworks"])

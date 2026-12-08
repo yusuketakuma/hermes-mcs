@@ -106,10 +106,26 @@ def apply_transport_begin_tx(ledger, req, cfg, now, specs, unlinks) -> dict:
          None if reason is None else f"denied_{reason}",
          req["worker_id"], now, None if reason is None else now))
     if reason is None:
+        external_resume = db.execute(
+            "SELECT 1 FROM notification_renders r JOIN notification_render_parts p "
+            "ON p.delivery_id=r.delivery_id WHERE r.delivery_id=? AND r.state='held' "
+            "AND p.part_id='card' AND p.state='held' "
+            "AND p.error_code='channel_external_shared' LIMIT 1",
+            (req["delivery_id"],)).fetchone() is not None
         db.execute(
             "UPDATE notification_renders SET state='sending',"
-            "updated_at=? WHERE delivery_id=? AND state='queued'",
+            "updated_at=? WHERE delivery_id=? AND state IN ('queued','held')",
             (now, req["delivery_id"]))
+        if external_resume:
+            # The same admission that resumes the card also re-arms every
+            # dependent part parked only for the external share. Otherwise the
+            # card posts while its thread/body/file parts stay invisible forever.
+            db.execute(
+                "UPDATE notification_render_parts SET state='pending',error_code=NULL,"
+                "updated_at=? WHERE delivery_id=? AND state='held' "
+                "AND error_code='channel_external_shared'",
+                (now, req["delivery_id"]))
+            notify_parts.update_state(db, req["delivery_id"], now)
     reissued = []
     if reason in ("urgent_thread_changed", "history_notification_disabled"):
         # Retire this never-granted plan so the watchdog cannot republish it.
@@ -200,6 +216,14 @@ def _unlink_spec(ledger, delivery_id, transport) -> None:
         os.unlink(os.path.join(
             notify_spool.notify_dirs(notify_spool.data_root(ledger))[transport + "_render"],
             str(delivery_id) + ".json"))
+def _channel_external_hold(db, render) -> bool:
+    """A render parked only because its Slack channel was externally shared."""
+    return render["state"] == "held" and db.execute(
+        "SELECT 1 FROM notification_render_parts WHERE delivery_id=? "
+        "AND part_id='card' AND state='held' AND error_code='channel_external_shared' LIMIT 1",
+        (render["delivery_id"],)).fetchone() is not None
+
+
 def _begin_check(db, req, cfg) -> str | None:
     if not notify_scope.interactive_enabled(cfg):
         return "interactive_off"
@@ -226,7 +250,7 @@ def _begin_check(db, req, cfg) -> str | None:
         return "scope_mismatch"
     if render["state"] == "cancelled":
         return "render_cancelled"
-    if render["state"] != "queued":
+    if render["state"] != "queued" and not _channel_external_hold(db, render):
         return "not_queued"
     card = card_row(db, render["card_id"]) \
         if render["card_id"] is not None else None

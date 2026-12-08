@@ -918,3 +918,82 @@ def test_post_scoped_and_header_part_match_the_former_inline_checks():
     for name, header in (("m:7:header#1", True), ("m:7#1", False), ("m:0:header#1", False),
                          ("m:7:header#2", False), (" m:7:header#1", False), ("m:7:header#1\n", False)):
         assert is_header_part(name) is header
+
+
+def test_external_shared_channel_holds_sends_until_unshared():
+    """RISK_ASSESSMENT R3: a channel shared externally or across workspaces
+    holds every send; removing the share resumes delivery at the next bind."""
+    async def scenario():
+        client = FakeClient()
+        info = {"channel": {"id": "C_SYNTHETIC", "is_private": True,
+                            "is_shared": True, "is_ext_shared": False}}
+
+        async def conversations_info(channel):
+            return {"ok": True, **info}
+        client.conversations_info = conversations_info
+        adapter = _adapter(client)
+        assert await adapter.bind()
+        out = await adapter.perform(_spec())
+        assert out == {"result": "not_sent", "error_code": "channel_external_shared"}
+        assert [k for k, _ in client.calls] == ["auth_test"]   # never posted
+        # revoke still passes: deleting patient content only shrinks exposure
+        revoked = await adapter.perform(_changed_spec("revoke"))
+        assert revoked == {"result": "delivered", "message_id": "1790000000.000001"}
+        info["channel"]["is_shared"] = False                  # share removed
+        assert await adapter.bind()
+        assert (await adapter.perform(_spec()))["result"] == "delivered"
+    asyncio.run(scenario())
+
+
+def test_external_share_holds_only_its_own_route_channel():
+    """Multi-route bind: one externally shared channel never parks a DM/private route."""
+    async def scenario():
+        client = FakeClient()
+        shared = "C0SHARED99"
+
+        async def conversations_info(channel):
+            return {"ok": True, "channel": {"id": channel, "is_private": True,
+                                            "is_ext_shared": channel == shared}}
+        client.conversations_info = conversations_info
+        routes = [
+            {"transport": "slack", "profile": "cco", "application_id": "A_SYNTHETIC",
+             "team_id": "T_SYNTHETIC", "channel_id": "C_SYNTHETIC", "route_id": "default"},
+            {"transport": "slack", "profile": "cco", "application_id": "A_SYNTHETIC",
+             "team_id": "T_SYNTHETIC", "channel_id": shared, "route_id": "assignee"},
+        ]
+        adapter = SlackCardAdapter(
+            SimpleNamespace(client=client), team_id="T_SYNTHETIC",
+            application_id="A_SYNTHETIC", channel_id="C_SYNTHETIC", profile="cco",
+            settings={"transport": "slack", "profile": "cco",
+                      "application_id": "A_SYNTHETIC", "team_id": "T_SYNTHETIC",
+                      "channel_id": "C_SYNTHETIC", "routes": routes})
+        assert await adapter.bind()
+        assert not adapter.channel_hold("C_SYNTHETIC") and adapter.channel_hold(shared)
+        assert (await adapter.perform(_spec()))["result"] == "delivered"
+        held = json.loads(json.dumps(_spec()))
+        held["delivery"]["channel_id"] = shared
+        assert await adapter.perform(held) == {
+            "result": "not_sent", "error_code": "channel_external_shared"}
+        assert sum(kind == "create" for kind, _ in client.calls) == 1
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("kind", ["public", "unverified", "timeout"])
+def test_public_or_unverified_channel_never_stops_sends(kind):
+    async def scenario():
+        client = FakeClient()
+        if kind == "public":
+            async def conversations_info(channel):
+                return {"ok": True, "channel": {"id": "C_SYNTHETIC",
+                                                "is_private": False}}
+            client.conversations_info = conversations_info
+        if kind == "timeout":
+            async def conversations_info(channel):
+                raise TimeoutError("synthetic lookup timeout")
+            client.conversations_info = conversations_info
+        # unverified: no conversations_info on the client at all (missing
+        # scope or an SDK/gateway client without the method)
+        adapter = _adapter(client)
+        assert await adapter.bind()          # classification never breaks bind
+        assert (await adapter.perform(_spec()))["result"] == "delivered"
+    asyncio.run(scenario())

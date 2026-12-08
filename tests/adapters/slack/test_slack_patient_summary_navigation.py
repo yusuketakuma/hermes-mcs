@@ -79,3 +79,28 @@ def test_measurement_result_is_rechecked_before_ephemeral_delivery(tmp_path, mod
         else:
             assert "合成値 1" in rendered
     asyncio.run(scenario())
+
+
+
+@pytest.mark.parametrize("route_open", [False, True])
+def test_measurement_rejected_result_on_dead_route_uses_only_fixed_refusal(tmp_path, route_open):
+    async def scenario():
+        actions, app, reg, dirs = fixture(tmp_path, kind="summary")
+        actor = "slack:T_SYNTHETIC:U_OPERATOR"
+        reg.put_tokens({TOKEN: {**reg.token(TOKEN), "ephemeral": True, "actor": actor,
+                                "measurement_view": True}})
+        actions._settings["route_epoch"] = 3
+        Path(dirs["flags"], "notify.json").write_text(json.dumps(
+            {"interactive": True, "transport": "slack", "route_epoch": 3}))
+        await actions._action(ack, *click())
+        env = command(dirs)
+        if not route_open:
+            Path(dirs["flags"], "notify.json").write_text(json.dumps(
+                {"interactive": True, "transport": "slack", "route_epoch": 4}))
+        result(dirs, env["request_id"], request_id=env["request_id"], outcome="rejected",
+               error="action_retired", action="list", measurement_view=True, projects=[123])
+        await actions.sweep_followups()
+        expected = ("表示を確認できませんでした。もう一度開いてください。" if not route_open
+                    else "保留ボタンは廃止されました。カードを最新の表示に更新します。")
+        assert [m["text"] for m in app.client.messages] == [expected]
+    asyncio.run(scenario())

@@ -9,9 +9,9 @@ from html import escape
 
 
 def parts_text(parts: dict) -> str:
-    """mrkdwn text with a bold heading; body text is never formatted."""
+    """Plain heading text; Slack ephemeral answers disable mrkdwn."""
     import notify_render
-    return notify_render.render_text(parts, head="*{}*")
+    return notify_render.render_text(parts, head="{}")
 
 
 # Card behaviour (read by notify_cards; Slack posts are editable and

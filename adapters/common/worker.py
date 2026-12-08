@@ -380,6 +380,18 @@ class DeliveryWorker(worker_journal.JournalMixin, PartsMixin):
 
     # -- transport edges (subclasses override) --------------------------
 
+    async def _pre_send(self, claim: dict) -> dict | None:
+        """A transport-specific pre-HTTP refusal, or None to send."""
+        return None
+
+    def _resumable_result(self, row: dict) -> bool:
+        """Whether one journaled result is a resumable hold, not a spent send."""
+        return False
+
+    def _terminal_dead(self, claim: dict) -> bool:
+        """Whether a settled primary claim may never be claimed again."""
+        return True
+
     async def _perform(self, claim: dict) -> dict:
         """One HTTP attempt. Returns {result, message_id?, error_code?}.
         Only a definitive rejection maps to not_sent; anything that can
@@ -497,19 +509,26 @@ class DeliveryWorker(worker_journal.JournalMixin, PartsMixin):
         if claim["phase"] == "granted":
             if not await self._send_allowed(spec):
                 return
-            # fsync'd BEFORE the HTTP request — the single line that
-            # separates provable-not-sent from honest-unknown on crash
-            self._journal("started",
-                          attempt_id=claim["attempt_id"],
-                          delivery_id=spec["delivery_id"],
-                          correlation=spec["delivery"]["correlation"])
-            claim["phase"] = "started"
-            outcome = await _outcome_of(self._perform(claim))
-            # Move past HTTP before any fallible journal/receipt I/O. A
-            # retry settles this outcome; it must never call the transport
-            # again.
-            claim["outcome"] = outcome
-            claim["phase"] = "result"
+            preflight = await self._pre_send(claim)
+            if preflight is not None:
+                # A refusal decided before the wire needs no started witness:
+                # the result/receipt itself is the complete factual record.
+                claim["outcome"] = preflight
+                claim["phase"] = "result"
+            else:
+                # fsync'd BEFORE the HTTP request — the single line that
+                # separates provable-not-sent from honest-unknown on crash
+                self._journal("started",
+                              attempt_id=claim["attempt_id"],
+                              delivery_id=spec["delivery_id"],
+                              correlation=spec["delivery"]["correlation"])
+                claim["phase"] = "started"
+                outcome = await _outcome_of(self._perform(claim))
+                # Move past HTTP before any fallible journal/receipt I/O. A
+                # retry settles this outcome; it must never call the transport
+                # again.
+                claim["outcome"] = outcome
+                claim["phase"] = "result"
         if claim["phase"] == "started":
             claim["outcome"] = {"result": "unknown",
                                 "error_code": "worker_crash"}
@@ -546,7 +565,7 @@ class DeliveryWorker(worker_journal.JournalMixin, PartsMixin):
                 if not await self._send_allowed(spec):
                     return
                 await self._deliver_parts(claim, str(mid))
-            await self._drop_claim(claim)
+            await self._drop_claim(claim, dead=self._terminal_dead(claim))
 
     async def _drop_claim(self, claim: dict, dead: bool = True) -> None:
         spec = claim["spec"]
@@ -783,11 +802,14 @@ class DeliveryWorker(worker_journal.JournalMixin, PartsMixin):
 
     def _spent_deliveries(self) -> set:
         """delivery_ids whose card attempt the journal shows started or
-        resulted — dependent-part rows excluded."""
-        return {str(r.get("delivery_id"))
-                for r in journal.all_rows(self._jview.refresh())
-                if r.get("phase") in ("started", "result")
-                and not r.get("part_id")}
+        resulted — dependent-part rows excluded. A resumable pre-HTTP hold
+        result alone does not spend the delivery."""
+        rows = {}
+        for row in journal.all_rows(self._jview.refresh()):
+            if row.get("phase") in ("started", "result") and not row.get("part_id"):
+                rows.setdefault(str(row.get("delivery_id")), []).append(row)
+        return {delivery_id for delivery_id, items in rows.items()
+                if any(not self._resumable_result(row) for row in items)}
 
     def _started(self, claim: dict) -> bool:
         """Conservative check — 'granted' phase means journal 'started'

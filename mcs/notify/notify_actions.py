@@ -200,8 +200,11 @@ def _apply_notification_tx(db, req, cfg, now, specs, replay=None, measurement=No
         # the channel/project scope checked above, not the followup
         # message that carried the click.
         return {**base, "outcome": "rejected", "error": "origin_mismatch"}
-    if action in tokens.WRITE_ACTIONS and (
-            not notify_scope.interactive_enabled(cfg) or card["transport"] != notify_scope.active_transport(cfg)):
+    if not notify_scope.interactive_enabled(cfg) or card["transport"] != notify_scope.active_transport(cfg):
+        # interactivity withdrawn or the route moved: every button on every
+        # card stops answering — read-only views included, since they hand
+        # back patient content. The card bodies already posted stay visible;
+        # nothing new is revealed through a click.
         return {**base, "outcome": "rejected", "error": "interactive_off"}
     if card["delivery_state"] == "revoked":
         return {**base, "outcome": "rejected", "error": "card_revoked"}

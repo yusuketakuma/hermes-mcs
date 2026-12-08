@@ -533,6 +533,9 @@ def health_cards(db, cfg=None, *, observation=None, latency=False) -> dict:
         observation["phase"] = "layout_inventory"
     inventory = layout_migration_counts(db)
     completion = _delivery_completion(db, cfg, now, observation, latency=latency)
+    channel_holds = db.execute(
+        "SELECT COUNT(DISTINCT delivery_id) FROM notification_render_parts "
+        "WHERE state='held' AND error_code='channel_external_shared'").fetchone()[0]
     if observation is not None:
         observation["phase"] = "result_assembly"
     return {
@@ -546,6 +549,7 @@ def health_cards(db, cfg=None, *, observation=None, latency=False) -> dict:
         "layout_inventory": inventory,
         "unknown_parts": unknown_parts,
         "recovery_parts": recovery_parts,
+        "operator_holds": {"channel_external_shared": channel_holds},
         "unknown_part_resolution": "カード本体はops.card_resolve、本文・添付はcard_part_planで確認後、人承認付きops.card_part_resolveを使ってください。",
         "completion": completion,
         "renders_queued": queued,

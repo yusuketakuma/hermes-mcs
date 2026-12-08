@@ -72,6 +72,25 @@ def test_notice_delivered_accepts_the_outbox_event(led):
         == {"skipped": True}
 
 
+def test_channel_external_hold_parks_notice_without_rearming_it(led):
+    ev = _enqueue(led)
+    notify_cards.dispatch_intent(led, dict(ev), DAILY, now=NOW)
+    [r] = _notices(led, ev)
+    waiting = led.db.execute("SELECT next_try FROM notify_outbox WHERE event_id=?",
+                             (ev["event_id"],)).fetchone()[0]
+    assert _begin(led, r, n=1)["granted"] is True
+    _receipt(led, r, f"{1:016x}", result="not_sent", message_id=None,
+             error_code="channel_external_shared", n=2)
+    row = led.db.execute("SELECT state,next_try FROM notify_outbox WHERE event_id=?",
+                         (ev["event_id"],)).fetchone()
+    assert row["next_try"] == waiting
+    assert led.db.execute("SELECT state FROM notification_renders WHERE delivery_id=?",
+                          (r["delivery_id"],)).fetchone()[0] == "held"
+    # the same parked render is admitted after a safe re-bind instead of
+    # spending the notice's bounded resend budget
+    assert _begin(led, r, n=3)["granted"] is True
+
+
 def test_real_failure_reissues_until_the_budget_then_holds(led):
     ev = _enqueue(led)
     for n in range(notify_cards.MAX_RESEND):

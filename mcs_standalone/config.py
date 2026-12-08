@@ -140,7 +140,11 @@ def connector_settings(root, transport, *, require_interactive=True, target=None
     route_epochs = {route["channel_id"]: notify_scope.route_epoch(cfg, route["route_id"])
                     for route in route_entries}
     route_channels = frozenset(route_epochs)
+    patient_targets = {cfg.get("notify_target"), summary_schedule.configured_target(cfg)}
+    patient_bearing = (target is None or target in patient_targets
+                       or target != cfg.get("notify_system_target"))
     return {**scope, "runtime_mode": "standalone", "transport": transport,
+            "patient_bearing": patient_bearing,
             "channel_id": channel_id,
             "routes": route_entries, "route_epochs_by_channel": route_epochs,
             "data_root": str(root / "data"), "route_epoch": notify.get("route_epoch", 1),
