@@ -70,6 +70,15 @@ DETECTORS = (("request_overdue", _request_overdue),
              ("rx_period_lapsed", _rx_period_lapsed),
              ("transition_reconciliation", _transition_reconciliation))
 
+TIME_DEPENDENT_DETECTORS = frozenset({
+    "request_overdue", "request_aging", "med_change_no_followup",
+    "pharmacist_request_unanswered", "pharmacist_inquiry_unanswered",
+    "comm_concentration", "rx_period_expiry", "rx_period_lapsed",
+})
+TIME_DEPENDENT_INTERVAL_S = 1800
+_INPUT_DEPENDENT_DETECTORS = frozenset(
+    name for name, _ in DETECTORS if name not in TIME_DEPENDENT_DETECTORS)
+
 
 def _resolution(db, old, now, th, sig_cfg):
     """Observe exclusion gates AFTER the detector has decided to resolve.
@@ -239,13 +248,18 @@ def complete_eval_at(db):
 
 
 def _save_eval_state(db, eval_id, state, next_start, ran_types,
-                     deferred_types, errors, now):
+                     deferred_types, errors, now, covered_types=(),
+                     input_fingerprint=None):
     names = {name for name, _ in DETECTORS}
     ran_at = {name: t for name, t in state["ran_at"].items() if name in names}
-    ran_at.update((name, now) for name in ran_types)
-    content = json.dumps({"v": 1, "at": now, "ran_at": ran_at,
-                          "next_start": next_start,
-                          "deferred": deferred_types, "errors": errors})
+    ran_at.update((name, now) for name in set(ran_types) | set(covered_types))
+    fingerprint = input_fingerprint if input_fingerprint is not None else state.get("input_fingerprint")
+    content = {"v": 1, "at": now, "ran_at": ran_at,
+               "next_start": next_start,
+               "deferred": deferred_types, "errors": errors}
+    if fingerprint is not None:
+        content["input_fingerprint"] = fingerprint
+    content = json.dumps(content)
     if eval_id is None:
         db.execute("INSERT INTO artifacts(kind,content,meta,created_at) "
                    "VALUES(?,?,?,?)", (EVAL_KIND, content, "{}", now))
@@ -254,11 +268,92 @@ def _save_eval_state(db, eval_id, state, next_start, ran_types,
                    (content, eval_id))
 
 
+def _scheduled_input_fingerprint(db, cfg, data_fingerprint):
+    import hashlib
+    raw = json.dumps({"data": data_fingerprint,
+                      "settings": signal_list_stats.settings_digest(db, cfg)},
+                     sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def _time_dependent_due(state, now):
+    ran = state.get("ran_at") if isinstance(state, dict) else {}
+    if not isinstance(ran, dict):
+        ran = {}
+    today = datetime.fromtimestamp(now, JST).date()
+    due = []
+    for name, _detector in DETECTORS:
+        if name not in TIME_DEPENDENT_DETECTORS:
+            continue
+        last = ran.get(name)
+        if (type(last) not in (int, float) or last < 0
+                or now - last >= TIME_DEPENDENT_INTERVAL_S
+                or datetime.fromtimestamp(last, JST).date() != today):
+            due.append(name)
+    return due
+
+
+def _evaluate_scheduled(ledger, cfg: dict, now: float | None = None,
+                        deadline: float | None = None,
+                        input_fingerprint=None) -> dict:
+    """Evaluate only detectors whose result can still change.
+
+    Time-dependent detectors run at most once per 30 minutes (always after a
+    JST date change). Input-driven detectors run when the persisted input
+    fingerprint changes; when they are skipped their prior evaluation remains
+    logically covered because the inputs are unchanged.
+    """
+    now = now if now is not None else time.time()
+    if input_fingerprint is None:
+        import derive_inputs
+        input_fingerprint = derive_inputs.fingerprint(ledger.db)
+    fingerprint = _scheduled_input_fingerprint(ledger.db, cfg, input_fingerprint)
+    _eval_id, state = _eval_state(ledger.db)
+    previous = state.get("input_fingerprint")
+    input_changed = previous != fingerprint
+    if input_changed:
+        selected = [name for name, _ in DETECTORS]
+        covered = ()
+    else:
+        selected = _time_dependent_due(state, now)
+        covered = sorted(_INPUT_DEPENDENT_DETECTORS)
+    if not selected:
+        th, policy_warnings = resolved_policy(ledger.db)
+        del th  # policy resolution is needed only for its validated warnings
+        latest = latest_signal_states(ledger.db)
+        return {"open": sum(1 for sig in latest.values()
+                            if sig is not None and sig.get("state") == "open"),
+                "opened": 0, "superseded": 0, "resolved": 0,
+                "notify_enqueued": 0, "notify_digest_merged": 0,
+                "notify_enabled": isinstance(cfg.get("signals"), dict)
+                and cfg["signals"].get("notify") is True,
+                "detectors_ran": [], "errors": [],
+                "detectors_deferred": [],
+                "detectors_covered": covered,
+                "detectors_skipped": sorted(
+                    set(TIME_DEPENDENT_DETECTORS) | set(covered)),
+                "detector_s": {}, "apply_s": 0.0,
+                "warnings": policy_warnings,
+                "input_changed": False, "skipped": "unchanged"}
+    result = evaluate(ledger, cfg, now=now, deadline=deadline,
+                      detector_names=selected, covered_types=covered,
+                      input_fingerprint=fingerprint)
+    result["input_changed"] = input_changed
+    result["detectors_skipped"] = sorted(
+        {name for name, _ in DETECTORS} - set(selected) - set(covered))
+    return result
+
+
 def evaluate(ledger, cfg: dict, now: float | None = None,
-             deadline: float | None = None) -> dict:
+             deadline: float | None = None, *,
+             detector_names=None, covered_types=(), input_fingerprint=None,
+             scheduled: bool = False) -> dict:
     """Recompute candidates; append lifecycle transitions; enqueue
     notify intents for newly opened signals only when
     signals.notify===true. Returns counts and timings for the run log."""
+    if scheduled:
+        return _evaluate_scheduled(ledger, cfg, now=now, deadline=deadline,
+                                   input_fingerprint=input_fingerprint)
     now = now if now is not None else time.time()
     th, policy_warnings = resolved_policy(ledger.db)
     sig_cfg = cfg.get("signals")
@@ -268,6 +363,12 @@ def evaluate(ledger, cfg: dict, now: float | None = None,
     errors = []
     eval_id, eval_state = _eval_state(ledger.db)
     order = _detector_order(eval_state.get("next_start"), sig_cfg)
+    if detector_names is not None:
+        selected = set(detector_names)
+        known = {name for name, _ in DETECTORS}
+        if not selected <= known:
+            raise ValueError("signal_detector_unknown")
+        order = [item for item in order if item[0] in selected]
     remaining = set()
     detector_s = {}
     for index, (stype, det) in enumerate(order):
@@ -364,8 +465,11 @@ def evaluate(ledger, cfg: dict, now: float | None = None,
         # resume at the first cut-off non-immediate detector next time
         next_start = next((name for name, _ in order if name in remaining
                            and _signal_tier(sig_cfg, name) != "immediate"), None)
-        _save_eval_state(ledger.db, eval_id, eval_state, next_start,
-                         ran_types, deferred_types, errors, now)
+        _save_eval_state(
+            ledger.db, eval_id, eval_state, next_start,
+            ran_types, deferred_types, errors, now,
+            covered_types=set(covered_types) - ran_types,
+            input_fingerprint=(input_fingerprint if not deferred_types and not errors else None))
         if not deferred_types and not errors:
             signal_list_stats.write_open_counts_tx(
                 ledger.db, cfg, complete_eval_at(ledger.db), now, latest=state_after)
@@ -444,6 +548,7 @@ def evaluate(ledger, cfg: dict, now: float | None = None,
             "notify_enabled": notify,
             "detectors_ran": sorted(ran_types), "errors": errors,
             "detectors_deferred": deferred_types,
+            "detectors_covered": sorted(set(covered_types) - ran_types),
             # seconds per attempted detector (failed ones too) and for the
             # lifecycle writes: where an evaluation's time went
             "detector_s": {name: detector_s[name] for name, _ in DETECTORS if name in detector_s},
