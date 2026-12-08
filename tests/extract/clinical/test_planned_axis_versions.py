@@ -66,3 +66,55 @@ def test_time_ratio_and_url_colons_are_not_field_boundaries_in_gen12():
                  '予定 1:2、体温は36.5℃です。',
                  '予定 http://example.invalid/、体温は36.5℃です。'):
         assert _axes(body, '体温', 12) == ('patient', 'planned')
+
+
+def test_inline_enumeration_inside_a_planned_field_stays_planned_in_gen12():
+    body = '今後の予定: 採血、点滴交換、家族面談'
+    for surface in ('採血', '点滴交換', '家族面談'):
+        assert _axes(body, surface, 12) == ('patient', 'planned')
+
+
+def test_later_action_inside_a_planned_field_stays_planned_in_gen12():
+    body = '処方変更予定: アムロジピン5mgへ増量、次回から開始'
+    assert _axes(body, '次回から開始', 12) == ('patient', 'planned')
+
+
+def test_bullet_continuation_of_a_planned_field_stays_planned_in_gen12():
+    body = '今後の予定: 以下のとおり\n・採血\n・点滴交換'
+    assert _axes(body, '採血', 12) == ('patient', 'planned')
+    assert _axes(body, '点滴交換', 12) == ('patient', 'planned')
+
+
+def test_indented_continuation_of_a_planned_field_stays_planned_in_gen12():
+    body = '今後の予定: 採血\n　点滴交換'
+    assert _axes(body, '点滴交換', 12) == ('patient', 'planned')
+
+
+def test_same_line_labeled_field_still_ends_a_planned_field_in_gen12():
+    body = '訪問予定: 12月15日、体温: 36.5度'
+    assert _axes(body, '36.5度', 12) == ('patient', 'current')
+
+
+def test_clinical_event_validation_accepts_the_axis_version_without_changing_default():
+    import clinical_events
+
+    body = '次回の訪問診療予定日：12/10\n本人は退院しました。'
+    item = {'kind': 'discharge', 'subject': 'patient', 'status': 'current',
+            'negated': False, 'evidence': '本人は退院しました。'}
+    legacy = clinical_events.validate_record(item, body)
+    gen11 = clinical_events.validate_record(item, body, axis_version=11)
+    gen12 = clinical_events.validate_record(item, body, axis_version=12)
+    assert legacy == gen11
+    assert gen11['status'] == 'planned' and gen11['unverified'] is True
+    assert gen12['status'] == 'current' and 'unverified' not in gen12
+
+
+def test_planned_field_ends_after_a_bullet_continuation_in_gen12():
+    body = '今後の予定: 以下のとおり\n・採血\n体温は36.5℃です。'
+    assert _axes(body, '採血', 12) == ('patient', 'planned')
+    assert _axes(body, '体温', 12) == ('patient', 'current')
+
+
+def test_same_line_spaced_labelled_field_ends_a_planned_field_in_gen12():
+    body = '訪問予定: 12月15日、血圧 測定値: 150/80mmHg'
+    assert _axes(body, '150/80mmHg', 12) == ('patient', 'current')

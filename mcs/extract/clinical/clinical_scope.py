@@ -182,6 +182,12 @@ def _scope_puncts(body):
     """Positions of the single-character _SCOPE_BREAK marks, cached per body."""
     return tuple(m.start() for m in re.finditer(rf"[。！？!?;；、,\n]|{_PERIOD_BREAK}", body))
 
+def _axis12_invalid_colon_label(label, after):
+    """Numeric time/ratio and URL colons are not conservative field labels."""
+    return bool(re.search(r"(?:^|[\s　])[0-9０-９]+(?:[./-][0-9０-９]+)*$", label.strip())
+                or label.strip().casefold() in ("http", "https") or after.lstrip().startswith("//"))
+
+
 def _axis12_colon_heading(body, match):
     """(valid, has_inline_value) for a gen12 colon heading candidate."""
     if match[2] is None:
@@ -195,26 +201,80 @@ def _axis12_colon_heading(body, match):
     if line_end < 0:
         line_end = len(body)
     value = body[colon_end:line_end]
-    if re.fullmatch(r"[0-9０-９]+(?:[./-][0-9０-９]+)*", label):
-        return False, bool(value.strip())
-    if label.casefold() in ("http", "https") or value.lstrip().startswith("//"):
+    if _axis12_invalid_colon_label(label, value):
         return False, bool(value.strip())
     return True, bool(value.strip())
 
 
-def _prior_colon_field_time(body, mark_end, target_start):
-    """Whether a time word before target belongs to an earlier colon-ended field."""
-    segment = body[mark_end:target_start]
-    for colon in re.finditer(r"[:：]", segment):
-        before = segment[:colon.start()].strip()
-        after = segment[colon.end():]
-        if colon.start() and (
-                re.fullmatch(r"[0-9０-９]+(?:[./-][0-9０-９]+)*", before)
-                or before.casefold() in ("http", "https") or after.lstrip().startswith("//")):
-            continue
-        if re.search(r"[、,]", after):
-            return True
-    return False
+
+_AXIS12_FIELD_LABEL = re.compile(r"([^\n、,。:：]{1,24})[:：]")
+_AXIS12_MEASUREMENT_START = re.compile(rf"(?:{_VITAL_OWNER})\s*(?:は|が|[0-9０-９])", re.I)
+_AXIS12_LIST_START = re.compile(r"(?:[・●◦◆◇*-]|[①-⑳]|\(?\d{1,2}\)|\d{1,2}[.)])")
+
+
+def _axis12_field_label_at(body, pos):
+    """Whether pos starts a conservative field label followed by a colon."""
+    match = _AXIS12_FIELD_LABEL.match(body, pos)
+    if match is None:
+        return False
+    label = match[1]
+    after = body[pos + match.end():]
+    return not _axis12_invalid_colon_label(label, after)
+
+
+def _axis12_measurement_at(body, pos):
+    return _AXIS12_MEASUREMENT_START.match(body, pos) is not None
+
+
+def _axis12_continuation_line(line):
+    stripped = line.lstrip(" \t　")
+    return bool(stripped) and (len(stripped) != len(line)
+                               or _AXIS12_LIST_START.match(stripped) is not None)
+
+
+def _axis12_planned_field_end(body, match):
+    """End of a gen12 planned field with an inline value; commas enumerate inside the field."""
+    colon = re.search(r"[:：]", body[match.start():match.end()])
+    if colon is None:
+        return match.end()
+    content = match.start() + colon.end()
+    line_end = body.find("\n", content)
+    if line_end < 0:
+        line_end = len(body)
+    for delimiter in re.finditer(r"[、,]", body[content:line_end]):
+        pos = content + delimiter.end()
+        while pos < line_end and body[pos] in " \t　":
+            pos += 1
+        if _axis12_field_label_at(body, pos) or _axis12_measurement_at(body, pos):
+            return pos
+    pos = line_end
+    while pos < len(body):
+        next_start = pos + 1
+        next_end = body.find("\n", next_start)
+        if next_end < 0:
+            next_end = len(body)
+        if not _axis12_continuation_line(body[next_start:next_end]):
+            return next_start
+        pos = next_end
+    return len(body)
+
+
+@functools.lru_cache(maxsize=32)
+def _axis12_planned_ranges(body):
+    """(start, end) spans covered by gen12 planned fields with inline values."""
+    ranges = []
+    for match in _SCOPE_HEADING.finditer(body):
+        label = (match[1] or match[2] or match[3] or "").strip()
+        valid, inline_value = _axis12_colon_heading(body, match)
+        if valid and inline_value and re.search(r"予定|目標|参考|基準", label):
+            ranges.append((match.start(), _axis12_planned_field_end(body, match)))
+    return tuple(ranges)
+
+
+def _axis12_planned_time_applies(body, mark_start, target_start):
+    """Whether a planned word in a gen12 value-carrying field still covers target_start."""
+    containing = next((span for span in _axis12_planned_ranges(body) if span[0] <= mark_start < span[1]), None)
+    return containing is None or containing[0] <= target_start < containing[1]
 
 
 @functools.lru_cache(maxsize=32)
@@ -303,6 +363,8 @@ def _source_scope_axes(body, start, end, *, patient_name=None, default="patient"
             scope = subject
         if phase is not None:
             period = phase
+    if axis_version >= 12 and any(left <= start < right for left, right in _axis12_planned_ranges(body)):
+        period = "planned"
     # Qualifiers are evaluated in the span's own source clause, not from an
     # unrelated patient's/history sentence elsewhere in the same message.
     marks = bisect.bisect_left(puncts, start)
@@ -401,7 +463,7 @@ def source_axes(body, start, end, *, default="patient", axis_version=11):
     times += [(m.end(), "past") for rx in (_NONCURRENT_MARK, _MEASURED_PAST_MARK)
               for m in rx.finditer(before)]
     times += [(m.end(), "planned") for m in re.finditer(r"明日|翌日|来週|来月|予定|計画", before)
-              if axis_version < 12 or not _prior_colon_field_time(body, m.end(), start)]
+              if axis_version < 12 or _axis12_planned_time_applies(body, m.start(), start)]
     if times:
         period = max(times)[1]
     stop = _SCOPE_BREAK.search(body, end)
