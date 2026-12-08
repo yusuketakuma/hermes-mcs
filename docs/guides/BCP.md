@@ -207,7 +207,7 @@ immutable retention（Object Lock compliance mode 等）で保持している間
 
 この問題は保存先事業者の選択とは別に、**daily / weekly / monthly のどの世代を何日間 immutable にするか**を決める必要があります。所有者決定の世代数は日次30・週次12・月次12で、backup policy の `generation_retention` に明示します。クラウド側は MCS から消さず、Object Lock と事業者側ライフサイクルに任せ、推奨は日次35日・月次13か月です。compliance mode で保持した期間中は、患者単位の削除要求・契約終了・誤って長すぎる期限を設定した場合でも、事業者の一般的な削除約款どおりには消せない点を、世代設計へ必ず反映します。
 
-### 推奨案（所有者決定前）
+### 保存先候補の推奨案
 
 1. **第一候補は Wasabi（東京 `ap-northeast-1`）** とします。理由は、東京リージョンを選択でき、S3 API・Object Lock compliance mode・write-only IAM が公開資料で確認でき、長期保持の単価と egress 条件が AWS/GCP/Azure より小さいためです。ただし、**米国法が及ぶ可能性を所有者が受け入れること、90日最低保存期間と1TB月額最低を許容すること、提供GL第2.0版への対応とQ&A 7-53の扱いを契約書面で確認すること、終了前 export を運用義務にできること**が条件です。これらが満たせなければ採用できません。
 2. **保証重視の代替は AWS S3（東京）** です。S3がISMAP範囲に明示され、S3 nativeのObject Lockと細かいIAMを利用できます。一方で、保存単価と egress 課金、request課金を含めた1年保持の総額が Wasabi より大きくなり得ます。提供GL第2.0版とQ&A 7-53の契約確認は同じく必要です。
