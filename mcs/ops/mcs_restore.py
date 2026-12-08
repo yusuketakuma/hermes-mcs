@@ -480,6 +480,19 @@ def _binding(path, fd, source_sha256, *, static=True) -> Binding:
     return binding
 
 
+def _compatible_binding(current, approved) -> bool:
+    """Compare bindings across the pre-member-evidence receipt shape.
+
+    Receipts approved before grouped-member evidence existed have no
+    members_sha256 key. The current binding represents that same ledger-only
+    state as members_sha256=None; a restore that actually has member evidence
+    still compares its non-None hash exactly.
+    """
+    if isinstance(approved, dict) and "members_sha256" not in approved:
+        approved = {**approved, "members_sha256": None}
+    return current == approved
+
+
 def plan(destination: str, *, source_sha256: str) -> Plan:
     """Read the exact static restoration to be reviewed, without writing it."""
     with _directory(destination) as (path, fd):
@@ -588,13 +601,14 @@ def resume(destination: str, *, receipt_sha256: str, confirm_human: bool,
             # never leave a permanent BLOCKED marker behind.
             if _read(fd, RESUMED)[0] != activation:
                 raise RestoreConsentError("restore_already_resumed")
-            if _binding(path, fd, receipt["binding"]["source_sha256"],
-                        static=False) != receipt["binding"]:
+            if not _compatible_binding(
+                    _binding(path, fd, receipt["binding"]["source_sha256"], static=False),
+                    receipt["binding"]):
                 raise RestoreConsentError("restore_receipt_stale")
             return {"writers_resumed": True, "delivery_policy": "hold_all",
                     "command_id": receipt["command_id"]}
         binding = _binding(path, fd, receipt["binding"]["source_sha256"])
-        if binding != receipt["binding"]:
+        if not _compatible_binding(binding, receipt["binding"]):
             raise RestoreConsentError("restore_receipt_stale")
         # Persist the hold BEFORE publishing the grant. Only this exact bound
         # decision removes it; failures and crashes retain it for owner review.
@@ -627,8 +641,9 @@ def writers_resumed(destination: str) -> bool:
                 return False
             receipt = _receipt(fd, activation["receipt_sha256"])
             return (receipt["plan_sha256"] == activation["plan_sha256"]
-                    and _binding(path, fd, receipt["binding"]["source_sha256"],
-                                 static=False) == receipt["binding"])
+                    and _compatible_binding(
+                        _binding(path, fd, receipt["binding"]["source_sha256"], static=False),
+                        receipt["binding"]))
     except (OSError, ValueError, KeyError, TypeError, RecursionError, OverflowError,
             backup_evidence.BackupError, sqlite3.Error):
         return False

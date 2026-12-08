@@ -811,7 +811,7 @@ def test_inner_manifest_capacity_fails_before_bundle_creation(world, monkeypatch
     assert set(Path(policy.destination).iterdir()) == before
 
 
-def test_legacy_v1_bundle_still_verifies(world, tmp_path):
+def _legacy_v1_bundle(world, tmp_path: Path) -> Path:
     compressed = gzip.compress(world[0].read_bytes(), mtime=0)
     encrypted = _crypt_bytes(compressed, tmp_path, decrypt=False)
     inventory = backup_evidence.inventory_snapshot(world[0])
@@ -827,12 +827,48 @@ def test_legacy_v1_bundle_still_verifies(world, tmp_path):
     payload = backup.MAGIC + len(header).to_bytes(4, "big") + header + encrypted
     mac_key = backup._mac_key(KEY, bytes.fromhex(manifest["mac_salt"]))
     bundle.write_bytes(payload + hmac.digest(mac_key, payload, "sha256"))
+    return bundle
+
+
+def test_legacy_v1_bundle_still_verifies(world, tmp_path):
+    bundle = _legacy_v1_bundle(world, tmp_path)
 
     report = backup.verify(str(bundle), backup.file_sha256(bundle), world[3], lambda: KEY)
 
     assert report["backup_format"] == 1
     assert report["plain_sha256"] == backup.file_sha256(world[0])
     assert report["attachment_payloads_included"] is False
+
+
+def test_pre_member_evidence_binding_remains_resumed_after_update(world, tmp_path):
+    bundle = _legacy_v1_bundle(world, tmp_path)
+    sha256 = backup.file_sha256(bundle)
+    parent = tmp_path / "legacy-adoption"
+    parent.mkdir(mode=0o700)
+    target = parent / "data"
+    backup.restore(str(bundle), sha256, world[3], lambda: KEY, destination=str(target))
+    plan = mcs_restore.plan(str(target), source_sha256=sha256)
+    mcs_restore.approve(
+        str(target), source_sha256=sha256, plan_sha256=plan["plan_sha256"],
+        confirm_human=True, actor="synthetic-owner", reason="synthetic recovery reviewed",
+        custody_ref="synthetic-custody", delivery_policy="hold_all")
+
+    approval_path = target / mcs_restore.APPROVAL
+    receipt = json.loads(approval_path.read_text())
+    legacy_binding = dict(receipt["binding"])
+    legacy_binding.pop("members_sha256")
+    receipt["binding"] = legacy_binding
+    receipt["plan_sha256"] = mcs_util.payload_hash(legacy_binding)
+    approval_path.write_text(json.dumps(receipt, sort_keys=True))
+    approval_path.chmod(0o600)
+    legacy_sha256 = hashlib.sha256(approval_path.read_bytes()).hexdigest()
+
+    resumed = mcs_restore.resume(
+        str(target), receipt_sha256=legacy_sha256, confirm_human=True,
+        actor="synthetic-owner", reason="synthetic recovery reviewed")
+
+    assert resumed["writers_resumed"] is True
+    assert mcs_restore.writers_resumed(str(target)) is True
 
 
 def test_authenticated_wrong_plain_checksum_still_fails_closed(world, tmp_path):
