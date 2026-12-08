@@ -596,9 +596,9 @@ def transition_course(ev, *, db=None) -> dict:
     if db is not None:
         import mcs_queries
     for i in ev["items"]:
-        extract_version = i.get("extract_version")
+        extract_version = None
         mid = i.get("message_id")
-        if extract_version is None and db is not None and type(mid) is int:
+        if db is not None and type(mid) is int:
             if mid not in extract_versions:
                 extract_versions[mid] = mcs_queries.current_message_extract_version(db, "extract_llm", mid)
             extract_version = extract_versions[mid]

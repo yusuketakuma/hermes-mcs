@@ -32,16 +32,18 @@ def test_explicit_discharge_still_opens_patient_window():
     assert result["nearby"] == [nearby]
 
 
-def test_transition_axis_uses_the_stored_extract_generation():
+def test_transition_axis_uses_the_stored_extract_generation(monkeypatch):
+    import mcs_queries
+
     quote = '次回の訪問診療予定日：12/10\n本人は退院しました。'
 
     def anchor_kind(version):
         event = {"quote": quote, "category": "course", "source": "chat",
                  "project_id": 1, "message_id": 1, "content_hash": "synthetic",
                  "posted_at_ts": 1790000000}
-        if version is not None:
-            event["extract_version"] = version
-        return patient_context_view.transition_course({"items": [event]})["items"][0]["anchor_kind"]
+        monkeypatch.setattr(mcs_queries, "current_message_extract_version",
+                            lambda db, kind, mid: version)
+        return patient_context_view.transition_course({"items": [event]}, db=object())["items"][0]["anchor_kind"]
 
     assert anchor_kind(None) == "reported"
     assert anchor_kind(11) == "reported"
