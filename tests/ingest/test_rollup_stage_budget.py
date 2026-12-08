@@ -47,7 +47,7 @@ def test_derive_reserves_verification_and_existing_tail_for_every_stage(tmp_path
         def rebuild(*args, deadline, **kwargs):
             seen["rebuild"] = deadline
             return 0
-        def signals(*args, deadline):
+        def signals(*args, deadline, **kwargs):
             seen["signals"] = deadline
             return {"errors": []}
         monkeypatch.setattr(extract, "run_pending", rules)
