@@ -60,6 +60,43 @@ def test_slack_consumed_followup_still_registers_tokens_and_answers(tmp_path, mo
     assert said and '合成本文' in said[-1]
 
 
+@pytest.mark.parametrize('flags_mode', ['closed', 'missing'])
+def test_slack_followup_without_a_live_route_is_discarded_without_content(tmp_path, monkeypatch, flags_mode):
+    from adapters.slack.actions import Actions
+    reg = registry.Registry(str(tmp_path))
+    settings = {'application_id': 'app', 'channel_id': 'channel', 'team_id': 'team',
+                'profile': 'synthetic', 'allowed_user_ids': {'operator'},
+                'allowed_chat_ids': {'channel'}, 'project_ids': {1}, 'route_epoch': 1}
+    origin = {**{k: settings[k] for k in ('application_id', 'channel_id', 'team_id', 'profile')},
+              'transport': 'slack'}
+    cid = 'd' * 32
+    reg.put_followup(cid, {'kind': 'view', 'token': 'e' * 32, 'origin': origin,
+                           'user': 'operator', 'actor': 'slack:team:operator'})
+    pin = {'action': 'body', 'message_id': '1.1', 'card_key': 'synthetic-card',
+           'kind': 'thread', 'project_id': 1, 'channel_id': 'channel', 'team_id': 'team'}
+    dirs = {'cmd_results': str(tmp_path)}
+    if flags_mode == 'closed':
+        (tmp_path / 'flags').mkdir()
+        (tmp_path / 'flags' / 'notify.json').write_text(
+            '{"interactive": false, "transport": "slack", "route_epoch": 1}')
+        dirs['flags'] = str(tmp_path / 'flags')
+    action = Actions(None, settings, dirs, reg, None,
+                     lambda *a, **k: None, native_admission=commands.NativeAdmission())
+    action._active = True
+    monkeypatch.setattr(action, '_pinned', lambda *a: pin)
+    said = []
+
+    async def say(channel, user, text, **kwargs):
+        said.append(text)
+        return True
+    monkeypatch.setattr(action, '_say', say)
+    monkeypatch.setattr(paths, 'read_result',
+                        lambda *a: pytest.fail('a dead-route followup is dropped before reading content'))
+    asyncio.run(action.sweep_followups())
+    assert reg.followup(cid) is None
+    assert said == []
+
+
 def test_discord_answer_tokens_land_while_gate_closes(tmp_path):
     from adapters.discord.actions import Actions
     action = object.__new__(Actions)

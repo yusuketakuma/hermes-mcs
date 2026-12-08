@@ -686,7 +686,9 @@ def test_external_rehold_mid_resume_has_no_duplicate_parts(led, tmp_path):
     parts = {p["part_id"]: p for p in _parts(led, render["delivery_id"])}
     remaining = [p for pid, p in parts.items()
                  if pid.startswith(("body:", "attach:")) and p["state"] != "delivered"]
-    assert remaining and all(p["error_code"] == "channel_external_shared" for p in remaining)
+    remaining_errors = [(p["part_id"], p["state"], p["error_code"]) for p in remaining]
+    assert remaining and all(p["error_code"] == "channel_external_shared"
+                             for p in remaining), remaining_errors
 
     client_final, sender_final, worker_final = _replacement_worker(world, "private", worker_id="40")
     asyncio.run(run_worker(sender_final, worker_final))
@@ -702,6 +704,66 @@ def test_external_rehold_mid_resume_has_no_duplicate_parts(led, tmp_path):
     assert len(bodies) == 4 and all(p["state"] == "delivered" for p in bodies)
     assert all(parts[f"attach:{aid:04d}"]["state"] == "delivered" for aid in attachment_ids)
     assert parts["file_group"]["state"] == "delivered"
+
+
+@pytest.mark.thread_bodies
+def test_exception_after_successful_part_neither_resends_nor_blocks_followers(led, tmp_path):
+    """The worker may catch an exception after a part's receipt; the proven part stays delivered."""
+    _seed_thread(led)
+    body = "SYNTHETIC-THREAD-BODY " + "".join(
+        f"{pos:04d}-" + "x" * 95 for pos in range(0, 4200, 100))
+    led.db.execute("UPDATE messages SET body_text=?,content_hash=? WHERE message_id=100",
+                   (body, "d" * 64))
+    led.db.commit()
+    assert _dispatch(led, _intent(led), SLACK)["dispatched"]
+    world = _mkworld(led)
+    _channel_info(world.client, "private")
+    render = _latest_render(led)
+
+    async def crash_after_card():
+        assert await world.sender.bind()
+        assert world.worker.acquire_scope_lock()
+        try:
+            await world.worker.tick()
+            assert _drain(led, world.root) == 1
+            async def no_parts(*_args, **_kwargs):
+                raise RuntimeError("synthetic crash before dependent parts")
+            world.worker._deliver_parts = no_parts
+            try:
+                await world.worker.tick()
+            except RuntimeError:
+                pass
+            assert _drain(led, world.root) >= 1
+        finally:
+            world.worker.release_scope_lock()
+    asyncio.run(crash_after_card())
+
+    client, sender, worker = _replacement_worker(world, "private", worker_id="10")
+    original_attempt = worker._attempt_part
+
+    async def raise_after_second_body(claim, part, ctx):
+        await original_attempt(claim, part, ctx)
+        if part["part_id"] == "body:0002":
+            raise RuntimeError("synthetic exception after a proven body send")
+    worker._attempt_part = raise_after_second_body
+
+    async def run_worker():
+        assert await sender.bind()
+        assert worker.acquire_scope_lock()
+        try:
+            await worker.reload_reconcile()
+            for _ in range(10):
+                await worker.tick()
+                _drain(led, world.root)
+        finally:
+            worker.release_scope_lock()
+    asyncio.run(run_worker())
+
+    assert len(client.thread_posts) == 4
+    assert len({repr(post.get("blocks")) for post in client.thread_posts}) == 4
+    parts = {p["part_id"]: p for p in _parts(led, render["delivery_id"])}
+    bodies = [p for pid, p in parts.items() if pid.startswith("body:")]
+    assert len(bodies) == 4 and all(p["state"] == "delivered" for p in bodies)
 
 
 @pytest.mark.thread_bodies

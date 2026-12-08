@@ -889,12 +889,15 @@ class Actions:
             measurement = bool(pin and pin.get("measurement_view") is True)
             if measurement or result.get("measurement_view") is True or rec["kind"] == "measurement_guard":
                 digest = _measurement_digest(result)
+                measurement_interactive = await self._interactive(require_epoch=True, channel_id=channel)
+                if not measurement_interactive:
+                    await self._say(origin["channel_id"], rec["user"], MEASUREMENT_UNCONFIRMED)
+                    continue
                 if rec["kind"] != "measurement_guard" and result.get("outcome") != "applied":
-                    # a rejected click is answered like every other view
+                    # a rejected click is answered like every other view while the route is live
                     await self._say(origin["channel_id"], rec["user"], ja(result))
                     continue
-                if not measurement or digest is None or not self._native_command_current() \
-                        or not await self._interactive(require_epoch=True, channel_id=channel):
+                if not measurement or digest is None or not self._native_command_current():
                     await self._say(origin["channel_id"], rec["user"], MEASUREMENT_UNCONFIRMED)
                     continue
                 if rec["kind"] != "measurement_guard":
