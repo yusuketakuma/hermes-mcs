@@ -71,6 +71,22 @@ def test_attachment_upload_failure_before_the_file_post_is_not_sent(tmp_path, mo
         assert dict(wire.calls)[STORAGE] >= 22
 
 
+def test_http_worker_script_boots_in_minimal_environment():
+    """The child is launched as a script, so package imports must not be needed at boot."""
+    envelope = json.dumps({
+        "method": "POST",
+        "url": "https://example.invalid/not-allowed",
+        "headers": {}, "body": "", "timeout": 1,
+    }).encode()
+    result = subprocess.run(
+        [sys.executable, str(Path(module.__file__).resolve()), "--http-worker"],
+        input=envelope, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        timeout=5, check=False,
+        env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANG": "C"})
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {"error": "transport_unknown"}
+
+
 def test_large_upload_timeout_passes_the_real_http_worker(monkeypatch):
     """A 13 MiB body gets a sized timeout above 120 s; the worker must accept it."""
     seen = []

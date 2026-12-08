@@ -424,6 +424,27 @@ def test_send_validates_all_files_before_network_and_preserves_full_text(tmp_pat
         asyncio.run(runtime.send(tmp_path, "discord:999", {"text": "x"}))
 
 
+def test_summary_layout_envelope_is_sent_unconverted(tmp_path, monkeypatch):
+    root_config(tmp_path)
+    bot = Bot()
+    monkeypatch.setattr(runtime, "_bot", lambda *a, **kw: bot)
+    text = "## 合成まとめ\n- 完全合成の一行\n**太字** 1件"
+    result = asyncio.run(runtime.send(
+        tmp_path, "discord:42", {"text": text, "files": [], "layout": "summary"}))
+    assert result["result"] == "delivered"
+    assert [item["content"] for item in bot.channel.sent] == [text]
+
+
+@pytest.mark.parametrize("payload", [
+    {"text": "x", "files": [], "layout": "card"},
+    {"text": "x", "files": [], "layout": "summary", "unknown": True},
+])
+def test_summary_layout_unknown_values_and_keys_are_rejected(tmp_path, payload):
+    root_config(tmp_path)
+    with pytest.raises(ValueError, match="discord_payload_invalid"):
+        runtime._payload(tmp_path, payload)
+
+
 def test_partial_send_failure_is_unknown_and_never_restarts_at_first_chunk(tmp_path, monkeypatch):
     root_config(tmp_path)
     bot = Bot(Channel([None, FakeHTTP(403)]))

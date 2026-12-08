@@ -472,7 +472,8 @@ async def run(root, stopping=None, *, native_admission=None,
 
 def _payload(root, payload):
     try:
-        if not isinstance(payload, dict) or set(payload) - {"text", "files"}:
+        if (not isinstance(payload, dict) or set(payload) - {"text", "files", "layout"}
+                or payload.get("layout", "summary") != "summary"):
             raise ValueError
         content, files = payload["text"], payload.get("files", [])
         if not isinstance(content, str) or not content \
