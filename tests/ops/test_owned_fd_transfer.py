@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import attachment_payloads
 import mcs_backup as backup
 import backup_evidence
 import held_restore
@@ -226,6 +227,7 @@ def test_shared_owned_stream_failure_closes_at_actual_entry(tmp_path, monkeypatc
     policy = SimpleNamespace(validate=lambda: None, max_snapshot_bytes=4096, max_snapshots=2,
                              destination=str(medium), scratch_dir=str(scratch), policy_id="synthetic")
     monkeypatch.setattr(backup_evidence, "inventory_snapshot", lambda path: {"last_successful_run": 100})
+    monkeypatch.setattr(attachment_payloads, "collect_attachment_payloads", lambda *a, **k: ([], []))
     monkeypatch.setattr(backup_evidence, "check_fresh", lambda *a: None)
     monkeypatch.setattr(backup, "_openssl", lambda source, dest, key: dest.write_bytes(b"synthetic ciphertext"))
     monkeypatch.setattr(backup, "_mac_key", lambda *a: b"s" * 32)
