@@ -41,10 +41,6 @@ from extract_llm_errors import (
 from extract_llm_provider import (
     _resolved_llm,
 )
-from extract_llm_qc import (
-    _retry_budget_sql,
-    pending_pred,
-)
 from extract_llm_runner import (
     run_pending,
 )
@@ -53,6 +49,7 @@ from extract_llm_selection import (
     _next_due_in,
     _next_retry,
     patient_extraction_complete,
+    selectable_pending,
     upgrade_status,
 )
 from extract_llm_source_contract import (
@@ -211,6 +208,8 @@ _CHILD_WAIT_PAUSE_S = 20
 _CONTEXT_SCAN_CYCLE_MAX = 8
 _CONTEXT_SCAN_WINDOW_S = 3600.0
 _CONTEXT_SCAN_SHARE_CAP = 0.70
+# The ledger key holding the last yield-probe failure code (one record per failure streak).
+_CONTEXT_PROBE_ERROR = "_context_probe_error"
 
 
 class _ContextScanShare:
@@ -260,50 +259,63 @@ class _ContextScanShare:
         return {"scan_s": scan, "lane_s": lane, "scan_share": scan / lane if lane else 0.0}
 
 
-def _extraction_pending(ledger, *, recent_only: bool) -> bool:
-    """Whether extraction work remains; ``recent_only`` limits it to the new-arrival priority window."""
-    try:
-        sql = ("SELECT 1 FROM messages m WHERE " + pending_pred(ledger.db) +
-               " AND " + _retry_budget_sql())
-        params = ()
-        if recent_only:
-            sql += " AND m.notified_at >= ?"
-            params = (time.time() - _ARRIVAL_CARRY_S,)
-        return ledger.db.execute(sql + " LIMIT 1", params).fetchone() is not None
-    except AttributeError:
-        return False
-    except Exception:
-        return True
+# The scan's yield probes below answer what this lane's next extraction or semantic turn
+# could run, through the queries those turns select with.
+def _extraction_pending(ledger, *, recent_only: bool, admitted_ids=None, shard=None) -> bool:
+    """Whether run_pending could select extraction work now (``selectable_pending``);
+    ``recent_only`` limits it to the new-arrival priority window."""
+    return selectable_pending(
+        ledger, admitted_ids=admitted_ids, shard=shard,
+        notified_since=time.time() - _ARRIVAL_CARRY_S if recent_only else None)
 
 
 def _semantic_pending(ledger, *, due_only: bool) -> bool:
-    """Whether semantic/QC work remains; ``due_only`` counts only jobs whose retry time has come."""
+    """Whether the drain would run semantic/QC work: only the kinds it drains under the
+    current config (``semantic_policy.drain_kinds``); ``due_only`` counts only jobs whose
+    retry time has come."""
+    kinds = semantic_policy.drain_kinds(semantic_policy.runtime_config(load_config())[0])
+    if not kinds:
+        return False
+    sql = ("SELECT 1 FROM fetch_jobs WHERE state='pending' AND kind IN ("
+           + ",".join("?" * len(kinds)) + ")")
+    params = kinds
+    if due_only:
+        sql += " AND next_try <= ?"
+        params = (*params, time.time())
+    return ledger.db.execute(sql + " LIMIT 1", params).fetchone() is not None
+
+
+def _probe(ledger, check) -> bool:
+    """Run one yield probe. A failure answers False, the lane order without the probe:
+    lanes 1/3 scan without yielding and lane 2 does not join. Neither a scan that never
+    runs nor an extraction turn lost to the loop's error back-off follows from it; the
+    first failure of a streak is recorded."""
     try:
-        sql = ("SELECT 1 FROM fetch_jobs WHERE state='pending' "
-               "AND kind IN (?,?)")
-        params = (semantic_policy.JOB_KIND, semantic_policy.QC_JOB_KIND)
-        if due_only:
-            sql += " AND next_try <= ?"
-            params = (*params, time.time())
-        return ledger.db.execute(sql + " LIMIT 1", params).fetchone() is not None
-    except AttributeError:
+        answer = check()
+    except Exception as error:
+        code = type(error).__name__
+        if ledger.__dict__.get(_CONTEXT_PROBE_ERROR) != code:
+            ledger.__dict__[_CONTEXT_PROBE_ERROR] = code
+            print(json.dumps({"event": "context_probe_error",
+                              **cloud_backlog_codes._exception_observation(error),
+                              "pid": os.getpid(), "ts": time.time()}),
+                  file=sys.stderr, flush=True)
         return False
-    except Exception:
-        return True
+    ledger.__dict__.pop(_CONTEXT_PROBE_ERROR, None)
+    return answer
 
 
-def _context_priority_pending(ledger) -> bool:
-    """Whether the scan must first yield to a fresh extraction or a due semantic job."""
-    return (_extraction_pending(ledger, recent_only=True)
-            or _semantic_pending(ledger, due_only=True))
+def _context_priority_pending(ledger, **selection) -> bool:
+    """Whether the scan must first yield to a fresh extraction or a due semantic job.
+    ``selection`` is the lane's admission and shard (``_extraction_pending``)."""
+    return _probe(ledger, lambda: (_extraction_pending(ledger, recent_only=True, **selection)
+                                   or _semantic_pending(ledger, due_only=True)))
 
 
-def _lane2_context_eligible(ledger) -> bool:
+def _lane2_context_eligible(ledger, **selection) -> bool:
     """Lane 2 scans only after both semantic jobs and extraction backlog are empty."""
-    if getattr(ledger, "db", None) is None:
-        return False
-    return not (_semantic_pending(ledger, due_only=False)
-                or _extraction_pending(ledger, recent_only=False))
+    return _probe(ledger, lambda: not (_semantic_pending(ledger, due_only=False)
+                                       or _extraction_pending(ledger, recent_only=False, **selection)))
 
 
 def _context_scan_may_remain(result: dict) -> bool:
@@ -383,7 +395,8 @@ def _background_context_refresh(ledger, initial_state, stop=None, *, cloud_worke
     if stop is not None:
         deadline = min(deadline, stop)
     if not cloud_worker and slot != local_llm.LANES[3]:
-        # Lane 1 serves context only until 08:00; a call that cannot finish by then starts nothing.
+        # Lanes 1 and 2 serve context only until 08:00; a call that cannot finish by then starts
+        # nothing.
         import patient_context_refresh_state as context_state
         # The monotonic reference is read before the wall clock, so a delay between the two
         # reads can only bring the deadline earlier than 08:00, never later.
@@ -772,11 +785,14 @@ def _main() -> int:
                     scan_lane = context_lane_active()
                     slot = extract_llm_call_context._SLOT_OVERRIDE
                     lane2_context = scan_lane and slot == local_llm.LANES[2]
+                    # The yield probes ask what this lane's own extraction turn could select.
+                    selection = ({"admitted_ids": _admitted()[0], "shard": shard}
+                                 if scan_lane else {})
                     context_lane = scan_lane and (not lane2_context or (
-                        lane2_scan_ready and _lane2_context_eligible(led)))
+                        lane2_scan_ready and _lane2_context_eligible(led, **selection)))
                     scan_now = context_lane
                     if scan_now and not lane2_context and not scan_priority_yielded:
-                        if _context_priority_pending(led):
+                        if _context_priority_pending(led, **selection):
                             scan_now = False
                             scan_priority_yielded = True
                     if scan_now and not scan_share.allow_scan(time.monotonic()):
@@ -877,17 +893,17 @@ def _main() -> int:
                             context_refresh = _background_context_refresh(led, context_state, stop)
                         finally:
                             scan_share.end_scan(time.monotonic())
-                        scan_obs = scan_share.observation(time.monotonic())
                         context_scan_cycle += 1
-                        print(json.dumps({
-                            "event": "context_scan_share", "lane": args.lane,
-                            "scan_s": round(scan_obs["scan_s"], 1),
-                            "lane_s": round(scan_obs["lane_s"], 1),
-                            "scan_share": round(scan_obs["scan_share"], 3),
-                            "window_s": int(scan_share.window_s), "cap": scan_share.cap,
-                            "cycle_units": context_scan_cycle,
-                            "pid": os.getpid(), "ts": time.time()}, ensure_ascii=False), flush=True)
                         if context_refresh.get("status") != "off":
+                            scan_obs = scan_share.observation(time.monotonic())
+                            print(json.dumps({
+                                "event": "context_scan_share", "lane": args.lane,
+                                "scan_s": round(scan_obs["scan_s"], 1),
+                                "lane_s": round(scan_obs["lane_s"], 1),
+                                "scan_share": round(scan_obs["scan_share"], 3),
+                                "window_s": int(scan_share.window_s), "cap": scan_share.cap,
+                                "cycle_units": context_scan_cycle,
+                                "pid": os.getpid(), "ts": time.time()}, ensure_ascii=False), flush=True)
                             # The same bounded record as a cloud child's pass: fixed codes and
                             # counts only, so no text a result may carry reaches the log.
                             print(json.dumps({"patient_context": cloud_backlog_codes._context_pass_observation(
@@ -902,11 +918,10 @@ def _main() -> int:
                             scan_more = context_turns < _CONTEXT_FIRST_TURNS
                         else:
                             scan_more = _context_scan_may_remain(context_refresh)
-                        priority_clear = (_lane2_context_eligible(led) if lane2_context
-                                          else not _context_priority_pending(led))
-                        if (scan_more and priority_clear
-                                and context_scan_cycle < _CONTEXT_SCAN_CYCLE_MAX
-                                and scan_share.allow_scan(time.monotonic())):
+                        if (scan_more and context_scan_cycle < _CONTEXT_SCAN_CYCLE_MAX
+                                and scan_share.allow_scan(time.monotonic())
+                                and (_lane2_context_eligible(led, **selection) if lane2_context
+                                     else not _context_priority_pending(led, **selection))):
                             pause(1)
                             continue
                         context_turns = 0
