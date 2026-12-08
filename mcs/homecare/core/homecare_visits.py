@@ -55,7 +55,7 @@ def _clean(db, registry, values, held_kind=None, held_staff=None):
             "SELECT 1 FROM staff WHERE staff_id=? AND (active=1 OR staff_id=?)",
             (row["staff_id"], held_staff)).fetchone() is None:
         bad.append("staff_id")
-    if row["round_id"] is not None and db.execute(
+    if "round_id" not in bad and row["round_id"] is not None and db.execute(
             "SELECT 1 FROM visit_rounds WHERE round_id=?", (row["round_id"],)).fetchone() is None:
         bad.append("round_id")
     if bad:

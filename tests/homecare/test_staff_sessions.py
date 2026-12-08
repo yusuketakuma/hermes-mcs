@@ -105,9 +105,23 @@ def test_staff_update_login_change_revokes_through_the_records_path(db):
                  " VALUES('管理者2','second@example.invalid',1,1,1,?,?)", (time.time(), time.time()))
     second = conn.execute("SELECT staff_id FROM staff WHERE tailscale_login='second@example.invalid'").fetchone()[0]
     homecare_records.update(conn, "staff", staff["staff_id"],
-                            {"tailscale_login": "moved@example.invalid", "qualifications": ["pharmacy.pharmacist"]},
+                            {"tailscale_login": "moved@example.invalid"},
                             expected_version=row["version"], actor=second, registry=registry)
     assert homecare_sessions.resolve(conn, session, "admin@example.invalid") is None
+    assert conn.execute("SELECT count(*) FROM staff_qualifications WHERE staff_id=?", (staff["staff_id"],)).fetchone()[0] == 0
+
+
+def test_first_admin_without_qualifications_can_update_their_staff_record(db):
+    conn, registry = db
+    _, (_, staff) = _first_admin(conn, registry)
+    conn.execute("INSERT INTO staff(name,tailscale_login,admin,active,version,created_at,updated_at)"
+                 " VALUES('管理者2','second@example.invalid',1,1,1,?,?)", (time.time(), time.time()))
+    second = conn.execute("SELECT staff_id FROM staff WHERE tailscale_login='second@example.invalid'").fetchone()[0]
+    row = homecare_records.get(conn, "staff", staff["staff_id"])
+    updated = homecare_records.update(conn, "staff", staff["staff_id"], {"kana": "カンリシャ"},
+                                      expected_version=row["version"], actor=second, registry=registry)
+    assert updated["kana"] == "カンリシャ"
+    assert conn.execute("SELECT count(*) FROM staff_qualifications WHERE staff_id=?", (staff["staff_id"],)).fetchone()[0] == 0
 
 
 def test_revoke_one_session_only(db):

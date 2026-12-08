@@ -357,6 +357,18 @@ def test_apply_checks_its_limit_visit_ids_and_request_keys(db):
     assert ok["reused"] is False and len(ok["visits"]) == 1
 
 
+def test_batch_create_refuses_round_id_before_writing(db):
+    actor = _actor(db)
+    patient = _patient(db, actor, "合成 ラウンド拒否")
+    before = db.execute("SELECT count(*) FROM visits").fetchone()[0]
+    with pytest.raises(records.InvalidFields) as raised:
+        visit_batches.apply(db, REGISTRY, "core.series", [{"op": "create", "values": {
+            "patient_id": patient, "kind": KIND, "visit_date": "2026-06-17", "round_id": 1}}], actor=actor)
+    assert raised.value.fields == ["operations"]
+    assert db.execute("SELECT count(*) FROM visits").fetchone()[0] == before
+    assert db.execute("SELECT count(*) FROM visit_batches").fetchone()[0] == 0
+
+
 # ---------- candidate import ----------
 
 def _neighbours(db, actor):

@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "資格のない最初の管理者が職員記録を更新できない問題を修正",
+  "summary": "登録用リンクで作った最初の管理者や資格を持たない事務職員も、氏名・カナ・権限などの職員記録を更新できます。臨床の確定が必要な操作の権限は変わりません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "first_admin の職員は資格なしで作られ、そのまま資格0件を維持できます。",
+    "資格0件の職員は臨床の確定が必要な訪問記録を確定できません。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_records.py",
+    "mcs/homecare/core/homecare_sessions.py",
+    "tests/homecare/test_staff_sessions.py"
+  ]
+}

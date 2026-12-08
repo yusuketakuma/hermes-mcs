@@ -270,7 +270,7 @@ def test_only_the_first_staff_member_needs_no_actor_and_becomes_administrator(db
                                              (clerk["staff_id"], "patient.create")]
 
 
-@pytest.mark.parametrize("codes", [[], ["nursing.nurse"], ["core.clerk", "core.clerk"], "core.clerk", [1]])
+@pytest.mark.parametrize("codes", [["nursing.nurse"], ["core.clerk", "core.clerk"], "core.clerk", [1]])
 def test_staff_need_known_distinct_qualifications(db, codes):
     with pytest.raises(records.InvalidFields) as error:
         first_staff(db, qualifications=codes)
@@ -1130,6 +1130,16 @@ def test_a_done_visit_by_staff_who_since_left_can_still_be_corrected(db):
     assert error.value.fields == ["staff_id"]
 
 
+def test_visit_create_tx_rejects_non_integer_round_ids_before_the_round_lookup(db):
+    me = first_staff(db)
+    row = patient(db, me["staff_id"])
+    for bad_round in ([1], {"x": 1}, "1", True):
+        with pytest.raises(records.InvalidFields) as error:
+            with homecare_store.transaction(db):
+                visits.create_tx(db, REGISTRY, visit_values(row["patient_id"], round_id=bad_round), actor=me["staff_id"])
+        assert error.value.fields == ["round_id"]
+
+
 def test_only_pharmacists_record_a_home_visit_as_done_while_clerks_plan_deliver_and_enter_prescriptions(db):
     me = first_staff(db)
     clerk = staff(db, me["staff_id"])
@@ -1162,6 +1172,10 @@ def test_prescriptions_keep_lines_in_order_with_an_optional_master_code(db):
                          "dose": "1錠", "usage": "朝食後", "days": 14}, {"drug_name": "合成散B"}]}
     for line, field in (({"drug_name": ""}, "lines.1.drug_name"), ({"drug_name": "x", "drug_code": "1"},
                         "lines.1.drug_code"), ({"drug_name": "x", "days": 0}, "lines.1.days"),
+                        ({"drug_name": "x", "code_system": "yj\n", "drug_code": "1149019F1020"}, "lines.1.drug_code"),
+                        ({"drug_name": "x", "code_system": "yj", "drug_code": "1149019F1020\n"}, "lines.1.drug_code"),
+                        ({"drug_name": "x", "code_system": " yj", "drug_code": "1149019F1020"}, "lines.1.drug_code"),
+                        ({"drug_name": "x", "code_system": "yj", "drug_code": "A" * 20 + "\n"}, "lines.1.drug_code"),
                         ({"drug_name": "x", "started_on": "2026-02-31"}, "lines.1.started_on")):
         with pytest.raises(records.InvalidFields) as error:
             prescriptions.create(db, values | {"lines": [line]}, actor=me["staff_id"])

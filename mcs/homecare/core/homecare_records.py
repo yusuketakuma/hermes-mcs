@@ -73,7 +73,7 @@ def _clean_staff(values, registry, held):
         if type(row[flag]) is not bool:
             bad.append(flag)
     codes = values.get("qualifications", [])
-    if not isinstance(codes, list) or not codes or len(set(map(str, codes))) != len(codes) \
+    if not isinstance(codes, list) or len(set(map(str, codes))) != len(codes) \
             or any(not isinstance(code, str) or code not in registry.qualifications and code not in held
                    for code in codes):
         bad.append("qualifications")
