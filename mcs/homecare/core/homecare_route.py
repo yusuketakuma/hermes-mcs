@@ -11,13 +11,12 @@ import json
 import math
 import os
 import re
-from pathlib import Path
-import stat
 import time
 import urllib.parse
 import urllib.request
 
 from mcs_util import NoRedirect, no_proxy_opener
+from safe_io import read_regular_nofollow
 from homecare_records import require_actor
 from homecare_store import audit, transaction
 from homecare_facilities import RESIDENT_ON
@@ -32,18 +31,24 @@ _CLOCK = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 MAX_STOPS = 40
 DAY_END = 24 * 3600        # the route, including the drive back, fits inside the visit day
 _TIMEOUT = 15
+_SETTINGS_LIMIT = 64 * 1024
+_PRIVATE = "route settings must be a regular file readable only by its owner (chmod 600)"
+_HOSTS = ("msearch.gsi.go.jp", "api.openrouteservice.org")
 
 
 class RouteSettings:
     """``{"openrouteservice_key", "origin_address", "depart_time"?}`` from a file only its owner can read."""
 
     def __init__(self, path):
-        path = Path(path)
-        info = path.stat()
-        if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077 or info.st_uid != os.getuid():
-            raise SystemExit("route settings must be a regular file readable only by its owner (chmod 600)")
+        # A symlink fails to open (OSError); the checks run on the opened descriptor, not on the path.
+        raw, info = read_regular_nofollow(path, _SETTINGS_LIMIT, lambda: SystemExit(_PRIVATE),
+                                         check_size=False, with_stat=True)
+        if info.st_mode & 0o077 or info.st_uid != os.getuid():
+            raise SystemExit(_PRIVATE)
+        if len(raw) > _SETTINGS_LIMIT:
+            raise SystemExit("route settings file is too large")
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, ValueError):
             raise SystemExit("route settings must be a JSON object") from None
         if not isinstance(data, dict):
@@ -69,8 +74,12 @@ def _clock(seconds):
 
 def _fetch(request):
     """HTTPS to the two fixed hosts only: no proxy, no redirects."""
-    host = urllib.parse.urlsplit(request.full_url).hostname
-    if host not in ("msearch.gsi.go.jp", "api.openrouteservice.org"):
+    url = urllib.parse.urlsplit(request.full_url)
+    try:
+        port = url.port
+    except ValueError:
+        raise ValueError("route_failed") from None
+    if url.scheme != "https" or url.hostname not in _HOSTS or port not in (None, 443):
         raise ValueError("route_failed")
     with no_proxy_opener(NoRedirect()).open(request, timeout=_TIMEOUT) as response:
         return json.loads(response.read(2_000_000))
