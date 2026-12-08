@@ -435,7 +435,7 @@ def thread_notification_rows(db, card, rows, cfg):
     return [row for row in rows if row["message_id"] not in excluded]
 
 
-def source_fingerprint(db, card, *, legacy_scope=False, legacy_batch=False) -> str:
+def source_fingerprint(db, card, *, legacy_scope=False) -> str:
     """Fingerprint of the source material a card renders — a change here
     bumps source_generation."""
     card = dict(card)
@@ -447,7 +447,7 @@ def source_fingerprint(db, card, *, legacy_scope=False, legacy_batch=False) -> s
         own = own_post(card, legacy_scope=legacy_scope)
         batch_ids = batch_message_ids(card)
         from notify_card_identity import multi_project_batch
-        multi_batch = multi_project_batch(card) and not legacy_batch
+        multi_batch = multi_project_batch(card)
         if batch_ids is not None and multi_batch:
             from notify_card_identity import batch_where
             where, args = batch_where(card, batch_ids)
@@ -889,10 +889,7 @@ def _card_content(db, card, *, cfg=None, waiting=frozenset(), visible_providers=
         if _provider_version == 4:
             containers[1]["visible_providers"] = list(visible_providers)
     source_fp = source_fingerprint(db, card, legacy_scope=legacy_scope)
-    from notify_card_identity import multi_project_batch
-    legacy_batch_fp = (source_fingerprint(db, card, legacy_scope=legacy_scope, legacy_batch=True)
-                       if multi_project_batch(card) else source_fp)
-    generation = render_source_generation(card, source_fp, legacy_batch_source_fp=legacy_batch_fp)
+    generation = render_source_generation(card, source_fp)
     # A long heading shares the old 800-character reserve with the footer.
     # Any physical truncation retains the existing explicit original/body link.
     reserve_rules = (layout >= 3 and not legacy_scope and "transport" in card.keys()
@@ -1017,8 +1014,7 @@ def _card_content(db, card, *, cfg=None, waiting=frozenset(), visible_providers=
     content = {"containers": containers, "footer": footer,
             "shown": shown, "shown_kind": shown_kind,
             "page": page, "pages": pages,
-            "source_fp": source_fp, "legacy_batch_source_fp": legacy_batch_fp,
-            "toggles": toggles,
+            "source_fp": source_fp, "toggles": toggles,
             "actor_fp": actor_fp,
             # outside content_fingerprint: a presentation hint (accent colour),
             # from the computed urgency verdict — never from text, which
@@ -1043,14 +1039,12 @@ def _card_content(db, card, *, cfg=None, waiting=frozenset(), visible_providers=
     return content
 
 
-def render_source_generation(card, source_fp, *, legacy_batch_source_fp=None) -> int:
+def render_source_generation(card, source_fp) -> int:
     """The source generation this content will render under — the
     drift bump ``_generation_drift`` applies right after this model is
-    built (the first observation only seeds the baseline). A multi-resident
-    batch fingerprint computed by the pre-#801 single-project scope is a
-    baseline migration, not a source edit."""
+    built (the first observation only seeds the baseline)."""
     gen = card["source_generation"]
-    if card["source_fp"] is not None and source_fp != card["source_fp"]             and card["source_fp"] != legacy_batch_source_fp:
+    if card["source_fp"] is not None and source_fp != card["source_fp"]:
         gen += 1
     return gen
 

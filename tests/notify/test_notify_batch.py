@@ -381,22 +381,29 @@ def test_facility_batch_body_text_includes_every_resident_post(led, tmp_path, mo
 
 
 def test_single_resident_and_legacy_batch_fingerprints_keep_their_deployed_shape(led):
-    """Compatibility: only a multi-project batch uses the widened #801 fingerprint."""
+    """Compatibility pins the pre-#801 project-scoped fingerprint for one-resident batches."""
     import notify_render
+    from notify_testkit import _msg, _patient
     _seed_thread(led)
+    _patient(led, 2, name="患者B")
+    _msg(led, 300, pid=2, body="別プロジェクト")
     base = {"kind": "thread", "project_id": 1, "root_message_id": 100}
     legacy = {**base, "anchor_key": json.dumps({"batch_message_ids": [100, 101]})}
-    assert (notify_render.source_fingerprint(led.db, legacy)
-            == notify_render.source_fingerprint(led.db, legacy, legacy_batch=True))
     single = {**base, "anchor_key": json.dumps({
         "batch_message_ids": [100, 101], "batch_groups": {"1": [100, 101]}})}
-    assert (notify_render.source_fingerprint(led.db, single)
-            == notify_render.source_fingerprint(led.db, single, legacy_batch=True))
+    legacy_fp = notify_render.source_fingerprint(led.db, legacy)
+    single_fp = notify_render.source_fingerprint(led.db, single)
+    assert single_fp == legacy_fp
+    led.db.execute("UPDATE messages SET body_text=?,content_hash=? WHERE message_id=300",
+                   ("別プロジェクトの訂正", "0" * 63 + "4"))
+    led.db.commit()
+    assert notify_render.source_fingerprint(led.db, legacy) == legacy_fp
+    assert notify_render.source_fingerprint(led.db, single) == single_fp
 
 
-def test_multi_resident_batch_scope_migration_reposts_once_without_a_generation_bump(led, tmp_path, monkeypatch):
-    """A pre-#801 fingerprint migrates through one refresh whose new buttons
-    are current, while generation-scoped confirmations stay valid."""
+def test_multi_resident_batch_scope_change_bumps_once_and_then_is_stable(led, tmp_path, monkeypatch):
+    """A stale pre-#801 fingerprint causes one generation bump and render;
+    the next sweep is clean, while a later non-primary edit is a real change."""
     import notify_card_maintenance
     import notify_render
     from notify_testkit import _deliver, _msg, _patient
@@ -412,27 +419,29 @@ def test_multi_resident_batch_scope_migration_reposts_once_without_a_generation_
     _deliver(led)
     card = dict(led.db.execute("SELECT * FROM notification_cards").fetchone())
     current_fp = notify_render.source_fingerprint(led.db, card)
-    legacy_fp = notify_render.source_fingerprint(led.db, card, legacy_batch=True)
-    assert current_fp != legacy_fp
+    stale_fp = "f" * 64
+    assert current_fp != stale_fp
     first = dict(led.db.execute("SELECT * FROM notification_renders").fetchone())
     with led.db:
         led.db.execute("UPDATE notification_cards SET source_fp=? WHERE card_id=?",
-                       (legacy_fp, card["card_id"]))
+                       (stale_fp, card["card_id"]))
     assert notify_card_maintenance.sweep(led, batch_cfg("facility"), now=NOW + 1)["updated"] == 1
     migrated = dict(led.db.execute("SELECT * FROM notification_cards").fetchone())
     assert migrated["source_fp"] == current_fp
-    assert migrated["source_generation"] == card["source_generation"]
+    assert migrated["source_generation"] == card["source_generation"] + 1
     assert led.db.execute("SELECT COUNT(*) FROM notification_renders").fetchone()[0] == 2
     assert dict(led.db.execute(
         "SELECT * FROM notification_renders ORDER BY render_rev DESC LIMIT 1").fetchone()
         )["delivery_id"] != first["delivery_id"]
+    assert notify_card_maintenance.sweep(led, batch_cfg("facility"), now=NOW + 2)["updated"] == 0
+    assert led.db.execute("SELECT COUNT(*) FROM notification_renders").fetchone()[0] == 2
 
     led.db.execute("UPDATE messages SET body_text=?,content_hash=? WHERE message_id=200",
                    ("別の入居者の訂正", "0" * 63 + "3"))
     led.db.commit()
-    assert notify_card_maintenance.sweep(led, batch_cfg("facility"), now=NOW + 2)["updated"] == 1
+    assert notify_card_maintenance.sweep(led, batch_cfg("facility"), now=NOW + 3)["updated"] == 1
     updated = dict(led.db.execute("SELECT * FROM notification_cards").fetchone())
-    assert updated["source_generation"] == card["source_generation"] + 1
+    assert updated["source_generation"] == card["source_generation"] + 2
     assert led.db.execute("SELECT COUNT(*) FROM notification_renders").fetchone()[0] == 3
     hc.close()
 
