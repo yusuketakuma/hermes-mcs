@@ -208,6 +208,26 @@ def _work_sources(u):
             else:
                 _work_audit(u)
             break
+    if lane == "C" and u.source is None:
+        for candidate in usable_sources:
+            active = scans.get(context_plan.source_key(candidate), {})
+            improvement = active.get("_improvement_scan") or {}
+            if not improvement.get("complete") or patient_context_refresh_sources._scan_audit_settled(improvement):
+                continue
+            if not patient_context_refresh_readiness._ready(improvement, u.now, cfg):
+                continue
+            meta["source_sig"] = context_plan.source_signature(candidate)
+            meta["original_source_sig"] = context_plan.original_source_signature(candidate)
+            meta["source_key"] = context_plan.source_key(candidate)
+            u.saved, u.source = improvement, candidate
+            u.source = next(context_queries.patient_context_sources(
+                ledger.db, pid, mid=context_plan.source_key(candidate), cfg=cfg), None)
+            if u.source is None:
+                return {"status": "source_changed", "done": 0}
+            u.selected_source = u.source
+            u.selected_occurrence = patient_context_refresh_sources._source_occurrence(ledger.db, pid, u.source)
+            _work_audit(u)
+            break
     if lane == "B" and u.source is None:
         for candidate in usable_sources:
             active = scans.get(context_plan.source_key(candidate), {})

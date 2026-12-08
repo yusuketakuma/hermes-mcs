@@ -1743,6 +1743,24 @@ def test_protected_hold_resumes_once_for_missing_or_old_retry_generation(field):
     assert not patient_context_refresh_readiness._ready(saved, 1001)
 
 
+def test_retiring_an_improvement_cloud_scan_keeps_the_original_scan_valid(runtime):
+    from inference_version import CURRENT_VERSION, VERSION_KEY
+    led, _, _ = runtime
+    seed(led)
+    provider = {'backend': 'synthetic-cloud', 'model': 'synthetic-cloud-model'}
+    meta = {VERSION_KEY: CURRENT_VERSION, 'source_key': 1, 'source_sig': 'a' * 64,
+            'provider': provider, 'provenance': {'backend': 'synthetic-cloud', 'model': provider['model'], 'profile': None}}
+    original = led.artifact_add(patient_context_refresh_state.SCAN, '{}', project_id=1, message_id=1, meta=meta)
+    improvement = led.artifact_add(patient_context_refresh_state.SCAN, '{}', project_id=1, message_id=1,
+                                   meta={**meta, 'improvement': True})
+    with led.db:
+        patient_context_refresh_state._retire_cloud_scan_tx(led, 1, 1, 'a' * 64, improvement=True)
+    states = {row['artifact_id']: json.loads(row['meta']).get('invalidated')
+              for row in led.artifacts(patient_context_refresh_state.SCAN)}
+    assert states[original] is not True
+    assert states[improvement] is True
+
+
 def test_existing_unit_and_backend_slot_values_do_not_change_without_improvement():
     meta = {'source_sig': 'a' * 64, 'contract': {'facts': 1},
             'provenance': {'backend': 'local', 'model': 'm', 'profile': None},
@@ -1795,6 +1813,7 @@ def test_scan_publishable_admits_failure_hold_and_dropped_but_not_unfinished_or_
     assert publishable({'complete': True, 'audited': True, 'dropped': {'unsupported': 1, 'invalid': 0}})
     assert not publishable({})
     assert not publishable({'failure': 'context_timeout', 'quality_state': 'held'})
+    assert not publishable({'complete': True, 'audited': True, 'quality_state': 'held', '_quality_held': True})
 
 
 def test_a_failed_source_is_unreflected_but_does_not_block_publication(runtime, monkeypatch):
@@ -1832,9 +1851,11 @@ def test_reopened_failure_is_retried_before_untried_backlog_without_blocking_it(
     led, _, calls = runtime
     seed(led, 2, body='生活環境: 合成の再試行する記録。')
     original = context_refresh.local_llm.admitted_chat
+    retry_failed = []
     def fail_retry_source(*args, **kwargs):
         payload = json.loads(args[1])
-        if '再試行する' in payload.get('source', ''):
+        if '再試行する' in payload.get('source', '') and not retry_failed:
+            retry_failed.append(True)
             raise TimeoutError('synthetic retry failure')
         return original(*args, **kwargs)
     monkeypatch.setattr(context_refresh.local_llm, 'admitted_chat', fail_retry_source)

@@ -258,6 +258,10 @@ def _scan_choice_rank(doc, meta, artifact_id=0):
     return (int(doc.get("audited") is True), int(doc.get("complete") is True), int(meta.get("provider") is not None), artifact_id)
 
 
+
+def _scan_audit_settled(doc):
+    return bool(doc.get("audited") is True or doc.get("source_quality_state") == "skipped")
+
 def _select_scan_rows(rows):
     """Select the readable scan and expose a parallel improvement checkpoint.
 
@@ -271,6 +275,7 @@ def _select_scan_rows(rows):
     if improvement is not None:
         idoc = improvement[1]
         if base is None or (idoc.get("complete")
+                and int(_scan_audit_settled(idoc)) >= int(_scan_audit_settled(base[1]))
                 and _scan_dropped(idoc) <= _scan_dropped(base[1])):
             active = improvement
     return active, None if improvement is active else improvement
@@ -649,7 +654,7 @@ def guard_cloud_sources(ledger, pid, sources, route, *, cfg, deadline):
 
 def _scan_facts(db, pid, source, route, scan):
     """Read stored facts with their read-time temporal interpretation (summary side)."""
-    if not scan.get("complete"):
+    if not _scan_usable(scan):
         return
     for doc in _source_chunks(db, pid, source, route, scan):
         for fact in context_plan.validated_source_facts(source, doc.get("facts")):
@@ -740,7 +745,7 @@ def _all_facts(db, pid, snapshot, workday_id, *, projected=False, include_all=Fa
         dest = historical if source.get("historical") else facts
         # Cloud C audits the selected chunk set. Rejected source.items must
         # not re-enter A through a union outside that accepted set.
-        if not snapshot["route"]["provider"]:
+        if not snapshot["route"]["provider"] and _scan_usable(scan):
             for fact in context_plan.source_facts(source, source["items"], workday_id=workday_id, discovery="new_report", found_at=patient_context_refresh_state.time.time()):
                 dest[fact["id"]] = context_state.with_temporal(fact, source["body_text"])
         for fact in _scan_facts(db, pid, source, snapshot["route"], scan):

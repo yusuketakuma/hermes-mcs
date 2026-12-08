@@ -507,7 +507,7 @@ def _cloud_provenance(provider_contract, model, selection):
 
 
 # Backend identity of one artifact, copied as a whole whenever a row is reused.
-_BACKEND_KEYS = ("contract", "provider", "route_provider", "local_fallback", "model", "provenance", "sent_provider")
+_BACKEND_KEYS = ("contract", "provider", "route_provider", "local_fallback", "model", "provenance", "sent_provider", "improvement")
 
 
 def _record_backend(meta, provenance, *, provider=None, route_provider=None, sent_provider=None):

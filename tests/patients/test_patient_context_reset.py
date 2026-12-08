@@ -219,7 +219,7 @@ def test_reset_keeps_the_facts_of_the_overview_still_shown(built, tmp_path):
 
 def test_reset_reads_the_configured_route_beside_a_kept_overview(built, tmp_path, monkeypatch):
     """A kept overview is pinned to the route it was published on; the scans made since are on the
-    configured one, which the newer overview reads. Both are what the reset must not call new."""
+    configured one, which the newer overview reads. Completed scans are shared across those producers, and both are what the reset must not call new."""
     ledger, clock, cfg, _ = built
     expected = _published_keys(ledger)
     assert expected
@@ -235,8 +235,9 @@ def test_reset_reads_the_configured_route_beside_a_kept_overview(built, tmp_path
     import patient_context_view as view
     metas = [row[2] for row in state._overview_rows(ledger.db, 1)]
     assert [meta["published"] for meta in metas] == [False, True]
-    assert reset._scan_fact_keys(ledger.db, 1, off, view.reset_fact_key, metas[1:]) == (set(), False), \
-        "the pinned route alone reads none of the scans of the configured route"
+    pinned_keys, pinned_unreadable = reset._scan_fact_keys(ledger.db, 1, off, view.reset_fact_key, metas[1:])
+    assert expected <= pinned_keys and not pinned_unreadable, \
+        "a completed scan remains readable across the pinned and configured producers"
     assert expected <= reset._scan_fact_keys(ledger.db, 1, off, view.reset_fact_key, metas)[0]
     assert expected <= _reset_now(ledger, clock, cfg, tmp_path)[1]
 

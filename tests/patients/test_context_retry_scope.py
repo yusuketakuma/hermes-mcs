@@ -17,7 +17,8 @@ def _failed_progress(led, clock, *, source_keys=None):
     progress = {'source_sig': snapshot['source_sig'], 'attempts': 3,
                 'next_try': clock.wall + 3600, 'failure': 'patient_context_length_stop',
                 'held': True, 'checks': state._checks(), 'quality_state': 'held',
-                'retry_generation': state.RETRY_GENERATION}
+                'retry_generation': state.RETRY_GENERATION,
+                'retry_model': readiness.local_llm.resolve(CFG)[1]}
     if source_keys is not None:
         progress['source_scope'] = source_keys
     with led.db:

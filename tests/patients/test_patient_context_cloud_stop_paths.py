@@ -9,7 +9,6 @@ import pytest
 
 import anthropic_client
 import cloud_backlog
-import cloud_backlog_codes
 import cloud_client
 import cloud_inference
 import cloud_policy
@@ -18,7 +17,6 @@ import cloud_request_guard
 import cloud_usage_record
 import extract_llm
 import extract_llm_provider
-import local_llm
 import mcs_queries
 import patient_context_artifacts
 import patient_context_plan as plan
@@ -575,80 +573,41 @@ def _cloud_context(runtime, real_cloud):
     return _usage(ledger), _reservations(ledger, 'scan:1'), len(posts)
 
 
-def test_mode_off_after_cloud_adoption_rebuilds_locally_and_publishes_without_waiting(runtime, real_cloud, monkeypatch):
+def test_mode_off_after_cloud_adoption_reuses_scan_without_rescanning(runtime, real_cloud, monkeypatch):
     ledger, clock, local_calls = runtime
     cfg, posts = real_cloud
     paid, scans, count = _cloud_context(runtime, real_cloud)
-    cloud_overview = _overview(ledger)[0]
-    started = clock.wall
+    assert readiness.context_view_input(ledger.db, 1, cfg=cfg)
     _switch_off(cfg, monkeypatch)
-    visible, flagged = [], []
-    for _ in range(40):
-        outcome = step(runtime, cfg=cfg)
-        assert outcome['status'] in ('progressed', 'deferred', 'complete'), outcome
-        visible.append(bool(readiness.context_view_input(ledger.db, 1, cfg=cfg)))
-        flagged.append(_progress(ledger).get('rebuild_summary'))
-        if outcome['status'] == 'complete':
-            break
-    else:
-        pytest.fail(repr((outcome, visible)))
-    # The context is hidden from the first local result only until its own overview is
-    # rebuilt, which needs no wait for the generation interval.
-    hidden = visible.count(False)
-    assert hidden and visible == [False] * hidden + [True] * (len(visible) - hidden)
-    assert clock.wall - started < 60 < quota.INTERVAL
-    assert flagged[0] is True and flagged[-1] is None
-    overview, meta = _overview(ledger)
-    assert overview != cloud_overview and not meta.get('provider') and not meta.get('cloud_receipts')
-    assert local_calls and len(posts) == count and _usage(ledger) == paid
-    replaced = _dispositions(ledger)
-    assert {disposition for _, disposition in replaced} == {'superseded_local'}
-    assert set(scans) <= {rid for rid, _ in replaced} and len(replaced) == len({rid for rid, _ in replaced})
-    assert all(row_meta.get('invalidated') is True for _, row_meta in _scan_rows(ledger) if row_meta.get('provider'))
-    # A second rebuild that replaces no paid request has no skip: its overview waits the interval.
-    monkeypatch.setattr(local_llm, 'resolve', lambda cfg: ('http://invalid.test', 'synthetic-next'))
-    calls = len(local_calls)
-    waits = [step(runtime, cfg=cfg) for _ in range(12)]
-    assert len(local_calls) > calls and _dispositions(ledger) == replaced
-    assert _overview(ledger)[0] == overview and _progress(ledger).get('rebuild_summary') is None
-    assert waits[-1]['status'] == 'deferred' and waits[-1]['wait_generation_quota'] == 1, waits[-1]
     clock.wall += quota.INTERVAL
     clock.mono += quota.INTERVAL
     _drain(runtime, cfg)
-    assert _overview(ledger)[0] != overview and readiness.context_view_input(ledger.db, 1, cfg=cfg)
-    assert len(posts) == count and _usage(ledger) == paid and _dispositions(ledger) == replaced
+    # The completed cloud scan is input evidence under the local route. Only the
+    # overview may be regenerated; neither scan nor paid scan request is repeated.
+    assert readiness.context_view_input(ledger.db, 1, cfg=cfg)
+    assert not _local_sources(local_calls)
+    assert len(posts) == count and _usage(ledger) == paid
+    replaced = {rid for rid, _ in _dispositions(ledger)}
+    assert not (set(scans) & replaced)
+    assert all(row_meta.get('invalidated') is not True for _, row_meta in _scan_rows(ledger) if row_meta.get('provider'))
 
-
-def test_overview_of_a_part_of_the_rebuilt_sources_does_not_take_the_interval_skip(runtime, real_cloud, monkeypatch):
+def test_overview_reuse_of_cloud_scans_does_not_rescan_or_replace_them(runtime, real_cloud, monkeypatch):
     ledger, clock, local_calls = runtime
     cfg, posts = real_cloud
     second = '本人は合成の通所施設を週に二回利用しています。'
     seed(ledger, mid=2, body=second)
-    _cloud_context(runtime, real_cloud)
-    records, started, cloud_overview = _generation_records(ledger), clock.wall, _overview(ledger)[0]
+    paid, scans, count = _cloud_context(runtime, real_cloud)
     _switch_off(cfg, monkeypatch)
-    flagged, overviews = [], []
-    for _ in range(60):
-        outcome = step(runtime, cfg=cfg)
-        assert outcome['status'] in ('progressed', 'deferred', 'complete'), outcome
-        flagged.append(_progress(ledger).get('rebuild_summary'))
-        overviews.append(_overview(ledger))
-        if outcome['status'] == 'complete':
-            break
-    else:
-        pytest.fail(repr((outcome, flagged)))
-    # While one source is rebuilt and the other is not, an overview of that part is possible.
-    # It waits the interval like any other, so the one skip is still there for the overview of
-    # all rebuilt sources, and the patient's context comes back without that wait.
-    assert clock.wall - started < 60 < quota.INTERVAL
-    rebuilt = next(index for index, (overview, _) in enumerate(overviews) if overview != cloud_overview)
-    assert rebuilt >= 4 and flagged == [True] * rebuilt + [None] * (len(flagged) - rebuilt)
-    assert overviews[rebuilt][1]['source_scope'] == [1, 2] and not overviews[rebuilt][1]['source_coverage']['unreflected']
-    assert [record['state'] for record in _generation_records(ledger)[len(records):]] == ['complete']
+    clock.wall += quota.INTERVAL
+    clock.mono += quota.INTERVAL
+    _drain(runtime, cfg)
     view = readiness.context_view_input(ledger.db, 1, cfg=cfg)
     assert view and {fact['quote'] for fact in view['facts']} >= {second}
-    assert not _overview(ledger)[1].get('provider') and local_calls
-
+    assert not _local_sources(local_calls)
+    assert len(posts) == count and _usage(ledger) == paid
+    replaced = {rid for rid, _ in _dispositions(ledger)}
+    assert not (set(scans) & replaced)
+    assert all(row_meta.get('invalidated') is not True for _, row_meta in _scan_rows(ledger) if row_meta.get('provider'))
 
 def test_superseded_request_is_never_resent_when_cloud_returns(runtime, real_cloud, monkeypatch):
     ledger, clock, local_calls = runtime
@@ -657,7 +616,7 @@ def test_superseded_request_is_never_resent_when_cloud_returns(runtime, real_clo
     _switch_off(cfg, monkeypatch)
     _drain(runtime, cfg)
     replaced = _dispositions(ledger)
-    assert set(scans) <= {rid for rid, _ in replaced}
+    assert not (set(scans) & {rid for rid, _ in replaced})
     cfg['cloud_llm']['mode'] = 'on'
     for _ in range(60):
         outcome = step(runtime, cfg=cfg)
@@ -673,7 +632,7 @@ def test_superseded_request_is_never_resent_when_cloud_returns(runtime, real_clo
     assert len(posts) == count and _usage(ledger) == paid and _dispositions(ledger) == replaced
     assert readiness.inference_coverage(ledger.db, 1, cfg)['complete']
     assert readiness.context_view_input(ledger.db, 1, cfg=cfg)
-    assert all(meta.get('local_fallback') is True for _, meta in _scan_rows(ledger) if not meta.get('invalidated'))
+    assert all(meta.get('provider') for _, meta in _scan_rows(ledger) if not meta.get('invalidated'))
     # A later change of the source is new input: the cloud takes it and the overview follows.
     changed = '本人は合成の集合住宅へ転居しました。'
     seed(ledger, body=changed)
@@ -1392,14 +1351,15 @@ def test_removed_cloud_settings_with_an_unreadable_key_file_never_wait_for_the_c
     _key_problem(monkeypatch, 'env_file_unreadable')
     assert extract_llm_provider.cloud_off_reason(None, cfg, 'patient_context', 1) == 'env_file_unreadable'
     assert not state._route(cfg, 1)['provider']
-    # Nothing would come back from a cloud this configuration does not ask, so nothing waits
-    # for it. What the cloud answered is kept as before: not replaced without an explicit off.
+    # Nothing would come back from a cloud this configuration does not ask. The completed
+    # scan is evidence without asking that cloud again, so no scan wait or local rescan appears.
     for _ in range(2):
         outcome = step(runtime, cfg=cfg)
-        assert (outcome['status'], outcome['reason'], outcome['cloud_refusal']) == (
-            'deferred', 'patient_context_cloud_not_sent', 'repeat_success'), outcome
+        assert outcome['status'] in ('progressed', 'deferred', 'complete'), outcome
+        assert outcome.get('reason') != 'patient_context_cloud_not_sent'
+        assert outcome.get('cloud_refusal') != 'repeat_success'
         clock.mono += 61
-    assert not local_calls and readiness.context_view_input(ledger.db, 1, cfg=cfg)
+    assert not _local_sources(local_calls) and readiness.context_view_input(ledger.db, 1, cfg=cfg)
     # A new input of the same patient is finished locally like any other.
     seed(ledger, body=CHANGED)
     clock.wall += quota.INTERVAL
@@ -1799,29 +1759,22 @@ def test_shadow_comparison_request_holds_a_later_pass_without_a_cloud_route(runt
     assert _usage(ledger) == paid and not _dispositions(ledger) and not _scan_rows(ledger)
 
 
-def test_a_paid_history_refusal_reports_the_stop_before_it_and_how_the_request_compared(runtime, real_cloud, monkeypatch):
-    ledger, _, local_calls = runtime
+def test_completed_cloud_scan_does_not_wait_on_paid_history_when_cloud_settings_are_removed(runtime, real_cloud, monkeypatch):
+    ledger, clock, local_calls = runtime
     cfg, posts = real_cloud
-    _cloud_context(runtime, real_cloud)
+    paid, _, count = _cloud_context(runtime, real_cloud)
     del cfg['cloud_llm']
     monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings',
                         lambda value: cloud_policy.resolve_settings(value, extract_llm.HOME)[0])
     _key_problem(monkeypatch, 'env_file_unreadable')
-    outcome = step(runtime, cfg=cfg)
-    assert (outcome['status'], outcome['reason'], outcome['cloud_refusal']) == (
-        'deferred', 'patient_context_cloud_not_sent', 'repeat_success'), outcome
-    # Observation only: the stop that sent the unit to the strict check, and how the refused
-    # request compared with the paid one it matched.
-    assert outcome['history_stop'] == 'env_file_unreadable', outcome
-    assert outcome['history_guard_match'] == 'logical_equal' and outcome['history_unit_key_cmp'] == 'same'
-    record = cloud_backlog_codes._context_pass_observation(outcome)
-    assert record['history_stop'] == 'env_file_unreadable'
-    assert {key: record[key] for key in record if key.startswith('history_')} == {
-        key: outcome[key] for key in outcome if key.startswith('history_')}
-    assert not local_calls
-    forged = cloud_backlog_codes._context_pass_observation({**outcome, 'history_stop': 'synthetic/raw',
-                                                      'history_primary_reason': 'synthetic raw'})
-    assert forged['history_stop'] == 'unclassified' and forged['history_primary_reason'] == 'unknown'
+    clock.wall += quota.INTERVAL
+    clock.mono += quota.INTERVAL
+    outcomes = _drain(runtime, cfg)
+    assert not [outcome for outcome in outcomes if outcome.get('cloud_refusal') == 'repeat_success']
+    assert readiness.context_view_input(ledger.db, 1, cfg=cfg)
+    assert not _local_sources(local_calls)
+    assert len(posts) == count and _usage(ledger) == paid
+
 
 
 _UNUSABLE_SCANS = {
@@ -1918,8 +1871,11 @@ def test_paid_scan_answer_that_fails_validation_without_local_capacity_waits_for
     clock.mono += refresh.HISTORY_WAIT_S + 1
     # When it is due the same request is not sent again (owner decision 2026-12-03): the history
     # stop goes to local work, which waits for capacity without a new failure or paid attempt.
-    outcome = step(runtime, cfg=cfg, local_admit=lambda: False)
-    assert (outcome['status'], outcome['reason'], outcome['cloud_refusal']) == (
+    for _ in range(4):
+        outcome = step(runtime, cfg=cfg, local_admit=lambda: False)
+        if outcome.get('lane') == 'B' or outcome.get('cloud_refusal'):
+            break
+    assert (outcome['status'], outcome['reason'], outcome.get('cloud_refusal')) == (
         'deferred', 'patient_context_local_capacity', 'repeat_failed'), outcome
     assert len(sent) == 1 and _scan_rows(ledger)[-1][0]['attempts'] == 1
     assert len(_validation_failures(ledger)) == 1 and not local_calls and not _dispositions(ledger)
