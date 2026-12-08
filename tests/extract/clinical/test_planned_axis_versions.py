@@ -59,3 +59,10 @@ def test_conditional_context_still_wins_in_gen12():
     body = '次回予定: もし来週受診したら連絡します。'
     assert _axes(body, '受診', 11)[1] == 'conditional'
     assert _axes(body, '受診', 12)[1] == 'conditional'
+
+
+def test_time_ratio_and_url_colons_are_not_field_boundaries_in_gen12():
+    for body in ('予定 10:30、体温は36.5℃です。',
+                 '予定 1:2、体温は36.5℃です。',
+                 '予定 http://example.invalid/、体温は36.5℃です。'):
+        assert _axes(body, '体温', 12) == ('patient', 'planned')
