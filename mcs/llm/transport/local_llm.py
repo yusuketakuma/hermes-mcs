@@ -95,6 +95,7 @@ SCHEDULE_ENV = "MCS_LLM_SCHEDULE_DIR"
 WORK_CLASS_ENV = "MCS_LLM_WORK_CLASS"
 _OWNED_TURN = ContextVar('local_llm_owned_turn', default=None)
 _BACKGROUND_SCOPE = ContextVar('local_llm_background_scope', default=None)
+_CALL_ROUTE = ContextVar('local_llm_call_route', default=None)
 TURN_LOCK_POLL_S = 0.2
 # A probe turn won with less than this left is reported busy, not sent:
 # a reaped probe would be cached as "plain" for the whole cooldown.
@@ -639,13 +640,109 @@ def _validate_wait(wait_s):
         raise ValueError("wait_s_invalid")
 
 
+def _valid_route(route) -> bool:
+    return isinstance(route, str) and 1 <= len(route) <= 80 and route.isascii() \
+        and all(c.islower() or c.isdigit() or c in "._-" for c in route)
+
+
+@contextmanager
+def call_route(route: str, *, inherit: bool = False):
+    """Scope local-LLM wire metrics to one caller route.
+
+    ``inherit=True`` leaves an outer route in place, so a specific caller
+    (for example OCR) is not overwritten by a generic nested extraction
+    scope. Routes are internal metric labels, never payload text."""
+    if not _valid_route(route):
+        raise ValueError("llm_metric_route_invalid")
+    if inherit and _CALL_ROUTE.get() is not None:
+        yield
+        return
+    token = _CALL_ROUTE.set(route)
+    try:
+        yield
+    finally:
+        _CALL_ROUTE.reset(token)
+
+
+def _metric_route() -> str:
+    route = _CALL_ROUTE.get()
+    return route if _valid_route(route) else "unscoped"
+
+
+def _bounded_token(value, limit: int = 80):
+    if not isinstance(value, str) or not value or len(value) > limit or not value.isascii():
+        return None
+    return value if all(c.isalnum() or c in "_.:-" for c in value) else None
+
+
+def _emit_call_record(record: dict) -> None:
+    """Append one allowlisted JSON metric line to mcs.log.
+
+    In captured worker processes stdout is already the durable private
+    log; outside capture append through the same run-log boundary. A
+    logging failure must never change an inference result."""
+    line = json.dumps(record, ensure_ascii=True, sort_keys=True,
+                      separators=(",", ":"))
+    try:
+        import run_log
+        if run_log.is_captured():
+            print(line, flush=True)
+        else:
+            from mcs_util import HOME
+            run_log.append(os.path.join(HOME, "data"),
+                           (line + "\n").encode("utf-8"))
+    except Exception:
+        with suppress(Exception):
+            print("local_llm_call_log_failed", file=sys.stderr, flush=True)
+
+
+def _record_wire_call(start: float, body, status=None, raw: bytes | None = None,
+                      error: str | None = None) -> None:
+    if not isinstance(body, dict) or not isinstance(body.get("messages"), list):
+        return  # /slots and /models probes are not LLM generations
+    record = {"event": "local_llm_call", "ts": round(time.time(), 3),
+              "route": _metric_route(), "seconds": round(time.monotonic() - start, 3),
+              "status": status if type(status) is int else None,
+              "prompt_n": None, "cache_n": None, "predicted_n": None,
+              "finish_reason": None}
+    if error is not None:
+        record["error"] = error
+    if raw is not None:
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            payload = None
+        if isinstance(payload, dict):
+            timings = _timings_dict(payload.get("timings")) or {}
+            for key in ("prompt_n", "cache_n", "predicted_n"):
+                record[key] = timings.get(key)
+            choices = payload.get("choices")
+            if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+                record["finish_reason"] = _bounded_token(choices[0].get("finish_reason"))
+    try:
+        _emit_call_record(record)
+    except Exception:
+        pass
+
+
 def bounded_request(endpoint: str, method: str, body, timeout: float,
                     deadline: float | None = None):
     """Pre-wired ``bounded_http.bounded_http_request`` for
     unauthenticated loopback calls — worker isolation, byte bound,
     absolute deadline."""
-    return bounded_http.bounded_http_request(
-        endpoint, method, body, timeout, api_key=None, deadline=deadline)
+    start = time.monotonic()
+    try:
+        status, headers, raw = bounded_http.bounded_http_request(
+            endpoint, method, body, timeout, api_key=None, deadline=deadline)
+    except Exception:
+        if method == "POST":
+            with suppress(Exception):
+                _record_wire_call(start, body, error="transport")
+        raise
+    if method == "POST":
+        with suppress(Exception):
+            _record_wire_call(start, body, status=status, raw=raw)
+    return status, headers, raw
 
 
 def _usage_dict(usage) -> dict | None:

@@ -1385,6 +1385,8 @@ def _ask(cfg, payload, deadline, admit, *, provider=None, evidence_out=None, loc
     if not admit() or patient_context_refresh_state.time.monotonic() + patient_context_refresh_state.CALL_SECONDS + patient_context_refresh_state.COMMIT_MARGIN > deadline:
         raise patient_context_refresh_state.Deferred("patient_context_capacity_or_deadline")
     prompt = json.dumps(payload, ensure_ascii=False)
+    metric_route = ("patient_context.summary" if schema_name == "patient_context_summary"
+                    else "patient_context.scan")
     if len(prompt) > context_plan.MAX_PROMPT_CHARS:
         raise ValueError("patient_context_prompt_capacity")
     started = patient_context_refresh_state.time.monotonic()
@@ -1412,15 +1414,16 @@ def _ask(cfg, payload, deadline, admit, *, provider=None, evidence_out=None, loc
                else None)
         if fmt is None and schema is not None:
             probe_err: dict = {}
-            probe = (local_llm.admitted_probe_format(
-                "mcs.extract", endpoint, model, schema, timeout=10, deadline=deadline,
-                slot=local_llm.request_slot(), error_out=probe_err,
-                verify=lambda text: loads_dict(text) is not None)
-                     if local_llm.admission_enabled() else
-                     local_llm.probe_format(
-                endpoint, model, schema, timeout=10, deadline=deadline,
-                slot=local_llm.request_slot(), error_out=probe_err,
-                verify=lambda text: loads_dict(text) is not None))
+            with local_llm.call_route(metric_route, inherit=True):
+                probe = (local_llm.admitted_probe_format(
+                    "mcs.extract", endpoint, model, schema, timeout=10, deadline=deadline,
+                    slot=local_llm.request_slot(), error_out=probe_err,
+                    verify=lambda text: loads_dict(text) is not None)
+                         if local_llm.admission_enabled() else
+                         local_llm.probe_format(
+                    endpoint, model, schema, timeout=10, deadline=deadline,
+                    slot=local_llm.request_slot(), error_out=probe_err,
+                    verify=lambda text: loads_dict(text) is not None))
             if probe is None or (probe == "plain" and probe_err.get("kind") == "transport"):
                 kind = probe_err.get("kind")
                 raise patient_context_refresh_state.Deferred(
@@ -1435,12 +1438,13 @@ def _ask(cfg, payload, deadline, admit, *, provider=None, evidence_out=None, loc
                                 "json_schema": {"name": schema_name, "schema": schema}}
                                if fmt == "schema" and schema is not None else
                                {"type": "json_object"} if fmt == "object" else None)
-            response = chat(prompt,
-                            endpoint=endpoint, model=model, timeout=patient_context_refresh_state.CALL_SECONDS,
-                            max_tokens=context_plan.LOCAL_COMPLETION_TOKENS, deadline=deadline,
-                            response_format=response_format,
-                            extra_payload={"id_slot": local_llm.request_slot()},
-                            error_out=err, turn_min_s=patient_context_refresh_state.CALL_SECONDS + patient_context_refresh_state.COMMIT_MARGIN)
+            with local_llm.call_route(metric_route, inherit=True):
+                response = chat(prompt,
+                                endpoint=endpoint, model=model, timeout=patient_context_refresh_state.CALL_SECONDS,
+                                max_tokens=context_plan.LOCAL_COMPLETION_TOKENS, deadline=deadline,
+                                response_format=response_format,
+                                extra_payload={"id_slot": local_llm.request_slot()},
+                                error_out=err, turn_min_s=patient_context_refresh_state.CALL_SECONDS + patient_context_refresh_state.COMMIT_MARGIN)
             if (response_format is not None and response is not None
                     and response.get("status") in _FORMAT_REJECT_STATUSES
                     and fmt in _NEXT_FORMAT):

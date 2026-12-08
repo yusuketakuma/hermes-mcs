@@ -857,6 +857,18 @@ def _failed(code: str | None, detail: dict | None = None):
     return None
 
 
+def _wire_metric_route() -> str:
+    """Stable route label for the shared local-LLM wire metric."""
+    if _inference_purpose.get() == "quality_repair":
+        return "semantic.quality_repair"
+    target = _inference_target.get()
+    phase = target[1] if isinstance(target, tuple) and len(target) == 2 else "backlog"
+    if not isinstance(phase, str) or not phase or len(phase) > 70 or not phase.isascii() \
+            or not all(c.islower() or c.isdigit() or c in "._-" for c in phase):
+        phase = "backlog"
+    return "semantic." + phase
+
+
 def llm_chat(prompt: str, timeout: int = LLM_TIMEOUT,
              max_tokens: int = LLM_MAX_TOKENS) -> str | None:
     """One local-llama.cpp chat call via the shared loopback adapter.
@@ -870,6 +882,7 @@ def llm_chat(prompt: str, timeout: int = LLM_TIMEOUT,
     endpoint, model = llm_conf()
     err_out: dict = {}
     _failed(None)
+    metric_route = _wire_metric_route()
     global _FMT_MODE, _FMT_TS
     # T20: under admission each send (retries included) takes its own
     # class permit; the loop below is otherwise identical
@@ -925,8 +938,9 @@ def llm_chat(prompt: str, timeout: int = LLM_TIMEOUT,
                         _failed("probe_unsent")
                         raise runtime.LLMNotSent("probe_unsent")
                     probe_err: dict = {}
-                    fmt = _probe_format(endpoint, model, timeout,
-                                        call_deadline - floor, probe_err)
+                    with local_llm.call_route(metric_route):
+                        fmt = _probe_format(endpoint, model, timeout,
+                                            call_deadline - floor, probe_err)
                 else:
                     fmt = cached
                 first = False
@@ -960,16 +974,17 @@ def llm_chat(prompt: str, timeout: int = LLM_TIMEOUT,
             timeout = call_deadline - time.monotonic()
             if timeout <= 0:
                 return _failed("deadline")
-            response = send(
-                prompt, endpoint=endpoint, model=model,
-                timeout=timeout, deadline=call_deadline,
-                max_tokens=max(max_tokens, long_ceiling)
-                if level else max_tokens,
-                response_format=rf,
-                extra_payload={"id_slot": local_llm.request_slot()},
-                request_fn=local_llm.bounded_request, error_out=err_out,
-                turn_min_s=LONG_MIN_CALL_S if level
-                else min(_TURN_MIN_CALL_S, timeout / 2))
+            with local_llm.call_route(metric_route):
+                response = send(
+                    prompt, endpoint=endpoint, model=model,
+                    timeout=timeout, deadline=call_deadline,
+                    max_tokens=max(max_tokens, long_ceiling)
+                    if level else max_tokens,
+                    response_format=rf,
+                    extra_payload={"id_slot": local_llm.request_slot()},
+                    request_fn=local_llm.bounded_request, error_out=err_out,
+                    turn_min_s=LONG_MIN_CALL_S if level
+                    else min(_TURN_MIN_CALL_S, timeout / 2))
             if response is not None and response.get("admission"):
                 # a denial/deferral never left — the verdict, never model text
                 raise runtime.LLMNotSent(

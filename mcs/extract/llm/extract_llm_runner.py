@@ -167,13 +167,14 @@ def _run_batch_call(tups, target, deadline: float,
     start = len(notes)
     with pin_target(target):
         _CALL_NOTES.provider_response = None
-        d = _llm_call(
-            _batch_prompt([(r["body_text"], r["posted_at"], hints)
-                           for _, r, _c, _s, hints, _q, _l in tups],
-                          medication_hints=[_frame_medications(r) for _, r, *_ in tups]),
-            deadline=deadline, schema=extract_schema.SCHEMA_BATCH,
-            max_tokens=_BATCH_MAX_TOKENS,
-            need_s=_batch_need_s(len(tups)))
+        with local_llm.call_route("extract", inherit=True):
+            d = _llm_call(
+                _batch_prompt([(r["body_text"], r["posted_at"], hints)
+                               for _, r, _c, _s, hints, _q, _l in tups],
+                              medication_hints=[_frame_medications(r) for _, r, *_ in tups]),
+                deadline=deadline, schema=extract_schema.SCHEMA_BATCH,
+                max_tokens=_BATCH_MAX_TOKENS,
+                need_s=_batch_need_s(len(tups)))
     meta = _integrity_summary(notes[start:])
     batch_provider = getattr(_CALL_NOTES, "provider_response", None)
     meta["_provider_evidence"] = _provider_evidence(
@@ -1502,8 +1503,9 @@ class _ExtractPass:
         if any(r.get("_cloud_mode") != "on" for _, r, *_ in self.claimed) \
                 and self.deadline - time.monotonic() >= _MIN_CALL_S + local_llm.PROBE_TURN_MIN_S:
             probe_err: dict = {}
-            _probe_format(deadline=self.deadline - _MIN_CALL_S,
-                          error_out=probe_err)
+            with local_llm.call_route("extract", inherit=True):
+                _probe_format(deadline=self.deadline - _MIN_CALL_S,
+                              error_out=probe_err)
             # per-call wire evidence, not the shared timestamp: a
             # probe that reached the wire counts even when it died
             # before caching, and a cache hit or refused send does not

@@ -1,0 +1,18 @@
+{
+  "category": "added",
+  "title": "ローカル LLM の各呼出しの計測を mcs.log に残す",
+  "summary": "抽出・抽出の修復・意味解析・患者コンテキストの走査と要約・OCR がローカル LLM を呼ぶたびに、経路・秒数・プロンプト評価数・キャッシュ再利用数・生成数・終了理由を1行 JSON で記録します。本文やプロンプトは記録しません。抽出結果・意味解析・患者コンテキストの内容や更新順は変わりません。",
+  "upgrade": "関連する worker の再起動後に新しい呼出しから記録されます。利用者の操作は不要です。既存の mcs.log の保管方針は変わりません。",
+  "details": [
+    "計測は共通のローカル transport で行い、各経路は計測用の内部名だけを渡します。",
+    "各行は route、seconds、prompt_n、cache_n、predicted_n、finish_reason などの数値と固定名だけを持ち、本文・プロンプト・モデル出力を含みません。",
+    "transport が失敗した呼出しも、生成数を空にしたまま固定の transport 記録で残します。/slots や /models の健全性確認は生成ではないため記録しません。"
+  ],
+  "refs": [
+    "mcs/llm/transport/local_llm.py",
+    "mcs/extract/llm/extract_llm_engine.py",
+    "mcs/semantic/semantic_transport.py",
+    "mcs/patients/patient_context_quality_controller.py",
+    "mcs/extract/attachment_inference.py"
+  ]
+}

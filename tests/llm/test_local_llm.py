@@ -679,3 +679,137 @@ def test_call_turn_yields_none_when_floor_unmet(tmp_path, monkeypatch):
             request_fn=lambda *a, **k: pytest.fail("sent"),
             error_out=err) is None
     assert err == {"kind": "busy"}
+
+
+def test_bounded_request_logs_one_allowlisted_metric_line(monkeypatch):
+    captured = []
+    monkeypatch.setattr(local_llm, "_emit_call_record", captured.append)
+    payload = _response('{"a": 1}', finish="stop")
+    payload["timings"] = {"prompt_n": 120, "cache_n": 80,
+                          "predicted_n": 12, "prompt_ms": 30,
+                          "predicted_ms": 20}
+    secret = "患者Xの秘密の本文"
+
+    def send(endpoint, method, body, timeout, api_key=None, deadline=None):
+        return 200, {}, json.dumps(payload).encode()
+
+    monkeypatch.setattr(local_llm.bounded_http, "bounded_http_request", send)
+    body = {"messages": [{"role": "user", "content": secret}]}
+    with local_llm.call_route("patient_context.scan"):
+        status, _headers, _raw = local_llm.bounded_request(
+            local_llm.ENDPOINT, "POST", body, 5)
+    assert status == 200
+    row, = captured
+    assert row["event"] == "local_llm_call"
+    assert row["route"] == "patient_context.scan"
+    assert row["status"] == 200
+    assert row["prompt_n"] == 120
+    assert row["cache_n"] == 80
+    assert row["predicted_n"] == 12
+    assert row["finish_reason"] == "stop"
+    assert type(row["seconds"]) in (int, float) and row["seconds"] >= 0
+    assert set(row) <= {"event", "ts", "route", "seconds", "status",
+                        "prompt_n", "cache_n", "predicted_n",
+                        "finish_reason", "error"}
+    encoded = json.dumps(row, ensure_ascii=False)
+    assert secret not in encoded
+    assert "messages" not in row and "prompt" not in row and "content" not in row
+
+
+def test_bounded_request_logs_transport_failure_and_skips_slot_probe(monkeypatch):
+    captured = []
+    monkeypatch.setattr(local_llm, "_emit_call_record", captured.append)
+
+    def fail(endpoint, method, body, timeout, api_key=None, deadline=None):
+        raise OSError("synthetic transport failure")
+
+    monkeypatch.setattr(local_llm.bounded_http, "bounded_http_request", fail)
+    with local_llm.call_route("extract"):
+        with pytest.raises(OSError):
+            local_llm.bounded_request(
+                local_llm.ENDPOINT, "POST",
+                {"messages": [{"role": "user", "content": "secret"}]}, 5)
+    row, = captured
+    assert row["route"] == "extract" and row["error"] == "transport"
+    assert row["prompt_n"] is None and row["cache_n"] is None
+    assert row["predicted_n"] is None and row["finish_reason"] is None
+
+    def get_ok(endpoint, method, body, timeout, api_key=None, deadline=None):
+        return 200, {}, b"[]"
+
+    monkeypatch.setattr(local_llm.bounded_http, "bounded_http_request", get_ok)
+    local_llm.bounded_request("http://127.0.0.1:8080/slots", "GET", None, 2)
+    assert len(captured) == 1
+
+
+def test_call_route_inherit_preserves_specific_outer_route():
+    assert local_llm._metric_route() == "unscoped"
+    with local_llm.call_route("ocr"):
+        with local_llm.call_route("extract", inherit=True):
+            assert local_llm._metric_route() == "ocr"
+        assert local_llm._metric_route() == "ocr"
+    assert local_llm._metric_route() == "unscoped"
+
+
+def test_extract_llm_scopes_first_call_route(monkeypatch):
+    import extract_llm_engine
+    routes = []
+
+    def fake_call(prompt, **kwargs):
+        routes.append((local_llm._metric_route(), kwargs.get("kind", "first")))
+        return {"symptoms": []}
+
+    monkeypatch.setattr(extract_llm_engine, "_llm_call", fake_call)
+    assert extract_llm.llm_extract("なにも記載なし") == {"symptoms": []}
+    assert routes == [("extract", "first")]
+
+
+def test_semantic_llm_chat_scopes_route_to_inference_stage(monkeypatch):
+    routes = []
+
+    def fake_chat(prompt, **kwargs):
+        routes.append(local_llm._metric_route())
+        return {"status": 200, "text": "out", "finish_reason": "stop"}
+
+    monkeypatch.setattr(local_llm, "chat", fake_chat)
+    monkeypatch.setattr(semantic_transport, "_FMT_MODE", "plain")
+    monkeypatch.setattr(semantic_transport, "_FMT_TS", time.monotonic())
+    with semantic_transport.inference_targets():
+        semantic_transport.set_inference_target(3, "summary")
+        assert semantic_transport.llm_chat("hello") == "out"
+    assert routes == ["semantic.summary"]
+
+
+def test_patient_context_ask_scopes_scan_and_summary_routes(monkeypatch):
+    import patient_context_quality_controller as controller
+    routes = []
+
+    def fake_chat(prompt, **kwargs):
+        routes.append(local_llm._metric_route())
+        return {"status": 200, "text": "{}", "finish_reason": "stop", "usage": {}}
+
+    monkeypatch.setattr(local_llm, "admission_enabled", lambda: False)
+    monkeypatch.setattr(local_llm, "chat", fake_chat)
+    monkeypatch.setattr(local_llm, "probe_format", lambda *a, **k: "object")
+    monkeypatch.setattr(controller, "_FORMAT_MODES", {})
+    deadline = time.monotonic() + 400
+    controller._ask({}, {"x": 1}, deadline, lambda: True,
+                    schema={}, schema_name="patient_context_scan")
+    controller._ask({}, {"x": 1}, deadline, lambda: True,
+                    schema={}, schema_name="patient_context_summary")
+    assert routes == ["patient_context.scan", "patient_context.summary"]
+
+
+def test_emit_call_record_appends_one_json_line_to_run_log(monkeypatch):
+    import run_log
+    writes = []
+    monkeypatch.setattr(run_log, "is_captured", lambda: False)
+    monkeypatch.setattr(run_log, "append",
+                        lambda data_dir, payload: writes.append((data_dir, payload)))
+    record = {"event": "local_llm_call", "route": "extract",
+              "seconds": 0.1, "prompt_n": 1}
+    local_llm._emit_call_record(record)
+    (data_dir, payload), = writes
+    assert os.path.basename(data_dir) == "data"
+    assert payload.endswith(b"\n") and payload.count(b"\n") == 1
+    assert json.loads(payload.decode("utf-8")) == record
