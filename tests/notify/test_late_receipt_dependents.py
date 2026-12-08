@@ -170,7 +170,12 @@ def test_compacted_delivery_evidence_never_becomes_unsent(led, dependency):
 
 
 def test_stale_private_receipt_does_not_reopen_new_external_dependent_hold(led):
-    render, _req = _prepare(led, "thread")
+    _seed_thread(led, mids=(100, 101))
+    _dispatch(led, _intent(led, payload={"message_ids": [100, 101]}))
+    render = _latest_render(led)
+    assert _begin(led, render)["granted"]
+    assert _receipt(led, render, f"{1:016x}", message_id="synthetic-card")["applied"]
+    assert _part_receipt(led, render, "thread", remote_id="synthetic-thread")["applied"]
     assert _part_receipt(led, render, "body:0001", result="not_sent",
                          remote_id=None, error_code="channel_external_shared", n=70)["applied"]
     assert _part_receipt(led, render, "body:0002", result="not_sent",
