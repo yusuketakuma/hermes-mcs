@@ -211,8 +211,6 @@ def _label_only_event(found):
 
 
 def _type_label(row):
-    if row.fields.get('event') == 'exam':
-        return '受診'
     label = str(row.fields.get('label') or row.fields.get('event') or '出来事')
     return label.removesuffix('の記載').removesuffix('記載')
 
@@ -280,8 +278,11 @@ def _consolidate_label_only_events(items):
             if label not in labels:
                 labels.append(label)
     count = len(label_only)
-    text = f"ほか: {'・'.join(sorted(labels))}の記載 {count}件"
-    aggregate = ((text, False), tuple(rows))
+    if count == 1:
+        aggregate = label_only[0]
+    else:
+        text = f"ほか: {'・'.join(sorted(labels))}の記載 {count}件"
+        aggregate = ((text, False), tuple(rows))
     detail_cap = ASIDE_CAP - 1 if len(detailed) + 1 > ASIDE_CAP else len(detailed)
     visible = detailed[:detail_cap] + [aggregate]
     return visible, len(detailed) - detail_cap
@@ -346,7 +347,8 @@ def tiers(frame, carried=None, clarity=False):
         zones.append(TierZone(key, label, tuple(
             TierItem(text + (_SUBJECT_MARK if unknown and not unnamed else ''), tuple(found),
                      inline=(found[0].kind in _INLINE_KINDS and len(text) <= _INLINE_MAX
-                             and not text.startswith('ほか: ')))
+                             and not text.startswith('ほか: ')
+                             and not (clarity and key in ('unverified', 'others') and _label_only_event(found))))
             for (text, unknown), found in listed) + extra,
             more=hidden_details + len(ordered) - len(listed)))
     return tuple(zones)

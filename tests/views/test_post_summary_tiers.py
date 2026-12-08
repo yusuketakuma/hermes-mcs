@@ -215,7 +215,7 @@ def test_the_same_post_keeps_layout_9_wording_and_uses_clarity_wording_on_layout
     (tmp_path / 'eleven').mkdir()
     assert _lines(tmp_path / 'nine', body, llm, tiered=True) == ['❔ 原文で確かめる 1件: 受診/検査']
     assert _lines(tmp_path / 'eleven', body, llm, tiered=True, clarity=True) == [
-        '🔎 本文で確認が必要 1件: ほか: 受診の記載 1件']
+        '🔎 本文で確認が必要 1件: 受診/検査']
 
 
 def test_clarity_points_drop_only_items_the_zones_already_read(tmp_path):

@@ -130,8 +130,7 @@ def test_label_only_rows_close_the_check_listing_as_one_counted_line():
     zone = _unverified_zone(post, _BODY)
     assert zone is not None
     assert zone.label.startswith('🔎 本文で確認が必要 3件')
-    assert [item.text for item in zone.items] == ['めまい', '介護(予定)', 'ほか: 受診の記載 1件']
-    assert len(zone.items[-1].rows) == 1
+    assert [item.text for item in zone.items] == ['めまい', '介護(予定)', '受診/検査']
 
 
 def test_aggregation_reserve_slot_keeps_hidden_count_and_total_count_aligned():
@@ -140,7 +139,7 @@ def test_aggregation_reserve_slot_keeps_hidden_count_and_total_count_aligned():
     symptoms = [{'text': f'症状{n}', 'evidence': '昨夜から咳があります', 'unverified': True} for n in range(4)]
     zone = _unverified_zone({'symptoms': symptoms, 'event_records': events}, _BODY)
     assert zone.label.startswith('🔎 本文で確認が必要 7件')
-    assert [item.text for item in zone.items] == ['症状0', '症状1', 'ほか: 介護・受診・訪問の記載 3件']
+    assert [item.text for item in zone.items] == ['症状0', '症状1', 'ほか: 介護・受診/検査・訪問の記載 3件']
     assert zone.more == 2
 
 
