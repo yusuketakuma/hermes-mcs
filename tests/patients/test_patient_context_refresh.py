@@ -2022,6 +2022,9 @@ def test_reopened_failure_counts_a_new_failure_from_one(runtime, monkeypatch):
     finish(runtime)
     monkeypatch.setattr(context_refresh.local_llm, 'resolve', lambda cfg: ('http://invalid.test', 'synthetic-next'))
     _stale_lane_a_failure(led, clock)
+    import patient_context_quota as quota
+    clock.wall += quota.INTERVAL
+    clock.mono += quota.INTERVAL
     original = context_refresh.local_llm.admitted_chat
     def fail_summary(*args, **kwargs):
         payload = json.loads(args[1])

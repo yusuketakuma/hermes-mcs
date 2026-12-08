@@ -586,7 +586,7 @@ def test_mode_off_after_cloud_adoption_reuses_scan_without_rescanning(runtime, r
     # The completed cloud scan is input evidence under the local route. Only the
     # overview may be regenerated; neither scan nor paid scan request is repeated.
     assert readiness.context_view_input(ledger.db, 1, cfg=cfg)
-    assert not local_calls
+    assert not _local_sources(local_calls)
     assert len(posts) == count and _usage(ledger) == paid
     replaced = {rid for rid, _ in _dispositions(ledger)}
     assert not (set(scans) & replaced)
@@ -1853,37 +1853,49 @@ def test_paid_scan_answer_that_fails_validation_is_never_resent_and_local_replac
     assert len([payload for payload in sent if 'source' in payload]) == 1
     assert last['status'] == 'progressed' and last['cloud_refusal'] == 'repeat_failed', observed
     assert _local_sources(local_calls) and _local_fallback_scans(ledger)
-    replaced = sorted(rid for rid, _ in _dispositions(ledger))
-    assert set(dict(_dispositions(ledger)).values()) == {'superseded_local'}
+    scan_replacements = _dispositions(ledger)
+    replaced = sorted(rid for rid, _ in scan_replacements)
+    assert set(dict(scan_replacements).values()) == {'superseded_local'}
     assert len(replaced) == len(set(replaced)) and set(replaced) <= set(_reservations(ledger, 'scan:1'))
     assert replaced == sorted(_reservations(ledger, 'scan:1'))
     assert _progress(ledger).get('rebuild_summary') is True
     started = clock.wall
-    paid = _usage(ledger)
     _drain(runtime, cfg)
+    paid = _usage(ledger)
     # The overview of the sources whose paid scan was replaced locally uses the one-time interval skip.
     assert clock.wall - started < quota.INTERVAL
     assert readiness.context_view_input(ledger.db, 1, cfg=cfg)
     assert _progress(ledger).get('rebuild_summary') is None
     assert len([payload for payload in sent if 'source' in payload]) == 1
-    assert _usage(ledger)[:len(paid)] == paid
+    assert _usage(ledger) == paid
 
-    # A later rebuild that replaces no paid request waits for the generation interval instead.
+    # The first off-phase overview rebuild replaces the paid same-input summary request
+    # (without new billing); a later rebuild waits for the generation interval instead.
     overview = _overview(ledger)
+    reserve_count = len(ledger.artifacts('cloud_usage_reserve'))
     _switch_off(cfg, monkeypatch)
     contract = state._contract()
     monkeypatch.setattr(state, '_contract', lambda: {**contract, 'scan_code': contract['scan_code'] + '-synthetic-next'})
-    calls, replaced = len(local_calls), _dispositions(ledger)
+    calls = len(local_calls)
     waits = [step(runtime, cfg=cfg) for _ in range(12)]
-    assert len(local_calls) > calls and _dispositions(ledger) == replaced
+    assert _dispositions(ledger) == scan_replacements
+    assert len(ledger.artifacts('cloud_usage_reserve')) == reserve_count
+    assert len(local_calls) > calls
     assert _overview(ledger) == overview and _progress(ledger).get('rebuild_summary') is None
     assert waits[-1]['status'] == 'deferred' and waits[-1]['wait_generation_quota'] == 1, waits[-1]
     clock.wall += quota.INTERVAL
     clock.mono += quota.INTERVAL
     _drain(runtime, cfg)
+    off_replacements = _dispositions(ledger)
+    off_new = off_replacements[len(scan_replacements):]
+    reserve_units = {meta['reservation_id']: meta['unit_key'] for meta in (
+        json.loads(row['meta']) for row in ledger.artifacts('cloud_usage_reserve'))}
+    assert len(off_new) == 1 and [reserve_units[rid] for rid, _ in off_new] == ['summary']
+    assert off_replacements == scan_replacements + off_new
     assert _overview(ledger) != overview and readiness.context_view_input(ledger.db, 1, cfg=cfg)
     assert len([payload for payload in sent if 'source' in payload]) == 1
-    assert _usage(ledger)[:len(paid)] == paid and _dispositions(ledger) == replaced
+    assert len(ledger.artifacts('cloud_usage_reserve')) == reserve_count
+    assert _usage(ledger) == paid and _dispositions(ledger) == off_replacements
 
 
 def test_replaced_failed_cloud_scan_is_not_resent_when_cloud_returns(runtime, real_cloud, monkeypatch):
@@ -1903,6 +1915,7 @@ def test_replaced_failed_cloud_scan_is_not_resent_when_cloud_returns(runtime, re
     _drain(runtime, cfg)
     paid, scan_posts = _usage(ledger), len([payload for payload in sent if 'source' in payload])
     scan_rows = _scan_rows(ledger)
+    reserve_count = len(ledger.artifacts('cloud_usage_reserve'))
     _switch_off(cfg, monkeypatch)
     clock.wall += quota.INTERVAL
     clock.mono += quota.INTERVAL
@@ -1913,8 +1926,8 @@ def test_replaced_failed_cloud_scan_is_not_resent_when_cloud_returns(runtime, re
         json.loads(row['meta']) for row in ledger.artifacts('cloud_usage_reserve'))}
     # The only added replacement is the off-phase local overview superseding the completed
     # cloud summary request. It is not a scan resend and must already be recorded before cloud on.
-    assert off_new and [reserve_units[rid] for rid, _ in off_new] == ['summary']
-    reserve_count = len(ledger.artifacts('cloud_usage_reserve'))
+    assert len(off_new) == 1 and [reserve_units[rid] for rid, _ in off_new] == ['summary']
+    assert len(ledger.artifacts('cloud_usage_reserve')) == reserve_count
     cfg['cloud_llm']['mode'] = 'on'
     clock.wall += quota.INTERVAL
     clock.mono += quota.INTERVAL
@@ -1922,7 +1935,7 @@ def test_replaced_failed_cloud_scan_is_not_resent_when_cloud_returns(runtime, re
     assert not [outcome for outcome in outcomes if outcome.get('cloud_refusal') == 'result_missing']
     assert len([payload for payload in sent if 'source' in payload]) == scan_posts
     assert len(ledger.artifacts('cloud_usage_reserve')) == reserve_count
-    assert _usage(ledger)[:len(paid)] == paid and _dispositions(ledger) == off_replaced
+    assert _usage(ledger) == paid and _dispositions(ledger) == off_replaced
     assert _scan_rows(ledger) == scan_rows
     assert readiness.context_view_input(ledger.db, 1, cfg=cfg)
 
