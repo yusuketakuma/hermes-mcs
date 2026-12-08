@@ -764,6 +764,8 @@ def test_external_hold_reason_does_not_survive_later_thread_failure(led, tmp_pat
     bodies = [p for pid, p in parts.items() if pid.startswith("body:")]
     assert bodies and all(p["state"] == "held" and p["error_code"] is None for p in bodies)
     assert notify_delivery_health.health_cards(led.db, SLACK)["operator_holds"]["channel_external_shared"] == 0
+    followups_after_failure = led.db.execute(
+        "SELECT COUNT(*) FROM notify_outbox WHERE kind='attachment_followup'").fetchone()[0]
 
     client3, sender3, worker3 = _replacement_worker(world, "private", worker_id="30")
     async def run_normal_rebind():
@@ -781,8 +783,12 @@ def test_external_hold_reason_does_not_survive_later_thread_failure(led, tmp_pat
     assert not [call for call in client3.calls if call[0] in ("create", "files_upload_v2")]
     assert worker3._reg.parts_done(render["delivery_id"])
     parts = {p["part_id"]: p for p in _parts(led, render["delivery_id"])}
+    assert parts["thread"]["state"] == "not_sent"
     bodies = [p for pid, p in parts.items() if pid.startswith("body:")]
-    assert bodies and all(p["state"] == "held" for p in bodies)
+    assert bodies and all(p["state"] == "held" and p["error_code"] is None for p in bodies)
     attachments = [parts[f"attach:{aid:04d}"] for aid in attachment_ids]
-    assert all(p["state"] == "held" for p in attachments)
-    assert parts["file_group"]["state"] == "held"
+    assert all(p["state"] == "held" and p["error_code"] is None for p in attachments)
+    assert (parts["file_group"]["state"], parts["file_group"]["error_code"]) == ("held", None)
+    assert notify_delivery_health.health_cards(led.db, SLACK)["operator_holds"]["channel_external_shared"] == 0
+    assert led.db.execute(
+        "SELECT COUNT(*) FROM notify_outbox WHERE kind='attachment_followup'").fetchone()[0] == followups_after_failure
