@@ -206,8 +206,7 @@ def scan_items(answer, chunk):
     if isinstance(raw, list) and len(raw) > MAX_SCAN_ITEMS:
         raise ValueError("patient_context_scan_capacity")
     if (set(answer) != {"patient_context"} or not isinstance(raw, list)
-            or any(not isinstance(item, dict) or set(item) - {
-                "category", "text", "evidence", "subject", "details"} for item in raw)):
+            or any(_shape_invalid(item) for item in raw)):
         raise ValueError("patient_context_invalid_items")
     checked = context_items(answer, chunk)
     if len(checked) != len(raw) or any(
