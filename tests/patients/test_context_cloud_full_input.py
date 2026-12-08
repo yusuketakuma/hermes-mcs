@@ -90,7 +90,7 @@ def test_supplemental_summary_cannot_supply_an_original_quote(runtime):
             "evidence": derived, "subject": "unspecified", "details": []}]}
     result = scan.scan_source(source, {}, "synthetic", answer_for=answer, clock=lambda: clock.wall)
     assert result["complete"] and result["facts"] == []
-    assert result["dropped"] == {"unsupported": 1}
+    assert result["dropped"] == {"unsupported": 1, "invalid": 0}
     assert derived not in str(result["facts"])
 
 

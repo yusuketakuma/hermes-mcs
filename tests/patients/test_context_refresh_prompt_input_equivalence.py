@@ -55,7 +55,7 @@ def test_scan_requests_grounded_attributes_and_rejects_invented_values(tmp_path,
             result = patient_context_quality_controller._scan({}, source, {}, 'synthetic', 1000, lambda: True)
             assert len(calls) == 2
             assert result['complete'] and result['facts'] == []
-            assert result['dropped'] == {'unsupported': 1}
+            assert result['dropped'] == {'unsupported': 1, 'invalid': 0}
         else:
             result = patient_context_quality_controller._scan({}, source, {}, 'synthetic', 1000, lambda: True)
             assert result['complete'] and len(calls) == 1

@@ -1432,7 +1432,7 @@ def test_invalid_items_at_the_finest_plan_keep_only_valid_items(runtime, monkeyp
         'text': json.dumps({'patient_context': [good, bad]})})
     finish(runtime)
     scan = document(led, patient_context_refresh_state.SCAN)
-    assert scan['complete'] and scan['dropped'] == {'invalid': 1}
+    assert scan['complete'] and scan['dropped'] == {'unsupported': 0, 'invalid': 1}
     assert len(scan['facts']) == 1 and 'extra' not in json.dumps(scan)
 
 
@@ -1446,7 +1446,7 @@ def test_a_failed_repair_at_the_finest_plan_drops_only_the_unsupported_item(runt
     assert len(scans) == 2                           # one answer, one bounded repair
     scan = document(led, patient_context_refresh_state.SCAN)
     assert scan['complete'] and scan['facts'] == []
-    assert scan['dropped'] == {'unsupported': 1}
+    assert scan['dropped'] == {'unsupported': 1, 'invalid': 0}
     assert scan['rejected'] == {'not_verbatim_or_invalid': 1}
     assert '合成の言い換え' not in json.dumps(scan, ensure_ascii=False)
 

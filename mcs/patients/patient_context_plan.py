@@ -155,7 +155,7 @@ def partial_scan_items(answer, chunk):
                 valid.append(checked)
         else:
             dropped["unsupported"] += 1
-    return valid, {key: count for key, count in dropped.items() if count}
+    return valid, dropped
 
 
 def partial_repair_items(first_answer, repair_answer, chunk):
@@ -188,7 +188,7 @@ def partial_repair_items(first_answer, repair_answer, chunk):
             dropped["invalid"] += 1
         elif _checked_item(item, chunk)[0] is None:
             dropped["unsupported"] += 1
-    return valid, {key: count for key, count in dropped.items() if count}
+    return valid, dropped
 
 
 def rejected_counts(answer, chunk):

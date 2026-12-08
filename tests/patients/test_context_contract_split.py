@@ -54,7 +54,7 @@ BOUND = {'scan': (context_plan, patient_context_scan),
          'summary': (patient_context_selection, context_projection, dependency_loss)}
 REVIEWED = {
     'scan': {1: '64b19b6962781103b3d44455412334d237d842b202de05dd29b1a0bf243d033f',
-             2: '201795e7dce26e31ff89f3eda09985a45e13de349ab7766c880e098c73c1762f'},
+             2: '5ad5932308dd2fe3882a006663a23ed9113428a1b6abf51e2b53af01f9f3bfd8'},
     'summary': {1: '9eb56a20e3b0125d7897dd481614cc585aad09249de609b570901bd42c26c127'},
 }
 

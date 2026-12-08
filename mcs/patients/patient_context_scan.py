@@ -29,10 +29,14 @@ def scan_source(source, saved, workday_id, *, answer_for, clock, metrics=None, s
     dropped_total = ({key: count for key, count in raw_dropped.items()
                       if key in ("unsupported", "invalid") and type(count) is int and count > 0}
                      if isinstance(raw_dropped, dict) else {})
+    if dropped_total:
+        dropped_total = {"unsupported": 0, "invalid": 0, **dropped_total}
 
     def add_dropped(counts):
         for key, count in (counts or {}).items():
             if key in ("unsupported", "invalid") and type(count) is int and count > 0:
+                dropped_total.setdefault("unsupported", 0)
+                dropped_total.setdefault("invalid", 0)
                 dropped_total[key] = dropped_total.get(key, 0) + count
 
     def add_rejected(answer):
