@@ -111,8 +111,8 @@ def _task_blocks(items):
     immediately followed by its own actions row carrying the
     runner-minted transition tokens in the same mcs:a: namespace as
     card buttons. Transition buttons cap at 25 like the Discord view."""
-    # JST day computed here: the Hermes card worker never imports
-    # _mcs_path, so flat mcs modules (notify_render) are not importable
+    # JST day computed here; flat mcs modules are importable only through
+    # the plugin bootstrap, so this module keeps the small local formatter
     today = datetime.now(timezone(timedelta(hours=9))).date().isoformat()
     blocks = text_sections("📋 タスク一覧")
     count = 0
