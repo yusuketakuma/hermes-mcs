@@ -488,11 +488,12 @@ def _publish_skip(prev: dict, sig, dest: str, *, dirty: bool, now: float) -> str
 
 def _commands_urgent(prev: dict, sig, dest: str, *, dirty: bool, now: float) -> bool:
     """Whether the commands snapshot publisher copies now: a dirty mark with no
-    fresh copy or with more than appended rows, or any change once the last
-    publish is SNAPSHOT_MIN_INTERVAL_S old."""
+    fresh copy, with more than appended rows, or once the last publish is
+    SNAPSHOT_MIN_INTERVAL_S old; or any content change after that interval."""
     return bool(
         dirty and (not _published_copy_fresh(prev, dest, now)
-                   or sig is not None and not _rows_appended_only(prev.get("sig"), sig))
+                   or sig is not None and not _rows_appended_only(prev.get("sig"), sig)
+                   or not _recent(prev.get("published_at"), now, SNAPSHOT_MIN_INTERVAL_S))
         or sig is not None and prev.get("sig") != sig
         and not _recent(prev.get("published_at"), now, SNAPSHOT_MIN_INTERVAL_S))
 

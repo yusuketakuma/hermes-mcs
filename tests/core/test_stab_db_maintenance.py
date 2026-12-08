@@ -170,6 +170,41 @@ def test_dirty_flag_waits_out_the_interval_unless_urgent(tmp_path, snapdir):
     db.close()
 
 
+@pytest.mark.parametrize(("elapsed", "dirty", "sig", "expected"), [
+    (899, False, {"t": 1}, False),
+    (899, True, {"t": 1}, False),
+    (900, True, {"t": 1}, True),
+    (901, True, {"t": 1}, True),
+    (901, False, {"t": 1}, False),
+    (899, True, {"t": 2}, False),       # appended-only content growth still waits
+    (901, True, {"t": 2}, True),
+    (1, True, {"u": 2}, True),          # more than appended rows is urgent
+])
+def test_commands_urgent_dirty_truth_table(tmp_path, elapsed, dirty, sig, expected):
+    dest = tmp_path / "ledger-snapshot.db"
+    dest.write_bytes(b"copy")
+    previous = {"sig": {"t": 1}, "published_at": 1000.0}
+    assert maintenance._commands_urgent(previous, sig, str(dest), dirty=dirty,
+                                        now=1000.0 + elapsed) is expected
+
+
+def test_commands_dirty_only_publish_waits_exactly_the_interval(tmp_path, snapdir):
+    """A dirty mark without a signature change is due once the publish interval passes."""
+    db = _ledger(tmp_path)
+    path = str(tmp_path / "ledger.db")
+    db.save_messages([_message(1)])
+    now = time.time()
+    assert maintenance.refresh_snapshot(path, now=now) == "published"
+    just_before = now + maintenance.SNAPSHOT_MIN_INTERVAL_S - 1
+    assert maintenance.refresh_snapshot(path, dirty=True, now=just_before,
+                                        commands_retry=True) == "deferred"
+    just_after = now + maintenance.SNAPSHOT_MIN_INTERVAL_S + 1
+    assert maintenance.commands_publish_due(path, dirty=True, now=just_after) is True
+    assert maintenance.refresh_snapshot(path, dirty=True, now=just_after,
+                                        commands_retry=True) == "published"
+    db.close()
+
+
 def test_publish_deferrable_matches_the_interval_decision(tmp_path, snapdir):
     db = _ledger(tmp_path)
     path = str(tmp_path / "ledger.db")
