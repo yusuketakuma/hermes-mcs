@@ -42,7 +42,7 @@ def _parts(led, delivery_id):
         "WHERE delivery_id=? ORDER BY part_id", (delivery_id,)).fetchall()
 
 
-def _replacement_worker(world, kind):
+def _replacement_worker(world, kind, worker_id=None):
     client = type(world.client)()
     _channel_info(client, kind)
     sender = SlackCardAdapter(
@@ -51,7 +51,7 @@ def _replacement_worker(world, kind):
         profile=SCOPE["profile"])
     reg = registry.Registry(world.dirs["state"], scope=SCOPE)
     worker = DeliveryWorker(sender=sender, settings=SCOPE, root=str(world.root),
-                            reg=reg, worker_id=registry.new_worker_id(),
+                            reg=reg, worker_id=worker_id or registry.new_worker_id(),
                             log=lambda *_a, **_k: None)
     return client, sender, worker
 
@@ -618,10 +618,13 @@ def test_external_hold_skips_followup_failure_and_rearms_blocked_group(led, tmp_
 
 
 @pytest.mark.thread_bodies
-def test_external_hold_reason_does_not_survive_later_thread_failure(led):
+def test_external_hold_reason_does_not_survive_later_thread_failure(led, tmp_path):
     """When the resumed thread itself fails for another reason, dependents
     keep that ordinary blocked state rather than the stale external-share hold."""
+    from slack_testkit import _attach
     _seed_thread(led)
+    attachment_ids = [_attach(led, tmp_path, name=f"synthetic-failed-thread-{i}.bin")[0]
+                      for i in range(2)]
     led.db.execute("UPDATE messages SET body_text=?,content_hash=? WHERE message_id=100",
                    ("SYNTHETIC-THREAD-BODY " + "x" * 4200, "d" * 64))
     led.db.commit()
@@ -649,7 +652,8 @@ def test_external_hold_reason_does_not_survive_later_thread_failure(led):
     asyncio.run(crash_after_card())
 
     for kind in ("external", "private"):
-        client, sender, worker = _replacement_worker(world, kind)
+        client, sender, worker = _replacement_worker(
+            world, kind, worker_id={"external": "20", "private": "10"}[kind])
         if kind == "private":
             async def unverified(*_args, **_kwargs):
                 return "thread_root_unverified"
@@ -673,3 +677,25 @@ def test_external_hold_reason_does_not_survive_later_thread_failure(led):
     bodies = [p for pid, p in parts.items() if pid.startswith("body:")]
     assert bodies and all(p["state"] == "held" and p["error_code"] is None for p in bodies)
     assert notify_delivery_health.health_cards(led.db, SLACK)["operator_holds"]["channel_external_shared"] == 0
+
+    client3, sender3, worker3 = _replacement_worker(world, "private", worker_id="30")
+    async def run_normal_rebind():
+        assert await sender3.bind()
+        assert worker3.acquire_scope_lock()
+        try:
+            await worker3.reload_reconcile()
+            for _ in range(8):
+                await worker3.tick()
+                _drain(led, world.root)
+        finally:
+            worker3.release_scope_lock()
+    asyncio.run(run_normal_rebind())
+
+    assert not [call for call in client3.calls if call[0] in ("create", "files_upload_v2")]
+    assert worker3._reg.parts_done(render["delivery_id"])
+    parts = {p["part_id"]: p for p in _parts(led, render["delivery_id"])}
+    bodies = [p for pid, p in parts.items() if pid.startswith("body:")]
+    assert bodies and all(p["state"] == "held" for p in bodies)
+    attachments = [parts[f"attach:{aid:04d}"] for aid in attachment_ids]
+    assert all(p["state"] == "held" for p in attachments)
+    assert parts["file_group"]["state"] == "held"
