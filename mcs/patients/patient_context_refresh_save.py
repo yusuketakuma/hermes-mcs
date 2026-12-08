@@ -385,6 +385,7 @@ def _save_records(u):
     retry = {"failure": failure,
              "held": failure in ("patient_context_unsplittable_assertion", "patient_context_original_unit_unverified"),
              "attempts": attempts, "checks": patient_context_refresh_state._checks(),
+             "retry_generation": patient_context_refresh_state.RETRY_GENERATION,
              "retry_model": local_llm.resolve(cfg)[1],
              "failure_at": now if failure else None,
              "next_try": (now + (86400 if attempts >= 5 else 300 * 2 ** attempts)) if failure else 0}

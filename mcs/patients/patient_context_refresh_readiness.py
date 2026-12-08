@@ -469,6 +469,8 @@ def _retry_signal_changed(progress, cfg=None):
     carries ``retry_model``. A missing or different ``checks`` likewise reopens."""
     if progress.get("checks") != patient_context_refresh_state._checks():
         return True
+    if progress.get("retry_generation") != patient_context_refresh_state.RETRY_GENERATION:
+        return True
     return bool(cfg is not None and progress.get("retry_model") != local_llm.resolve(cfg)[1])
 
 

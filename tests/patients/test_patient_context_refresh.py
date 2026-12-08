@@ -1711,6 +1711,7 @@ def test_a_failing_count_never_changes_the_worker_unit(runtime, monkeypatch, cap
 def test_retry_opens_immediately_when_contract_or_local_model_changes(monkeypatch):
     monkeypatch.setattr(patient_context_refresh_readiness.local_llm, 'resolve', lambda cfg: ('', 'new-model'))
     progress = {'attempts': 5, 'checks': patient_context_refresh_state._checks(),
+                'retry_generation': patient_context_refresh_state.RETRY_GENERATION,
                 'retry_model': 'old-model', 'failure': 'context_timeout',
                 'failure_at': 1000, 'next_try': 1000 + 86400}
     assert patient_context_refresh_readiness._ready(progress, 1001, {})
@@ -1720,6 +1721,8 @@ def test_retry_opens_immediately_when_contract_or_local_model_changes(monkeypatc
     assert patient_context_refresh_readiness._ready(legacy_without_checks, 1001, {})
     legacy_without_model = {key: value for key, value in unchanged.items() if key != 'retry_model'}
     assert patient_context_refresh_readiness._ready(legacy_without_model, 1001, {})
+    older_retry_rules = {**unchanged, 'retry_generation': patient_context_refresh_state.RETRY_GENERATION - 1}
+    assert patient_context_refresh_readiness._ready(older_retry_rules, 1001, {})
     changed_checks = {**unchanged, 'checks': 'old-contract'}
     assert patient_context_refresh_readiness._ready(changed_checks, 1001, {})
 
