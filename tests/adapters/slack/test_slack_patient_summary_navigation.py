@@ -6,6 +6,7 @@ import time
 
 import pytest
 
+from adapters.slack import actions as slack_actions
 from slack_actions_testkit import TOKEN, SCOPE, ack, click, command, fixture, result
 
 
@@ -103,4 +104,45 @@ def test_measurement_rejected_result_on_dead_route_uses_only_fixed_refusal(tmp_p
         expected = ("表示を確認できませんでした。もう一度開いてください。" if not route_open
                     else "保留ボタンは廃止されました。カードを最新の表示に更新します。")
         assert [m["text"] for m in app.client.messages] == [expected]
+    asyncio.run(scenario())
+
+
+def test_measurement_deadline_is_rechecked_after_route_lookup(tmp_path, monkeypatch):
+    async def scenario():
+        actions, app, reg, dirs = fixture(tmp_path, kind="summary")
+        actor = "slack:T_SYNTHETIC:U_OPERATOR"
+        reg.put_tokens({TOKEN: {**reg.token(TOKEN), "ephemeral": True, "actor": actor,
+                                "measurement_view": True}})
+        actions._settings["route_epoch"] = 3
+        Path(dirs["flags"], "notify.json").write_text(json.dumps(
+            {"interactive": True, "transport": "slack", "route_epoch": 3}))
+        await actions._action(ack, *click())
+        env = command(dirs)
+        view = {"title": "合成", "layout": "patient_context", "head": [],
+                "items": [{"project_id": 123, "text": "期限切れ合成値", "quotes": ["期限切れ合成値"]}]}
+        result(dirs, env["request_id"], request_id=env["request_id"], outcome="applied",
+               action="list", measurement_view=True, list=view, projects=[123])
+        await actions.sweep_followups()
+        assert not app.client.messages
+        check = command(dirs)
+        result(dirs, check["request_id"], request_id=check["request_id"], outcome="applied",
+               action="list", measurement_view=True, list=view, projects=[123],
+               processed_at=time.time())
+
+        original_interactive = actions._interactive
+        real_monotonic = time.monotonic
+        calls = 0
+
+        async def route_lookup_then_expire(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 3:
+                monkeypatch.setattr(
+                    slack_actions.time, "monotonic",
+                    lambda: real_monotonic() + slack_actions.MEASUREMENT_GUARD_WAIT_S + 1)
+            return await original_interactive(*args, **kwargs)
+
+        actions._interactive = route_lookup_then_expire
+        await actions.sweep_followups()
+        assert not app.client.messages
     asyncio.run(scenario())

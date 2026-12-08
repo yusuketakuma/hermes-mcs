@@ -391,7 +391,7 @@ def _act_page(db, base, card, tok, tok_params, cfg, now, specs) -> dict:
             state = json.loads(card["ui_state"] or "{}")
         except (TypeError, ValueError):
             state = {}
-        if state.get("page") == page:
+        if type(page) is int and state.get("page") == page:
             # A double click can arrive after the first click already moved
             # the card to this token's target page. That replay is the same
             # view decision, not a request to reuse stale surrounding UI.

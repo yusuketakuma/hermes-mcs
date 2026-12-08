@@ -1571,5 +1571,56 @@ def test_plain_ephemeral_body_uses_verbatim_plain_text_blocks(tmp_path):
         assert section["type"] == "section"
         assert section["text"]["type"] == "plain_text"
         assert section["text"]["text"] == "~literal~ *star*"
-        assert "mrkdwn" not in message["kwargs"]
+        assert "mrkdwn" not in message
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("close_route", [False, True])
+def test_normal_followup_rechecks_route_after_result_read(tmp_path, monkeypatch, close_route):
+    async def scenario():
+        actions, app, _, dirs = fixture(tmp_path)
+        await actions._action(ack, *click())
+        env = command(dirs)
+        result(dirs, env["request_id"], request_id=env["request_id"],
+               outcome="applied", action="body", body="ROUTE-RECHECK-SYNTHETIC")
+        original = slack_actions.paths.read_result
+
+        def read_then_maybe_close(results_dir, command_id):
+            got = original(results_dir, command_id)
+            if close_route:
+                Path(dirs["flags"], "notify.json").write_text(json.dumps(
+                    {"interactive": False, "transport": "slack"}))
+            return got
+
+        monkeypatch.setattr(slack_actions.paths, "read_result", read_then_maybe_close)
+        await actions.sweep_followups()
+        assert bool(app.client.messages) is not close_route
+        if not close_route:
+            assert "ROUTE-RECHECK-SYNTHETIC" in app.client.messages[0]["text"]
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("close_route", [False, True])
+def test_modal_preview_rechecks_route_after_result_read(tmp_path, monkeypatch, close_route):
+    async def scenario():
+        actions, app, _, dirs = fixture(tmp_path, kind="request")
+        await actions._action(ack, *click())
+        env = command(dirs)
+        modal_id = app.client.views[0]["view"]["private_metadata"]
+        view_body, view = submitted(modal_id, task="合成依頼", assignee="", due_date="")
+        await actions._modal(ack, view_body, view)
+        result(dirs, env["request_id"], request_id=env["request_id"],
+               outcome="applied", modal=True, params={"project_id": 123})
+        original = slack_actions.paths.read_result
+
+        def read_then_maybe_close(results_dir, command_id):
+            got = original(results_dir, command_id)
+            if close_route:
+                Path(dirs["flags"], "notify.json").write_text(json.dumps(
+                    {"interactive": False, "transport": "slack"}))
+            return got
+
+        monkeypatch.setattr(slack_actions.paths, "read_result", read_then_maybe_close)
+        await actions.sweep_followups()
+        assert bool(app.client.messages) is not close_route
     asyncio.run(scenario())
