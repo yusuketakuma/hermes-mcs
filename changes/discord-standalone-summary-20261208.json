@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "独立実行の Discord でまとめ配信が送れない問題を修正",
+  "summary": "独立実行で通知先が Discord の環境では、v1.4.0 からまとめ配信が毎回送信前に拒否され、届いていませんでした。送信封筒に追加された layout 情報を Discord 側だけが受け付けなかったためで、summary の指定を正しく受け付けるように修正しました。",
+  "upgrade": "独立実行の送信コマンドは送信のたびに新しい子プロセスで起動されるため、更新後の次回送信からこの修正が使われます。この修正だけのためにサービスを手動で再起動する必要はありません。既に send_usage で保留になったまとめ配信は自動では再送されません。まとめ配信は記録を作った時点で次回の対象期間が進むため、届かなかった期間は次回のまとめにも載りません。",
+  "details": [
+    "Discord の独立送信は、layout が無い封筒に加えて layout が summary の封筒を受け付けます。summary の本文は Discord が描ける Markdown の部分集合なので変換せず、そのまま送信します。",
+    "layout の未知の値と、text・files・layout 以外の未知のキーは従来どおり拒否します。メンションを鳴らさない設定、本文長と添付の上限、経路確認は変えていません。",
+    "回帰試験では notify_sender が作る封筒と同じ形を Discord が受け付け本文をそのまま送ること、未知の layout と未知のキーを拒否すること、Slack・LINE WORKS・Discord の3経路が同じ封筒のキーを受け付けることを確認します。"
+  ],
+  "refs": [
+    "adapters/discord/standalone.py",
+    "tests/adapters/discord/test_discord_standalone.py",
+    "tests/adapters/standalone/test_direct_summary_envelope.py"
+  ]
+}
