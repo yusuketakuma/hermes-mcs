@@ -268,7 +268,12 @@ def backup_health(cfg: dict, now: float) -> dict:
     if isinstance(methods, dict):
         for method in ("offsite", "cloud"):
             evidence = methods.get(method)
-            if not isinstance(evidence, dict) or evidence.get("required_tier_counts") is None:
+            if not isinstance(evidence, dict):
+                continue
+            if evidence.get("evidence_error") is True:
+                reasons.append("backup_generation_evidence_invalid")
+                break
+            if evidence.get("required_tier_counts") is None:
                 continue
             if evidence.get("meets_required_generations") is False:
                 reasons.append("backup_generation_retention_short")

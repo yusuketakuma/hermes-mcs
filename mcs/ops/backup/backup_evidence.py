@@ -478,19 +478,23 @@ def generation_methods(state_dir: str, policy: BackupPolicy, state) -> dict:
     local_times = _scan_generation_files(Path(state_dir) / "backups", r"ledger-[0-9]{8}\.db")
     offsite_names = _scan_generation_names(
         Path(policy.destination), r"snapshot-[0-9a-f]{32}\.mcsb")
+    generation_evidence_error = False
     try:
         generation_proofs = read_generation_proofs(records, state)
     except BackupError:
         generation_proofs = {}
+        generation_evidence_error = True
     offsite_times, unproven_offsite = _proven_offsite_times(
         offsite_names, generation_proofs)
     now = time.time()
     cloud_times: list[float] = []
     cloud_lock_until: list[float] = []
+    cloud_evidence_error = False
     try:
         objects = read_cloud_object_proofs(records, state)
     except BackupError:
         objects = {}
+        cloud_evidence_error = True
     for value in objects.values():
         uploaded = value.get("uploaded_at")
         retain = value.get("object_lock_retain_until")
@@ -501,6 +505,7 @@ def generation_methods(state_dir: str, policy: BackupPolicy, state) -> dict:
     offsite_report = _method_report(offsite_times, [], policy, policy_evaluated=True)
     offsite_report["evidence_basis"] = "strict_receipt_created_at_and_file_existence_not_byte_revalidation"
     offsite_report["unproven_file_count"] = unproven_offsite
+    offsite_report["evidence_error"] = generation_evidence_error
     methods = {
         "local": _method_report(local_times, [], policy, policy_evaluated=False),
         "offsite": offsite_report,
@@ -509,6 +514,7 @@ def generation_methods(state_dir: str, policy: BackupPolicy, state) -> dict:
         cloud_report = _method_report(
             cloud_times, cloud_lock_until, policy, policy_evaluated=True)
         cloud_report["evidence_basis"] = "successful_upload_records_not_remote_listing"
+        cloud_report["evidence_error"] = cloud_evidence_error
         methods["cloud"] = cloud_report
     return methods
 
