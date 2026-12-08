@@ -28,6 +28,7 @@ from stats_math import finite_number  # noqa: E402
 from mcs_util import valid_text  # noqa: E402
 from mcs_requests import MAX_COMMAND_BYTES, parse_command  # noqa: E402
 from mcs_util import canonical, payload_hash, valid_uuid  # noqa: E402
+from mcs_util import reject_constant, unique_pairs  # noqa: E402
 from mcs_util import valid_hash  # noqa: E402
 from safe_io import create_exclusive, fdopen_owned  # noqa: E402
 
@@ -36,6 +37,9 @@ APPROVAL = "backup_restore_approval.json"
 RESUMED = "backup_restore_resume.json"
 BLOCKED = "backup_restore_blocked.json"
 MARKER = "restore_pending.json"
+# bundle_members.json is backup evidence, not a generic command receipt.
+# It carries the encrypted v3 inner manifest plus its format binding.
+MAX_MEMBER_EVIDENCE_BYTES = 2 * 1024 * 1024 + 4096
 
 
 class Binding(TypedDict):
@@ -143,6 +147,34 @@ def _member_file(fd, name):
         raise RestoreConsentError("restore_database_hash_mismatch") from None
 
 
+def _read_member_evidence(fd, name):
+    """Read bounded canonical backup-member evidence without command-receipt limits."""
+    opened = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                     dir_fd=fd)
+    with fdopen_owned(opened, "rb") as stream:
+        before = os.fstat(stream.fileno())
+        _private_file(before)
+        digest = hashlib.sha256()
+        raw = b""
+        for chunk in iter(lambda: stream.read(65536), b""):
+            digest.update(chunk)
+            raw += chunk
+            if len(raw) > MAX_MEMBER_EVIDENCE_BYTES:
+                raise RestoreConsentError("restore_record_too_large")
+        after = os.fstat(stream.fileno())
+        current = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        if (_stamp(before) != _stamp(after) or _stamp(current) != _stamp(after)):
+            raise RestoreConsentError("restore_file_changed")
+    try:
+        evidence = json.loads(raw, object_pairs_hook=unique_pairs,
+                              parse_constant=reject_constant)
+    except (ValueError, TypeError, RecursionError):
+        raise RestoreConsentError("restore_metadata_mismatch") from None
+    if canonical(evidence) != raw:
+        raise RestoreConsentError("restore_metadata_mismatch")
+    return evidence, digest.hexdigest(), _identity(after)
+
+
 def _validate_member_evidence(path, fd, report: dict, *, static: bool) -> str | None:
     """Bind every non-ledger grouped member into the consent decision.
 
@@ -155,7 +187,7 @@ def _validate_member_evidence(path, fd, report: dict, *, static: bool) -> str | 
         if report.get("backup_format") == 3:
             raise RestoreConsentError("restore_metadata_mismatch") from None
         return None
-    evidence, members_hash, _members_identity = _read(fd, "bundle_members.json")
+    evidence, members_hash, _members_identity = _read_member_evidence(fd, "bundle_members.json")
     if (not isinstance(evidence, dict)
             or set(evidence) != {"v", "backup_format", "group", "members"}
             or evidence.get("v") != 1
@@ -220,6 +252,11 @@ def _validate_member_evidence(path, fd, report: dict, *, static: bool) -> str | 
             ledger_count += 1
             if member["sha256"] != report["plain_sha256"]:
                 raise RestoreConsentError("restore_metadata_mismatch")
+        if role in ("ledger", "homecare") and not static:
+            # After consent consumption the databases are live. Rehashing them or
+            # rejecting WAL sidecars here would revoke consent on the first valid
+            # application write; the immutable evidence file itself remains bound.
+            continue
         if role in ("ledger", "homecare"):
             for suffix in ("-wal", "-shm", "-journal"):
                 try:
@@ -230,11 +267,11 @@ def _validate_member_evidence(path, fd, report: dict, *, static: bool) -> str | 
         _unused, digest, _identity = _member_file(fd, filename)
         if digest != member["sha256"]:
             raise RestoreConsentError("restore_database_hash_mismatch")
-        if role == "ledger":
-            if static and not backup_evidence.inventory_matches(
+        if static and role == "ledger":
+            if not backup_evidence.inventory_matches(
                     path / filename, member["inventory"]):
                 raise RestoreConsentError("restore_inventory_mismatch")
-        elif role == "homecare":
+        elif static and role == "homecare":
             if not backup_evidence.homecare_inventory_matches(
                     path / filename, member["inventory"]):
                 raise RestoreConsentError("restore_inventory_mismatch")

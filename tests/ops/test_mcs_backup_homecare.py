@@ -96,6 +96,34 @@ def test_grouped_restore_places_homecare_beside_legacy_held_ledger(world, monkey
     assert approval["receipt_sha256"]
 
 
+def test_grouped_writers_resumed_allows_normal_live_database_writes(world, monkeypatch, tmp_path):
+    _paired_homecare(world, monkeypatch)
+    policy = world[3]
+    receipt = _create(world)
+    parent = tmp_path / "live-terminal"
+    parent.mkdir(mode=0o700)
+    target = parent / "data"
+    backup.restore(receipt["bundle"], receipt["sha256"], policy,
+                   lambda: KEY, destination=str(target))
+    plan = mcs_restore.plan(str(target), source_sha256=receipt["sha256"])
+    approval = mcs_restore.approve(
+        str(target), source_sha256=receipt["sha256"], plan_sha256=plan["plan_sha256"],
+        confirm_human=True, actor="synthetic-owner", reason="synthetic recovery reviewed",
+        custody_ref="synthetic-custody", delivery_policy="hold_all")
+    resumed = mcs_restore.resume(
+        str(target), receipt_sha256=approval["receipt_sha256"], confirm_human=True,
+        actor="synthetic-owner", reason="synthetic recovery reviewed")
+    assert resumed["writers_resumed"] is True
+    assert mcs_restore.writers_resumed(str(target)) is True
+
+    with sqlite3.connect(target / "ledger.db") as db:
+        db.execute("PRAGMA user_version=1")
+    with sqlite3.connect(target / "homecare.db") as db:
+        db.execute("PRAGMA user_version=1")
+
+    assert mcs_restore.writers_resumed(str(target)) is True
+
+
 def test_tampered_grouped_homecare_blocks_restore_plan(world, monkeypatch, tmp_path):
     _paired_homecare(world, monkeypatch)
     policy = world[3]

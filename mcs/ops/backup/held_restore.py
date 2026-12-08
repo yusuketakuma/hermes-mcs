@@ -21,7 +21,7 @@ import time
 from typing import NotRequired, TypedDict
 
 import backup_evidence
-from mcs_util import file_sha256
+from mcs_util import canonical, file_sha256
 import notify_spool
 from safe_io import atomic_write, create_exclusive, fdopen_owned, fsync_dir
 
@@ -164,7 +164,7 @@ def place_group(target: Path, pinned: os.stat_result,
                      mode=0o600)
         if group_evidence is not None:
             atomic_write(str(target / "bundle_members.json"),
-                         lambda stream: json.dump(group_evidence, stream, sort_keys=True),
-                         mode=0o600)
+                         lambda stream: stream.write(canonical(group_evidence)),
+                         mode=0o600, binary=True)
     publish_new_members(target, pinned, members, limit, before=hold)
     return verification

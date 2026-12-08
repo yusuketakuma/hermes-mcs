@@ -445,7 +445,8 @@ backup_with_escrow drill \
 `requests` と `command_receipts` の件数は担当者が必ず確認する。
 v3 の `bundle_members.json` には generation、pairing、各 member の file・SHA・sizeに加え、
 DB memberのinventory（homecare は migration・固定対象テーブル件数）と、添付ごとの attachment_id が入る。
-原本側の未取得・未保存情報まで復元できたとは記録しない。
+これは一般の command receipt ではなくbackup member evidenceなので、2 MiB+4 KiB の独立上限を持ち、
+canonical JSONでなければ採用ゲートが拒否する。原本側の未取得・未保存情報まで復元できたとは記録しない。
 
 共有する手書き証拠は件数・hash・時刻・所要時間だけにする。患者名、本文、
 添付内容、鍵、認証情報、PHI を含むパス・自由記述・実投稿の匿名化例を

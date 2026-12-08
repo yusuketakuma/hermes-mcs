@@ -553,6 +553,52 @@ def test_v3_outer_header_hides_member_metadata_and_scales_to_1000_attachments(wo
     assert sum(member["role"] == "attachment" for member in drill_report["members"]) == 1000
     assert len(list((drill / "attachments").iterdir())) == 1000
 
+    adopt_parent = tmp_path / "adopt-1000"
+    adopt_parent.mkdir(mode=0o700)
+    adopt = adopt_parent / "data"
+    backup.restore(receipt["bundle"], receipt["sha256"], policy,
+                   lambda: KEY, destination=str(adopt))
+    assert len(list((adopt / "attachments").iterdir())) == 1000
+    plan = mcs_restore.plan(str(adopt), source_sha256=receipt["sha256"])
+    approval = mcs_restore.approve(
+        str(adopt), source_sha256=receipt["sha256"], plan_sha256=plan["plan_sha256"],
+        confirm_human=True, actor="synthetic-owner", reason="synthetic recovery reviewed",
+        custody_ref="synthetic-custody", delivery_policy="hold_all")
+    resumed = mcs_restore.resume(
+        str(adopt), receipt_sha256=approval["receipt_sha256"], confirm_human=True,
+        actor="synthetic-owner", reason="synthetic recovery reviewed")
+    assert resumed["writers_resumed"] is True
+    assert mcs_restore.writers_resumed(str(adopt)) is True
+
+
+def test_noncanonical_member_evidence_fails_closed(world, tmp_path):
+    receipt = _create(world)
+    parent = tmp_path / "evidence-canonical"
+    parent.mkdir(mode=0o700)
+    target = parent / "data"
+    backup.restore(receipt["bundle"], receipt["sha256"], world[3],
+                   lambda: KEY, destination=str(target))
+    evidence_path = target / "bundle_members.json"
+    evidence = json.loads(evidence_path.read_text())
+    evidence_path.write_text(json.dumps(evidence, sort_keys=True))
+    evidence_path.chmod(0o600)
+
+    with pytest.raises(mcs_restore.RestoreConsentError, match="restore_metadata_mismatch"):
+        mcs_restore.plan(str(target), source_sha256=receipt["sha256"])
+
+
+def test_member_evidence_size_cap_fails_closed(world, tmp_path, monkeypatch):
+    receipt = _create(world)
+    parent = tmp_path / "evidence-cap"
+    parent.mkdir(mode=0o700)
+    target = parent / "data"
+    backup.restore(receipt["bundle"], receipt["sha256"], world[3],
+                   lambda: KEY, destination=str(target))
+    monkeypatch.setattr(mcs_restore, "MAX_MEMBER_EVIDENCE_BYTES", 100)
+
+    with pytest.raises(mcs_restore.RestoreConsentError, match="restore_record_too_large"):
+        mcs_restore.plan(str(target), source_sha256=receipt["sha256"])
+
 
 def test_tampered_attachment_after_restore_blocks_adoption(world, tmp_path):
     receipt = _create(world)
