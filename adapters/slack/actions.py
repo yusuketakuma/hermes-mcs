@@ -460,10 +460,13 @@ class Actions:
                           "text": chunk, "link_names": False}
                 if thread_ts:
                     kwargs["thread_ts"] = thread_ts
+                sections = text_sections(unescape(chunk))
                 if blocks and index == 0:
                     kwargs["blocks"] = blocks + controls
                 elif index == 0:
-                    kwargs["blocks"] = text_sections(unescape(chunk)) + controls
+                    kwargs["blocks"] = sections + controls
+                else:
+                    kwargs["blocks"] = sections
                 await call_native(client.chat_postEphemeral, retry_allowed=still_active, **kwargs)
                 if blocks:
                     break  # the blocks carry the content; later chunks would repeat it
