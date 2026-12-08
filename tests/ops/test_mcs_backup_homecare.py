@@ -29,6 +29,26 @@ def _paired_homecare(world, monkeypatch):
     return live, paired
 
 
+def _resumed_grouped_restore(world, tmp_path, name):
+    policy = world[3]
+    receipt = _create(world)
+    parent = tmp_path / name
+    parent.mkdir(mode=0o700)
+    target = parent / "data"
+    backup.restore(receipt["bundle"], receipt["sha256"], policy,
+                   lambda: KEY, destination=str(target))
+    plan = mcs_restore.plan(str(target), source_sha256=receipt["sha256"])
+    approval = mcs_restore.approve(
+        str(target), source_sha256=receipt["sha256"], plan_sha256=plan["plan_sha256"],
+        confirm_human=True, actor="synthetic-owner", reason="synthetic recovery reviewed",
+        custody_ref="synthetic-custody", delivery_policy="hold_all")
+    resumed = mcs_restore.resume(
+        str(target), receipt_sha256=approval["receipt_sha256"], confirm_human=True,
+        actor="synthetic-owner", reason="synthetic recovery reviewed")
+    assert resumed["writers_resumed"] is True
+    return target, receipt, approval
+
+
 def test_grouped_roundtrip_drill_restores_same_generation_homecare(world, monkeypatch):
     _live, paired = _paired_homecare(world, monkeypatch)
     snapshot, _source, _attachment, policy = world
@@ -98,22 +118,7 @@ def test_grouped_restore_places_homecare_beside_legacy_held_ledger(world, monkey
 
 def test_grouped_writers_resumed_allows_normal_live_database_writes(world, monkeypatch, tmp_path):
     _paired_homecare(world, monkeypatch)
-    policy = world[3]
-    receipt = _create(world)
-    parent = tmp_path / "live-terminal"
-    parent.mkdir(mode=0o700)
-    target = parent / "data"
-    backup.restore(receipt["bundle"], receipt["sha256"], policy,
-                   lambda: KEY, destination=str(target))
-    plan = mcs_restore.plan(str(target), source_sha256=receipt["sha256"])
-    approval = mcs_restore.approve(
-        str(target), source_sha256=receipt["sha256"], plan_sha256=plan["plan_sha256"],
-        confirm_human=True, actor="synthetic-owner", reason="synthetic recovery reviewed",
-        custody_ref="synthetic-custody", delivery_policy="hold_all")
-    resumed = mcs_restore.resume(
-        str(target), receipt_sha256=approval["receipt_sha256"], confirm_human=True,
-        actor="synthetic-owner", reason="synthetic recovery reviewed")
-    assert resumed["writers_resumed"] is True
+    target, _receipt, _approval = _resumed_grouped_restore(world, tmp_path, "live-terminal")
     assert mcs_restore.writers_resumed(str(target)) is True
 
     with sqlite3.connect(target / "ledger.db") as db:
@@ -123,6 +128,30 @@ def test_grouped_writers_resumed_allows_normal_live_database_writes(world, monke
     (target / "attachments" / "1").unlink()
 
     assert mcs_restore.writers_resumed(str(target)) is True
+
+
+def test_grouped_writers_resumed_rejects_homecare_delete_or_replace(world, monkeypatch, tmp_path):
+    _paired_homecare(world, monkeypatch)
+    target, _receipt, approval = _resumed_grouped_restore(world, tmp_path, "deleted-homecare")
+    original = (target / "homecare.db").read_bytes()
+    (target / "homecare.db").unlink()
+
+    assert mcs_restore.writers_resumed(str(target)) is False
+    with pytest.raises(mcs_restore.RestoreConsentError, match="restore_member_identity_mismatch"):
+        mcs_restore.resume(
+            str(target), receipt_sha256=approval["receipt_sha256"], confirm_human=True,
+            actor="synthetic-owner", reason="synthetic recovery reviewed")
+
+    replacement = target / "replacement.db"
+    replacement.write_bytes(original)
+    replacement.chmod(0o600)
+    replacement.replace(target / "homecare.db")
+
+    assert mcs_restore.writers_resumed(str(target)) is False
+    with pytest.raises(mcs_restore.RestoreConsentError):
+        mcs_restore.resume(
+            str(target), receipt_sha256=approval["receipt_sha256"], confirm_human=True,
+            actor="synthetic-owner", reason="synthetic recovery reviewed")
 
 
 def test_tampered_grouped_homecare_blocks_restore_plan(world, monkeypatch, tmp_path):
