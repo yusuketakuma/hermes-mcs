@@ -772,6 +772,7 @@ def test_semantic_llm_chat_scopes_route_to_inference_stage(monkeypatch):
         return {"status": 200, "text": "out", "finish_reason": "stop"}
 
     monkeypatch.setattr(local_llm, "chat", fake_chat)
+    monkeypatch.setattr(semantic_transport, "_long_marks", lambda: {})
     monkeypatch.setattr(semantic_transport, "_FMT_MODE", "plain")
     monkeypatch.setattr(semantic_transport, "_FMT_TS", time.monotonic())
     with semantic_transport.inference_targets():

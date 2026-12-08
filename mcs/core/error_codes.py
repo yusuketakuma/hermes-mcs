@@ -82,6 +82,7 @@ KNOWN_ERROR_CODES = frozenset({
     "install_options_changed", "installer_lock_unverified", "intervention_cursor_revision_unavailable", "intervention_cursor_source_changed", "intervention_reconcile_cursor_invalid", "intervention_snapshot_required", "intervention_transaction_required", "invalid",
     "invalid_context_options", "invalid_delivery_id", "invalid_disposition", "invalid_env_update", "invalid_gc_cursor", "invalid_history_floor", "invalid_history_payload", "invalid_intervention_cursor",
     "invalid_intervention_input", "invalid_job_reason", "invalid_llm_lane", "invalid_llm_slot", "invalid_number", "invalid_patient_state_history", "invalid_patient_state_source", "invalid_patient_state_target",
+    "llm_metric_route_invalid",
     "invalid_patient_state_time_or_scope", "invalid_progress_probe", "invalid_release_reference", "invalid_wire_budget", "jev_answer_callback_invalid", "jev_attempt_answers_invalid", "jev_model_changed", "jev_model_config_invalid",
     "jev_preflight_invalid", "job_id_invalid",
     "job_invalid", "job_limit_invalid", "job_not_found", "key", "key_guard_invalid", "ledger_unavailable", "legacy_changed", "legacy_install_unverified",
