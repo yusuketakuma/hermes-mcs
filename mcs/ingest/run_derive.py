@@ -13,6 +13,12 @@ MED_DERIVE_STATE_KIND = "med_ref_derive_state_v1"
 
 
 def _read_med_derive_state(db):
+    """(artifact_id, state) of the medication-mapping schedule row.
+
+    input_fingerprint names the inputs a finished walk mapped completely;
+    cycle_fingerprint is the input fingerprint taken when the current walk
+    started at cursor 0. Either is None when unknown.
+    """
     import json
     row = db.execute(
         "SELECT artifact_id,content FROM artifacts WHERE kind=? "
@@ -23,8 +29,9 @@ def _read_med_derive_state(db):
         state = json.loads(row[1])
     except Exception:
         return row[0], None
-    if (type(state) is not dict or state.get("v") != 1
-            or type(state.get("input_fingerprint")) is not str):
+    if type(state) is not dict or state.get("v") != 1 or any(
+            state.get(key) is not None and type(state[key]) is not str
+            for key in ("input_fingerprint", "cycle_fingerprint")):
         return row[0], None
     generation = state.get("generation")
     if generation is not None and not (type(generation) is list and len(generation) == 4):
@@ -32,10 +39,11 @@ def _read_med_derive_state(db):
     return row[0], state
 
 
-def _write_med_derive_state(db, eval_id, generation, fingerprint, now):
+def _write_med_derive_state(db, eval_id, generation, *, completed, cycle, now):
     import json
     content = json.dumps({"v": 1, "at": now, "generation": generation,
-                          "input_fingerprint": fingerprint})
+                          "input_fingerprint": completed,
+                          "cycle_fingerprint": cycle})
     if eval_id is None:
         db.execute("INSERT INTO artifacts(kind,content,meta,created_at) VALUES(?,?,?,?)",
                    (MED_DERIVE_STATE_KIND, content, "{}", now))
@@ -195,6 +203,15 @@ def stage_derive(ledger, result, deadline, cfg=None,
             med_state is not None and progress_complete
             and med_state.get("generation") == generation
             and med_state.get("input_fingerprint") == input_fingerprint)
+        # A walk resumed mid-cycle has not re-read the messages before its
+        # cursor since the cycle began, so only the fingerprint taken when
+        # that cycle started at cursor 0 may be marked complete.
+        starts_cycle = drug_map.resume_cursor(progress, generation) == 0
+        cycle_fingerprint = (
+            input_fingerprint if starts_cycle else
+            med_state.get("cycle_fingerprint")
+            if med_state is not None and med_state.get("generation") == generation
+            else None)
         map_start = time.monotonic()
         map_budget = max(0, work_deadline - map_start) / 3
 
@@ -205,11 +222,15 @@ def stage_derive(ledger, result, deadline, cfg=None,
                         "done": 0, "pids": [], "skipped": "unchanged"}
             derived = drug_map.derive(
                 ledger, dictionary, deadline=map_start + map_budget)
-            if (generation is not None and derived.get("status") == "ok"
-                    and time.monotonic() < map_start + map_budget):
+            status = derived.get("status")
+            if generation is not None and (
+                    status == "ok" or (status == "partial" and starts_cycle)):
                 with ledger.db:
                     _write_med_derive_state(
-                        ledger.db, state_id, generation, input_fingerprint, time.time())
+                        ledger.db, state_id, generation,
+                        completed=cycle_fingerprint if status == "ok" else None,
+                        cycle=None if status == "ok" else cycle_fingerprint,
+                        now=time.time())
             return derived
 
         result["drug_map"] = _run_stage(

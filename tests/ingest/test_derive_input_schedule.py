@@ -1,7 +1,11 @@
 """Input-aware derive scheduling for medication mapping and jobs-only ticks."""
 import hashlib
+import json
 import time
+from copy import deepcopy
 from types import SimpleNamespace
+
+import pytest
 
 import drug_map
 import extract
@@ -9,19 +13,69 @@ import mcs_signals
 import rollup
 import run_check
 import run_derive
-from medications_testkit import _dictionary, _seed, store as store  # noqa: F401
+from extract_testkit import _hash, _message
+from inference_version import CURRENT_VERSION, VERSION_KEY
+from medications_testkit import DOCUMENT, _dictionary, _seed, store as store  # noqa: F401
+
+POSTED = "2026-09-19T00:00:00+09:00"
+QUOTE = "本人はキラナを開始し服用しています。"
 
 
-def test_completed_medication_mapping_is_skipped_when_inputs_and_dictionary_are_unchanged(
-        store, tmp_path, monkeypatch):
-    _dictionary(tmp_path)
+def _config(tmp_path, document=None):
+    _dictionary(tmp_path, document)
     path = tmp_path / "fictional-drug-map.json"
-    config = {"drug_map": {"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}}
-    _seed(store)
+    return {"drug_map": {"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}}
+
+
+def _inert_derive_stages(monkeypatch):
     monkeypatch.setattr(run_check.time, "monotonic", lambda: 1)
     monkeypatch.setattr(extract, "run_pending", lambda *args, **kwargs: {"done": 0, "pids": []})
     monkeypatch.setattr(mcs_signals, "evaluate", lambda *args, **kwargs: {"errors": []})
     monkeypatch.setattr(rollup, "rebuild_many", lambda *args, **kwargs: 1)
+
+
+def _tick(store, config):
+    result = {"errors": []}
+    run_derive.stage_derive(store, result, 100, config, llm_budget_cap=0)
+    return result["drug_map"]
+
+
+def _cut_after_first_message(monkeypatch, real_derive):
+    """derive whose clock passes its deadline after it examined one message."""
+    def derive(ledger, dictionary, *, deadline=None, **kwargs):
+        ticks = iter(range(1000))
+        clock = SimpleNamespace(monotonic=lambda: next(ticks), time=time.time)
+        with monkeypatch.context() as patch:
+            patch.setattr(drug_map, "time", clock)
+            return real_derive(ledger, dictionary, deadline=2, **kwargs)
+    return derive
+
+
+def _add_meds(store, mid):
+    """A new extraction for an already stored message (QUOTE is its body)."""
+    meds = [{"name": "キラナ", "action": "start", "subject": "patient", "status": "current",
+             "negated": False, "unverified": False, "evidence": QUOTE}]
+    store.artifact_add("extract_llm", json.dumps({"meds": meds}), project_id=1, message_id=mid,
+                       meta={VERSION_KEY: CURRENT_VERSION, "hash": _hash(store, mid),
+                             "engine_version": 4})
+
+
+def _mapped(store, mid):
+    return store.db.execute("SELECT 1 FROM artifacts WHERE kind=? AND message_id=?",
+                            (drug_map.KIND, mid)).fetchone() is not None
+
+
+def _seed_unextracted_first(store):
+    store.save_messages([_message(mid=1, body=QUOTE, posted_at=POSTED)])
+    _seed(store, mid=2)
+    _seed(store, mid=3)
+
+
+def test_completed_medication_mapping_is_skipped_when_inputs_and_dictionary_are_unchanged(
+        store, tmp_path, monkeypatch):
+    config = _config(tmp_path)
+    _seed(store)
+    _inert_derive_stages(monkeypatch)
     calls = []
     real_derive = drug_map.derive
 
@@ -40,6 +94,59 @@ def test_completed_medication_mapping_is_skipped_when_inputs_and_dictionary_are_
     assert len(calls) == 1
     assert second["drug_map"]["skipped"] == "unchanged"
     assert second["drug_map"]["status"] == "ok"
+
+
+def test_resumed_walk_marks_only_the_cycle_start_inputs_complete(store, tmp_path, monkeypatch):
+    """An extraction written before the cursor during a cut cycle is mapped by
+    the next cycle instead of being marked complete by the resumed walk."""
+    config = _config(tmp_path)
+    _seed_unextracted_first(store)
+    _inert_derive_stages(monkeypatch)
+    real_derive = drug_map.derive
+
+    monkeypatch.setattr(drug_map, "derive", _cut_after_first_message(monkeypatch, real_derive))
+    assert _tick(store, config)["status"] == "partial"
+    assert drug_map.read_annotation_progress(store.db)["cursor"] == 1
+
+    _add_meds(store, 1)
+    monkeypatch.setattr(drug_map, "derive", real_derive)
+    resumed = _tick(store, config)
+    assert resumed["status"] == "ok" and "skipped" not in resumed
+    assert not _mapped(store, 1)
+
+    rescanned = _tick(store, config)
+    assert "skipped" not in rescanned
+    assert _mapped(store, 1)
+    assert _tick(store, config)["skipped"] == "unchanged"
+
+
+@pytest.mark.parametrize("restart", ["dictionary_changed", "progress_invalid"])
+def test_restarted_walk_does_not_inherit_the_cut_cycle_fingerprint(
+        store, tmp_path, monkeypatch, restart):
+    """A walk that drug_map restarts at cursor 0 begins a new cycle with
+    this tick's fingerprint and dictionary generation."""
+    config = _config(tmp_path)
+    _seed_unextracted_first(store)
+    _inert_derive_stages(monkeypatch)
+    real_derive = drug_map.derive
+
+    monkeypatch.setattr(drug_map, "derive", _cut_after_first_message(monkeypatch, real_derive))
+    assert _tick(store, config)["status"] == "partial"
+
+    _add_meds(store, 1)
+    if restart == "dictionary_changed":
+        document = deepcopy(DOCUMENT)
+        document["dict_id"] = "fictional-v2"
+        config = _config(tmp_path, document)
+    else:
+        with store.db:
+            store.db.execute("UPDATE artifacts SET content='{broken' WHERE kind=?",
+                             (drug_map.PROGRESS_KIND,))
+    monkeypatch.setattr(drug_map, "derive", real_derive)
+    restarted = _tick(store, config)
+    assert restarted["status"] == "ok" and "skipped" not in restarted
+    assert _mapped(store, 1)
+    assert _tick(store, config)["skipped"] == "unchanged"
 
 
 def _tick_args():
