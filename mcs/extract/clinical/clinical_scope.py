@@ -344,7 +344,7 @@ def source_current(body, start, end, limit):
     return bool(match and (match["now"] or match["cont"]))
 
 
-def source_axes(body, start, end, *, default="patient"):
+def source_axes(body, start, end, *, default="patient", axis_version=11):
     """Return independent reported person and period axes for a grounded assertion."""
     subject, period = _source_scope_axes(body, start, end, default=default)
     if period in ("conditional", "unknown"):
