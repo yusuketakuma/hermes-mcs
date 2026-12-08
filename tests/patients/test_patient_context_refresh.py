@@ -1706,3 +1706,94 @@ def test_a_failing_count_never_changes_the_worker_unit(runtime, monkeypatch, cap
     step(runtime)
     assert '"context_status_record_failed"' not in capsys.readouterr().err
     assert _work_counts(led) == []
+
+
+def test_retry_opens_immediately_when_contract_or_local_model_changes(monkeypatch):
+    monkeypatch.setattr(patient_context_refresh_readiness.local_llm, 'resolve', lambda cfg: ('', 'new-model'))
+    progress = {'attempts': 5, 'checks': patient_context_refresh_state._checks(),
+                'retry_model': 'old-model', 'failure': 'context_timeout',
+                'failure_at': 1000, 'next_try': 1000 + 86400}
+    assert patient_context_refresh_readiness._ready(progress, 1001, {})
+    unchanged = {**progress, 'retry_model': 'new-model'}
+    assert not patient_context_refresh_readiness._ready(unchanged, 1001, {})
+    legacy_without_checks = {key: value for key, value in unchanged.items() if key != 'checks'}
+    assert patient_context_refresh_readiness._ready(legacy_without_checks, 1001, {})
+    legacy_without_model = {key: value for key, value in unchanged.items() if key != 'retry_model'}
+    assert patient_context_refresh_readiness._ready(legacy_without_model, 1001, {})
+    changed_checks = {**unchanged, 'checks': 'old-contract'}
+    assert patient_context_refresh_readiness._ready(changed_checks, 1001, {})
+
+
+def test_scan_publishable_admits_failure_hold_and_dropped_but_not_unfinished_or_quality_hold():
+    publishable = patient_context_refresh_sources._scan_publishable
+    assert publishable({'complete': True, 'audited': True})
+    assert publishable({'failure': 'context_timeout'})
+    assert publishable({'held': True})
+    assert publishable({'complete': True, 'audited': True, 'dropped': {'unsupported': 1, 'invalid': 0}})
+    assert not publishable({})
+    assert not publishable({'failure': 'context_timeout', 'quality_state': 'held'})
+
+
+def test_a_failed_source_is_unreflected_but_does_not_block_publication(runtime, monkeypatch):
+    led, clock, _ = runtime
+    seed(led, body='生活環境: 合成の成功する記録。')
+    seed(led, 2, body='生活環境: 合成の失敗する記録。')
+    original = context_refresh.local_llm.admitted_chat
+    def fail_bad_source(*args, **kwargs):
+        payload = json.loads(args[1])
+        if '失敗する' in payload.get('source', ''):
+            raise TimeoutError('synthetic source failure')
+        return original(*args, **kwargs)
+    monkeypatch.setattr(context_refresh.local_llm, 'admitted_chat', fail_bad_source)
+    doc = None
+    for _ in range(90):
+        result = step(runtime)
+        assert result['status'] in ('progressed', 'failed'), result
+        doc = document(led)
+        if doc is not None:
+            break
+        clock.wall += 300
+    assert doc is not None
+    scans = [json.loads(row[0]) for row in led.db.execute(
+        'SELECT content FROM artifacts WHERE kind=? AND project_id=1',
+        (patient_context_refresh_state.SCAN,))]
+    assert any(scan.get('failure') for scan in scans)
+    assert any(scan.get('complete') and not scan.get('failure') for scan in scans)
+    view = patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
+    assert view is not None
+    assert {fact['message_id'] for fact in view['facts']} == {1}
+    assert view['coverage']['unreflected'] >= 1 and view['coverage']['partial']
+
+
+def test_reopened_failure_is_retried_before_untried_backlog_without_blocking_it(runtime, monkeypatch):
+    led, _, calls = runtime
+    seed(led, 2, body='生活環境: 合成の再試行する記録。')
+    original = context_refresh.local_llm.admitted_chat
+    def fail_retry_source(*args, **kwargs):
+        payload = json.loads(args[1])
+        if '再試行する' in payload.get('source', ''):
+            raise TimeoutError('synthetic retry failure')
+        return original(*args, **kwargs)
+    monkeypatch.setattr(context_refresh.local_llm, 'admitted_chat', fail_retry_source)
+    for _ in range(20):
+        step(runtime)
+        rows = [json.loads(row[0]) for row in led.db.execute(
+            'SELECT content FROM artifacts WHERE kind=? AND project_id=1',
+            (patient_context_refresh_state.SCAN,))]
+        if any(row.get('failure') for row in rows):
+            break
+    else:
+        pytest.fail('synthetic scan failure was not recorded')
+    # Insert older, never-scanned history after the failure. Its message id makes
+    # it the first ordinary backlog row, so the next scan proves the priority.
+    seed(led, 1, body='生活環境: 合成の未走査の古い記録。')
+    calls.clear()
+    scan_bodies = []
+    for _ in range(30):
+        step(runtime)
+        scan_bodies.extend(payload['source'] for payload in calls if 'source' in payload)
+        if len(scan_bodies) >= 2:
+            break
+    assert len(scan_bodies) >= 2
+    assert '再試行する' in scan_bodies[0]
+    assert '未走査の古い' in scan_bodies[1]

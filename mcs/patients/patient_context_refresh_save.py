@@ -379,10 +379,13 @@ def _save_records(u):
         adoption_cfg = patient_context_refresh_state._digest(u.live_cfg)
     chosen = lane != "A" and source is not None
     prior = u.progress if lane == "A" else (saved or {})
-    attempts = prior.get("attempts", 0) + 1 if failure else 0
+    retry_reset = bool(failure and patient_context_refresh_readiness._retry_signal_changed(prior, cfg))
+    attempts = ((0 if retry_reset else prior.get("attempts", 0)) + 1) if failure else 0
+    import local_llm
     retry = {"failure": failure,
              "held": failure in ("patient_context_unsplittable_assertion", "patient_context_original_unit_unverified"),
              "attempts": attempts, "checks": patient_context_refresh_state._checks(),
+             "retry_model": local_llm.resolve(cfg)[1],
              "failure_at": now if failure else None,
              "next_try": (now + (86400 if attempts >= 5 else 300 * 2 ** attempts)) if failure else 0}
     progress = u.progress = {**u.progress, "last_attempt": now, "last_attempt_unit": u.rotation.get("units", 0) + 1,
@@ -536,8 +539,10 @@ def _save_overview(u):
         or prior_doc.get("facts_sig") != result.get("facts_sig")
         or prior_doc.get("summary") != result.get("summary"))
     saved_scans = patient_context_refresh_sources._current_scans(ledger.db, pid, snapshot["sources"], snapshot["route"], cfg=cfg)
-    usable = all(patient_context_refresh_sources._scan_usable(saved_scans.get(context_plan.source_key(s), {}))
-                 for s in snapshot["sources"] if context_plan.source_usable(s))
+    scan_rows = [saved_scans.get(context_plan.source_key(s), {})
+                 for s in snapshot["sources"] if context_plan.source_usable(s)]
+    usable = bool(scan_rows) and any(patient_context_refresh_sources._scan_usable(scan) for scan in scan_rows) \
+        and all(patient_context_refresh_sources._scan_publishable(scan) for scan in scan_rows)
     intact = patient_context_refresh_state._sources_intact(snapshot["sources"]) and snapshot["attachment_coverage"]["complete"]
     prior_failure = patient_context_quality_receipts._has_prior_quality_failure(ledger.db, pid)
     quality_ok = (not (u.quality_required or prior_failure) or u.quality_identity is not None

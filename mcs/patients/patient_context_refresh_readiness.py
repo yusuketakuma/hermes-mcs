@@ -188,6 +188,7 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
     counts = dict.fromkeys(("total", "eligible", "scanned", "audited", "skipped", "pending", "held", "failed",
                            "incomplete", "excluded", "observed_empty"), 0)
     usable = 0
+    publishable = 0
     counts["total"] = len(sources)
     for source in sources:
         if source.get("body_state") == "deleted":
@@ -204,6 +205,7 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
             skipped = patient_context_refresh_sources._scan_ready(scan) and not audited
             counts["skipped"] += int(skipped)
             usable += int(patient_context_refresh_sources._scan_usable(scan))
+            publishable += int(patient_context_refresh_sources._scan_publishable(scan))
             if not audited and not skipped:
                 counts["held" if scan.get("held") or scan.get("quality_state") == "held"
                        else "failed" if scan.get("failure") else "pending"] += 1
@@ -254,20 +256,27 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
                 and snapshot["dependencies"]["complete"] and (source_keys is not None or snapshot["acquisition"]["complete"])
                 and cloud_extraction_ready and snapshot["attachment_coverage"]["complete"])
     fetch_allowed = snapshot["acquisition"]["complete"]
-    eligible = bool(complete and patient_context_refresh_state.options(cfg)["publication"] and not scope.get("is_archived")
-                    and (source_keys is not None or fetch_allowed))
+    # Publication is not the same as complete processing: a source with a settled
+    # scan failure/hold (or verifiably dropped items) is shown as unreflected,
+    # while at least one usable scan must support the overview. Quality gates are
+    # unchanged because `_scan_publishable` does not admit an unsettled quality state.
+    eligible = bool(not patient_context_refresh_state._out_of_scope(snapshot)
+                    and patient_context_refresh_state.options(cfg)["enabled"]
+                    and acquired_empty and counts["eligible"] == publishable and usable
+                    and not counts["incomplete"]
+                    and (source_keys is not None and progress.get('source_sig') != snapshot['source_sig']
+                         or not progress.get("held") and not progress.get("failure"))
+                    and current and patient_context_refresh_state.options(cfg)["publication"]
+                    and not scope.get("is_archived") and snapshot["dependencies"]["complete"]
+                    and (source_keys is not None or fetch_allowed)
+                    and cloud_extraction_ready and snapshot["attachment_coverage"]["complete"])
     if source_keys is not None:
-        # Scoped publication proves the selected cohort only: the same
-        # verification components as `complete` (current summary, progress
-        # hold/failure, dependencies, intake), with every scan usable: a
-        # source audit still due does not hold the publication back,
-        # minus the whole-patient-only clauses (cloud extraction,
-        # acquisition and attachment completion, unreflected backlog).
-        # Whole state stays reported by `complete` and `status`.
+        # Scoped publication proves the selected cohort only; whole-patient-only
+        # clauses stay out, as before. Whole state stays reported by `complete` and `status`.
         eligible = bool(not patient_context_refresh_state._out_of_scope(snapshot)
                         and patient_context_refresh_state.options(cfg)["enabled"]
                         and acquired_empty
-                        and counts["eligible"] == usable
+                        and counts["eligible"] == publishable and usable
                         and not counts["incomplete"]
                         and (progress.get('source_sig') != snapshot['source_sig']
                              or not progress.get("held") and not progress.get("failure"))
@@ -436,19 +445,36 @@ def _context_view_input(db, pid, *, cfg, proof_for):
     buckets = {fid: group for group, ids in projection["groups"].items() for fid in ids}
     for fact in by_id.values():
         fact["view_bucket"] = buckets[fact["id"]]
+    scan_gaps = sum(bool(context_plan.source_usable(source)
+        and (patient_context_refresh_sources._scan_dropped(scans.get(key, {}))
+             or scans.get(key, {}).get("failure") or scans.get(key, {}).get("held")))
+        for key, source in sources.items())
+    unreflected = (current.get('source_coverage', {}).get('unreflected',
+        sum((s.get("first_seen") or 0) > as_of for s in sources.values())) or 0) + scan_gaps
     return {**doc, "facts": list(by_id.values()), "historical_facts": list(historical.values()),
             "temporal_view": projection,
             "coverage": {**patient_context_refresh_sources._coverage(db, pid, current["sources"], current["route"], list(by_id.values()),
                 cfg=cfg or {}, read_proof=proof),
             "unreflected_since": as_of,
-            "unreflected": current.get('source_coverage', {}).get('unreflected',
-                sum((s.get("first_seen") or 0) > as_of for s in sources.values())),
+            "unreflected": unreflected,
             "source_coverage": current.get('source_coverage'),
-            "partial": bool(current.get('source_coverage', {}).get('unreflected')
-                or not current['acquisition']['complete'])}}
+            "partial": bool(unreflected or not current['acquisition']['complete'])}}
 
 
-def _ready(progress, now):
+def _retry_signal_changed(progress, cfg=None):
+    """Whether this failure belongs to an older scan/summary contract or local model.
+
+    Rows written before the model marker cannot prove they failed on the current
+    model, so their first read under this version reopens once; the saved row then
+    carries ``retry_model``. A missing or different ``checks`` likewise reopens."""
+    if progress.get("checks") != patient_context_refresh_state._checks():
+        return True
+    return bool(cfg is not None and progress.get("retry_model") != local_llm.resolve(cfg)[1])
+
+
+def _ready(progress, now, cfg=None):
+    if progress.get("failure") and _retry_signal_changed(progress, cfg):
+        return True                         # a held failure may be fixed by the new code/model
     if progress.get("held") or progress.get("_quality_held"):
         return False
     if now is None:
@@ -629,15 +655,15 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
     local_ready = (not quality_required
                    or (source_keys is not None or snapshot["acquisition"]["complete"]) and snapshot["dependencies"]["complete"]
                    and patient_context_refresh_state._sources_intact(snapshot["sources"]) and snapshot["attachment_coverage"]["complete"]
-                   and all(patient_context_refresh_sources._scan_usable(scan) for scan in scans))
-    cloud_ready = local_ready and all(patient_context_refresh_sources._scan_usable(scan) for scan in required_scans)
+                   and all(patient_context_refresh_sources._scan_publishable(scan) for scan in scans))
+    cloud_ready = local_ready and all(patient_context_refresh_sources._scan_publishable(scan) for scan in required_scans)
     snapshot["unfinished"] = bool(summary_needed or cloud_summary_needed or not snapshot["acquisition"]["complete"]
         or snapshot.get('source_coverage', {}).get('unreflected')
         or not snapshot["dependencies"]["complete"] or not patient_context_refresh_state._sources_intact(snapshot["sources"])
         or not snapshot["attachment_coverage"]["complete"] or any(not patient_context_refresh_sources._scan_ready(scan) for scan in required_scans))
-    pending = {"A": (summary_needed or cloud_summary_needed and cloud_ready) and local_ready and _ready(summary_wait, now),
-               "B": any(not scan.get("complete") and _ready(scan, now) for scan in required_scans),
-               "C": any(scan.get("complete") and _ready(scan, now)
+    pending = {"A": (summary_needed or cloud_summary_needed and cloud_ready) and local_ready and _ready(summary_wait, now, cfg),
+               "B": any(not scan.get("complete") and _ready(scan, now, cfg) for scan in required_scans),
+               "C": any(scan.get("complete") and _ready(scan, now, cfg)
                         and (not patient_context_refresh_sources._scan_ready(scan)
                              # An estimate reads no key and asks nothing: a due question counts as work.
                              and (recheck["source"] or estimate or not patient_context_refresh_sources._reask_due(scan))
@@ -682,7 +708,7 @@ def pending_estimate(db, pid, cfg, *, now=None, route=None):
         saved = scans.get(context_plan.source_key(source), {})
         if _needs_cloud_scan(saved, cloud_scan):
             saved = {}
-        if saved.get("complete") or not _ready(saved, now):
+        if saved.get("complete") or not _ready(saved, now, cfg):
             continue
         split = saved.get("split", 0)
         split = split if type(split) is int and 0 <= split <= context_plan.MAX_SCAN_SPLIT else 0

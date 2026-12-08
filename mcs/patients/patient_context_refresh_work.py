@@ -177,13 +177,19 @@ def _work_sources(u):
     Returns the pass's result when the chosen source is gone, else None."""
     ledger, cfg, pid, lane, snapshot, meta = u.ledger, u.cfg, u.pid, u.lane, u.snapshot, u.meta
     scans = patient_context_refresh_sources._current_scans(ledger.db, pid, snapshot["sources"], snapshot["route"], cfg=cfg)
-    for candidate in snapshot["sources"]:
-        if not context_plan.source_usable(candidate):
-            continue
+    usable_sources = [candidate for candidate in snapshot["sources"] if context_plan.source_usable(candidate)]
+    def reopened_failure(candidate):
+        stored = scans.get(context_plan.source_key(candidate), {})
+        return bool(stored.get("failure")
+                    and patient_context_refresh_readiness._retry_signal_changed(stored, cfg))
+    # A reopened failure is retried before the patient's never-tried backlog; the
+    # source order inside each of those two groups is unchanged, so new arrivals keep it.
+    ordered = sorted(usable_sources, key=lambda candidate: 0 if reopened_failure(candidate) else 1)
+    for candidate in ordered:
         stored = scans.get(context_plan.source_key(candidate), {})
         cloud_pending = (lane == "B" and patient_context_refresh_readiness._needs_cloud_scan(
             stored, u.mode == "on"))
-        if not patient_context_refresh_readiness._ready({} if cloud_pending else stored, u.now):
+        if not patient_context_refresh_readiness._ready({} if cloud_pending else stored, u.now, cfg):
             continue
         if (lane == "B" and (not stored.get("complete") or cloud_pending)) or (
                 lane == "C" and stored.get("complete") and not stored.get("audited")):

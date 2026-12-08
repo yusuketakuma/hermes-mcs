@@ -480,6 +480,33 @@ def _scan_usable(scan):
                 and (_scan_ready(scan) or not patient_context_refresh_state.quality_unsettled(scan.get("quality_state"))))
 
 
+def _scan_dropped(scan):
+    """The count of source items a completed scan verifiably left out."""
+    dropped = scan.get("dropped")
+    if not isinstance(dropped, dict):
+        return 0
+    total = 0
+    for key in ("unsupported", "invalid"):
+        value = dropped.get(key, 0)
+        if type(value) is int and value > 0:
+            total += value
+    return total
+
+
+def _scan_publishable(scan):
+    """Whether this source no longer blocks publication, while quality rules stay unchanged.
+
+    A usable scan is publishable. A scan that failed, is held, or verifiably dropped
+    part of its items is publishable only as an explicit gap: its facts stay unread,
+    and the display counts the source as unreflected. An incomplete scan with no such
+    settled outcome still blocks publication."""
+    if _scan_usable(scan):
+        return True
+    gap = bool(scan.get("failure") or scan.get("held") or _scan_dropped(scan))
+    return bool(gap and not scan.get("_quality_block")
+                and not patient_context_refresh_state.quality_unsettled(scan.get("quality_state")))
+
+
 def _scan_facts_sig(sources, scans):
     """Digest of the stored facts an overview reads from these sources' scans.
 
