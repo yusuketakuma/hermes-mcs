@@ -137,7 +137,7 @@ def _shape_invalid(item) -> bool:
     if not isinstance(details, list):
         return True
     return any(not isinstance(detail, dict) or set(detail) - {"key", "value", "evidence"}
-               or detail.get("key") not in DETAIL_KEYS
+               or not isinstance(detail.get("key"), str) or detail["key"] not in DETAIL_KEYS
                or not isinstance(detail.get("value"), str) or not isinstance(detail.get("evidence"), str)
                for detail in details)
 
