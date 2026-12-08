@@ -139,9 +139,9 @@ def test_lane2_scans_only_at_night(monkeypatch, night, expected):
         extract_llm_resident.local_llm.LANES[1]) is expected
 
 
-@pytest.mark.parametrize("eligible,first", [(True, "context"), (False, "extract")])
+@pytest.mark.parametrize("eligible", [True, False])
 def test_lane2_scans_only_after_extraction_and_semantic_are_empty(
-        monkeypatch, tmp_path, eligible, first):
+        monkeypatch, tmp_path, eligible):
     """Lane 2 joins scanning only when its stricter empty-backlog gate passes."""
 
     def gate(module):
@@ -149,7 +149,8 @@ def test_lane2_scans_only_after_extraction_and_semantic_are_empty(
 
     events = [name for name, _, _ in _run_context_lane(
         monkeypatch, tmp_path, "2", BUSY, prepare=gate)]
-    assert events[0] == first
+    assert events[0] == "extract"
+    assert ("context" in events) is eligible
 
 
 def test_context_backlog_probes_read_real_extraction_and_semantic_rows(tmp_path):

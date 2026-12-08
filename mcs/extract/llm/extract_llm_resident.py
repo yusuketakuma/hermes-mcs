@@ -711,6 +711,7 @@ def _main() -> int:
             context_scan_cycle = 0
             scan_priority_yielded = False
             scan_share = _ContextScanShare(time.monotonic())
+            lane2_scan_ready = extract_llm_call_context._SLOT_OVERRIDE != local_llm.LANES[2]
             semantic_archive_turn = False
             context_state = writer_lock.updater_state()
             carry: list = []   # finished results waiting for the run lock
@@ -771,7 +772,8 @@ def _main() -> int:
                     scan_lane = context_lane_active()
                     slot = extract_llm_call_context._SLOT_OVERRIDE
                     lane2_context = scan_lane and slot == local_llm.LANES[2]
-                    context_lane = scan_lane and (not lane2_context or _lane2_context_eligible(led))
+                    context_lane = scan_lane and (not lane2_context or (
+                        lane2_scan_ready and _lane2_context_eligible(led)))
                     scan_now = context_lane
                     if scan_now and not lane2_context and not scan_priority_yielded:
                         if _context_priority_pending(led):
@@ -816,7 +818,7 @@ def _main() -> int:
                             pause(1 if sem and (sem.get("done") or sem.get("progressed"))
                                   else _JEV_DRAIN_IDLE_S if jev_drain else _IDLE_FLOOR_S)
                             continue
-                    if carry and not context_lane:
+                    if carry and (not context_lane or lane2_context):
                         resume_budget = _RESIDENT_WRITE_WAIT_S + 1
                         if stop is not None:
                             resume_budget = min(resume_budget, max(0.0, stop - time.monotonic()))
@@ -976,6 +978,7 @@ def _main() -> int:
                                     write_wait_s=_RESIDENT_WRITE_WAIT_S,
                                     carry=carry)
                     elapsed = time.monotonic() - started
+                    lane2_scan_ready = True
                     if oldest_turn:
                         semantic_archive_turn = not semantic_archive_turn
                     if oldest_turn:

@@ -132,7 +132,7 @@ canonical v3/v4の既存事実にもoptional patient_contextを同じ事実引�
 
 作業日の境界を返す関数は `workday_window`、レーン3から呼ぶ関数は `extract_llm._background_context_refresh`、限定閲覧の入力は `context_view_input` とする。旧モジュール名でのimportは提供しない。保存識別子も終日処理を表す名前へ改め、新規の記録は設定キー `extract.patient_context`、artifact種別 `patient_context_v1`、作業日id `workday_id`・`found_workday_id`、イベント項目 `context_facts`・`coverage.context`、失敗コード `patient_context_*` を使う。既存データとの互換のため、旧設定キー `extract.patient_context_nightly`（新キー優先）、旧artifact種別 `patient_context_nightly_v1`、保存JSONの `night_id`・`found_night_id`、イベント項目 `nightly_facts`・`coverage.nightly`、失敗コード `nightly_*` は読み取りを継続する。走査契約の文字列 `patient-context-nightly/1` は保存済み契約との一致照合に使う永続識別子のため維持し、要約契約の永続識別子は `patient-context-summary/1` とする。これらは夜間だけ処理する指定ではない。
 
-走査レーンは、レーン3が常時、レーン1が夜間、レーン2が夜間かつ抽出の残りと意味解析/QCの pending job がないときだけ担当する。昼間の新着・対話枠（wire slot 0）は走査しない。未完了の走査単位の後は別の単位を続けて試し、完了した単位は従来どおり最大3回まで続ける。ただし新着で未抽出の投稿、または実行時刻の来た意味解析/QC job があるときは抽出・意味解析を先に行い、1サイクルは最大8回、走査時間は直近1時間の lane 時間の70%までとする。run lock で先送りされた単位の後は従来どおり抽出・意味解析の回へ進み、すぐ別の走査単位を始めない。各走査後の観測行 `context_scan_share` には `scan_s`・`lane_s`・`scan_share`・`cycle_units` を残す。
+走査レーンは、レーン3が常時、レーン1が夜間、レーン2が夜間かつ抽出の残りと意味解析/QCの pending job がなく、最初の抽出回を終えたときだけ担当する。昼間の新着・対話枠（wire slot 0）は走査しない。未完了の走査単位の後は別の単位を続けて試し、完了した単位は従来どおり最大3回まで続ける。ただし新着で未抽出の投稿、または実行時刻の来た意味解析/QC job があるときは抽出・意味解析を先に行い、1サイクルは最大8回、走査時間は直近1時間の lane 時間の70%までとする。run lock で先送りされた単位の後は従来どおり抽出・意味解析の回へ進み、すぐ別の走査単位を始めない。各走査後の観測行 `context_scan_share` には `scan_s`・`lane_s`・`scan_share`・`cycle_units` を残す。
 
 ### 処理契約と出所（P0-2a・P0-2b）
 
