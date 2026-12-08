@@ -438,10 +438,10 @@ def gc(ledger, cfg=None, now=None, limit=500) -> dict:
             cleared += 1
         # spec files for terminal renders can go — a begin against them
         # would be denied anyway; unknown stays for investigation. A
-        # render whose durable parts are still pending keeps its spec:
-        # the worker never reads the DB, so the file is the only copy
-        # its restart-resume can replay — removing it would strand
-        # parts the journal could still finish.
+        # render whose durable parts are still pending or held keeps its
+        # spec: the worker never reads the DB, so the file is the only
+        # copy its restart or hold-release resume can replay — removing
+        # it would strand parts the journal could still finish.
         removed = 0
         for r in candidates(
                 "SELECT delivery_id,transport,updated_at FROM notification_renders r INDEXED BY idx_nrenders_spec_file_gc "
@@ -450,7 +450,7 @@ def gc(ledger, cfg=None, now=None, limit=500) -> dict:
                 "AND NOT EXISTS (SELECT 1 FROM notification_render_parts p "
                 "WHERE p.delivery_id=r.delivery_id AND p.state='pending') "
                 "AND NOT EXISTS (SELECT 1 FROM notification_render_parts p "
-                "WHERE p.delivery_id=r.delivery_id AND p.state='unknown') ",
+                "WHERE p.delivery_id=r.delivery_id AND p.state IN ('unknown','held')) ",
                 "spec_files"):
             path = os.path.join(dirs[r["transport"] + "_render"],
                                 r["delivery_id"] + ".json")

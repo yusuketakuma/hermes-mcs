@@ -116,10 +116,10 @@ def _notice_failures(db, event_id) -> int:
 
 
 def _notice_unsent(db, renders) -> bool:
-    """Provably never delivered: every render queued/not_sent/cancelled
+    """Provably never delivered: every render queued/held/not_sent/cancelled
     and no attempt granted or unknown."""
     ids = [r["delivery_id"] for r in renders]
-    if any(r["state"] not in ("queued", "not_sent", "cancelled")
+    if any(r["state"] not in ("queued", "held", "not_sent", "cancelled")
            for r in renders):
         return False
     return not ids or not db.execute(
@@ -139,7 +139,7 @@ def _close_notice(db, event_id, renders, now, state="suppressed") -> None:
 def _cancel_moved_notices(db, event_id, renders, cfg, now) -> list:
     """Cancel never-sent queued notices whose route the config left; return the fresh renders."""
     # never sent (queued, no attempt): a fresh render aims at the current route
-    moved = [r for r in renders if r["state"] == "queued"
+    moved = [r for r in renders if r["state"] in ("queued", "held")
              and _notice_route_moved(r, cfg) and _notice_unsent(db, [r])]
     for r in moved:
         _cancel_render(db, r["delivery_id"], now)

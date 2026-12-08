@@ -74,3 +74,29 @@ def test_corrupt_journal_prevents_pruning_evidence_in_another_file(tmp_path, dam
     assert journal.compact(str(tmp_path), active="", file_ok=lambda _rows: True,
                            prunable=lambda _aid, _rows: True) == 0
     assert {path: path.read_bytes() for path in before} == before
+
+
+def test_started_after_an_older_result_is_unknown_again(tmp_path):
+    path = tmp_path / "journal-synthetic.jsonl"
+    rows = [{"phase": "started", "attempt_id": "a"},
+            {"phase": "result", "attempt_id": "a", "result": "not_sent"},
+            {"phase": "receipt", "attempt_id": "a"},
+            {"phase": "started", "attempt_id": "a"}]
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    records, clean = journal.scan_checked(str(tmp_path))
+    assert clean
+    assert journal.unfinished(records)["a"]["phase"] == "post_http"
+    assert "a" not in journal.unreported(records)
+
+
+def test_result_after_an_older_receipt_is_unreported_again(tmp_path):
+    path = tmp_path / "journal-synthetic.jsonl"
+    rows = [{"phase": "result", "attempt_id": "a", "result": "delivered"},
+            {"phase": "receipt", "attempt_id": "a"},
+            {"phase": "started", "attempt_id": "a"},
+            {"phase": "result", "attempt_id": "a", "result": "unknown"}]
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    records, clean = journal.scan_checked(str(tmp_path))
+    assert clean
+    assert "a" not in journal.unfinished(records)
+    assert journal.unreported(records)["a"]["record"]["result"] == "unknown"

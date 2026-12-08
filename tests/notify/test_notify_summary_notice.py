@@ -264,6 +264,22 @@ def test_a_moved_route_reissues_an_unsent_notice(led):
     assert second["route_epoch"] == 2
 
 
+def test_a_moved_route_reissues_an_externally_held_notice(led):
+    ev = _enqueue(led)
+    notify_cards.dispatch_intent(led, dict(ev), DAILY, now=NOW)
+    [r] = _notices(led, ev)
+    with led.db:
+        led.db.execute("UPDATE notification_renders SET state='held',parts_state='held' "
+                       "WHERE delivery_id=?", (r["delivery_id"],))
+        led.db.execute("UPDATE notification_render_parts SET state='held',error_code='channel_external_shared' "
+                       "WHERE delivery_id=?", (r["delivery_id"],))
+    moved = {**DAILY, "notify": {**DAILY["notify"], "route_epoch": 2}}
+    notify_cards.dispatch_intent(led, dict(ev), moved, now=NOW)
+    first, second = _notices(led, ev)
+    assert (first["state"], second["state"]) == ("cancelled", "queued")
+    assert second["route_epoch"] == 2
+
+
 def test_kill_switch_without_a_text_target_suppresses(led):
     ev = _enqueue(led)
     notify_cards.dispatch_intent(led, dict(ev), DAILY, now=NOW)
