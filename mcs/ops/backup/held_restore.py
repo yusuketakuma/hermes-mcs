@@ -18,10 +18,10 @@ from pathlib import Path
 import shutil
 import stat
 import time
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 import backup_evidence
-from mcs_util import file_sha256
+from mcs_util import canonical, file_sha256
 import notify_spool
 from safe_io import atomic_write, create_exclusive, fdopen_owned, fsync_dir
 
@@ -36,6 +36,7 @@ class Verification(TypedDict):
     inventory: backup_evidence.Inventory
     restore_pending: bool
     attachment_payloads_included: bool
+    backup_format: NotRequired[int]
 
 
 def report(source_sha256: str, plain_sha256: str, inventory: backup_evidence.Inventory, *,
@@ -115,6 +116,10 @@ def publish_new_members(target: Path, pinned: os.stat_result,
         if before is not None:
             before()
         for plain, name, plain_sha256 in members:
+            relative = Path(name)
+            if (relative.is_absolute() or ".." in relative.parts
+                    or name in ("", ".", "..") or len(relative.parts) > 2):
+                raise backup_evidence.BackupError("backup_format_invalid")
             staging = target / (".restore-" + os.urandom(16).hex())
             copy_private(plain, staging, limit)
             with staging.open("rb") as stream:
@@ -124,10 +129,15 @@ def publish_new_members(target: Path, pinned: os.stat_result,
             if name == "ledger.db" and len(members) > 1:
                 # Commit prior paired members before the consent/adoption commit point.
                 fsync_dir(target)
-            os.link(staging, target / name)
+            destination = target / relative
+            if destination.parent != target:
+                destination.parent.mkdir(mode=0o700, exist_ok=True)
+            os.link(staging, destination)
             published.add(name)
             staging.unlink()
             staging = None
+            if destination.parent != target:
+                fsync_dir(destination.parent)
         fsync_dir(target)
     except (OSError, backup_evidence.BackupError):
         # A concurrent collision belongs to somebody else. Keep both it
@@ -154,7 +164,7 @@ def place_group(target: Path, pinned: os.stat_result,
                      mode=0o600)
         if group_evidence is not None:
             atomic_write(str(target / "bundle_members.json"),
-                         lambda stream: json.dump(group_evidence, stream, sort_keys=True),
-                         mode=0o600)
+                         lambda stream: stream.write(canonical(group_evidence)),
+                         mode=0o600, binary=True)
     publish_new_members(target, pinned, members, limit, before=hold)
     return verification

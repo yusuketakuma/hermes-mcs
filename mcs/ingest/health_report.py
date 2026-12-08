@@ -262,6 +262,22 @@ def backup_health(cfg: dict, now: float) -> dict:
         reasons.append("backup_schedule_disabled")
     if recorded["last_attempt_failed"]:
         reasons.append("backup_failed")
+    if recorded.get("last_cloud_upload_status") == "failed":
+        reasons.append("backup_cloud_failed")
+    methods = recorded.get("methods")
+    if isinstance(methods, dict):
+        for method in ("offsite", "cloud"):
+            evidence = methods.get(method)
+            if not isinstance(evidence, dict) or evidence.get("required_tier_counts") is None:
+                continue
+            if evidence.get("meets_required_generations") is False:
+                reasons.append("backup_generation_retention_short")
+                break
+            if evidence.get("meets_required_generations") is not True:
+                reasons.append("backup_generation_retention_unknown")
+                break
+    if recorded.get("independent_escrow_overdue") is True:
+        reasons.append("backup_escrow_drill_overdue")
     source = recorded["source_last_successful_run"]
     if source is None:
         reasons.append("backup_source_unknown")
@@ -288,7 +304,12 @@ def backup_health(cfg: dict, now: float) -> dict:
             "failure_code": recorded["last_failure_code"],
             **{key: recorded[key] for key in (
                 "last_offsite_at", "last_verify_at", "last_drill_at",
-                "last_restore_at", "source_last_successful_run", "max_rpo_seconds")}}
+                "last_restore_at", "source_last_successful_run", "max_rpo_seconds")},
+            **({"methods": recorded["methods"]} if isinstance(recorded.get("methods"), dict) else {}),
+            **{key: recorded[key] for key in (
+                "last_cloud_upload_at", "last_cloud_upload_status", "last_cloud_error",
+                "independent_escrow_interval_seconds", "independent_escrow_overdue")
+               if key in recorded}}
 
 
 def carried_since(key: str, active: bool, now: float) -> float | None:

@@ -1,0 +1,32 @@
+{
+  "category": "added",
+  "title": "暗号化バックアップをクラウド保存と添付本体つき世代復元に対応",
+  "summary": "policyで明示した施設所有のS3互換保存先へ、Mac上で暗号化したバックアップだけを送れるようになりました。新規バックアップは検証済みの添付本体を含むformat v3で作成し、方式別の世代状態、クラウド復元訓練、承認前プレビューつき旧世代復元、検証付きの外付けSSD間引きに対応します。",
+  "upgrade": "クラウド保存を使う場合は、施設の契約で決めたendpoint、bucket、国内region、Object LockのCOMPLIANCE保持期限、write専用とread専用に分けた認証情報変数名をbackup policyへ明示し、各値を0600の.envへ登録してください。世代数とSSD間引きはpolicyへ明示した場合だけ有効です。既存v1バックアップは検証・復元できますが、このPR内の中間v2は読みません。",
+  "details": [
+    "送信対象は暗号化済みの.mcsbだけで、平文DB、平文添付、患者情報を含む未暗号化メタデータ、復号鍵は送りません。format v3の平文outer headerには患者件数、最終時刻、添付識別子・hash・パス、member manifestを置かず、それらは暗号化されたinner manifestに入ります。",
+    "アップロードはoffsiteで確定したreceipt SHAに束縛し、送信後にsize、SHA-256 checksum、Object Lock保持期限とCOMPLIANCE modeをHEADで確認します。GOVERNANCEやmode不明は書き換え不可世代として数えず、失敗はローカル保存成功とは独立に記録します。",
+    "format v3はstateがdownloadedで現行のdata/attachments配下にあり、bytesとSHA-256が一致する添付本体を含めます。上限超過、形やhashの不一致、コピー中の変化ではバックアップを失敗させます。data/homecare_filesは現行コードに実装がないため未対応としてmanifestに記録します。",
+    "statusと健康監視は同一Mac、外付けSSD、クラウドごとの最新日時、世代数、書き換え不可世代数を返します。generation_retentionを明示しない限り世代不足を判定しません。proofの無い外付けSSDファイルは世代に数えず、証拠不明やscan失敗は正常扱いしません。",
+    "定期復元訓練はsourceをcloudと明示した場合、read専用資格情報で取得したbundleが独立receiptと一致するときだけ復号・検査・隔離配置します。independent escrow drillの期限超過は鍵の値を含めず健康監視の理由に出ます。",
+    "max_rpo_secondsを超えた世代の復元は、対象bundleと独立receiptを指定し、失われる範囲の構造化プレビューを確認して--confirm-humanと理由を付けた場合だけ許可されます。プレビューだけではdestinationを作らず、理由本文ではなくSHA-256を記録します。",
+    "復元採用のplan、approve、初回resumeはledgerだけでなく、grouped bundleのhomecareと添付全件のhash・inventoryをbundle_members.jsonへ束縛します。member evidenceは2 MiB+4 KiB上限のcanonical JSONで、配置後の改ざんや欠落はfail closedです。採用後の正当なlive DB書込みや添付本体の通常pruneでconsentを取り消しません。",
+    "外付けSSDの自動間引きは既定で無効です。有効化した場合も世代順は書き換え可能なmtimeではなく検証済みreceiptのcreated_atで決め、最新receiptを残し、全対象世代の検証記録と現在hashが揃わなければ削除しません。クラウド側はMCSから削除せず、Object Lockと事業者側ライフサイクルに任せます。"
+  ],
+  "refs": [
+    "#809",
+    "#810",
+    "#812",
+    "#816",
+    "#805",
+    "mcs/ops/mcs_backup.py",
+    "mcs/ops/mcs_restore.py",
+    "mcs/ops/backup/cloud_s3.py",
+    "mcs/ops/backup/attachment_payloads.py",
+    "mcs/ops/backup/retention_prune.py",
+    "mcs/ingest/health_report.py",
+    "docs/guides/BACKUP.md",
+    "docs/guides/BCP.md",
+    "SECURITY.md"
+  ]
+}
