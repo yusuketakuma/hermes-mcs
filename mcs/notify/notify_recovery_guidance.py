@@ -94,7 +94,7 @@ def recovery_guidance(kind, transport, error_code, attempt_id) -> dict:
            "automatic_resend": False}
     if code == "channel_external_shared":
         out["next_action"] = "remove_external_share_and_restart_gateway"
-        out["resume"] = "Slack Connect / 外部共有を解除し、gateway を再起動してください。チャンネル種別は bind 時にだけ再判定されるため、再起動なしでは送信は再開しません。"
+        out["resume"] = "Slack Connect / 外部共有を解除し、gateway を再起動してください。チャンネル種別は bind 時にだけ再判定されるため、再起動なしでは送信は再開しません。standalone の文字通知では共有解除後の再試行で再判定しますが、拒否が約1日続くと再試行を止めて保留になり、個別の配送確認と復旧方針の判断が必要です。"
     return out
 
 

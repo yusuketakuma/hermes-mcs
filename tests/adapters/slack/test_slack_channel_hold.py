@@ -518,3 +518,158 @@ def test_dependent_part_external_hold_resumes_after_card_already_delivered(led, 
                          (render["delivery_id"],)).fetchone()
     assert tuple(row) == ("delivered", "complete")
     assert notify_delivery_health.health_cards(led.db, SLACK)["operator_holds"]["channel_external_shared"] == 0
+
+
+def test_external_hold_skips_followup_failure_and_rearms_blocked_group(led, tmp_path, monkeypatch):
+    """Post-card external hold is not a thread failure; after rebind a
+    blocked group loses the stale operator-hold reason."""
+    from slack_testkit import _attach
+
+    _seed_thread(led, mids=(100,))
+    ids = [_attach(led, tmp_path, name=f"synthetic-rebind-{index}.bin",
+                   blob=f"synthetic-rebind-{index}".encode())
+           for index in range(2)]
+    assert _dispatch(led, _intent(led), SLACK)["dispatched"]
+    world = _mkworld(led)
+    _channel_info(world.client, "private")
+    render = _latest_render(led)
+    followups_before = led.db.execute(
+        "SELECT COUNT(*) FROM notify_outbox WHERE kind='attachment_followup'").fetchone()[0]
+
+    async def crash_after_card():
+        assert await world.sender.bind()
+        assert world.worker.acquire_scope_lock()
+        try:
+            await world.worker.tick()
+            assert _drain(led, world.root) == 1
+            async def no_parts(*_args, **_kwargs):
+                raise RuntimeError("synthetic crash before dependent parts")
+            world.worker._deliver_parts = no_parts
+            try:
+                await world.worker.tick()
+            except RuntimeError:
+                pass
+            assert _drain(led, world.root) >= 1
+        finally:
+            world.worker.release_scope_lock()
+    asyncio.run(crash_after_card())
+
+    client_ext, sender_ext, worker_ext = _replacement_worker(world, "external")
+    async def hold():
+        assert await sender_ext.bind()
+        assert worker_ext.acquire_scope_lock()
+        try:
+            await worker_ext.reload_reconcile()
+            for _ in range(8):
+                await worker_ext.tick()
+                _drain(led, world.root)
+        finally:
+            worker_ext.release_scope_lock()
+    asyncio.run(hold())
+
+    assert led.db.execute(
+        "SELECT COUNT(*) FROM notify_outbox WHERE kind='attachment_followup'").fetchone()[0] == followups_before
+    card = led.db.execute("SELECT thread_state FROM notification_cards WHERE card_id=?",
+                          (render["card_id"],)).fetchone()
+    assert card[0] != "failed"
+    assert notify_delivery_health.health_cards(led.db, SLACK)["operator_holds"]["channel_external_shared"] == 1
+
+    client2, sender2, worker2 = _replacement_worker(world, "private")
+    client2.upload_fail_at = {0}
+
+    async def resume():
+        assert await sender2.bind()
+        assert worker2.acquire_scope_lock()
+        try:
+            await worker2.reload_reconcile()
+            for _ in range(12):
+                await worker2.tick()
+                _drain(led, world.root)
+        finally:
+            worker2.release_scope_lock()
+    asyncio.run(resume())
+
+    parts = {p["part_id"]: p for p in _parts(led, render["delivery_id"])}
+    attachment_ids = [f"attach:{aid:04d}" for aid, _path, _blob in ids]
+    assert (parts[attachment_ids[0]]["state"], parts[attachment_ids[0]]["error_code"]) == \
+        ("unknown", "timeouterror")
+    assert parts[attachment_ids[1]]["state"] == "delivered"
+    assert (parts["file_group"]["state"], parts["file_group"]["error_code"]) == ("pending", None)
+    assert notify_delivery_health.health_cards(led.db, SLACK)["operator_holds"]["channel_external_shared"] == 0
+    assert led.db.execute(
+        "SELECT COUNT(*) FROM notify_outbox WHERE kind='attachment_followup'").fetchone()[0] == followups_before
+    assert len(client2.upload_calls) == 1
+
+    import mcs_util
+    import notify_flush
+    import notify_sender
+    text_sends, interactive = [], []
+    monkeypatch.setattr(notify_flush, "_config", lambda: SLACK)
+    monkeypatch.setattr(mcs_util, "hermes_exe", lambda *_: "/bin/sh")
+    monkeypatch.setattr(notify_sender, "target", lambda *_args, **_kw: "slack:C_SYNTHETIC")
+    monkeypatch.setattr(notify_sender, "send_argv", lambda *_args, **_kw: ["hermes"])
+    monkeypatch.setattr(notify_flush, "_format_event", lambda *_args: ("synthetic followup", []))
+    monkeypatch.setattr(notify_sender, "send",
+                        lambda *_args, **_kw: text_sends.append(1))
+    monkeypatch.setattr(notify_flush, "_dispatch_interactive",
+                        lambda *_args: interactive.append(1) or True)
+    notify_flush.flush(led)
+    assert not text_sends and not interactive
+
+
+@pytest.mark.thread_bodies
+def test_external_hold_reason_does_not_survive_later_thread_failure(led):
+    """When the resumed thread itself fails for another reason, dependents
+    keep that ordinary blocked state rather than the stale external-share hold."""
+    _seed_thread(led)
+    led.db.execute("UPDATE messages SET body_text=?,content_hash=? WHERE message_id=100",
+                   ("SYNTHETIC-THREAD-BODY " + "x" * 4200, "d" * 64))
+    led.db.commit()
+    assert _dispatch(led, _intent(led), SLACK)["dispatched"]
+    world = _mkworld(led)
+    _channel_info(world.client, "private")
+    render = _latest_render(led)
+
+    async def crash_after_card():
+        assert await world.sender.bind()
+        assert world.worker.acquire_scope_lock()
+        try:
+            await world.worker.tick()
+            assert _drain(led, world.root) == 1
+            async def no_parts(*_args, **_kwargs):
+                raise RuntimeError("synthetic crash before dependent parts")
+            world.worker._deliver_parts = no_parts
+            try:
+                await world.worker.tick()
+            except RuntimeError:
+                pass
+            assert _drain(led, world.root) >= 1
+        finally:
+            world.worker.release_scope_lock()
+    asyncio.run(crash_after_card())
+
+    for kind in ("external", "private"):
+        client, sender, worker = _replacement_worker(world, kind)
+        if kind == "private":
+            async def unverified(*_args, **_kwargs):
+                return "thread_root_unverified"
+            sender.verify_thread_root = unverified
+
+        async def run_worker():
+            assert await sender.bind()
+            assert worker.acquire_scope_lock()
+            try:
+                await worker.reload_reconcile()
+                for _ in range(8):
+                    await worker.tick()
+                    _drain(led, world.root)
+            finally:
+                worker.release_scope_lock()
+        asyncio.run(run_worker())
+
+    parts = {p["part_id"]: p for p in _parts(led, render["delivery_id"])}
+    assert (parts["thread"]["state"], parts["thread"]["error_code"]) == \
+        ("not_sent", "thread_root_unverified")
+    bodies = [p for pid, p in parts.items() if pid.startswith("body:")]
+    assert bodies and all(p["state"] == "held" and p["error_code"] is None for p in bodies)
+    assert notify_delivery_health.health_cards(led.db, SLACK)["operator_holds"]["channel_external_shared"] == 0
