@@ -248,6 +248,32 @@ def test_corrupt_cloud_proof_is_health_degraded_without_retention_policy(backup_
     assert health["methods"]["cloud"]["evidence_error"] is True
 
 
+def test_offsite_generation_shortage_does_not_hide_corrupt_cloud_proof(backup_settings):
+    root, config = backup_settings
+    _generation_health_state(root, config)
+    policy_path = root / "policy.json"
+    document = json.loads(policy_path.read_text())
+    document["cloud"] = {
+        "endpoint": "https://backup.invalid", "bucket": "facility-backups",
+        "region": "ap-northeast-1", "region_jurisdiction": "jp", "url_style": "path",
+        "write_access_key_env": "CLOUD_WRITE_ACCESS", "write_secret_key_env": "CLOUD_WRITE_SECRET",
+        "read_access_key_env": "CLOUD_READ_ACCESS", "read_secret_key_env": "CLOUD_READ_SECRET",
+        "timeout_seconds": 5, "require_object_lock": True, "min_retention_seconds": 60}
+    policy_path.write_text(json.dumps(document))
+    policy_path.chmod(0o600)
+    directory = root / "data" / "cloud_objects"
+    directory.mkdir(mode=0o700)
+    corrupt = directory / ("snapshot-" + "b" * 32 + ".mcsb.json")
+    corrupt.write_text("not-json")
+    corrupt.chmod(0o600)
+
+    health = health_report.backup_health(config, 100)
+
+    assert health["state"] == "degraded"
+    assert "backup_generation_evidence_invalid" in health["reasons"]
+    assert "backup_generation_retention_short" in health["reasons"]
+
+
 def test_unproven_offsite_file_is_not_counted_as_generation_evidence(backup_settings):
     root, config = backup_settings
     _generation_health_state(root, config)

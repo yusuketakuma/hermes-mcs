@@ -266,21 +266,28 @@ def backup_health(cfg: dict, now: float) -> dict:
         reasons.append("backup_cloud_failed")
     methods = recorded.get("methods")
     if isinstance(methods, dict):
+        generation_evidence_invalid = False
+        generation_short = False
+        generation_unknown = False
         for method in ("offsite", "cloud"):
             evidence = methods.get(method)
             if not isinstance(evidence, dict):
                 continue
             if evidence.get("evidence_error") is True:
-                reasons.append("backup_generation_evidence_invalid")
-                break
+                generation_evidence_invalid = True
+                continue
             if evidence.get("required_tier_counts") is None:
                 continue
             if evidence.get("meets_required_generations") is False:
-                reasons.append("backup_generation_retention_short")
-                break
-            if evidence.get("meets_required_generations") is not True:
-                reasons.append("backup_generation_retention_unknown")
-                break
+                generation_short = True
+            elif evidence.get("meets_required_generations") is not True:
+                generation_unknown = True
+        if generation_evidence_invalid:
+            reasons.append("backup_generation_evidence_invalid")
+        if generation_short:
+            reasons.append("backup_generation_retention_short")
+        if generation_unknown:
+            reasons.append("backup_generation_retention_unknown")
     if recorded.get("independent_escrow_overdue") is True:
         reasons.append("backup_escrow_drill_overdue")
     source = recorded["source_last_successful_run"]
