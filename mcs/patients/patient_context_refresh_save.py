@@ -492,6 +492,11 @@ def _save_summary_quality_wait(u, quality, wait):
     repeats = progress.get("quality_repeats")
     repeats = (repeats + 1 if progress.get("quality_hold_key") == key and type(repeats) is int and repeats >= 0
                else 0)
+    if progress.get("failure") and patient_context_refresh_readiness._retry_signal_changed(progress, u.cfg):
+        import local_llm
+        progress.update(checks=patient_context_refresh_state._checks(),
+                        retry_generation=patient_context_refresh_state.RETRY_GENERATION,
+                        retry_model=local_llm.resolve(u.cfg)[1])
     progress.update(quality_hold_key=key, quality_repeats=repeats, quality_wait_until=(
         None if quality == "failed"
         else max(u.now, patient_context_refresh_state.time.time())

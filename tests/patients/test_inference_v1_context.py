@@ -427,6 +427,7 @@ def test_single_indivisible_oversized_value_is_explicitly_held_without_http_or_e
     waiting = step(runtime)
     # A held source alone is not evidence for lane A; it must not scan that source either.
     assert (waiting['status'], waiting.get('reason')) == ('deferred', 'patient_context_waiting'), waiting
+    assert waiting['done'] == 0
     assert calls == []
     for _ in range(8):
         step(runtime)

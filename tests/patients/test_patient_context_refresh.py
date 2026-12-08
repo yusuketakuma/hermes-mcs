@@ -1792,10 +1792,20 @@ def test_scan_publishable_admits_failure_hold_and_dropped_but_not_unfinished_or_
     assert not publishable({'complete': True, 'audited': True, 'quality_state': 'held', '_quality_held': True})
 
 
-def test_a_failed_source_is_unreflected_but_does_not_block_publication(runtime, monkeypatch, audit_before_overview):
+def test_a_failed_source_is_unreflected_but_does_not_block_publication(runtime, monkeypatch):
     led, clock, _ = runtime
     seed(led, body='生活環境: 合成の成功する記録。')
     seed(led, 2, body='生活環境: 合成の失敗する記録。')
+    import patient_context_schedule
+    rotate = patient_context_schedule.lane_rotation
+
+    def prefer(lane):
+        def rotation(best, state):
+            return rotate({lane: best[lane]}, state) if lane in best else rotate(best, state)
+        return rotation
+
+    # Finish both scan lanes before either audit or overview: the successful scan is still pre-audit.
+    monkeypatch.setattr(patient_context_schedule, 'lane_rotation', prefer('B'))
     original = context_refresh.local_llm.admitted_chat
     def fail_bad_source(*args, **kwargs):
         payload = json.loads(args[1])
@@ -1803,34 +1813,37 @@ def test_a_failed_source_is_unreflected_but_does_not_block_publication(runtime, 
             raise TimeoutError('synthetic source failure')
         return original(*args, **kwargs)
     monkeypatch.setattr(context_refresh.local_llm, 'admitted_chat', fail_bad_source)
-    doc = None
-    unaudited_gap_seen = False
-    view = None
-    for _ in range(90):
-        result = step(runtime)
-        assert result['status'] in ('progressed', 'failed'), result
+    for _ in range(30):
+        step(runtime)
         scans = [json.loads(row[0]) for row in led.db.execute(
             'SELECT content FROM artifacts WHERE kind=? AND project_id=1',
             (patient_context_refresh_state.SCAN,))]
-        unaudited = any(scan.get('complete') and not scan.get('failure') and scan.get('audited') is not True
-                        for scan in scans)
-        failed = any(scan.get('failure') for scan in scans)
-        if unaudited and failed:
-            assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG) is None
-            unaudited_gap_seen = True
-        view = patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
-        doc = document(led)
-        if doc is not None and view is not None:
+        if any(scan.get('complete') and not scan.get('failure') for scan in scans) \
+                and any(scan.get('failure') for scan in scans):
             break
         clock.wall += 300
-    assert unaudited_gap_seen
-    assert doc is not None
-    scans = [json.loads(row[0]) for row in led.db.execute(
-        'SELECT content FROM artifacts WHERE kind=? AND project_id=1',
-        (patient_context_refresh_state.SCAN,))]
-    assert any(scan.get('failure') for scan in scans)
-    assert any(scan.get('complete') and not scan.get('failure') for scan in scans)
-    view = patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
+    else:
+        pytest.fail('the successful and failed scans were not both recorded')
+    assert all(not scan.get('audited') for scan in scans)
+
+    # Lane A first: even with an overview row written for this input, whole publication waits for the audit.
+    monkeypatch.setattr(patient_context_schedule, 'lane_rotation', prefer('A'))
+    result = step(runtime)
+    assert (result['status'], result['lane']) == ('progressed', 'A'), result
+    assert document(led) is not None
+    assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG) is None
+
+    # After the usable source's audit passes, the failure is a settled gap: publish with exactly one unreflected source.
+    monkeypatch.setattr(patient_context_schedule, 'lane_rotation', prefer('C'))
+    for _ in range(12):
+        result = step(runtime)
+        assert result['status'] in ('progressed', 'deferred'), result
+        view = patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
+        if view is not None:
+            break
+        clock.wall += 300
+    else:
+        pytest.fail('the successful scan was not audited')
     assert view is not None
     assert {fact['message_id'] for fact in view['facts']} == {1}
     assert view['coverage']['unreflected'] == 1 and view['coverage']['partial']
@@ -1887,11 +1900,13 @@ def _mark_latest_scan_dropped(led, *, old_generation=True):
     return row['artifact_id']
 
 
-def test_dropped_completed_scan_uses_passed_facts_and_counts_unreflected(runtime):
+def test_dropped_completed_scan_uses_passed_facts_and_counts_unreflected(runtime, monkeypatch):
     led, _, _ = runtime
     seed(led)
     finish(runtime)
     _mark_latest_scan_dropped(led, old_generation=False)
+    monkeypatch.setattr(context_refresh.local_llm, 'resolve', lambda cfg: ('http://invalid.test', 'synthetic-next'))
+    finish(runtime)
     view = patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
     assert view is not None and view['facts']
     assert view['coverage']['unreflected'] == 1 and view['coverage']['partial']
@@ -1901,24 +1916,48 @@ def test_quality_held_scan_reopens_once_but_does_not_publish_without_quality_pas
     led, clock, _ = runtime
     seed(led)
     finish(runtime)
-    snapshot = patient_context_refresh_sources._snapshot(led.db, 1, CFG, hydrate=False)
-    scans = patient_context_refresh_sources._current_scans(led.db, 1, snapshot['sources'], snapshot['route'], cfg=CFG)
-    scan = scans[1]
-    key = patient_context_refresh_sources._source_quality_state_key(
-        led.db, 1, CFG, snapshot['sources'][0], scan['_chunks_sig'])
-    row = led.db.execute('SELECT artifact_id,content FROM artifacts WHERE kind=? AND project_id=1 ORDER BY artifact_id DESC LIMIT 1',
-                         (patient_context_refresh_state.SCAN,)).fetchone()
-    doc = json.loads(row['content'])
-    doc.update(quality_state='held', quality_hold_key=key)
-    led.db.execute('UPDATE artifacts SET content=? WHERE artifact_id=?', (json.dumps(doc), row['artifact_id']))
-    led.db.commit()
+    row = led.db.execute('SELECT artifact_id,meta FROM artifacts WHERE kind=? AND project_id=1 '
+                         'ORDER BY artifact_id DESC LIMIT 1', (patient_context_refresh_state.KIND,)).fetchone()
+    meta = json.loads(row['meta'])
+    assert meta.get('quality_audit_key')
+    meta.pop('quality_audit_key')
+    led.db.execute('UPDATE artifacts SET meta=? WHERE artifact_id=?', (json.dumps(meta), row['artifact_id']))
+    progress = document(led, patient_context_refresh_state.PROGRESS)
+    progress.update(failure='patient_context_length_stop', held=True, attempts=5,
+                    next_try=clock.wall + 3600, retry_generation=patient_context_refresh_state.RETRY_GENERATION - 1,
+                    retry_model='synthetic-old')
+    with led.db:
+        patient_context_refresh_state._replace(led, patient_context_refresh_state.PROGRESS, 1, progress, {})
+
+    calls, original = [], patient_context_quality_controller._quality_step
+    def held_once(*args, **kwargs):
+        if not calls:
+            calls.append('held')
+            return 'held', None
+        return original(*args, **kwargs)
+    monkeypatch.setattr(patient_context_quality_controller, '_quality_step', held_once)
+    result = step(runtime)
+    assert (result['status'], result['lane'], result.get('reason')) == ('deferred', 'A', 'summary_quality_held'), result
+    progress = document(led, patient_context_refresh_state.PROGRESS)
+    assert progress['failure'] == 'patient_context_length_stop'
+    assert progress['retry_generation'] == patient_context_refresh_state.RETRY_GENERATION
     assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG) is None
-    step(runtime)
-    clock.wall += 300
-    step(runtime)
-    scans = patient_context_refresh_sources._current_scans(led.db, 1, snapshot['sources'], snapshot['route'], cfg=CFG)
-    assert scans[1].get('_quality_held') or scans[1].get('quality_state') in ('held', 'unknown')
+
+    # The one reopen is spent by the quality hold: the next pass must not choose lane A again at once.
+    result = step(runtime)
+    assert (result['status'], result.get('reason')) == ('deferred', 'patient_context_waiting'), result
+    assert 'lane' not in result and calls == ['held']
     assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG) is None
+
+    # Once the quality wait ends and the real check accepts the same input, publication returns.
+    monkeypatch.setattr(patient_context_quality_controller, '_quality_step', original)
+    wait = document(led, patient_context_refresh_state.PROGRESS).get('quality_wait_until') or clock.wall
+    delta = wait - clock.wall + 1
+    clock.wall += delta
+    clock.mono += delta
+    finish(runtime)
+    assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG) is not None
+
 
 def test_scan_acceptance_keeps_the_pre_f_contract_for_supported_answers():
     import patient_context_scan

@@ -546,7 +546,7 @@ BINDING_KEYS = ('contract', 'provider', 'route_provider', 'provenance')
 
 
 def backend_binding(meta):
-    """The backend/rebuild-lane identity of a row: BINDING_KEYS, plus the stand-in provider when one answered."""
+    """The backend identity of a row: BINDING_KEYS, plus the stand-in provider when one answered."""
     binding = {key: meta.get(key) for key in BINDING_KEYS}
     if meta.get('sent_provider') is not None:
         binding['sent_provider'] = meta['sent_provider']
