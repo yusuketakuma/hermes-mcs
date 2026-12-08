@@ -501,6 +501,9 @@ class DeliveryWorker(SlackFileParts, _BaseWorker):
         channel = (delivery or {}).get("channel_id") or self._settings["channel_id"]
         return isinstance(channel, str) and self._sender.channel_hold(channel)
 
+    def _part_result_deferred(self, row: dict) -> bool:
+        return row.get("error_code") == "channel_external_shared"
+
     def _part_result_resumable(self, spec: dict, part: dict, row: dict) -> bool:
         """A pre-HTTP external-share refusal may retry after a safe re-bind."""
         if row.get("error_code") != "channel_external_shared":

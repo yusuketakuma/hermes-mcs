@@ -451,9 +451,11 @@ def test_external_shared_hold_resumes_attachment_file_group(led, tmp_path):
 
 
 @pytest.mark.thread_bodies
-def test_dependent_part_external_hold_resumes_after_card_already_delivered(led):
-    """A crash after the card post must not strand thread/body parts on re-bind."""
+def test_dependent_part_external_hold_resumes_after_card_already_delivered(led, tmp_path):
+    """A crash after the card post must not strand thread/body/file parts on re-bind."""
+    from slack_testkit import _attach
     _seed_thread(led)
+    aid, _path, _blob = _attach(led, tmp_path, name="synthetic-late-hold.bin")
     led.db.execute("UPDATE messages SET body_text=?,content_hash=? WHERE message_id=100",
                    ("SYNTHETIC-THREAD-BODY " + "x" * 4200, "d" * 64))
     led.db.commit()
@@ -503,12 +505,15 @@ def test_dependent_part_external_hold_resumes_after_card_already_delivered(led):
             bodies = [p for pid, p in parts.items() if pid.startswith("body:")]
             assert bodies and all(p["state"] == "held" and
                                   p["error_code"] == "channel_external_shared" for p in bodies)
+            attachment = parts[f"attach:{aid:04d}"]
+            assert (attachment["state"], attachment["error_code"]) == ("held", "channel_external_shared")
             assert notify_delivery_health.health_cards(led.db, SLACK)["operator_holds"]["channel_external_shared"] == 1
 
     parts = {p["part_id"]: p for p in _parts(led, render["delivery_id"])}
     assert parts["thread"]["state"] == "delivered"
     bodies = [p for pid, p in parts.items() if pid.startswith("body:")]
     assert bodies and all(p["state"] == "delivered" for p in bodies)
+    assert parts[f"attach:{aid:04d}"]["state"] == "delivered"
     row = led.db.execute("SELECT state,parts_state FROM notification_renders WHERE delivery_id=?",
                          (render["delivery_id"],)).fetchone()
     assert tuple(row) == ("delivered", "complete")

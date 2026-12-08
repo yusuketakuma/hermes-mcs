@@ -210,7 +210,11 @@ class PartsMixin:
 
         def journaled(part):
             aid = envelopes.part_attempt_id(spec["delivery_id"], part["part_id"])
-            return bool({r.get("phase") for r in records.get(aid, ())} & final)
+            rows = records.get(aid, ())
+            if any(r.get("phase") == "result" and self._part_result_deferred(r)
+                   for r in rows):
+                return False
+            return bool({r.get("phase") for r in rows} & final)
 
         threadless = not ctx.get("thread_id") and any(
             p.get("kind") == "thread" and journaled(p) for p in manifest)
@@ -319,6 +323,10 @@ class PartsMixin:
 
     def _part_result_resumable(self, spec: dict, part: dict, row: dict) -> bool:
         """Whether a factual pre-send part hold may be attempted again now."""
+        return False
+
+    def _part_result_deferred(self, row: dict) -> bool:
+        """Whether a part result is an operator hold rather than a final state."""
         return False
 
     async def _perform_part(self, claim: dict, part: dict,
