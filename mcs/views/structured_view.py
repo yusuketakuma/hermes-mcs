@@ -775,7 +775,10 @@ def _summary(db, mid, *, drug_candidates, plain, request_first, grouped, tiered,
                 # readings of earlier posts, stored when this post's card was made (never read here)
                 carried['measurements'] += post_summary_tiers.trend_lines(measurement_trend.frozen(db, mid))
             headline = free_text[:1] if has_summary else free_text
-            tiered_lines, zones = post_summary_tiers.render_tiered(frame, headline, carried=carried, max_chars=1000, clarity=clarity)
+            point_items = list(dict.fromkeys(
+                point.strip() for point in _items(llm, "points") if isinstance(point, str) and point.strip()))
+            tiered_lines, zones = post_summary_tiers.render_tiered(
+                frame, headline, carried=carried, max_chars=1000, clarity=clarity, point_items=point_items)
             if not zones:
                 return lines, details, ()
             lead = tuple(post_summary_tiers.TierZone(key, '', tuple(post_summary_tiers.TierItem(line, ()) for line in found))

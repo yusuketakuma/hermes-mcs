@@ -208,6 +208,15 @@ def test_points_stand_in_only_for_a_missing_summary_and_repeat_once(tmp_path):
         '合成の概要', '🌡 測定: 体温 37.1℃']
 
 
+def test_clarity_points_drop_only_items_the_zones_already_read(tmp_path):
+    body = '合成です。薬剤師へ残薬を確認してください。'
+    llm = {'points': ['残薬を確認', '食事の確認'],
+           'requests': [{'to': '薬剤師', 'kind': 'request', 'action': '残薬を確認',
+                         'evidence': '残薬を確認してください'}]}
+    assert _lines(tmp_path, body, llm, tiered=True, clarity=True) == [
+        '要点: 食事の確認', '📌 薬剤師へ残薬を確認']
+
+
 def test_a_post_without_rows_or_over_the_line_budget_keeps_its_legacy_lines(tmp_path):
     assert _lines(tmp_path, '合成の本文', {'summary': '合成の概要', 'points': ['合成要点']}, tiered=True) == [
         '合成の概要', '要点: 合成要点']

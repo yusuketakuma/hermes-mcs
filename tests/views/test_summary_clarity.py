@@ -167,6 +167,53 @@ def test_label_only_rows_also_consolidate_in_the_others_zone():
     assert [item.text for item in zone.items] == ['ほか: 介護・受診の記載 2件']
 
 
+def _headline_lines(llm, body, points, clarity=True):
+    frame = _frame(llm, body, clarity=clarity)
+    headline = ['要点: ' + ' / '.join(points)]
+    return post_summary_tiers.render_tiered(frame, headline, clarity=clarity)[0]
+
+
+def test_point_items_read_in_zones_drop_out_but_unlisted_items_stay():
+    body = '合成です。薬剤師へ残薬を確認してください。'
+    lines = _headline_lines({'requests': [
+        {'to': '薬剤師', 'kind': 'request', 'action': '残薬を確認', 'evidence': '残薬を確認してください'}]},
+        body, ['残薬を確認', '食事の確認'])
+    assert lines[0] == '要点: 食事の確認'
+    assert any(line.startswith('📌') and '残薬を確認' in line for line in lines)
+
+
+def test_point_item_stays_when_the_zone_row_is_negated():
+    body = '合成です。発熱はありません。'
+    lines = _headline_lines({'symptoms': [
+        {'text': '発熱', 'evidence': '発熱はありません', 'negated': True}]}, body, ['発熱'])
+    assert lines[0] == '要点: 発熱'
+
+
+def test_point_item_stays_when_the_subject_does_not_match():
+    body = '合成です。頭痛があります。'
+    lines = _headline_lines({'symptoms': [
+        {'text': '頭痛', 'evidence': '頭痛があります', 'subject': 'patient'}]}, body, ['長女の頭痛'])
+    assert lines[0] == '要点: 長女の頭痛'
+
+
+def test_point_line_disappears_when_every_item_is_read_in_zones():
+    body = '合成です。発熱はありません。薬剤師へ残薬を確認してください。'
+    lines = _headline_lines({
+        'symptoms': [{'text': '発熱', 'evidence': '発熱はありません', 'negated': True}],
+        'requests': [{'to': '薬剤師', 'kind': 'request', 'action': '残薬を確認',
+                      'evidence': '残薬を確認してください'}]}, body, ['発熱なし', '残薬を確認'])
+    assert not any(line.startswith('要点:') for line in lines)
+    assert lines[0].startswith('📌')
+
+
+def test_point_headline_is_untouched_without_clarity():
+    body = '合成です。薬剤師へ残薬を確認してください。'
+    lines = _headline_lines({'requests': [
+        {'to': '薬剤師', 'kind': 'request', 'action': '残薬を確認', 'evidence': '残薬を確認してください'}]},
+        body, ['残薬を確認'], clarity=False)
+    assert lines[0] == '要点: 残薬を確認'
+
+
 def _padded_post(pad):
     filler = 'あ' * pad
     return _post(symptoms=[

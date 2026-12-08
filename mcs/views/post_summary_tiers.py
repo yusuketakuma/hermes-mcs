@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 import re
+import unicodedata
 
 from post_summary import _VITAL_LABEL, _field_text, _within_budget, hearsay_source
 
@@ -62,6 +63,13 @@ _NUMBER = re.compile(r'[0-9０-９]')
 _SUBJECT_MARK = '(対象:未確認)'
 _OTHER_SUBJECT = {'family': '(対象:家族)', 'other': '(対象:本人以外)'}
 _EVENT_DETAIL_FIELDS = ('date_text', 'actor', 'service_actor', 'care_detail', 'workflow_status')
+_POINT_HEADING = '要点: '
+_POINT_SEPARATOR = ' / '
+_COMPARE_DROP = re.compile(r'[\s　、。・/／()（）:：\[\]「」]+')
+_NEGATED_WORD = re.compile(r'(なし|ない|ありません|ません|消失)(?:[。、）)]|$)')
+_FAMILY_WORD = re.compile(r'長女|長男|次女|次男|息子|娘|妻|夫|母|父|家族|親族|兄弟|姉|妹')
+_OTHER_SUBJECT_WORD = re.compile(r'本人以外|ほかの方|他人')
+_UNKNOWN_SUBJECT_WORD = re.compile(r'対象不明|未確認|誰か')
 
 
 def _zone_labels(clarity=False):
@@ -206,6 +214,50 @@ def _type_label(row):
     return str(row.fields.get('label') or row.fields.get('event') or '出来事')
 
 
+def _compare_text(text):
+    return _COMPARE_DROP.sub('', unicodedata.normalize('NFKC', str(text))).lower()
+
+
+def _point_subject(text):
+    if _UNKNOWN_SUBJECT_WORD.search(text):
+        return None
+    if _OTHER_SUBJECT_WORD.search(text):
+        return 'other'
+    if _FAMILY_WORD.search(text):
+        return 'family'
+    return 'patient'
+
+
+def _point_covered(point, rows):
+    """Whether one point only restates a zone row for the same subject and polarity."""
+    subject = _point_subject(point)
+    normalized = _compare_text(point)
+    if subject is None or not normalized:
+        return False
+    negated = bool(_NEGATED_WORD.search(point))
+    for row in rows:
+        if row.subject != subject:
+            continue
+        if bool((row.state or {}).get('negated')) != negated:
+            continue
+        text = _compare_text(_field_text(row))
+        if text and (normalized in text or text in normalized):
+            return True
+    return False
+
+
+def _filtered_point_headline(headline, zones, point_items=None):
+    """Drop only the point items whose wording a zone row already carries."""
+    if not headline or not headline[0].startswith(_POINT_HEADING):
+        return headline
+    points = point_items if point_items is not None else headline[0][len(_POINT_HEADING):].split(_POINT_SEPARATOR)
+    rows = [row for zone in zones for item in zone.items for row in item.rows]
+    kept = [point for point in points if not _point_covered(point, rows)]
+    if kept == points:
+        return headline
+    return ([_POINT_HEADING + _POINT_SEPARATOR.join(kept)] if kept else []) + list(headline[1:])
+
+
 def _consolidate_label_only_events(items):
     """Move label-only event entries into one trailing counted line.
 
@@ -332,13 +384,15 @@ def zone_lines(zones, clarity=False):
     return lines
 
 
-def render_tiered(frame, headline=(), *, carried=None, max_chars=None, max_bytes=None, clarity=False):
+def render_tiered(frame, headline=(), *, carried=None, max_chars=None, max_bytes=None, clarity=False, point_items=None):
     """``(lines, zones)`` of the tiered summary: the headline, then the zones' lines.
 
     Returns the frame's legacy lines and no zones when it holds no rows or a line exceeds the budget."""
     if not frame.fits or not frame.groups:
         return list(frame.legacy_lines), ()
     zones = tiers(frame, carried, clarity)
+    if clarity:
+        headline = _filtered_point_headline(headline, zones, point_items)
     lines = [*headline, *zone_lines(zones, clarity)]
     if not _within_budget(lines, max_chars=max_chars, max_bytes=max_bytes):
         return list(frame.legacy_lines), ()
