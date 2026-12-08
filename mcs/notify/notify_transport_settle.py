@@ -318,8 +318,8 @@ def settle_attempt_tx(db, attempt, render, result, now,
                 "accepted_ref='notice',updated_at=? WHERE event_id=? "
                 "AND state IN ('pending','failed')",
                 (now, render["intent_event_id"]))
-        elif result == "not_sent" and not str(error_code or "").startswith(
-                "denied_"):
+        elif result == "not_sent" and not operator_hold \
+                and not str(error_code or "").startswith("denied_"):
             db.execute(
                 "UPDATE notify_outbox SET next_try=?,updated_at=? "
                 "WHERE event_id=? AND state IN ('pending','failed')",

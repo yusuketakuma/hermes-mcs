@@ -1,9 +1,10 @@
 """Runner-driven Slack external-share hold and re-bind resume tests."""
 import asyncio
-import json
 from types import SimpleNamespace
 
 import notify_cards
+import notify_delivery_health
+import notify_recovery_guidance
 import notify_spool
 import notify_cmds as runner_cmds
 from adapters.common import registry, journal
@@ -11,7 +12,6 @@ from adapters.slack.delivery import DeliveryWorker, SlackCardAdapter
 
 from slack_testkit import (SLACK, SCOPE, _dispatch, _intent, _latest_render,
                            _mkworld, _seed_thread, isolated_slack_ledger)
-from notify_testkit import _msg
 
 led = isolated_slack_ledger
 
@@ -71,9 +71,17 @@ def test_external_shared_hold_resumes_same_spec_after_rebind(led):
         "SELECT state,error_code FROM notification_render_parts WHERE delivery_id=? AND part_id='card'",
         (render["delivery_id"],)).fetchone()
     assert tuple(card_part) == ("held", "channel_external_shared")
+    dependents = [p for p in _parts(led, render["delivery_id"]) if p["part_id"] != "card"]
+    assert dependents and all(p["state"] == "held" and p["error_code"] == "channel_external_shared"
+                              for p in dependents)
     assert not [c for c in world.client.calls if c[0] in ("create", "update")]
     rows = [r for rows in journal.scan(world.dirs["state"]).values() for r in rows]
     assert not any(r.get("phase") == "started" for r in rows)
+    health = notify_delivery_health.health_cards(led.db, SLACK)
+    assert health["operator_holds"]["channel_external_shared"] == 1
+    guide = notify_recovery_guidance.recovery_guidance(
+        "body_part", "slack", "channel_external_shared", "synthetic-attempt")
+    assert "外部共有を解除" in guide["resume"] and "再起動" in guide["resume"]
 
     # A rebuilt app re-binds the same scope. Sharing is gone, so the same
     # spec file is claimed again and the runner admits the held render.
@@ -194,3 +202,155 @@ def test_held_render_is_replaced_by_newer_content_before_resume(led):
     assert not (world.root / "slack_render" / (first["delivery_id"] + ".json")).exists()
     assert led.db.execute("SELECT state FROM notification_renders WHERE delivery_id=?",
                           (latest["delivery_id"],)).fetchone()[0] == "delivered"
+
+
+def test_update_is_held_while_shared_and_resumes_after_rebind(led):
+    """An update writes new patient text, so unlike revoke it waits for an unshared re-bind."""
+    _seed_thread(led)
+    assert _dispatch(led, _intent(led), SLACK)["dispatched"]
+    world = _mkworld(led)
+    _channel_info(world.client, "private")
+
+    async def deliver_initial():
+        assert await world.sender.bind()
+        assert world.worker.acquire_scope_lock()
+        try:
+            await world.worker.tick()
+            _drain(led, world.root)
+            await world.worker.tick()
+            _drain(led, world.root)
+        finally:
+            world.worker.release_scope_lock()
+    asyncio.run(deliver_initial())
+    first = _latest_render(led)
+    assert first["state"] == "delivered"
+
+    # Force a newer source snapshot; the update render targets the delivered card.
+    led.db.execute("UPDATE messages SET body_text=?,content_hash=? WHERE message_id=101",
+                   ("更新後の合成本文", "e" * 64))
+    led.db.execute("UPDATE notification_cards SET source_fp='stale' WHERE card_id=1")
+    led.db.commit()
+    specs = []
+    with led.db:
+        led.db.execute("BEGIN IMMEDIATE")
+        notify_cards.issue_render(led.db, 1, SLACK, 1_790_000_000.0, specs)
+    notify_spool.publish_specs(led.db, notify_spool.notify_dirs(str(world.root)), specs,
+                               1_790_000_000.0)
+    assert specs and specs[0]["op"] == "update"
+    update = _latest_render(led)
+    assert update["delivery_id"] != first["delivery_id"]
+
+    client2 = type(world.client)()
+    _channel_info(client2, "external")
+    sender2 = SlackCardAdapter(
+        SimpleNamespace(client=client2), team_id=SCOPE["team_id"],
+        application_id=SCOPE["application_id"], channel_id=SCOPE["channel_id"],
+        profile=SCOPE["profile"])
+    reg2 = registry.Registry(world.dirs["state"], scope=SCOPE)
+    worker2 = DeliveryWorker(sender=sender2, settings=SCOPE, root=str(world.root),
+                             reg=reg2, worker_id=registry.new_worker_id(),
+                             log=lambda *_a, **_k: None)
+
+    async def hold_update():
+        assert await sender2.bind()
+        assert worker2.acquire_scope_lock()
+        try:
+            await worker2.tick()
+            assert _drain(led, world.root) == 1
+            await worker2.tick()
+            assert _drain(led, world.root) >= 1
+            before = len(list((world.root / "cmd_int").glob("*.json")))
+            await worker2.tick()
+            assert len(list((world.root / "cmd_int").glob("*.json"))) == before
+        finally:
+            worker2.release_scope_lock()
+    asyncio.run(hold_update())
+    assert led.db.execute("SELECT state FROM notification_renders WHERE delivery_id=?",
+                          (update["delivery_id"],)).fetchone()[0] == "held"
+    assert not [kw for kind, kw in client2.calls if kind == "update"]
+
+    client3 = type(world.client)()
+    _channel_info(client3, "private")
+    sender3 = SlackCardAdapter(
+        SimpleNamespace(client=client3), team_id=SCOPE["team_id"],
+        application_id=SCOPE["application_id"], channel_id=SCOPE["channel_id"],
+        profile=SCOPE["profile"])
+    reg3 = registry.Registry(world.dirs["state"], scope=SCOPE)
+    worker3 = DeliveryWorker(sender=sender3, settings=SCOPE, root=str(world.root),
+                             reg=reg3, worker_id=registry.new_worker_id(),
+                             log=lambda *_a, **_k: None)
+
+    async def resume_update():
+        assert await sender3.bind()
+        assert worker3.acquire_scope_lock()
+        try:
+            await worker3.reload_reconcile()
+            await worker3.tick()
+            assert _drain(led, world.root) == 1
+            await worker3.tick()
+            assert _drain(led, world.root) >= 1
+        finally:
+            worker3.release_scope_lock()
+    asyncio.run(resume_update())
+    assert led.db.execute("SELECT state FROM notification_renders WHERE delivery_id=?",
+                          (update["delivery_id"],)).fetchone()[0] == "delivered"
+    updates = [kw for kind, kw in client3.calls if kind == "update"]
+    assert len(updates) == 1
+
+
+def test_revoke_passes_while_shared_to_reduce_exposure(led):
+    _seed_thread(led)
+    assert _dispatch(led, _intent(led), SLACK)["dispatched"]
+    world = _mkworld(led)
+    _channel_info(world.client, "private")
+
+    async def deliver_initial():
+        assert await world.sender.bind()
+        assert world.worker.acquire_scope_lock()
+        try:
+            await world.worker.tick()
+            _drain(led, world.root)
+            await world.worker.tick()
+            _drain(led, world.root)
+        finally:
+            world.worker.release_scope_lock()
+    asyncio.run(deliver_initial())
+    assert _latest_render(led)["state"] == "delivered"
+
+    led.db.execute("UPDATE notification_cards SET delivery_state='revoked',revoked_at=?,updated_at=? "
+                   "WHERE card_id=1", (1_790_000_000.0, 1_790_000_000.0))
+    led.db.commit()
+    specs = []
+    with led.db:
+        led.db.execute("BEGIN IMMEDIATE")
+        notify_cards.issue_render(led.db, 1, SLACK, 1_790_000_000.0, specs, force=True)
+    notify_spool.publish_specs(led.db, notify_spool.notify_dirs(str(world.root)), specs,
+                               1_790_000_000.0)
+    assert specs and specs[0]["op"] == "revoke"
+    revoke = _latest_render(led)
+
+    client2 = type(world.client)()
+    _channel_info(client2, "external")
+    sender2 = SlackCardAdapter(
+        SimpleNamespace(client=client2), team_id=SCOPE["team_id"],
+        application_id=SCOPE["application_id"], channel_id=SCOPE["channel_id"],
+        profile=SCOPE["profile"])
+    reg2 = registry.Registry(world.dirs["state"], scope=SCOPE)
+    worker2 = DeliveryWorker(sender=sender2, settings=SCOPE, root=str(world.root),
+                             reg=reg2, worker_id=registry.new_worker_id(),
+                             log=lambda *_a, **_k: None)
+
+    async def run_revoke():
+        assert await sender2.bind()
+        assert worker2.acquire_scope_lock()
+        try:
+            await worker2.tick()
+            assert _drain(led, world.root) == 1
+            await worker2.tick()
+            assert _drain(led, world.root) >= 1
+        finally:
+            worker2.release_scope_lock()
+    asyncio.run(run_revoke())
+    assert led.db.execute("SELECT state FROM notification_renders WHERE delivery_id=?",
+                          (revoke["delivery_id"],)).fetchone()[0] == "delivered"
+    assert len([kw for kind, kw in client2.calls if kind == "delete"]) == 1

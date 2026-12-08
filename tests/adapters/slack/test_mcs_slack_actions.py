@@ -1482,12 +1482,14 @@ def test_private_ocr_reports_do_not_hide_medication_navigation(tmp_path):
 
 # Regression: with the route dead (interactive off or moved away), a button
 # click is refused before anything is published — read-only views included.
-@pytest.mark.parametrize("alter", ["off", "transport"])
+@pytest.mark.parametrize("alter", ["off", "transport", "restore"])
 def test_click_is_refused_before_publish_when_route_is_dead(tmp_path, alter):
     async def scenario():
         actions, app, reg, dirs = fixture(tmp_path)
         flags = {"interactive": alter != "off", "transport":
                  "discord" if alter == "transport" else "slack"}
+        if alter == "restore":
+            flags["restore_pending"] = True
         Path(dirs["flags"], "notify.json").write_text(json.dumps(flags))
         await actions._action(ack, *click())
         assert [m["text"] for m in app.client.messages] == \
