@@ -1754,7 +1754,7 @@ def test_retiring_an_improvement_cloud_scan_keeps_the_original_scan_valid(runtim
     improvement = led.artifact_add(patient_context_refresh_state.SCAN, '{}', project_id=1, message_id=1,
                                    meta={**meta, 'improvement': True})
     with led.db:
-        patient_context_refresh_state._retire_cloud_scan_tx(led, 1, 1, 'a' * 64, improvement=True)
+        patient_context_refresh_state._retire_cloud_scan_tx(led, 1, 1, 1, 'a' * 64, improvement=True)
     states = {row['artifact_id']: json.loads(row['meta']).get('invalidated')
               for row in led.artifacts(patient_context_refresh_state.SCAN)}
     assert states[original] is not True
@@ -1881,5 +1881,6 @@ def test_reopened_failure_is_retried_before_untried_backlog_without_blocking_it(
         if len(scan_bodies) >= 2:
             break
     assert len(scan_bodies) >= 2
-    assert '再試行する' in scan_bodies[0]
-    assert '未走査の古い' in scan_bodies[1]
+    retry_at = next(i for i, body in enumerate(scan_bodies) if '再試行する' in body)
+    backlog_at = next(i for i, body in enumerate(scan_bodies) if '未走査の古い' in body)
+    assert retry_at < backlog_at

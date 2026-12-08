@@ -528,7 +528,8 @@ def _scan_usable(scan):
     refused it, is held, or whose outcome is unknown keeps it out until that is settled.
     A refusal (``_quality_block``) is settled only by an audit of the same chunks that passes."""
     return bool(scan.get("complete") and not scan.get("failure") and not scan.get("held")
-                and not scan.get("_quality_block")
+                and not scan.get("_quality_block") and not scan.get("_quality_held")
+                and scan.get("quality_state") not in ("held", "failed")
                 and (_scan_ready(scan) or not patient_context_refresh_state.quality_unsettled(scan.get("quality_state"))))
 
 
@@ -555,7 +556,8 @@ def _scan_publishable(scan):
     if _scan_usable(scan):
         return True
     gap = bool(scan.get("failure") or scan.get("held") or _scan_dropped(scan))
-    return bool(gap and not scan.get("_quality_block")
+    return bool(gap and not scan.get("_quality_block") and not scan.get("_quality_held")
+                and scan.get("quality_state") not in ("held", "failed")
                 and not patient_context_refresh_state.quality_unsettled(scan.get("quality_state")))
 
 
@@ -652,9 +654,16 @@ def guard_cloud_sources(ledger, pid, sources, route, *, cfg, deadline):
         raise ValueError('patient_context_cloud_source_unverified')
 
 
+def _scan_fact_excluded(scan):
+    """A scan whose settled gap must never leak the source's facts into an overview."""
+    return bool(scan.get("failure") or scan.get("held") or _scan_dropped(scan)
+                or scan.get("_quality_block") or scan.get("_quality_held")
+                or scan.get("quality_state") in ("held", "failed"))
+
+
 def _scan_facts(db, pid, source, route, scan):
     """Read stored facts with their read-time temporal interpretation (summary side)."""
-    if not _scan_usable(scan):
+    if not scan.get("complete") or _scan_fact_excluded(scan):
         return
     for doc in _source_chunks(db, pid, source, route, scan):
         for fact in context_plan.validated_source_facts(source, doc.get("facts")):
@@ -745,7 +754,7 @@ def _all_facts(db, pid, snapshot, workday_id, *, projected=False, include_all=Fa
         dest = historical if source.get("historical") else facts
         # Cloud C audits the selected chunk set. Rejected source.items must
         # not re-enter A through a union outside that accepted set.
-        if not snapshot["route"]["provider"] and _scan_usable(scan):
+        if not snapshot["route"]["provider"] and not _scan_fact_excluded(scan):
             for fact in context_plan.source_facts(source, source["items"], workday_id=workday_id, discovery="new_report", found_at=patient_context_refresh_state.time.time()):
                 dest[fact["id"]] = context_state.with_temporal(fact, source["body_text"])
         for fact in _scan_facts(db, pid, source, snapshot["route"], scan):
