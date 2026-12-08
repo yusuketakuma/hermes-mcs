@@ -718,6 +718,9 @@ def _housekeeping(result):
     run. Backup and upkeep start only when the watchdog leaves them time
     (M7); a skipped backup is recorded, not silently dropped."""
     deadline = _snapshot_deadline()
+    if deadline is not None:
+        import snapshots
+        deadline = snapshots.snapshot_work_deadline(deadline, DB)
     try:
         skipped = (local_backup.daily_backup(DB) if deadline is None
                    else local_backup.daily_backup(DB, deadline=deadline))

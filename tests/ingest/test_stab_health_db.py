@@ -150,9 +150,11 @@ def test_housekeeping_passes_the_watchdog_deadline_and_records_a_skip(
     result = {"errors": []}
     run_check._housekeeping(result)
     assert result == {"errors": [], "backup_skipped": "deadline"}
+    import snapshots
+    snapshot_deadline = (run_check._WATCHDOG_EXIT_AT - run_check.HARD_DEADLINE_MARGIN_S
+                         - health_report.HEALTH_SQL_BUDGET_S - run_check.HEALTH_PUBLISH_RESERVE_S)
     assert seen["deadline"] == pytest.approx(
-        run_check._WATCHDOG_EXIT_AT - run_check.HARD_DEADLINE_MARGIN_S
-        - health_report.HEALTH_SQL_BUDGET_S - run_check.HEALTH_PUBLISH_RESERVE_S)
+        snapshots.snapshot_work_deadline(snapshot_deadline, run_check.DB))
     db = _ledger(tmp_path)
     monkeypatch.setattr(local_backup, "newest_backup_age_s", lambda: None)
     health = health_report.build_health(db.db, dict(result, notify={}), "ok", cfg={})
@@ -173,14 +175,22 @@ def test_housekeeping_deadline_leaves_health_observation_time(tmp_path, health_f
     try:
         source = db.db.execute("PRAGMA database_list").fetchone()[2]
         _patch_run_check(monkeypatch, "DB", source)
-        monkeypatch.setattr(run_check, "_WATCHDOG_EXIT_AT", 540.0)
-        clock = [460.0]
-        monkeypatch.setattr(run_check.time, "monotonic", lambda: clock[0])
+        import snapshots
+        real_monotonic = time.monotonic
+        started = real_monotonic()
+        monkeypatch.setattr(run_check, "_WATCHDOG_EXIT_AT", started + 150.0)
+        clock = {"at": started, "real": started}
+
+        def monotonic():
+            return clock["at"] + (real_monotonic() - clock["real"])
+        monkeypatch.setattr(run_check.time, "monotonic", monotonic)
+        monkeypatch.setattr(maintenance, "monotonic", monotonic)
+        monkeypatch.setattr(snapshots, "monotonic", monotonic)
         backup_deadlines = []
 
         def backup_until_deadline(_path, *, deadline):
             backup_deadlines.append(deadline)
-            clock[0] = deadline - 0.001       # the copy stops before its own bound
+            clock.update(at=deadline - 0.001, real=real_monotonic())
             return None
         monkeypatch.setattr(local_backup, "daily_backup", backup_until_deadline)
         monkeypatch.setattr(local_backup, "daily_homecare_backup", lambda **_: None)
@@ -189,7 +199,6 @@ def test_housekeeping_deadline_leaves_health_observation_time(tmp_path, health_f
         monkeypatch.setattr(maintenance, "prune_leftovers", lambda: 0)
         result = {"errors": [], "incomplete": [], "notify": {}}
         run_check._housekeeping(result)
-        assert backup_deadlines == [495.0]
 
         import notify_cards
         import notify_cmds
@@ -197,17 +206,25 @@ def test_housekeeping_deadline_leaves_health_observation_time(tmp_path, health_f
         monkeypatch.setattr(notify_cmds, "drain_int_commands", lambda *a, **k: None)
         monkeypatch.setattr(notify_spool, "publish_flags", lambda *a, **k: None)
         monkeypatch.setattr(notify_spool, "publish_restore_holds", lambda *a, **k: None)
-        monkeypatch.setattr(notify_cards, "snapshot_dirty", lambda _l: 0)
-        monkeypatch.setattr(maintenance, "refresh_snapshot", lambda *a, **k: "unchanged")
+        monkeypatch.setattr(maintenance, "SNAPSHOT_DIR", str(tmp_path / "snapshots"))
         monkeypatch.setattr(local_backup, "local_backup_status", lambda **_: {
             "state": "verified", "newest_age_s": 60, "observed_at": time.time()})
+        snapshot_deadline = started + 105.0
+        assert backup_deadlines[0] == pytest.approx(
+            snapshots.snapshot_work_deadline(snapshot_deadline, source))
+        assert snapshot_deadline - backup_deadlines[0] == pytest.approx(
+            snapshots.snapshot_verify_timeout_s(source) + snapshots.SNAPSHOT_WORK_TAIL_S)
+        with db.db:
+            notify_cards.mark_snapshot_dirty(db.db)
         run_id = db.begin_run(None)
-        status = run_check._finish_run(db, {}, result, run_id, 530.0)
+        status = run_check._finish_run(db, {}, result, run_id, started + 140.0)
         assert status == "ok"
+        assert result["snapshot_state"] in ("deferred", "published")
         assert not any(error.startswith("snapshot:") for error in result["errors"])
         run_check._write_health(db, result, status, run_id=run_id, cfg={})
         health = result["health"]
-        assert health["cards"]["status"] == "recorded"
+        assert health["cards"]["pending"] == 0
+        assert health["cards"]["observation"]["stop"] == "complete"
         assert health["stall_check"]["status"] == "recorded"
         assert health["extract_v2_coverage"]["status"] == "recorded"
     finally:
