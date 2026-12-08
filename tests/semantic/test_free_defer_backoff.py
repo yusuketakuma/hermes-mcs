@@ -161,6 +161,7 @@ def test_same_input_hold_is_not_served_until_the_digest_changes(jobs_db, monkeyp
     row = _row(jobs_db, held)
     assert row['state'] == 'pending' and row['attempts'] == before['attempts'] == 0
     assert row['next_try'] > time.time() + 3000
+    jobs_db.save_messages([_message(100)], project_id=1)
     jobs_db.artifact_add('semantic_candidate', '{}', project_id=1, message_id=100,
                          meta={'stage': 'empty_repair'})
     _make_due(jobs_db, held)
