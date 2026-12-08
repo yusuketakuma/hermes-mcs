@@ -654,9 +654,11 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
     cloud_summary_needed = (cloud_scan and bool(old.get('facts'))
                             and meta.get("provider") != snapshot["route"]["provider"]
                             and meta.get("local_fallback") is not True)
+    scan_evidence_ready = not scans or any(patient_context_refresh_sources._scan_usable(scan) for scan in scans)
     local_ready = (not quality_required
                    or (source_keys is not None or snapshot["acquisition"]["complete"]) and snapshot["dependencies"]["complete"]
                    and patient_context_refresh_state._sources_intact(snapshot["sources"]) and snapshot["attachment_coverage"]["complete"]
+                   and scan_evidence_ready
                    and all(patient_context_refresh_sources._scan_publishable(scan) for scan in scans))
     cloud_ready = local_ready and all(patient_context_refresh_sources._scan_publishable(scan) for scan in required_scans)
     snapshot["unfinished"] = bool(summary_needed or cloud_summary_needed or not snapshot["acquisition"]["complete"]

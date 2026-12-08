@@ -1759,21 +1759,31 @@ def test_shadow_comparison_request_holds_a_later_pass_without_a_cloud_route(runt
     assert _usage(ledger) == paid and not _dispositions(ledger) and not _scan_rows(ledger)
 
 
-def test_completed_cloud_scan_does_not_wait_on_paid_history_when_cloud_settings_are_removed(runtime, real_cloud, monkeypatch):
+def test_completed_cloud_scan_keeps_paid_history_protection_when_cloud_settings_are_removed(runtime, real_cloud, monkeypatch):
     ledger, clock, local_calls = runtime
     cfg, posts = real_cloud
-    paid, _, count = _cloud_context(runtime, real_cloud)
+    paid, scans, count = _cloud_context(runtime, real_cloud)
     del cfg['cloud_llm']
     monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings',
                         lambda value: cloud_policy.resolve_settings(value, extract_llm.HOME)[0])
     _key_problem(monkeypatch, 'env_file_unreadable')
-    clock.wall += quota.INTERVAL
-    clock.mono += quota.INTERVAL
-    outcomes = _drain(runtime, cfg)
-    assert not [outcome for outcome in outcomes if outcome.get('cloud_refusal') == 'repeat_success']
+    seen = None
+    for _ in range(8):
+        outcome = step(runtime, cfg=cfg)
+        if outcome.get('cloud_refusal'):
+            seen = outcome
+            break
+        clock.wall += 301
+        clock.mono += 301
+    assert seen is not None, 'the paid-history guard did not run'
+    assert (seen['status'], seen['reason'], seen['cloud_refusal']) == (
+        'deferred', 'patient_context_cloud_not_sent', 'repeat_success'), seen
+    # The scan itself is not rerun or replaced: its completed rows stay valid, no paid
+    # request is repeated, and the already published context remains readable.
     assert readiness.context_view_input(ledger.db, 1, cfg=cfg)
     assert not _local_sources(local_calls)
     assert len(posts) == count and _usage(ledger) == paid
+    assert all(row_meta.get('invalidated') is not True for _, row_meta in _scan_rows(ledger) if row_meta.get('provider'))
 
 
 

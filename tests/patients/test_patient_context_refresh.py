@@ -1753,8 +1753,13 @@ def test_retiring_an_improvement_cloud_scan_keeps_the_original_scan_valid(runtim
     original = led.artifact_add(patient_context_refresh_state.SCAN, '{}', project_id=1, message_id=1, meta=meta)
     improvement = led.artifact_add(patient_context_refresh_state.SCAN, '{}', project_id=1, message_id=1,
                                    meta={**meta, 'improvement': True})
-    with led.db:
+    led.db.execute('BEGIN')
+    try:
         patient_context_refresh_state._retire_cloud_scan_tx(led, 1, 1, 1, 'a' * 64, improvement=True)
+        led.db.commit()
+    except Exception:
+        led.db.rollback()
+        raise
     states = {row['artifact_id']: json.loads(row['meta']).get('invalidated')
               for row in led.artifacts(patient_context_refresh_state.SCAN)}
     assert states[original] is not True
