@@ -1164,6 +1164,29 @@ def test_only_pharmacists_record_a_home_visit_as_done_while_clerks_plan_deliver_
     assert REGISTRY.describe()["done_requires"] == {"pharmacy.home_visit": ["pharmacy.pharmacist"]}
 
 
+def test_staff_without_qualifications_can_be_registered_but_never_complete_or_hold_a_clinical_role(db):
+    me = first_staff(db, qualifications=[])  # the first administrator, as the enrollment link creates it
+    assert me["qualifications"] == [] and me["admin"] == 1
+    helper = staff(db, me["staff_id"], name="合成 補助", codes=())
+    assert helper["qualifications"] == []
+    pharmacist = staff(db, me["staff_id"], name="合成 薬剤師二", codes=("pharmacy.pharmacist",))
+    row = patient(db, me["staff_id"])
+    planned = visits.create(db, REGISTRY, visit_values(row["patient_id"], staff_id=pharmacist["staff_id"]),
+                            actor=me["staff_id"])
+    for actor, visitor in ((me, pharmacist), (pharmacist, helper)):  # neither the writer nor the visitor is exempt
+        with pytest.raises(ValueError, match="visit_not_qualified"):
+            visits.update(db, REGISTRY, planned["visit_id"], {"status": "done", "staff_id": visitor["staff_id"]},
+                          expected_version=1, actor=actor["staff_id"])
+    for member in (me, helper):
+        with pytest.raises(ValueError, match="not_qualified"):
+            team.assign(db, REGISTRY, row["patient_id"], member["staff_id"], "pharmacy.primary_pharmacist",
+                        expected_assignments=[], actor=me["staff_id"])
+    assert db.execute("SELECT count(*) FROM care_team").fetchone()[0] == 0
+    done = visits.update(db, REGISTRY, planned["visit_id"], {"status": "done"}, expected_version=1,
+                         actor=pharmacist["staff_id"])
+    assert done["status"] == "done"
+
+
 def test_prescriptions_keep_lines_in_order_with_an_optional_master_code(db):
     me = first_staff(db)
     row = patient(db, me["staff_id"])

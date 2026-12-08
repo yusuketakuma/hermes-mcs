@@ -357,15 +357,25 @@ def test_apply_checks_its_limit_visit_ids_and_request_keys(db):
     assert ok["reused"] is False and len(ok["visits"]) == 1
 
 
-def test_batch_create_refuses_round_id_before_writing(db):
+def test_batch_create_refuses_an_existing_round_id_and_keeps_no_partial_write(db):
     actor = _actor(db)
+    facility = _write(db, "facility.create", {"actor": actor, "values": {"name": "見本ホーム"}})["record"]["facility_id"]
+    resident = _patient(db, actor, "合成 入居")
+    _write(db, "residency.start", {"actor": actor, "values": {"patient_id": resident, "facility_id": facility,
+                                                              "started_on": "2026-01-01"}})
+    round_id = _write(db, "round.create", {"actor": actor, "values": {"facility_id": facility, "round_date": TODAY,
+                                                                      "kind": KIND}})["record"]["round_id"]
     patient = _patient(db, actor, "合成 ラウンド拒否")
     before = db.execute("SELECT count(*) FROM visits").fetchone()[0]
     with pytest.raises(records.InvalidFields) as raised:
-        visit_batches.apply(db, REGISTRY, "core.series", [{"op": "create", "values": {
-            "patient_id": patient, "kind": KIND, "visit_date": "2026-06-17", "round_id": 1}}], actor=actor)
-    assert raised.value.fields == ["operations"]
+        visit_batches.apply(db, REGISTRY, "core.series", [
+            {"op": "create", "values": {"patient_id": patient, "kind": KIND, "visit_date": "2026-06-16"}},
+            {"op": "create", "values": {"patient_id": patient, "kind": KIND, "visit_date": "2026-06-17",
+                                        "round_id": round_id}}], actor=actor)
+    assert raised.value.fields == ["operations"] and raised.value.batch_index == 2
+    # The first visit was written before the second operation was refused; the transaction rolled both back.
     assert db.execute("SELECT count(*) FROM visits").fetchone()[0] == before
+    assert db.execute("SELECT count(*) FROM visits WHERE patient_id=?", (patient,)).fetchone()[0] == 0
     assert db.execute("SELECT count(*) FROM visit_batches").fetchone()[0] == 0
 
 
