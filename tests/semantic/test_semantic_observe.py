@@ -624,6 +624,7 @@ def test_extract_quality_unverified_is_fail_closed_and_vitals_count_numeric_entr
         assert group["categories"]["meds"] == {"total": 6, "unverified": 4,
                                                "unverified_share": 4 / 6}
         assert group["categories"]["vitals"]["total"] == 2
+        assert group["categories"]["vitals"]["unverified"] is None
     finally:
         db.close()
 
@@ -647,7 +648,7 @@ def test_extract_quality_counts_drops_chunks_zero_time_and_missing_time_reasons(
         cloud["provider_provenance"] = {"providers": ["openai"], "complete": True, "version": 1, "stage": "extract"}
         db.artifact_add("extract_llm", "{}", project_id=1, message_id=4, model="m", meta=cloud)
         group = semantic_observe._extract_quality_observation(db.db, 14, now=time.time())["groups"][0]
-        assert group["dropped"] == {"items": 2, "evidence": 1, "invalid": 1}
+        assert group["dropped"] == {"items": 2, "evidence": 1, "not_recorded": 1}
         assert group["llm_timing_ms"] == {"count": 1, "median": 0, "p90": 0}
         assert group["timing_missing"] == {"cloud": 1, "reuse": 1, "unknown": 1}
         assert group["chunked_posts"] == 1 and group["chunked_share"] == 1 / 4
@@ -655,7 +656,73 @@ def test_extract_quality_counts_drops_chunks_zero_time_and_missing_time_reasons(
         db.close()
 
 
-def test_extract_quality_window_scan_is_indexed():
-    source = open("mcs/ops/semantic_observe.py", encoding="utf-8").read()
-    assert "FROM artifacts a INDEXED BY idx_artifacts_kind_created" in source
-    assert "WHERE a.kind='extract_llm' AND a.created_at>=?" in source
+def test_extract_quality_window_scan_is_indexed(tmp_path):
+    db = Ledger(str(tmp_path / "ledger.db"))
+    try:
+        rows = list(semantic_observe._extract_quality_rows(db.db, 0, lambda: None))
+        assert rows == []
+        plan = db.db.execute(
+            "EXPLAIN QUERY PLAN SELECT a.artifact_id FROM artifacts a "
+            "INDEXED BY idx_artifacts_kind_created "
+            "WHERE a.kind='extract_llm' AND a.created_at>=0").fetchall()
+        text = "\n".join(" ".join(str(cell) for cell in row) for row in plan)
+        assert "SEARCH" in text and "idx_artifacts_kind_created" in text
+        assert "SCAN a" not in text
+    finally:
+        db.close()
+
+
+def test_extract_quality_bad_json_is_not_counted_and_does_not_fail(tmp_path):
+    db = Ledger(str(tmp_path / "ledger.db"))
+    try:
+        db.save_messages([_message(1), _message(2)])
+        db.artifact_add("extract_llm", "{broken", project_id=1, message_id=1,
+                        model="m", meta=_quality_meta())
+        db.artifact_add("extract_llm", json.dumps({"meds": [{"name": "合成"}]}),
+                        project_id=1, message_id=2, model="m", meta="{broken")
+        out = semantic_observe._extract_quality_observation(db.db, 14, now=time.time())
+        assert out["groups"] == []
+    finally:
+        db.close()
+
+
+def test_extract_quality_reads_local_token_keys_and_matches_item_unverified(tmp_path):
+    from medication_queries import item_unverified
+    db = Ledger(str(tmp_path / "ledger.db"))
+    try:
+        db.save_messages([_message(1)])
+        meds = [{}, {"unverified": False}, {"unverified": True}, {"unverified": None},
+                {"unverified": "false"}, {"unverified": 0}]
+        meta = _quality_meta()
+        usage = meta["integrity"]["usage"]
+        usage.pop("input_tokens")
+        usage.pop("output_tokens")
+        usage.update(prompt_tokens=13, completion_tokens=21)
+        db.artifact_add("extract_llm", json.dumps({"meds": meds}), project_id=1,
+                        message_id=1, model="m", meta=meta)
+        group = semantic_observe._extract_quality_observation(db.db, 14, now=time.time())["groups"][0]
+        assert group["categories"]["meds"]["unverified"] == sum(item_unverified(item) for item in meds)
+        assert group["usage_tokens"]["input"]["median"] == 13
+        assert group["usage_tokens"]["output"]["median"] == 21
+    finally:
+        db.close()
+
+
+def test_extract_quality_failure_leaves_other_observation_parts(tmp_path, monkeypatch):
+    path = str(tmp_path / "ledger.db")
+    db = Ledger(path)
+    try:
+        db.save_messages([_message(1)])
+    finally:
+        db.close()
+
+    def fail(*args, **kwargs):
+        raise semantic_observe._ObservationLimit("observation_size_exceeded")
+
+    monkeypatch.setattr(semantic_observe, "_extract_quality_observation", fail)
+    out = semantic_observe.observe(path, cfg=_cfg())
+    assert out["extract_quality_observation"] == {
+        "status": "unavailable", "reason": "observation_size_exceeded"}
+    assert out["observation"]["status"] == "partial"
+    assert "extract_quality_observation" in out["observation"]["unavailable_components"]
+    assert "jobs" in out and out["current_quality"]["available"] is True
