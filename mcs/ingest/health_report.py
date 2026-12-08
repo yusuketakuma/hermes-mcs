@@ -376,6 +376,7 @@ NOTIFICATION_OBSERVATION_S = 2.0
 HEALTH_SQL_BUDGET_S = 30.0  # one shared window for every SQL read build_health owns
 HEALTH_OBSERVATION_ITEMS = 10002  # 10,000 rows plus the two boundary checks
 HEALTH_OBSERVATION_ROW_BYTES = 2 * 1024 * 1024
+COVERAGE_CARRY_S = 3 * COVERAGE_COUNT_S
 
 
 def bounded_health_read(db, read, seconds=None, *, observation=None):
@@ -557,13 +558,19 @@ def patient_context_health(db, checked_cfg, now, source, seconds=None) -> dict:
 def part_holds_health(db, now, seconds=None) -> dict:
     """Held/unknown notification parts by fixed reason and retained specs (counts only)."""
     import notify_recovery_guidance
+    observation = {}
     try:
         report = bounded_health_read(db, lambda _check: notify_recovery_guidance.part_hold_report(db),
                                      seconds=NOTIFICATION_OBSERVATION_S if seconds is None
-                                     else min(seconds, NOTIFICATION_OBSERVATION_S))
+                                     else min(seconds, NOTIFICATION_OBSERVATION_S),
+                                     observation=observation)
     except Exception as exc:
-        return {"status": "unknown", "observed_at": now, "reason": _observation_failure(exc)}
-    return {**report, "status": "recorded", "observed_at": now}
+        unknown = {"status": "unknown", "observed_at": now,
+                   "reason": _observation_failure(exc), "observation": observation}
+        previous = prev_health().get("notify")
+        previous = previous.get("part_holds") if isinstance(previous, dict) else None
+        return carried_measurement(unknown, previous, now)
+    return {**report, "status": "recorded", "observed_at": now, "observation": observation}
 
 
 def incomplete_parts_health(db, now, cfg=None, seconds=None, active_rows=None) -> dict:
@@ -838,6 +845,19 @@ def _coverage_section(db, now: float, source: str, extract_version: int, remaini
                 "current": None, "eligible": None, "poison_gated": None,
                 "ratio": None, "counted_at": None, "source": source,
                 "status": "unknown", "reason": _observation_failure(exc)}
+            previous = prev_health().get("extract_v2_coverage")
+            counted_at = previous.get("counted_at") if isinstance(previous, dict) else None
+            if (isinstance(previous, dict)
+                    and previous.get("status") in ("recorded", "stale_measurement")
+                    and previous.get("extract_version") == extract_version
+                    and previous.get("source") == source
+                    and finite_number(counted_at)
+                    and 0 <= now - counted_at <= COVERAGE_CARRY_S
+                    and all(type(previous.get(k)) is int and previous[k] >= 0
+                            for k in ("current", "eligible", "poison_gated"))):
+                coverage = {**previous, "status": "stale_measurement",
+                            "reason": coverage["reason"],
+                            "age_s": round(now - counted_at, 1)}
         else:
             coverage = {
                 "extract_version": extract_version,
@@ -1115,7 +1135,6 @@ def build_health(db, result: dict, status: str,
     queue_rows = _queue_rows(db, remaining)
     semantic_detail = semantic_stall_detail(db, now, seconds=remaining())
     source = ledger_key(db)
-    coverage = _coverage_section(db, now, source, extract_version, remaining)
     coll = collection(result)
     unstored_state, diagnostic_unpersisted = _intake_section(db, result, coll, source, remaining)
     free_mb = attachment_free_mb()
@@ -1140,6 +1159,7 @@ def build_health(db, result: dict, status: str,
     except Exception:
         # guard_status already fails to this honest 'unverifiable' shape
         guards = {"state": "unknown", "relations": []}
+    coverage = _coverage_section(db, now, source, extract_version, remaining)
     guard_violations = any(
         relation["existing_count"] or relation["shadow_count"]
         for relation in guards["relations"])
