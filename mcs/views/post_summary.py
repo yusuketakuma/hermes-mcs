@@ -164,7 +164,52 @@ def _row(index, domain, kind, fields, body, quotes, *, subject='patient', time=N
                       evidence_refs=_refs(body, *quotes), priority=priority)
 
 
-def _request_rows(llm, v1, body):
+
+def _recheck(item, body, surface, subject, check_polarity=True):
+    """``(status, negated)`` resolved from the current body when a stored candidate
+    re-proves itself at read time, else None.
+
+    Every axis must come out of the text through the existing scope readers:
+    the evidence quote locates uniquely, the row's display surface locates inside
+    it, a definite person axis agrees with the row's subject (an unattributed
+    clause keeps the room's default reading), the period is not uncertain, a
+    stored period agrees, and the target-bound polarity reads definite and agrees
+    with a stored negation. Anything missing, ambiguous or disagreeing fails closed.
+    ``check_polarity=False`` (relayed requests) proves only that the written action is
+    really written: an imperative's surface is the content itself, so the assertion
+    polarity scan does not apply. A surface the scan still reads as negated fails
+    closed, since a negation cannot be shown on a request line."""
+    evidence = item.get('evidence') if isinstance(item.get('evidence'), str) else ''
+    if not evidence.strip() or not body:
+        return None
+    span = locate_quote_span(body, evidence)
+    if span is None:
+        return None
+    target_end = span[1]
+    if isinstance(surface, str) and surface.strip():
+        inner = locate_quote_span(body[span[0]:span[1]], surface.strip())
+        if inner is None:
+            return None
+        target_end = span[0] + inner[1]
+    source_subject, source_status = source_axes(body, span[0], span[1], default='unknown')
+    if source_subject in ('patient', 'family', 'other') and source_subject != subject:
+        return None
+    if source_status == 'unknown':
+        return None
+    stored = item.get('status')
+    if stored in ('current', 'past', 'planned', 'conditional') and stored != source_status:
+        return None
+    polarity = source_polarity(body, span[0], span[1], target_end=target_end)
+    if polarity is True and not check_polarity:
+        return None
+    if polarity is True and 'negated' in item and not item.get('negated'):
+        return None
+    if check_polarity and (polarity is None or ('negated' in item and bool(item.get('negated')) != (polarity is True))):
+        return None
+    return source_status, polarity is True
+
+
+def _request_rows(llm, v1, body, clarity=False):
     rows = []
     for index, item in enumerate(_items(llm, 'requests')):
         if not isinstance(item, dict) or not (item.get('to') or item.get('action')):
@@ -172,6 +217,8 @@ def _request_rows(llm, v1, body):
         verification = 'candidate' if item_unverified(item) else 'confirmed'
         fields = {key: item.get(key) for key in ('to', 'from', 'action', 'due', 'due_text', 'condition')
                   if item.get(key) not in (None, '')}
+        if clarity and verification == 'candidate' and _recheck(item, body, item.get('action'), 'patient', check_polarity=False) is not None:
+            verification = 'confirmed'
         rows.append(_row(index, 'request_instruction_progress', str(item.get('kind') or 'request'),
                          fields, body, (item.get('evidence'), item.get('action'), item.get('condition'), item.get('due_text')),
                          time=item.get('due') or item.get('due_text'),
@@ -252,7 +299,7 @@ def _lab_rows(llm, context):
     return rows
 
 
-def _symptom_rows(llm, v1, context):
+def _symptom_rows(llm, v1, context, clarity=False):
     body = context[0]
     rows = []
     if not _items(llm, 'symptoms'):
@@ -271,9 +318,16 @@ def _symptom_rows(llm, v1, context):
         for key in ('severity', 'onset', 'duration'):
             if isinstance(item.get(key), str) and item[key]:
                 fields[key] = item[key]
+        subject = item.get('subject') or 'patient'
+        status, negated = item.get('status'), bool(item.get('negated'))
+        if clarity and verification == 'candidate':
+            resolved = _recheck(item, body, item['text'], subject)
+            if resolved is not None:
+                status, negated = resolved[0] or status, resolved[1]
+                verification = 'confirmed'
         rows.append(_row(index, 'symptom_condition_pain', 'symptom', fields, body, (item.get('evidence'), item['text']),
-                         subject=item.get('subject') or 'patient', time=item.get('onset'),
-                         state=_state(item.get('status'), bool(item.get('negated')), None, verification),
+                         subject=subject, time=item.get('onset'),
+                         state=_state(status, negated, None, verification),
                          priority=70))
     return rows
 
@@ -320,7 +374,7 @@ def _med_rows(llm, v1, context):
     return rows
 
 
-def _event_rows(llm, v1, context, selected_facts=False):
+def _event_rows(llm, v1, context, selected_facts=False, clarity=False):
     body = context[0]
     rows = []
     records = _items(llm, 'event_records')
@@ -339,10 +393,19 @@ def _event_rows(llm, v1, context, selected_facts=False):
             if isinstance(detail.get(key), str) and detail[key] and key not in fields:
                 fields['date_text' if key == 'date_text' else key] = detail[key]
         verification = 'candidate' if item_unverified(item) else 'confirmed'
+        subject = room_subject(item, context, subject=item.get('subject') or 'patient')
+        status, negated = item.get('status'), item.get('negated') is True
+        if clarity and verification == 'candidate':
+            label = _EVENT_LABEL[item['kind']]
+            surface = (label if '/' not in label else '')                 or item.get('date_text') or detail.get('date_text') or item.get('actor') or detail.get('service_actor')
+            resolved = _recheck(item, body, surface, subject)
+            if resolved is not None:
+                status, negated = resolved[0] or status, resolved[1]
+                verification = 'confirmed'
         row = _row(index, domain, 'event_record', fields, body, (item.get('evidence'),),
-                   subject=room_subject(item, context, subject=item.get('subject') or 'patient'),
+                   subject=subject,
                    time=item.get('date_text') or detail.get('date_text'),
-                   state=_state(item.get('status'), item.get('negated') is True, None, verification),
+                   state=_state(status, negated, None, verification),
                    priority=60)
         span = item.get('span')
         evidence = item.get('evidence')
@@ -476,14 +539,14 @@ def hearsay_source(row):
 
 
 def post_summary_from_documents(v1=None, llm=None, *, body='', patient_name=None, default_subject='patient',
-                                legacy_lines=(), selected_facts=None, sender=None):
+                                legacy_lines=(), selected_facts=None, sender=None, clarity=False):
     """Build the grouped summary IR from already selected synthetic or current artifacts."""
     v1, llm = v1 or {}, llm or {}
     if selected_facts is None:
         selected_facts = bool(llm)
     context = (body or '', patient_name, default_subject)
-    rows = [*_request_rows(llm, v1, body), *_vital_rows(llm, v1, context, selected_facts), *_lab_rows(llm, context),
-            *_symptom_rows(llm, v1, context), *_med_rows(llm, v1, context), *_event_rows(llm, v1, context, selected_facts),
+    rows = [*_request_rows(llm, v1, body, clarity), *_vital_rows(llm, v1, context, selected_facts), *_lab_rows(llm, context),
+            *_symptom_rows(llm, v1, context, clarity), *_med_rows(llm, v1, context), *_event_rows(llm, v1, context, selected_facts, clarity),
             *_plan_rows(v1, context), *_canonical_rows(llm, context), *_patient_context_rows(llm, context)]
     if isinstance(sender, str) and sender.strip():
         sender = sender.strip()

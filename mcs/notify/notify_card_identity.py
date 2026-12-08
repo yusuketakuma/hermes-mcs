@@ -14,7 +14,7 @@ from mcs_contract import project_url, valid_group_name, valid_id
 ACTION_FIRST_LAYOUT = 6
 
 
-REPLY_LAYOUTS = frozenset({4, 5, 6, 8})
+REPLY_LAYOUTS = frozenset({4, 5, 6, 8, 10})
 
 
 # Layout 7 is the face-card counterpart of 6 (LINE WORKS, Discord without
@@ -28,6 +28,13 @@ QUIET_STAMP_LAYOUT = 7
 # do, what changed, then what is not a confirmed statement about the patient
 # (post_summary_tiers). Earlier cards keep their wording, so none is re-posted.
 TIERED_LAYOUT = 8
+
+
+# Layouts 10 and 11 keep the tiered faces and re-read each candidate row against the
+# post's current text at render time: rows whose evidence, wording and person/period/negation
+# axes all prove out leave the ❔ section, which a rule line then parts from the confirmed
+# output (post_summary._recheck, post_summary_tiers). Earlier cards keep their wording.
+SUMMARY_CLARITY_LAYOUT = 10
 
 
 def reply_layout(layout) -> bool:

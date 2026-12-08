@@ -178,7 +178,22 @@ def _text(row, zone):
     return text
 
 
-def tiers(frame, carried=None):
+
+def _covered_by_shown(row, shown_rows):
+    """Whether a candidate row only restates what a confirmed row already shows:
+    its line for the same subject contains, or is contained in, the confirmed line.
+    Rows sharing one evidence quote still differ when their wording differs."""
+    text = _field_text(row)
+    for srow in shown_rows:
+        if row.subject != srow.subject:
+            continue
+        stext = _field_text(srow)
+        if text and stext and (text in stext or stext in text):
+            return True
+    return False
+
+
+def tiers(frame, carried=None, clarity=False):
     """Sort the frame's rows into zones; rows that read the same in a zone are one item.
 
     ``carried`` maps a zone to detail lines the frame cannot represent; they close that zone unchanged."""
@@ -206,6 +221,8 @@ def tiers(frame, carried=None):
         placed.setdefault(zone, {}).setdefault((text, unknown), []).append(row)
     shown = {(_field_text(row), row.subject) for zone, items in placed.items() if zone != 'unverified'
              for found in items.values() for row in found}
+    shown_rows = [row for zone, items in placed.items() if zone != 'unverified'
+                  for found in items.values() for row in found]
     zones = []
     labels = _zone_labels()
     for key in labels:
@@ -214,6 +231,9 @@ def tiers(frame, carried=None):
             # a candidate that repeats a confirmed line adds nothing to check
             items = {item: found for item, found in items.items()
                      if not all((_field_text(row), row.subject) in shown for row in found)}
+            if clarity:
+                items = {item: found for item, found in items.items()
+                         if not all(_covered_by_shown(row, shown_rows) for row in found)}
         extra = tuple(TierItem(line, ()) for line in carried.get(key, ()))
         if not items:
             if extra:
@@ -226,7 +246,14 @@ def tiers(frame, carried=None):
         if unnamed:
             label += '（対象未確認）'
         capped = key in dict(_ASIDE_ZONES)
-        listed = list(items.items())[:ASIDE_CAP] if capped else list(items.items())
+        ordered = list(items.items())
+        if clarity and key == 'unverified':
+            # rows that are only a kind label never lead the list; they still count toward it
+            ordered.sort(key=lambda pair: all(
+                row.kind in ('event', 'event_record')
+                and not any(row.fields.get(field) for field in ('date_text', 'actor', 'service_actor', 'care_detail', 'workflow_status'))
+                for row in pair[1]))
+        listed = ordered[:ASIDE_CAP] if capped else ordered
         zones.append(TierZone(key, label, tuple(
             TierItem(text + (_SUBJECT_MARK if unknown and not unnamed else ''), tuple(found),
                      inline=found[0].kind in _INLINE_KINDS and len(text) <= _INLINE_MAX)
@@ -234,10 +261,13 @@ def tiers(frame, carried=None):
     return tuple(zones)
 
 
-def zone_lines(zones):
+def zone_lines(zones, clarity=False):
     """The zones as summary lines: one line per request, one block per other zone."""
     lines = []
     for zone in zones:
+        if clarity and zone.key == 'unverified' and lines:
+            # the confirmed output sits above one rule line; the original-check rows below it
+            lines.append('─' * 12)
         if zone.key in (_ACTION, _CONDITIONAL):
             lines.extend(f'{zone.label} {item.text}' for item in zone.items)
             continue
@@ -253,14 +283,14 @@ def zone_lines(zones):
     return lines
 
 
-def render_tiered(frame, headline=(), *, carried=None, max_chars=None, max_bytes=None):
+def render_tiered(frame, headline=(), *, carried=None, max_chars=None, max_bytes=None, clarity=False):
     """``(lines, zones)`` of the tiered summary: the headline, then the zones' lines.
 
     Returns the frame's legacy lines and no zones when it holds no rows or a line exceeds the budget."""
     if not frame.fits or not frame.groups:
         return list(frame.legacy_lines), ()
-    zones = tiers(frame, carried)
-    lines = [*headline, *zone_lines(zones)]
+    zones = tiers(frame, carried, clarity)
+    lines = [*headline, *zone_lines(zones, clarity)]
     if not _within_budget(lines, max_chars=max_chars, max_bytes=max_bytes):
         return list(frame.legacy_lines), ()
     return lines, zones
