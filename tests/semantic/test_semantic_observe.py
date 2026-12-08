@@ -725,8 +725,11 @@ def test_extract_quality_bad_json_is_not_counted_and_does_not_fail(tmp_path):
         db.save_messages([_message(1), _message(2)])
         db.artifact_add("extract_llm", "{broken", project_id=1, message_id=1,
                         model="m", meta=_quality_meta())
-        db.artifact_add("extract_llm", json.dumps({"meds": [{"name": "合成"}]}),
-                        project_id=1, message_id=2, model="m", meta="{broken")
+        with db.db:
+            db.db.execute(
+                "INSERT INTO artifacts(kind,project_id,message_id,content,model,meta,created_at)"
+                " VALUES('extract_llm',1,2,?,'m','{broken',?)",
+                (json.dumps({"meds": [{"name": "合成"}]}), time.time()))
         out = semantic_observe._extract_quality_observation(db.db, 14, now=time.time())
         assert out["groups"] == []
 
