@@ -61,6 +61,16 @@ HEARTBEAT_S = 5
 # and the command intakes are never interrupted.
 DRAIN_CAP_S = 600
 STOP_GRACE_S = 10
+# The connector and its accepted work get this long once owned children end.
+CONNECTOR_DRAIN_S = 30
+# Child work gets the drain cap plus its TERM/KILL grace, then the connector
+# its 30 s. Past this one deadline the process must abandon stuck owned work
+# rather than keep standalone.lock forever.
+DRAIN_TOTAL_CAP_S = DRAIN_CAP_S + STOP_GRACE_S + CONNECTOR_DRAIN_S
+# While a child the drain never interrupts is alive, the deadline moves to the
+# update's own CRON_TIMEOUT_S bound instead (cmd/cmd_int have no wrapper: this
+# is their only bound). It stays inside the service stop timeout (3660 s).
+UNINTERRUPTED_DRAIN_CAP_S = CRON_TIMEOUT_S + STOP_GRACE_S + CONNECTOR_DRAIN_S
 # A marker without its live writer is re-checked at most this often.
 MARKER_PROBE_S = 60
 SCHEDULE_FILE = "standalone-schedule.json"
@@ -605,8 +615,21 @@ class Runtime(RestartCoordination):
             return True
         if row["kind"] == "background":
             return updating or self.restarting
-        return (self.restarting and job in self.scheduled and job != "update"
+        return (self.restarting and self._interruptible(job)
                 and now - self.restart_since >= DRAIN_CAP_S)
+
+    def _interruptible(self, job):
+        """A restart drain may stop this job; `update` and the command intakes run to the end."""
+        return _is_background(job) or (job in self.scheduled and job != "update")
+
+    def drain_hold_until(self, started):
+        """Monotonic time a restart drain started at `started` waits for owned
+        children: the common cap, or the uninterrupted cap (less the
+        connector's share) while an uninterruptible child is alive."""
+        alive = (*self.children, *self.orphan_candidates)
+        if all(self._interruptible(job) for job in alive):
+            return started + DRAIN_TOTAL_CAP_S
+        return started + UNINTERRUPTED_DRAIN_CAP_S - CONNECTOR_DRAIN_S
 
     @property
     def scheduled(self):
@@ -887,35 +910,96 @@ async def serve(root, cfg, connector=None, *, restart_provision=None):
         stopping = asyncio.Event()
         registered = []
         worker = None
+        drain_started = None
+        held_at = None
+
+        def hold_until(started):
+            # Remember the last time an uninterruptible child held the drain.
+            nonlocal held_at
+            until = runtime.drain_hold_until(started)
+            if until > started + DRAIN_TOTAL_CAP_S:
+                held_at = time.monotonic()
+            return until
 
         async def drain():
+            """Wait for owned work under one bound, then free the singleton.
+
+            Closing the restart transport and owned children get
+            runtime.drain_hold_until: `update` and cmd/cmd_int are never
+            interrupted, so while one lives that is the uninterrupted cap.
+            The connector and its accepted work then share the common
+            deadline, or CONNECTOR_DRAIN_S once a held child ends past it. Work still running at its bound is abandoned with
+            os._exit so the OS frees standalone.lock."""
+            started = time.monotonic() if drain_started is None else drain_started
+            deadline = started + DRAIN_TOTAL_CAP_S
+            timed_out = False
             runtime.restarting = True
             runtime.native_admission.close()
             runtime.delivery_admission.close()
             try:
-                await runtime._close_restart_transport()
-                while runtime.children or runtime.orphan_candidates or runtime.identity_probe:
-                    with suppress(OSError):
-                        runtime.tick(draining=True)
-                    await asyncio.sleep(1)
-            finally:
-                stopping.set()
+                closing = asyncio.create_task(runtime._close_restart_transport())
+                next_tick = time.monotonic()
                 try:
-                    if worker is not None:
+                    while (not closing.done() or runtime.children or runtime.orphan_candidates
+                           or runtime.identity_probe):
+                        hold = hold_until(started)
+                        if time.monotonic() >= hold:
+                            timed_out = True
+                            break
+                        if time.monotonic() >= next_tick and (
+                                runtime.children or runtime.orphan_candidates or runtime.identity_probe):
+                            next_tick = time.monotonic() + 1
+                            with suppress(OSError):
+                                runtime.tick(draining=True)
+                        step = 1 if closing.done() else 0.05
+                        await asyncio.sleep(min(step, max(0.0, hold - time.monotonic())))
+                finally:
+                    if not closing.done():
+                        closing.cancel()
+                if not timed_out:
+                    closing.result()
+            finally:
+                if held_at is not None and held_at > deadline:
+                    # A held child outlived the common deadline: the
+                    # connector keeps its own share after it.
+                    deadline = min(time.monotonic() + CONNECTOR_DRAIN_S,
+                                   started + UNINTERRUPTED_DRAIN_CAP_S)
+                stopping.set()
+                worker_done = worker is None
+
+                def note_worker_done():
+                    nonlocal worker_done
+                    if not worker_done and worker.done():
                         try:
-                            await asyncio.wait_for(worker, timeout=30)
-                        except asyncio.TimeoutError:
-                            log("connector_stop_timeout")
+                            worker.result()
                         except (Exception, asyncio.CancelledError) as exc:
                             log("connector_ended", code=_error_code(exc), stopping=True)
+                        worker_done = True
+                    return worker_done
+
+                try:
+                    if worker is not None and not note_worker_done():
+                        wait_s = min(CONNECTOR_DRAIN_S, max(0.0, deadline - time.monotonic()))
+                        if wait_s > 0:
+                            await asyncio.wait({worker}, timeout=wait_s)
+                        if not note_worker_done():
+                            log("connector_stop_timeout")
+                            worker.cancel()
                 finally:
                     # A cancelled waiter is not proof that its owned work ended.
                     while True:
                         native = runtime.native_admission.snapshot()
                         delivery = runtime.delivery_admission.snapshot()
-                        if not native["queued"] and not native["running"] and not delivery["active_passes"]:
+                        if (note_worker_done() and not native["queued"] and not native["running"]
+                                and not delivery["active_passes"]):
                             break
-                        await asyncio.sleep(0.05)
+                        if time.monotonic() >= deadline:
+                            timed_out = True
+                            break
+                        await asyncio.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
+                    if timed_out:
+                        log("connector_drain_timeout")
+                        os._exit(1)
                     if runtime._delivery_identity is not None:
                         runtime.delivery_admission.end_connector(runtime._delivery_identity)
                         runtime._delivery_identity = None
@@ -959,6 +1043,11 @@ async def serve(root, cfg, connector=None, *, restart_provision=None):
                         runtime.connector_started(now)
                 if runtime.tick():
                     break
+                if runtime.restarting:
+                    if drain_started is None:
+                        drain_started = time.monotonic()
+                    elif time.monotonic() >= hold_until(drain_started):
+                        break
                 runtime._respond_restart_planning(restart_provision)
                 await asyncio.sleep(1)
         finally:
