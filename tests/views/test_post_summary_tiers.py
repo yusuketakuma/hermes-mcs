@@ -256,6 +256,14 @@ def test_points_stand_in_only_for_a_missing_summary_and_repeat_once(tmp_path):
         '合成の概要', '🌡 測定: 体温 37.1℃']
 
 
+def test_a_summary_that_itself_starts_with_the_points_heading_is_not_dropped(tmp_path):
+    body = '合成です。咳があります。'
+    llm = {'summary': '要点: 咳', 'symptoms': [{'text': '咳', 'evidence': '咳があります'}]}
+    lines = _lines(tmp_path, body, llm, tiered=True, clarity=True)
+    assert lines[0] == '要点: 咳'
+    assert any(line.startswith('🩺 状態') and '咳' in line for line in lines)
+
+
 def test_the_same_post_keeps_layout_9_wording_and_uses_clarity_wording_on_layout_11(tmp_path):
     body = '合成です。受診かもしれません。'
     llm = {'event_records': [{'kind': 'exam', 'evidence': '受診かもしれません', 'unverified': True}]}

@@ -14,12 +14,16 @@
     "公開チャンネルと種別を確認できなかったチャンネルはイベントログに記録するだけで、診断画面（mcs_setup check の「注意」）にはまだ出ません。",
     "外部共有保留の再開では、同じパートの新しい started 記録を古い held 結果で上書きせず、配送不能が証明できないパートは unknown として調査対象に残します。受領の再公開も最新の result に対応する receipt だけを使います。さらに、古い外部共有拒否が新しい unknown を上書きしないようにし、外部共有解除後に従属パートを誤って再送しないよう、file_group の停滞だけを個別に通常状態へ戻します。",
     "Slack の操作結果表示では、結果ファイルの読み込み中に経路が閉じた場合も送信直前に同じ経路権限を再確認します。測定ビューでは経路確認後に有効期限を再判定し、期限切れの内容は送信しません。",
-    "ページ送りボタンの二重クリックでは、最初のクリックですでに目的ページへ移っている場合を stale_ui ではなく同じ操作の重複として吸収します。ページが変わった古い操作はこれまでどおり stale_ui で拒否します。"
+    "ページ送りボタンの二重クリックでは、最初のクリックですでに目的ページへ移っている場合を stale_ui ではなく同じ操作の重複として吸収します。ページが変わった古い操作はこれまでどおり stale_ui で拒否します。",
+    "終了済みの通知を掃除するときも、外部共有などで保留中のパートを持つ通知は削除しません。経路移動で作り直すのは未送信と証明できる通知だけで、新しい started が古い結果より後にある配送不明の試行は削除せず、受領は journal の記録時刻順で対応付けます。"
   ],
   "refs": [
     "adapters/slack/actions.py",
     "adapters/slack/delivery.py",
     "adapters/common/worker_parts.py",
-    "mcs/notify/notify_actions.py"
+    "mcs/notify/notify_actions.py",
+    "adapters/common/journal.py",
+    "mcs/notify/notify_card_maintenance.py",
+    "mcs/notify/notify_card_notices.py"
   ]
 }

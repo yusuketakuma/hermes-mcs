@@ -28,6 +28,7 @@ class TierZone:
     label: str
     items: tuple[TierItem, ...]
     more: int = 0        # items past the zone's cap, counted but not listed
+    total: int | None = None   # pre-consolidation item count when the screen needs it
 
 
 # Zones in reading order: what to do, what changed, then what is not a confirmed statement about the patient.
@@ -65,7 +66,7 @@ _OTHER_SUBJECT = {'family': '(対象:家族)', 'other': '(対象:本人以外)'}
 _EVENT_DETAIL_FIELDS = ('date_text', 'actor', 'service_actor', 'care_detail', 'workflow_status')
 _POINT_HEADING = '要点: '
 _POINT_SEPARATOR = ' / '
-_COMPARE_DROP = re.compile(r'[\s　、。・/／()（）:：\[\]「」]+')
+_COMPARE_DROP = re.compile(r'[\s　、。・()（）:：\[\]「」]+')
 _NEGATED_WORD = re.compile(r'(なし|ない|ありません|ません|消失)(?:[。、）)]|$)')
 _FAMILY_WORD = re.compile(r'長女|長男|次女|次男|息子|娘|妻|夫|母|父|家族|親族|兄弟|姉|妹')
 _OTHER_SUBJECT_WORD = re.compile(r'本人以外|ほかの方|他人')
@@ -248,11 +249,14 @@ def _point_covered(point, rows):
             continue
         text = _compare_text(_field_text(row))
         at = text.find(normalized) if text else -1
-        if at >= 0:
+        while at >= 0:
+            left = text[at - 1:at] if at else ''
             following = text[at + len(normalized):at + len(normalized) + 1]
-            if normalized[-1:].isdigit() and following in '.0123456789':
-                continue
-            return True
+            inside = (normalized[:1].isdigit() and left in '.0123456789') or (
+                normalized[-1:].isdigit() and following and following in '.0123456789')
+            if not inside:
+                return True
+            at = text.find(normalized, at + 1)
     return False
 
 
@@ -363,7 +367,8 @@ def tiers(frame, carried=None, clarity=False):
                              and not text.startswith('ほか: ')
                              and not (clarity and key in ('unverified', 'others') and _label_only_event(found, key))))
             for (text, unknown), found in listed) + extra,
-            more=hidden_details + len(ordered) - len(listed)))
+            more=hidden_details + len(ordered) - len(listed),
+            total=item_count + len(extra)))
     return tuple(zones)
 
 
@@ -389,14 +394,15 @@ def zone_lines(zones, clarity=False):
     return lines
 
 
-def render_tiered(frame, headline=(), *, carried=None, max_chars=None, max_bytes=None, clarity=False, point_items=None):
+def render_tiered(frame, headline=(), *, carried=None, max_chars=None, max_bytes=None, clarity=False, point_items=None,
+                  point_headline=True):
     """``(lines, zones)`` of the tiered summary: the headline, then the zones' lines.
 
     Returns the frame's legacy lines and no zones when it holds no rows or a line exceeds the budget."""
     if not frame.fits or not frame.groups:
         return list(frame.legacy_lines), ()
     zones = tiers(frame, carried, clarity)
-    if clarity:
+    if clarity and point_headline:
         headline = _filtered_point_headline(headline, zones, point_items)
     lines = [*headline, *zone_lines(zones, clarity)]
     if not _within_budget(lines, max_chars=max_chars, max_bytes=max_bytes):

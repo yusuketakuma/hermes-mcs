@@ -172,6 +172,46 @@ def test_point_matching_does_not_stop_inside_a_number():
     assert lines[0] == '要点: 体温37'
 
 
+def test_point_dates_keep_their_slash_in_duplicate_matching():
+    body = '合成です。12/3に訪問予定です。'
+    lines = _headline_lines({'event_records': [
+        {'kind': 'visit', 'status': 'planned', 'date_text': '12/3', 'evidence': '12/3に訪問予定です'}]},
+        body, ['訪問 1/23'])
+    assert lines[0] == '要点: 訪問 1/23'
+
+
+def test_fraction_dose_is_not_covered_by_a_whole_tablet_count():
+    body = '合成です。薬剤師へ合成薬エーを12錠調剤してください。'
+    lines = _headline_lines({'requests': [
+        {'to': '薬剤師', 'kind': 'request', 'action': '合成薬エーを12錠調剤',
+         'evidence': '合成薬エーを12錠調剤してください'}]}, body, ['1/2錠'])
+    assert lines[0] == '要点: 1/2錠'
+
+
+def test_numeric_point_matching_checks_the_left_boundary():
+    body = '合成です。薬剤師へ合成薬エーを12錠調剤してください。'
+    lines = _headline_lines({'requests': [
+        {'to': '薬剤師', 'kind': 'request', 'action': '合成薬エーを12錠調剤',
+         'evidence': '合成薬エーを12錠調剤してください'}]}, body, ['2錠'])
+    assert lines[0] == '要点: 2錠'
+
+
+def test_exact_point_ending_in_digits_is_covered():
+    body = '合成です。薬剤師へ連絡先を確認: 1234。'
+    lines = _headline_lines({'requests': [
+        {'to': '薬剤師', 'kind': 'request', 'action': '連絡先を確認: 1234',
+         'evidence': '連絡先を確認: 1234'}]}, body, ['連絡先を確認: 1234'])
+    assert not any(line.startswith('要点:') for line in lines)
+
+
+def test_same_fraction_dose_is_covered():
+    body = '合成です。薬剤師へ合成薬エーを1/2錠調剤してください。'
+    lines = _headline_lines({'requests': [
+        {'to': '薬剤師', 'kind': 'request', 'action': '合成薬エーを1/2錠調剤',
+         'evidence': '合成薬エーを1/2錠調剤してください'}]}, body, ['1/2錠'])
+    assert not any(line.startswith('要点:') for line in lines)
+
+
 def _headline_lines(llm, body, points, clarity=True):
     headline = ['要点: ' + ' / '.join(points)]
     return post_summary_tiers.render_tiered(_frame(llm, body), headline, clarity=clarity)[0]
@@ -278,3 +318,17 @@ def test_longer_points_and_aside_rows_never_drop_out():
                       'evidence': '残薬を確認してください'}]}
     lines = _headline_lines(llm, body, ['痛み止めを増量', '残薬を確認し医師へ報告', 'めまいで転倒し救急搬送'])
     assert lines[0] == '要点: 痛み止めを増量 / 残薬を確認し医師へ報告 / めまいで転倒し救急搬送'
+
+
+def test_screen_zone_total_counts_items_before_consolidation():
+    body = '合成です。受診かもしれません。介護かもしれません。訪問かもしれません。'
+    frame = _frame({'event_records': [
+        {'kind': 'exam', 'evidence': '受診かもしれません', 'unverified': True},
+        {'kind': 'care', 'evidence': '介護かもしれません', 'unverified': True},
+        {'kind': 'visit', 'evidence': '訪問かもしれません', 'unverified': True}]}, body)
+    _, zones = post_summary_tiers.render_tiered(frame, clarity=True)
+    zone = next(zone for zone in zones if zone.key == 'unverified')
+    assert len(zone.items) == 1 and zone.total == 3
+    import local_chat_view  # noqa: PLC0415
+    record = next(row for row in local_chat_view._summary_zones(zones, body) if row['key'] == 'unverified')
+    assert len(record['items']) == 1 and record['total'] == 3
