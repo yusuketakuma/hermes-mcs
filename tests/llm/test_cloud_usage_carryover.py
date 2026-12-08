@@ -7,6 +7,7 @@ import json
 import pytest
 
 import cloud_policy as c
+import cloud_usage_accounting
 import cloud_usage_record
 import cloud_usage_tally
 from ledger import Ledger
@@ -112,3 +113,33 @@ def test_maintenance_removes_carryover_only_after_every_entry_ages_out(tmp_path,
                               (c.CARRYOVER_KIND, "not json", "", "{}", cutoff - 10))
         assert history_retention._prune_cloud_usage(ledger.db, cutoff) == 1
         assert len(ledger.artifacts(c.CARRYOVER_KIND)) == 2, "the mixed row and the unreadable row stay"
+
+
+@pytest.mark.parametrize("content", [
+    json.dumps({"schema": c.CARRYOVER_KIND, "entries": []}),
+    json.dumps({"schema": c.CARRYOVER_KIND, "entries": ""}),
+    json.dumps({"schema": "other", "entries": [{"at": 1, "provider": "anthropic", "requests": 1,
+                                                 "cost_usd": "1", "settled": True}]}),
+    json.dumps({"schema": c.CARRYOVER_KIND, "entries": [{"at": 1, "provider": "anthropic", "requests": 1,
+                                                          "cost_usd": "-1", "settled": True}]}),
+])
+def test_maintenance_keeps_malformed_carryover_that_stops_sending(tmp_path, now, content):
+    """A broken carry-over keeps stopping cloud sends; ageing out must not quietly lift the stop."""
+    import history_retention
+    with closing(Ledger(str(tmp_path / "synthetic.db"))) as ledger:
+        cutoff = now - history_retention.CLOUD_USAGE_KEEP_S
+        with ledger.db:
+            ledger.db.execute("INSERT INTO artifacts(kind,content,model,meta,created_at) VALUES(?,?,?,?,?)",
+                              (c.CARRYOVER_KIND, content, "", "{}", cutoff - 10))
+        _carry(ledger, [{"at": cutoff - 10, "provider": "anthropic", "requests": 1, "cost_usd": "1",
+                         "settled": True}], cutoff - 10)
+        broken = ledger.db.execute("SELECT MIN(artifact_id) FROM artifacts WHERE kind=?",
+                                   (c.CARRYOVER_KIND,)).fetchone()[0]
+        assert broken not in cloud_usage_accounting.expired_carryover_ids(ledger.db, cutoff)
+        with pytest.raises(c.AnthropicError) as stopped:
+            c.carryover_entries(ledger.db, 0)
+        assert stopped.value.detail == "carryover_invalid"
+        assert history_retention._prune_cloud_usage(ledger.db, cutoff) == 1, "the valid expired row still goes"
+        assert [row[0] for row in ledger.db.execute("SELECT artifact_id FROM artifacts WHERE kind=?",
+                                                    (c.CARRYOVER_KIND,))] == [broken]
+        assert c.budget_block_reason(ledger, _cfg()) == "pricing_unverified"

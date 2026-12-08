@@ -271,41 +271,49 @@ def carryover_providers():
     return frozenset(definition["provider"] for definition in PRICE_DEFINITIONS.values())
 
 
+def _carryover_rows(content, providers):
+    """One carry-over artifact as (at, provider, requests, cost, settled) rows; any malformed part fails closed."""
+    document = strict_json(content) if isinstance(content, str) else None
+    # The reset writes an artifact only when it carries something, so an empty list is malformed too.
+    if not isinstance(document, dict) or document.get("schema") != CARRYOVER_KIND \
+            or not isinstance(document.get("entries"), list) or not document["entries"]:
+        raise AnthropicError("pricing_unverified", "carryover_invalid")
+    rows = []
+    for entry in document["entries"]:
+        if (not isinstance(entry, dict) or set(entry) != _CARRYOVER_FIELDS
+                or type(entry["at"]) not in (int, float) or not math.isfinite(entry["at"])
+                or entry["provider"] not in providers or type(entry["settled"]) is not bool
+                or type(entry["requests"]) is not int or entry["requests"] < 0):
+            raise AnthropicError("pricing_unverified", "carryover_invalid")
+        try:
+            cost = _decimal(entry["cost_usd"])
+        except ValueError:
+            raise AnthropicError("pricing_unverified", "carryover_invalid") from None
+        rows.append((entry["at"], entry["provider"], entry["requests"], cost, entry["settled"]))
+    return rows
+
+
 def carryover_entries(db, since):
     """Carried totals at or after ``since`` as (at, provider, requests, cost, settled); malformed rows fail closed."""
     providers = carryover_providers()
     entries = []
     for (content,) in db.execute("SELECT content FROM artifacts WHERE kind=? ORDER BY artifact_id", (CARRYOVER_KIND,)):
-        document = strict_json(content) if isinstance(content, str) else None
-        if not isinstance(document, dict) or document.get("schema") != CARRYOVER_KIND \
-                or not isinstance(document.get("entries"), list):
-            raise AnthropicError("pricing_unverified", "carryover_invalid")
-        for entry in document["entries"]:
-            if (not isinstance(entry, dict) or set(entry) != _CARRYOVER_FIELDS
-                    or type(entry["at"]) not in (int, float) or not math.isfinite(entry["at"])
-                    or entry["provider"] not in providers or type(entry["settled"]) is not bool
-                    or type(entry["requests"]) is not int or entry["requests"] < 0):
-                raise AnthropicError("pricing_unverified", "carryover_invalid")
-            try:
-                cost = _decimal(entry["cost_usd"])
-            except ValueError:
-                raise AnthropicError("pricing_unverified", "carryover_invalid") from None
-            if entry["at"] >= since:
-                entries.append((entry["at"], entry["provider"], entry["requests"], cost, entry["settled"]))
+        entries.extend(row for row in _carryover_rows(content, providers) if row[0] >= since)
     return entries
 
 
 def expired_carryover_ids(db, cutoff):
-    """Carry-over artifacts whose every entry predates ``cutoff``; unreadable ones stay (they fail closed)."""
+    """Carry-over artifacts whose every entry predates ``cutoff``; malformed ones stay (they fail closed)."""
+    providers = carryover_providers()
     expired = []
     for artifact_id, content in db.execute("SELECT artifact_id,content FROM artifacts WHERE kind=?",
                                            (CARRYOVER_KIND,)):
         try:
-            entries = strict_json(content)["entries"]
-            if all(type(entry["at"]) in (int, float) and entry["at"] < cutoff for entry in entries):
-                expired.append(artifact_id)
-        except (TypeError, ValueError, KeyError, RecursionError):
+            rows = _carryover_rows(content, providers)
+        except (AnthropicError, ValueError, RecursionError):
             continue
+        if all(row[0] < cutoff for row in rows):
+            expired.append(artifact_id)
     return expired
 
 
