@@ -479,6 +479,21 @@ def _retry_signal_changed(progress, cfg=None):
     return bool(cfg is not None and progress.get("retry_model") != local_llm.resolve(cfg)[1])
 
 
+def _reopened(row, cfg):
+    """Clear exactly the failure state of a row whose retry signal belongs to older code or model.
+
+    The row is reopened once by the unit that binds it; every later save starts from this clean
+    state, so a hold or wait cannot reopen it again and a new failure counts from one."""
+    if not row.get("failure") or not _retry_signal_changed(row, cfg):
+        return row
+    cleared = {key: value for key, value in row.items()
+               if key not in ("failure", "held", "attempts", "failure_at", "next_try")}
+    cleared.update(checks=patient_context_refresh_state._checks(),
+                   retry_generation=patient_context_refresh_state.RETRY_GENERATION,
+                   retry_model=local_llm.resolve(cfg)[1])
+    return cleared
+
+
 def _ready(progress, now, cfg=None):
     if progress.get("failure") and _retry_signal_changed(progress, cfg):
         return True                         # a held failure may be fixed by the new code/model

@@ -586,7 +586,7 @@ def test_mode_off_after_cloud_adoption_reuses_scan_without_rescanning(runtime, r
     # The completed cloud scan is input evidence under the local route. Only the
     # overview may be regenerated; neither scan nor paid scan request is repeated.
     assert readiness.context_view_input(ledger.db, 1, cfg=cfg)
-    assert not _local_sources(local_calls)
+    assert not local_calls
     assert len(posts) == count and _usage(ledger) == paid
     replaced = {rid for rid, _ in _dispositions(ledger)}
     assert not (set(scans) & replaced)
@@ -1890,8 +1890,6 @@ def test_replaced_failed_cloud_scan_is_not_resent_when_cloud_returns(runtime, re
     """A failed cloud scan replaced locally stays replaced across off -> on."""
     ledger, clock, local_calls = runtime
     cfg, _ = real_cloud
-    # This test isolates scan replacement: no overview lane may create a paid summary request.
-    cfg['extract']['patient_context']['publication'] = False
     sent = _unusable_scan(runtime, cfg, monkeypatch, 'patient_context_invalid_items')
     for _ in range(cloud_request_guard.FAILED_SEND_BILLED_LIMIT + 2):
         outcome = step(runtime, cfg=cfg)
@@ -1909,14 +1907,24 @@ def test_replaced_failed_cloud_scan_is_not_resent_when_cloud_returns(runtime, re
     clock.wall += quota.INTERVAL
     clock.mono += quota.INTERVAL
     _drain(runtime, cfg)
+    off_replaced = _dispositions(ledger)
+    off_new = off_replaced[len(replaced):]
+    reserve_units = {meta['reservation_id']: meta['unit_key'] for meta in (
+        json.loads(row['meta']) for row in ledger.artifacts('cloud_usage_reserve'))}
+    # The only added replacement is the off-phase local overview superseding the completed
+    # cloud summary request. It is not a scan resend and must already be recorded before cloud on.
+    assert off_new and [reserve_units[rid] for rid, _ in off_new] == ['summary']
+    reserve_count = len(ledger.artifacts('cloud_usage_reserve'))
     cfg['cloud_llm']['mode'] = 'on'
     clock.wall += quota.INTERVAL
     clock.mono += quota.INTERVAL
     outcomes = _drain(runtime, cfg)
     assert not [outcome for outcome in outcomes if outcome.get('cloud_refusal') == 'result_missing']
     assert len([payload for payload in sent if 'source' in payload]) == scan_posts
-    assert _usage(ledger)[:len(paid)] == paid and _dispositions(ledger) == replaced
+    assert len(ledger.artifacts('cloud_usage_reserve')) == reserve_count
+    assert _usage(ledger)[:len(paid)] == paid and _dispositions(ledger) == off_replaced
     assert _scan_rows(ledger) == scan_rows
+    assert readiness.context_view_input(ledger.db, 1, cfg=cfg)
 
 def test_paid_scan_unsupported_remnant_completes_without_local_replacement(runtime, real_cloud, monkeypatch):
     """A paid cloud scan gets the same bounded repair and partial acceptance as a local scan."""

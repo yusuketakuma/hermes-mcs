@@ -1939,7 +1939,7 @@ def test_quality_held_scan_reopens_once_but_does_not_publish_without_quality_pas
     result = step(runtime)
     assert (result['status'], result['lane'], result.get('reason')) == ('deferred', 'A', 'summary_quality_held'), result
     progress = document(led, patient_context_refresh_state.PROGRESS)
-    assert progress['failure'] == 'patient_context_length_stop'
+    assert 'failure' not in progress and 'held' not in progress and 'attempts' not in progress
     assert progress['retry_generation'] == patient_context_refresh_state.RETRY_GENERATION
     assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG) is None
 
@@ -1957,6 +1957,87 @@ def test_quality_held_scan_reopens_once_but_does_not_publish_without_quality_pas
     clock.mono += delta
     finish(runtime)
     assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG) is not None
+
+
+def _stale_lane_a_failure(led, clock):
+    progress = document(led, patient_context_refresh_state.PROGRESS)
+    progress.update(failure='patient_context_length_stop', held=True, attempts=5,
+                    next_try=clock.wall + 3600, retry_generation=patient_context_refresh_state.RETRY_GENERATION - 1,
+                    retry_model='synthetic-old')
+    with led.db:
+        patient_context_refresh_state._replace(led, patient_context_refresh_state.PROGRESS, 1, progress, {})
+
+
+def _require_quality_recheck(led):
+    row = led.db.execute('SELECT artifact_id,meta FROM artifacts WHERE kind=? AND project_id=1 '
+                         'ORDER BY artifact_id DESC LIMIT 1', (patient_context_refresh_state.KIND,)).fetchone()
+    meta = json.loads(row['meta'])
+    meta.pop('quality_audit_key', None)
+    led.db.execute('UPDATE artifacts SET meta=? WHERE artifact_id=?', (json.dumps(meta), row['artifact_id']))
+    led.db.commit()
+
+
+@pytest.mark.parametrize('blocker', ['quality', 'generation'])
+def test_reopened_failure_is_not_reopened_by_unavailable_quality_or_generation_wait(runtime, monkeypatch, blocker):
+    led, clock, _ = runtime
+    import patient_context_quota as quota
+    seed(led)
+    finish(runtime)
+    _require_quality_recheck(led)
+    _stale_lane_a_failure(led, clock)
+    if blocker == 'quality':
+        monkeypatch.setattr(patient_context_quality_controller, '_quality_step',
+                            lambda *a, **k: (_ for _ in ()).throw(patient_context_refresh_state.Deferred('patient_summary_quality_lock')))
+        expected = 'summary_quality_unavailable:patient_summary_quality_lock'
+    else:
+        monkeypatch.setattr('patient_context_quota.reserve_tx', lambda *a, **k: {
+            'allowed': False, 'reason': 'patient_context_generation_interval', 'next_at': clock.wall + quota.INTERVAL})
+        expected = 'patient_context_generation_interval'
+    result = step(runtime)
+    assert (result['status'], result['lane'], result.get('reason')) == ('deferred', 'A', expected), result
+    result = step(runtime)
+    assert (result['status'], result.get('reason')) == ('deferred', 'patient_context_waiting'), result
+    assert 'lane' not in result, result
+
+
+def test_reopened_failure_counts_a_new_failure_from_one(runtime, monkeypatch):
+    led, clock, _ = runtime
+    seed(led)
+    finish(runtime)
+    monkeypatch.setattr(context_refresh.local_llm, 'resolve', lambda cfg: ('http://invalid.test', 'synthetic-next'))
+    _stale_lane_a_failure(led, clock)
+    original = context_refresh.local_llm.admitted_chat
+    def fail_summary(*args, **kwargs):
+        payload = json.loads(args[1])
+        if 'reports' in payload:
+            return {'status': 200, 'finish_reason': 'length', 'text': '{}'}
+        return original(*args, **kwargs)
+    monkeypatch.setattr(context_refresh.local_llm, 'admitted_chat', fail_summary)
+    result = step(runtime)
+    assert (result['status'], result['lane'], result.get('reason')) == ('failed', 'A', 'patient_context_length_stop'), result
+    progress = document(led, patient_context_refresh_state.PROGRESS)
+    assert progress['attempts'] == 1 and progress['next_try'] - progress['last_attempt'] == 600
+    assert progress['retry_model'] == 'synthetic-next'
+
+
+def test_reopened_scan_failure_is_not_reopened_by_an_audit_hold(runtime, monkeypatch):
+    led, clock, _ = runtime
+    seed(led)
+    _prepare_summary(runtime)
+    row = led.db.execute('SELECT artifact_id,content FROM artifacts WHERE kind=? AND project_id=1 '
+                         'ORDER BY artifact_id DESC LIMIT 1', (patient_context_refresh_state.SCAN,)).fetchone()
+    scan = json.loads(row['content'])
+    scan.update(failure='patient_context_audit_mismatch', held=True, attempts=5, audited=False,
+                next_try=clock.wall + 3600, retry_generation=patient_context_refresh_state.RETRY_GENERATION - 1,
+                retry_model='synthetic-old')
+    led.db.execute('UPDATE artifacts SET content=? WHERE artifact_id=?', (json.dumps(scan), row['artifact_id']))
+    led.db.commit()
+    monkeypatch.setattr(patient_context_quality_controller, '_quality_step', lambda *a, **k: ('held', None))
+    result = step(runtime)
+    assert (result['status'], result['lane'], result.get('reason')) == ('deferred', 'C', 'source_quality_held'), result
+    result = step(runtime)
+    assert (result['status'], result.get('reason')) == ('deferred', 'patient_context_waiting'), result
+    assert 'lane' not in result, result
 
 
 def test_scan_acceptance_keeps_the_pre_f_contract_for_supported_answers():
