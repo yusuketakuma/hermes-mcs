@@ -90,7 +90,8 @@ class _Unit:
         self.lane = claim.lane
         self.snapshot = snapshot
         self.source_keys = claim.source_keys
-        self.progress = claim.progress
+        self.progress = (patient_context_refresh_readiness._reopened(claim.progress, cfg)
+                         if claim.lane == "A" else claim.progress)
         self.frozen_ver = claim.frozen_ver
         self.frozen_scan_sig = frozen_scan_sig
         self.generation_plan = claim.generation_plan

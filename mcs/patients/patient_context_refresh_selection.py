@@ -475,7 +475,7 @@ def _lane_scopes(sel, reader, pid, snapshot, progress, pending, source_keys, obs
     scans = observed["scans"]
     summary_keys = [context_plan.source_key(source) for source in snapshot['sources']
         if not context_plan.source_usable(source)
-        or patient_context_refresh_sources._scan_usable(scans.get(context_plan.source_key(source), {}))]
+        or patient_context_refresh_sources._scan_publishable(scans.get(context_plan.source_key(source), {}))]
     if summary_keys or not snapshot['sources']:
         summary_keys = summary_keys or None
         if summary_keys == source_keys:

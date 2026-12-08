@@ -463,7 +463,7 @@ def test_scan_quality_proof_reuses_one_snapshot_enumeration(runtime, cloud):
         finally:
             led.db.set_trace_callback(None)
         assert led.db.in_transaction and all(actual[mid]['audited'] for mid in (1, 2, 3))
-        assert sum(sql.startswith('SELECT message_id,content,meta, ')
+        assert sum(sql.startswith('SELECT artifact_id,message_id,content,meta, ')
                    and "FROM artifacts WHERE kind=" in sql for sql in statements) == 1
         assert sum(sql.startswith('SELECT meta, CASE WHEN json_valid(content)') for sql in statements) == 1
         assert sum(sql.startswith('SELECT artifact_id,meta,CASE WHEN json_valid(meta)') for sql in statements) == 1

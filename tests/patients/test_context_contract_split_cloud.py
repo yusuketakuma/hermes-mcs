@@ -70,4 +70,8 @@ def test_cloud_scan_is_bound_to_its_provider_and_scan_contract(runtime, cloud, m
         route['provider'] = {**route['provider'], 'prompt': '0' * 16}
     else:
         route['contract'] = {**route['contract'], 'facts': 3}
-    assert sources._current_scans(led.db, 1, snapshot['sources'], route, cfg=CFG) == {}
+    scans = sources._current_scans(led.db, 1, snapshot['sources'], route, cfg=CFG)
+    if mutation == 'provider':
+        assert scans, 'a complete scan is reusable across producers under the same scan contract'
+    else:
+        assert scans == {}

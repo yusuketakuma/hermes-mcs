@@ -177,20 +177,26 @@ def _work_sources(u):
     Returns the pass's result when the chosen source is gone, else None."""
     ledger, cfg, pid, lane, snapshot, meta = u.ledger, u.cfg, u.pid, u.lane, u.snapshot, u.meta
     scans = patient_context_refresh_sources._current_scans(ledger.db, pid, snapshot["sources"], snapshot["route"], cfg=cfg)
-    for candidate in snapshot["sources"]:
-        if not context_plan.source_usable(candidate):
-            continue
+    usable_sources = [candidate for candidate in snapshot["sources"] if context_plan.source_usable(candidate)]
+    def reopened_failure(candidate):
+        stored = scans.get(context_plan.source_key(candidate), {})
+        return bool(stored.get("failure")
+                    and patient_context_refresh_readiness._retry_signal_changed(stored, cfg))
+    # A reopened failure is retried before the patient's never-tried backlog; the
+    # source order inside each of those two groups is unchanged, so new arrivals keep it.
+    ordered = sorted(usable_sources, key=lambda candidate: 0 if reopened_failure(candidate) else 1)
+    for candidate in ordered:
         stored = scans.get(context_plan.source_key(candidate), {})
         cloud_pending = (lane == "B" and patient_context_refresh_readiness._needs_cloud_scan(
             stored, u.mode == "on"))
-        if not patient_context_refresh_readiness._ready({} if cloud_pending else stored, u.now):
+        if not patient_context_refresh_readiness._ready({} if cloud_pending else stored, u.now, cfg):
             continue
         if (lane == "B" and (not stored.get("complete") or cloud_pending)) or (
                 lane == "C" and stored.get("complete") and not stored.get("audited")):
             meta["source_sig"] = context_plan.source_signature(candidate)
             meta["original_source_sig"] = context_plan.original_source_signature(candidate)
             meta["source_key"] = context_plan.source_key(candidate)
-            u.saved, u.source = stored, candidate
+            u.saved, u.source = patient_context_refresh_readiness._reopened(stored, cfg), candidate
             u.source = next(context_queries.patient_context_sources(
                 ledger.db, pid, mid=context_plan.source_key(candidate), cfg=cfg), None)
             if u.source is None:
@@ -212,7 +218,8 @@ def _work_scan(u):
     # A legacy partial checkpoint starts the new storage
     # occurrence at zero; retained legacy chunks are not lost.
     if saved.get("source_occurrence_version") != 1:
-        saved = u.saved = {key:value for key,value in saved.items() if key.startswith("_")}
+        saved = u.saved = {key:value for key,value in saved.items()
+                           if key.startswith("_") or key in ("checks", "retry_generation", "retry_model")}
     saved.update(source_occurrence_version=1, source_occurrence=u.selected_occurrence)
     meta.update(source_occurrence_version=1, source_occurrence=u.selected_occurrence,
                 source_binding=u.selected_occurrence["source_binding"])
@@ -306,7 +313,7 @@ def _work_audit(u):
         result["source_occurrence_version"] = 1
         result["source_occurrence"] = patient_context_refresh_sources._source_occurrence(ledger.db, pid, source)
         staged = patient_context_refresh_sources._source_repair_chunks(
-            ledger.db, pid, source, context_artifacts.quality_binding(snapshot["route"]), accepted)
+            ledger.db, pid, source, context_artifacts.quality_binding(saved.get("_source_meta") or snapshot["route"]), accepted)
         result["_audited_chunk_ids"] = [part["_artifact_id"] for part in staged]
         result["facts"] = [fact for part in staged for fact in part["facts"]][:context_plan.MAX_SOURCE_FACTS]
         result["_chunks_sig"] = accepted["chunks_sig"]

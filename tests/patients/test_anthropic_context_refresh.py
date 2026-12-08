@@ -342,26 +342,28 @@ def test_crossing_midnight_preserves_cloud_publication_and_progress(runtime, clo
 
 
 @pytest.mark.parametrize("mode", ["off", "shadow"])
-def test_cloud_completed_data_is_not_reused_after_route_change(runtime, cloud, mode):
+def test_cloud_completed_scan_is_reused_after_route_change(runtime, cloud, mode):
     led, clock, local_calls = runtime
     seed(led, body="見出しのない完全合成の居住記録。")
     drain(runtime)
     assert not local_calls
+    scan_posts = len([payload for payload in cloud[0] if 'source' in payload])
     cloud[1][0] = mode
-    # the published context stays readable while its backend's request shape is
-    # current; only the rebuild under the new route is due
+    # The published context stays readable, and the completed cloud scan remains
+    # input evidence even though the overview may be regenerated for the new route.
     assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
     snapshot, _, pending = patient_context_refresh_readiness._pending(led.db, 1, CFG)
-    assert pending["A"] and pending["B"]
-    assert not patient_context_refresh_sources._current_scans(led.db, 1, snapshot["sources"], snapshot["route"])
+    assert not pending["B"]
+    assert patient_context_refresh_sources._current_scans(led.db, 1, snapshot["sources"], snapshot["route"])
     clock.wall += 3 * 60 * 60
     clock.mono += 3 * 60 * 60
     drain(runtime)
-    assert local_calls and patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
+    assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
     current = patient_context_refresh_sources._snapshot(led.db, 1, CFG, hydrate=False)
     scans = patient_context_refresh_sources._current_scans(led.db, 1, current['sources'], current['route'])
-    assert scans and all(not scan.get('_provider_contract') for scan in scans.values())
-    assert not patient_context_refresh_state._latest(led.db, patient_context_refresh_state.KIND, 1)[1].get('provider')
+    assert scans and all(scan.get('_provider_contract') for scan in scans.values())
+    assert len([payload for payload in cloud[0] if 'source' in payload]) == scan_posts
+    assert not [payload for payload in local_calls if 'source' in payload]
     assert any(json.loads(row[0]).get('provider') for row in led.db.execute(
         "SELECT meta FROM artifacts WHERE kind=?", (patient_context_refresh_state.SCAN,)))
 

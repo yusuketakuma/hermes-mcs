@@ -232,6 +232,37 @@ def _current_scans(db, pid, sources, route, *, cfg=None, check_quality=True):
     return result
 
 
+def _scan_row_accepts(route, doc, meta):
+    """Accept a scan row across producing backends when its stored outcome is complete.
+
+    Incomplete rows stay producer-bound: their paid or model-specific partial chunks must not
+    become another backend's checkpoint. A complete row is input evidence under the same scan
+    contract, so the current route may read it without sending anything to that producer again."""
+    if context_artifacts.route_accepts(route, meta):
+        return True
+    return bool(isinstance(route, dict) and doc.get("complete") and meta.get("contract") == route.get("contract")
+                and context_artifacts.provenance(meta) is not None)
+
+
+def _scan_piece_accepts(route, meta):
+    """Accept a scan chunk/artifact when its contract and producer identity are valid.
+
+    The caller still requires the scan header's backend binding and unit markers, so this
+    admits exactly the pieces of the selected scan row, regardless of the current route."""
+    return bool(isinstance(route, dict) and meta.get("contract") == route.get("contract")
+                and context_artifacts.provenance(meta) is not None)
+
+
+def _scan_choice_rank(doc, meta, artifact_id=0):
+    """Quality-passed complete scans first, then cloud rows, then newer rows."""
+    return (int(doc.get("audited") is True), int(doc.get("complete") is True), int(meta.get("provider") is not None), artifact_id)
+
+
+
+def _select_scan_row(rows):
+    """Select the readable scan: quality-passed complete rows, then cloud rows, then newer rows."""
+    return max(rows, key=lambda row: _scan_choice_rank(row[1], row[2], row[0]), default=None)
+
 def _binding(meta):
     return context_artifacts.backend_binding(meta)
 
@@ -242,32 +273,31 @@ def _current_scans_snapshot(db, pid, sources, route, *, cfg=None, check_quality=
     prior_failure = False
     by_key = {context_plan.source_key(source): source for source in sources}
     source_failure_kind = patient_context_refresh_state._quality_kind(patient_context_refresh_state.QUALITY_FAIL, {'purpose': 'source'})
-    with closing(db.execute("SELECT message_id,content,meta, "
+    with closing(db.execute("SELECT artifact_id,message_id,content,meta, "
                           "EXISTS(SELECT 1 FROM artifacts f WHERE f.project_id=? AND f.kind=?) "
                           "FROM artifacts WHERE kind=? AND project_id=? AND "
                           + current_meta_pred("meta", target=patient_context_refresh_state.CURRENT_VERSION)
                           + " AND COALESCE(json_extract(CASE WHEN json_valid(meta) THEN meta END,'$.invalidated'),0)=0 ORDER BY artifact_id",
                           (pid, source_failure_kind, patient_context_refresh_state.SCAN, pid))) as rows:
         for row in rows:
-            prior_failure = bool(row[3])
-            doc, meta = loads_dict(row[1]) or {}, loads_dict(row[2]) or {}
-            key = meta.get("source_key", row[0] if row[0] is not None else 0)
+            prior_failure = bool(row[4])
+            doc, meta = loads_dict(row[2]) or {}, loads_dict(row[3]) or {}
+            key = meta.get("source_key", row[1] if row[1] is not None else 0)
             if type(key) not in (int, str):
                 continue
             source = by_key.get(key)
-            if source and meta.get("source_sig") == context_plan.source_signature(source) and context_artifacts.route_accepts(route, meta):
-                prior = stored.get(key)
-                if (prior and prior[1].get("provider") and not meta.get("provider")
-                        and meta.get("local_fallback") is not True):
-                    continue
-                stored[key] = (doc, meta)
+            if source and meta.get("source_sig") == context_plan.source_signature(source) \
+                    and _scan_row_accepts(route, doc, meta):
+                stored.setdefault(key, []).append((row[0], doc, meta))
     result = {}
     for key, source in by_key.items():
-        doc, meta = stored.get(key, ({}, {}))
-        if meta.get("source_sig") == context_plan.source_signature(source) and context_artifacts.route_accepts(route, meta):
-            result[key] = {**doc, "_source_meta":meta,
-                           "_binding": _binding(meta),
-                           **({"_provider_contract": meta["provider"]} if meta.get("provider") else {})}
+        active = _select_scan_row(stored.get(key, []))
+        if active is None:
+            continue
+        _, doc, meta = active
+        result[key] = {**doc, "_source_meta":meta,
+                       "_binding": _binding(meta),
+                       **({"_provider_contract": meta["provider"]} if meta.get("provider") else {})}
     # Coverage and content digests are batched; fact JSON is decoded only
     # when the caller consumes a completed source.
     ranges, units, proofs = {}, {}, {}
@@ -286,7 +316,7 @@ def _current_scans_snapshot(db, pid, sources, route, *, cfg=None, check_quality=
             if type(key) not in (int, str):
                 continue
             source, scan = by_key.get(key), result.get(key, {})
-            if (source and meta.get("source_sig") == context_plan.source_signature(source) and context_artifacts.route_accepts(route, meta)
+            if (source and meta.get("source_sig") == context_plan.source_signature(source) and _scan_piece_accepts(route, meta)
                     and _binding(meta) == scan.get("_binding")
                     and _source_chunk_marker_matches(meta, scan)):
                 proofs.setdefault(key, []).append(patient_context_refresh_state._digest([meta.get("chunk_key"), row[5]]))
@@ -329,7 +359,7 @@ def _current_scans_snapshot(db, pid, sources, route, *, cfg=None, check_quality=
                 if (source and meta.get("invalidated") in (None, False, 0)
                         and meta.get("source_key") == context_plan.source_key(source)
                         and meta.get("source_sig") == context_plan.source_signature(source)
-                        and context_artifacts.route_accepts(route, meta)
+                        and _scan_piece_accepts(route, meta)
                         and _binding(meta) == scan.get("_binding")
                         and _source_chunk_marker_matches(meta, scan)):
                     hydrate_ids.setdefault(context_plan.source_key(source), []).append(row[0])
@@ -362,7 +392,7 @@ def _current_scans_snapshot(db, pid, sources, route, *, cfg=None, check_quality=
                 continue
         if scan.get("accepted_candidate_ref") is not None:
             try:
-                selected = _source_repair_chunks(db, pid, by_key[key], context_artifacts.quality_binding(route), scan["accepted_candidate_ref"],
+                selected = _source_repair_chunks(db, pid, by_key[key], context_artifacts.quality_binding(scan["_source_meta"]), scan["accepted_candidate_ref"],
                                                   occurrence=occurrence)
                 ranges[key] = [chunk["chunk_span"] for chunk in selected if chunk["part"] == 0]
                 scan["_chunks_sig"] = scan["accepted_candidate_ref"]["chunks_sig"]
@@ -476,8 +506,38 @@ def _scan_usable(scan):
     refused it, is held, or whose outcome is unknown keeps it out until that is settled.
     A refusal (``_quality_block``) is settled only by an audit of the same chunks that passes."""
     return bool(scan.get("complete") and not scan.get("failure") and not scan.get("held")
-                and not scan.get("_quality_block")
+                and not scan.get("_quality_block") and not scan.get("_quality_held")
+                and scan.get("quality_state") not in ("held", "failed")
                 and (_scan_ready(scan) or not patient_context_refresh_state.quality_unsettled(scan.get("quality_state"))))
+
+
+def _scan_dropped(scan):
+    """The count of source items a completed scan verifiably left out."""
+    dropped = scan.get("dropped")
+    if not isinstance(dropped, dict):
+        return 0
+    total = 0
+    for key in ("unsupported", "invalid"):
+        value = dropped.get(key, 0)
+        if type(value) is int and value > 0:
+            total += value
+    return total
+
+
+def _scan_publishable(scan):
+    """Whether this source no longer blocks publication, while quality rules stay unchanged.
+
+    A usable scan is publishable. A scan that failed or is held is publishable only
+    as an explicit gap whose facts stay unread. A scan that verifiably dropped part
+    of its items keeps the facts that passed validation, while the display counts
+    the source as unreflected. An incomplete scan with no such settled outcome
+    still blocks publication."""
+    if _scan_usable(scan):
+        return True
+    gap = bool(scan.get("failure") or scan.get("held") or _scan_dropped(scan))
+    return bool(gap and not scan.get("_quality_block") and not scan.get("_quality_held")
+                and scan.get("quality_state") not in ("held", "failed")
+                and not patient_context_refresh_state.quality_unsettled(scan.get("quality_state")))
 
 
 def _scan_facts_sig(sources, scans):
@@ -501,7 +561,7 @@ def _scan_facts_sig(sources, scans):
 def _source_chunks(db, pid, source, route, scan, *, artifact_ids=None):
     """Read the explicit stored selection; unadopted stage never substitutes for original chunks."""
     if scan.get("accepted_candidate_ref") is not None:
-        yield from _source_repair_chunks(db, pid, source, context_artifacts.quality_binding(route), scan["accepted_candidate_ref"])
+        yield from _source_repair_chunks(db, pid, source, context_artifacts.quality_binding(scan["_source_meta"]), scan["accepted_candidate_ref"])
         return
     meta = scan.get("_source_meta") or {"source_sig":context_plan.source_signature(source), **scan.get("_binding", {})}
     rows = context_artifacts.original_rows(db, pid, context_plan.source_key(source), meta, scan,
@@ -515,7 +575,7 @@ def _source_chunk_rows(rows, source, route, scan):
         doc, meta = loads_dict(row[0]) or {}, loads_dict(row[1]) or {}
         if (meta.get("invalidated") in (None, False, 0)
                 and meta.get("source_key") == context_plan.source_key(source) and meta.get("source_sig") == context_plan.source_signature(source)
-                and context_artifacts.route_accepts(route, meta)
+                and _scan_piece_accepts(route, meta)
                 and _binding(meta) == scan.get("_binding")):
             if not isinstance(doc.get("facts"), list) or len(doc["facts"]) > context_plan.MAX_SOURCE_FACTS:
                 yield {"chunk_span": None, "facts": []}
@@ -547,7 +607,7 @@ def guard_cloud_sources(ledger, pid, sources, route, *, cfg, deadline):
         selected = 0
         for row in rows:
             origin = context_artifacts.decode_document(row['meta'], metadata=True)
-            if (not context_artifacts.route_accepts(route, origin) or _binding(origin) != scan.get('_binding')):
+            if (not _scan_piece_accepts(route, origin) or _binding(origin) != scan.get('_binding')):
                 continue
             selected += 1
             unit = 'scan:' + str(key)
@@ -560,9 +620,16 @@ def guard_cloud_sources(ledger, pid, sources, route, *, cfg, deadline):
         raise ValueError('patient_context_cloud_source_unverified')
 
 
+def _scan_fact_excluded(scan):
+    """A scan whose settled gap must never leak the source's facts into an overview."""
+    return bool(scan.get("failure") or scan.get("held")
+                or scan.get("_quality_block") or scan.get("_quality_held")
+                or scan.get("quality_state") in ("held", "failed"))
+
+
 def _scan_facts(db, pid, source, route, scan):
     """Read stored facts with their read-time temporal interpretation (summary side)."""
-    if not scan.get("complete"):
+    if not scan.get("complete") or _scan_fact_excluded(scan):
         return
     for doc in _source_chunks(db, pid, source, route, scan):
         for fact in context_plan.validated_source_facts(source, doc.get("facts")):
@@ -653,7 +720,7 @@ def _all_facts(db, pid, snapshot, workday_id, *, projected=False, include_all=Fa
         dest = historical if source.get("historical") else facts
         # Cloud C audits the selected chunk set. Rejected source.items must
         # not re-enter A through a union outside that accepted set.
-        if not snapshot["route"]["provider"]:
+        if not snapshot["route"]["provider"] and not _scan_fact_excluded(scan):
             for fact in context_plan.source_facts(source, source["items"], workday_id=workday_id, discovery="new_report", found_at=patient_context_refresh_state.time.time()):
                 dest[fact["id"]] = context_state.with_temporal(fact, source["body_text"])
         for fact in _scan_facts(db, pid, source, snapshot["route"], scan):
@@ -826,7 +893,6 @@ def _source_quality_capture(db, pid, cfg, source_key, assessment, *, route=None,
             raise ValueError("patient_source_quality_source")
         source["_source_revision"] = revision if revision is not None else 1
     route = patient_context_refresh_state._route(cfg, pid) if route is None else route
-    qa_binding = context_artifacts.quality_binding(route)
     artifact_ids = None
     if scan_proof is None:
         scan = _current_scans(db, pid, sources, route, check_quality=False).get(source_key, {})
@@ -837,6 +903,7 @@ def _source_quality_capture(db, pid, cfg, source_key, assessment, *, route=None,
             raise ValueError("patient_source_quality_source_changed")
     if not scan.get("complete") or scan.get("failure"):
         raise ValueError("patient_source_quality_incomplete")
+    qa_binding = context_artifacts.quality_binding(scan.get("_source_meta") or route)
     if candidate_ref is not None:
         selected = _source_repair_chunks(db, pid, source, qa_binding, candidate_ref)
         scan = {**scan, "accepted_candidate_ref":candidate_ref, "_chunks_sig":candidate_ref["chunks_sig"]}

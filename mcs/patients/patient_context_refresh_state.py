@@ -94,6 +94,9 @@ CALL_SECONDS = 300
 SCAN_GENERATION = 1
 SUMMARY_GENERATION = 1
 
+# Failure-retry handling generation, raised by hand when retry semantics change.
+RETRY_GENERATION = 1
+
 # Generation 1 keeps the identity stored artifacts already carry.
 _FIRST_GENERATION = {
     "scan": "ae22b17c9f9ad0ce1f3c230e508a1a981e80ef0442d43855da5ec96cb76e678e",

@@ -36,7 +36,10 @@ def test_cloud_reads_full_original_after_local_checkpoint(runtime, cloud, monkey
     assert originals
     drain(runtime)
     chunks = [prompt["source"] for prompt in cloud[0] if "source" in prompt]
-    assert "".join(chunks) == body, "local cursor is not cloud input coverage"
+    if finish_local:
+        assert chunks == [], "a complete local scan is reused under the cloud route"
+    else:
+        assert "".join(chunks) == body, "an incomplete local cursor is not cloud input coverage"
     for old in originals:
         assert tuple(ledger.db.execute("SELECT * FROM artifacts WHERE artifact_id=?", (old[0],)).fetchone()) == old
     count = len(cloud[0])
