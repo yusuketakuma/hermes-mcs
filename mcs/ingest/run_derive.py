@@ -205,7 +205,7 @@ def stage_derive(ledger, result, deadline, cfg=None,
                         "done": 0, "pids": [], "skipped": "unchanged"}
             derived = drug_map.derive(
                 ledger, dictionary, deadline=map_start + map_budget)
-            if (derived.get("status") in ("ok", "unavailable")
+            if (generation is not None and derived.get("status") == "ok"
                     and time.monotonic() < map_start + map_budget):
                 with ledger.db:
                     _write_med_derive_state(
