@@ -1767,6 +1767,8 @@ def test_completed_cloud_scan_keeps_paid_history_protection_when_cloud_settings_
     monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings',
                         lambda value: cloud_policy.resolve_settings(value, extract_llm.HOME)[0])
     _key_problem(monkeypatch, 'env_file_unreadable')
+    clock.wall += quota.INTERVAL
+    clock.mono += quota.INTERVAL
     seen = None
     for _ in range(8):
         outcome = step(runtime, cfg=cfg)
