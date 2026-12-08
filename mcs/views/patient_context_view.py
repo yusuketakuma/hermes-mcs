@@ -216,8 +216,6 @@ def _evidence(db, project_id, *, cfg=None) -> dict:
                      "sender": senders.get(source["message_id"], (None, None))[0],
                      "profession": senders.get(source["message_id"], (None, None))[1],
                      "temporality": None, "discovery": None, "source": "chat"}
-            if type(source.get("extract_version")) is int:
-                entry["extract_version"] = source["extract_version"]
             if item.get("origin") == "explicit_heading":
                 source_key = (source["message_id"], source["content_hash"])
                 if source_key not in heading_groups:
@@ -590,11 +588,20 @@ def search(db, project_id, query, *, cfg=None, cursor=None) -> dict:
     return {"view": "search", **patient_search_view(db, project_id, query, cfg=cfg, cursor=cursor)}
 
 
-def transition_course(ev) -> dict:
+def transition_course(ev, *, db=None) -> dict:
     """退院・移行時の経過: retain every transition report; only explicitly affirmed,
     current patient transitions open a posting-time window, never family/plans/unknowns."""
     by_post = {}
+    extract_versions = {}
+    if db is not None:
+        import mcs_queries
     for i in ev["items"]:
+        extract_version = i.get("extract_version")
+        mid = i.get("message_id")
+        if extract_version is None and db is not None and type(mid) is int:
+            if mid not in extract_versions:
+                extract_versions[mid] = mcs_queries.current_message_extract_version(db, "extract_llm", mid)
+            extract_version = extract_versions[mid]
         quote = i.get("quote") or i.get("text") or ""
         scopes = []
         for match in _TRANSITION.finditer(quote):
@@ -602,7 +609,7 @@ def transition_course(ev) -> dict:
             stop = re.search(r"[。！？!?;；\n]", quote[match.end():])
             right = match.end() + stop.start() if stop else len(quote)
             subject, period = source_axes(quote, match.start(), match.end(),
-                                          axis_version=axis_version_for_extraction(i.get("extract_version")))
+                                          axis_version=axis_version_for_extraction(extract_version))
             scopes.append({"subject": subject, "period": period,
                            "negated": source_polarity(quote, left, right, target_end=match.end()),
                            "span": [match.start(), match.end()]})

@@ -493,7 +493,7 @@ def _patient_context_list(db, project_id, section, *, cfg, since, now, role="", 
                 label += f"（{identity}）" if identity else ""
             add(group["records"], label)
     elif section == "transition_course":
-        view = views.transition_course(ev)
+        view = views.transition_course(ev, db=db)
         for group in view["items"]:
             day = when(group["anchor"])
             label = ("本人の移行実施の記録" if group["anchor_kind"] == "patient_current"

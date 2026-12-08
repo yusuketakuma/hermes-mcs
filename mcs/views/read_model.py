@@ -415,20 +415,6 @@ def read_model(db, scope: str = "aggregate", project_id=None,
     }
 
 
-def _extract_llm_meta(by_kind, art_rows):
-    selected = next((row for row in art_rows
-                     if row["artifact_id"] == by_kind["extract_llm"]["artifact_id"]), None)
-    if selected is None:
-        return None
-    meta = selected["meta"]
-    if isinstance(meta, str):
-        try:
-            meta = json.loads(meta)
-        except (json.JSONDecodeError, TypeError):
-            return None
-    return meta if isinstance(meta, dict) else None
-
-
 def message_patient_context(db, message, scope="detail", *, by_kind=None, art_rows=None):
     """Decorate source-bound context for a detail or aggregate display."""
     inputs = _context_inputs(db, message, by_kind=by_kind, art_rows=art_rows)
@@ -438,9 +424,9 @@ def message_patient_context(db, message, scope="detail", *, by_kind=None, art_ro
     items = source_patient_context(db, {**message, "body_text": body}, by_kind=by_kind, art_rows=art_rows)
     source = {key: message.get(key) for key in
               ("project_id", "message_id", "content_hash", "posted_at_ts")}
-    meta = _extract_llm_meta(by_kind, art_rows)
-    if meta is not None and type(meta.get("extract_version")) is int:
-        source["extract_version"] = meta["extract_version"]
     if scope == "detail":
-        _context_references(db, message, items, meta)
+        selected = next((row for row in art_rows
+                         if row["artifact_id"] == by_kind["extract_llm"]["artifact_id"]), None)
+        meta = selected["meta"] if selected is not None else None
+        _context_references(db, message, items, json.loads(meta) if isinstance(meta, str) else meta)
     return project_context_items(items, scope, source)
