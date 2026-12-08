@@ -525,8 +525,10 @@ def _event_routes(db, cfg, row, frozen):
         # A facility batch is shared-route delivery; the duty window still applies,
         # since the on-call staff cover every patient of the office during their shift.
         routes = [default] if default is not None else []
-        for duty_id in notify_assignment.duty_route_ids(cfg):
-            route = notify_scope.route_by_id(cfg, duty_id)
+        for route_id in notify_assignment.shared_batch_audience_route_ids(cfg) or []:
+            if route_id == "default":
+                continue
+            route = notify_scope.route_by_id(cfg, route_id)
             if route is not None and notify_scope.route_scope(route) is not None \
                     and all(notify_scope.route_scope(route) != notify_scope.route_scope(seen)
                             for seen in routes):

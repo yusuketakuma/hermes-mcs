@@ -1,6 +1,8 @@
 """Assignment routing fans patient posts out to the care-team assignee's route (#546)."""
 import json
 
+import pytest
+
 import mcs_config
 import notify_actions
 import notify_cards
@@ -298,6 +300,87 @@ def _card_row(led, channel):
     row = led.db.execute("SELECT * FROM notification_cards WHERE channel_id=?", (channel,)).fetchone()
     assert row is not None
     return row
+
+
+
+
+def facility_assignment_homecare(tmp_path, monkeypatch, *, assigned_project):
+    """Two linked residents; the duty staff is the active assignee of one of them."""
+    import homecare_catalog
+    import homecare_records
+    import homecare_store
+    registry = homecare_catalog.registry(["pharmacy"])
+    hc = homecare_store.connect(tmp_path / "homecare.db", registry.modules)
+    me = homecare_records.create(hc, "staff", {"name": "合成 当番", "qualifications": ["pharmacy.pharmacist"]},
+                                 actor=None, registry=registry)
+    patients = {}
+    for number in (1, 2):
+        patients[number] = homecare_records.create(
+            hc, "patient", {"name": f"合成 入居者{number}", "phone": "000-0000-0000"},
+            actor=me["staff_id"], registry=registry)
+    with hc:
+        for number, patient in patients.items():
+            hc.execute("INSERT INTO patient_mcs_links(patient_id,project_id,action,actor_staff_id,at) VALUES(?,?,?,?,?)",
+                       (patient["patient_id"], number, "link", me["staff_id"], NOW))
+            if number == assigned_project:
+                hc.execute("INSERT INTO care_team(patient_id,staff_id,role,started_at,started_by) VALUES(?,?,?,?,?)",
+                           (patient["patient_id"], me["staff_id"], "pharmacy.pharmacist", NOW, me["staff_id"]))
+            else:
+                hc.execute("INSERT INTO care_team(patient_id,staff_id,role,started_at,started_by,ended_at,ended_by) VALUES(?,?,?,?,?,?,?)",
+                           (patient["patient_id"], me["staff_id"], "pharmacy.pharmacist", NOW - 100,
+                            me["staff_id"], NOW - 50, me["staff_id"]))
+        hc.execute("INSERT INTO staff_identities(staff_id,kind,external_id,verified_by,verified_at) VALUES(?,?,?,?,?)",
+                   (me["staff_id"], "discord_user", "U100", me["staff_id"], NOW))
+        hc.execute("INSERT INTO staff_duties(staff_id,start_min,end_min,created_by,created_at) VALUES(?,?,?,?,?)",
+                   (me["staff_id"], 0, 1439, me["staff_id"], NOW))
+    monkeypatch.setattr(notify_homecare, "open_readonly",
+                        lambda: (homecare_store.connect_readonly(tmp_path / "homecare.db"), "ok"))
+    return hc
+
+
+@pytest.mark.parametrize("assigned_project", [1, 2])
+def test_facility_batch_update_follows_shared_and_duty_routes_not_the_first_resident(
+        led, tmp_path, monkeypatch, assigned_project):
+    """#817: a multi-resident batch's duty copy closes when duty ends even when
+    that staff member is one resident's assignee."""
+    import notify_assignment
+    from notify_testkit import _llm_extract, _msg, _patient
+    _seed_thread(led)
+    _patient(led, 2, name="患者B")
+    _msg(led, 200, pid=2, body="別の入居者")
+    _llm_extract(led, 100, {"urgency": "routine", "requests": []})
+    _llm_extract(led, 200, {"urgency": "routine", "requests": []}, pid=2)
+    hc = facility_assignment_homecare(tmp_path, monkeypatch, assigned_project=assigned_project)
+    cfg = assign_cfg()
+    ev = _intent(led, payload={"message_ids": [100, 200], "_patient_batch": True,
+                               "group": ["facility", 1], "groups": {"1": [100], "2": [200]}})
+    outcome = _dispatch(led, ev, cfg=cfg, now=NOW)
+    assert outcome["dispatched"] is True and outcome["cards"] == 2
+    duty_card = dict(_card_row(led, "ch-assignee"))
+    shared_card = dict(_card_row(led, "ch1"))
+    assert notify_assignment.card_may_update(cfg, duty_card) is True
+    hc.execute("UPDATE staff_duties SET ended_at=?, ended_by=1", (NOW,))
+    hc.commit()
+    assert notify_assignment.card_may_update(cfg, duty_card) is False
+    assert notify_assignment.card_may_update(cfg, shared_card) is True
+    monkeypatch.setattr(notify_homecare, "open_readonly", lambda: (None, "missing"))
+    assert notify_assignment.card_may_update(cfg, duty_card) is True
+    hc.close()
+
+
+def test_single_project_batch_keeps_the_patient_audience(led, tmp_path, monkeypatch):
+    """A one-resident batch is not a facility/unit shared batch: its assignee audience stays unchanged."""
+    import notify_assignment
+    _seed_thread(led)
+    hc = homecare(tmp_path, monkeypatch)
+    card = {"kind": "thread", "project_id": 1, "route_id": "assignee1",
+            "anchor_key": json.dumps({"batch_message_ids": [100], "batch_groups": {"1": [100]}})}
+    cfg = assign_cfg()
+    assert notify_assignment.card_may_update(cfg, card) is True
+    hc.execute("UPDATE care_team SET ended_at=?, ended_by=1", (NOW,))
+    hc.commit()
+    assert notify_assignment.card_may_update(cfg, card) is False
+    hc.close()
 
 
 def test_duty_card_freezes_after_the_window_and_resumes_inside(led, tmp_path, monkeypatch):
