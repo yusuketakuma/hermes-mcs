@@ -535,9 +535,8 @@ def record_cloud_success(records: Records, state, result) -> dict:
     """Record cloud success independently; never revise local offsite evidence."""
     proof = validate_cloud_success(result)
     state = migrate_cloud_objects(records, state)
-    objects = read_cloud_object_proofs(records, state)
-    if proof["object"] not in objects and len(objects) >= _EVIDENCE_LIMIT:
-        raise BackupError("backup_record_invalid")
+    # As with local generations, unrelated corrupt historical cloud proof
+    # shards must not erase evidence of an upload that has already succeeded.
     write_cloud_object_proof(records, proof)
     update = {**state,
               "last_cloud_upload_at": proof["uploaded_at"],
@@ -708,9 +707,9 @@ def record_success(records: Records, state, action: str, result, *,
                  "created_at": result["created_at"], "verified_at": now,
                  "format_version": result.get("format_version", 1)}
         if _valid_bundle_name(name):
-            receipts = read_generation_proofs(records, state)
-            if name not in receipts and len(receipts) >= _EVIDENCE_LIMIT:
-                raise BackupError("backup_record_invalid")
+            # Recording the just-created generation must not reread unrelated
+            # historical shards: one corrupt shard makes health/prune fail
+            # closed, but it must not stop new backups from being preserved.
             write_generation_proof(records, name, proof)
         update.update(last_offsite_at=now,
                       last_offsite_status="ok", last_offsite_attempt_at=now,

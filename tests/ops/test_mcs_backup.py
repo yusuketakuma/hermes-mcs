@@ -589,6 +589,42 @@ def test_v3_outer_header_hides_member_metadata_and_scales_to_1000_attachments(wo
     assert mcs_restore.writers_resumed(str(adopt)) is True
 
 
+def test_corrupt_historical_proof_shards_do_not_block_recording_new_successes(
+        world, tmp_path):
+    receipt = _create(world)
+    records_root = tmp_path / "records-corrupt-proof"
+    records_root.mkdir(mode=0o700)
+    policy = world[3]
+    records = backup_evidence.open_records(str(records_root), policy)
+    corrupt_name = "snapshot-" + "b" * 32 + ".mcsb"
+    for dirname in ("generation_receipts", "cloud_objects"):
+        directory = records_root / dirname
+        directory.mkdir(mode=0o700)
+        corrupt = directory / (corrupt_name + ".json")
+        corrupt.write_text("not-json")
+        corrupt.chmod(0o600)
+
+    state = backup_evidence.read_state(records, policy)
+    updated = backup_evidence.record_success(records, state, "offsite", receipt)
+
+    assert updated["last_offsite_status"] == "ok"
+    assert updated["receipt"]["sha256"] == receipt["sha256"]
+    cloud_result = {
+        "object": "snapshot-" + "c" * 32 + ".mcsb",
+        "sha256": "c" * 64, "size": 10, "uploaded_at": NOW,
+        "object_lock_retain_until": NOW + 100,
+        "object_lock_mode": "COMPLIANCE"}
+    updated = backup_evidence.record_cloud_success(records, updated, cloud_result)
+    assert updated["last_cloud_upload_status"] == "ok"
+    assert updated["last_cloud_object"] == cloud_result["object"]
+
+    # The corruption is not hidden: evidence consumers still fail closed.
+    with pytest.raises(backup_evidence.BackupError, match="backup_record_invalid"):
+        backup_evidence.read_generation_proofs(records, updated)
+    with pytest.raises(backup_evidence.BackupError, match="backup_record_invalid"):
+        backup_evidence.read_cloud_object_proofs(records, updated)
+
+
 def test_noncanonical_member_evidence_fails_closed(world, tmp_path):
     receipt = _create(world)
     parent = tmp_path / "evidence-canonical"
