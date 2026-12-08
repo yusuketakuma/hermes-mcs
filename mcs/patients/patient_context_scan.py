@@ -168,12 +168,12 @@ def scan_source(source, saved, workday_id, *, answer_for, clock, metrics=None, s
             except ValueError:
                 # the bounded repair could not ground this chunk either: resume on
                 # the finer plan instead of failing the whole source at this size;
-                # at the finest plan accept only items that pass every check
+                # only at the finest plan accept the items that pass every check
                 finer = context_plan.split_scan(source, saved, cursor)
                 if finer:
                     return with_scan_marks({**finer, "complete": False, "facts": saved.get("facts", []),
                                             "audited": False})
-            checked, dropped = context_plan.partial_repair_items(first_answer, answer, chunk)
+                checked, dropped = context_plan.partial_repair_items(first_answer, answer, chunk)
             repairs += 1
     add_dropped(dropped)
     items += checked

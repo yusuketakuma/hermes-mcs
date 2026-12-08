@@ -97,12 +97,13 @@ def split_scan(source, saved, cursor):
 
 def _checked_item(item, chunk):
     """(grounded item, None) or (None, fixed refusal reason) for one scan item."""
-    if _shape_invalid(item):
+    if (not isinstance(item, dict)
+            or set(item) - {"category", "text", "evidence", "subject", "details"}):
         return None, "not_verbatim_or_invalid"
     valid = context_items({"patient_context": [item]}, chunk)
     if not valid:
         return None, "not_verbatim_or_invalid"
-    if isinstance(item, dict) and item.get("details", []) != valid[0].get("details", []):
+    if item.get("details", []) != valid[0].get("details", []):
         return None, "details_not_in_quote"
     return valid[0], None
 
@@ -146,15 +147,12 @@ def partial_scan_items(answer, chunk):
     """(valid items, dropped counts) of one refused answer, without item text."""
     valid, dropped = [], {"unsupported": 0, "invalid": 0}
     for item in answer.get("patient_context") or []:
-        if _shape_invalid(item):
-            dropped["invalid"] += 1
-            continue
         checked, _ = _checked_item(item, chunk)
         if checked is not None:
             if checked not in valid:
                 valid.append(checked)
         else:
-            dropped["unsupported"] += 1
+            dropped["invalid" if _shape_invalid(item) else "unsupported"] += 1
     return valid, dropped
 
 
@@ -206,7 +204,8 @@ def scan_items(answer, chunk):
     if isinstance(raw, list) and len(raw) > MAX_SCAN_ITEMS:
         raise ValueError("patient_context_scan_capacity")
     if (set(answer) != {"patient_context"} or not isinstance(raw, list)
-            or any(_shape_invalid(item) for item in raw)):
+            or any(not isinstance(item, dict) or set(item) - {
+                "category", "text", "evidence", "subject", "details"} for item in raw)):
         raise ValueError("patient_context_invalid_items")
     checked = context_items(answer, chunk)
     if len(checked) != len(raw) or any(

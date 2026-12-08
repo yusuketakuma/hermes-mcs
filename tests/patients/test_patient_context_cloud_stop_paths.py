@@ -1827,6 +1827,10 @@ def test_a_paid_history_refusal_reports_the_stop_before_it_and_how_the_request_c
 _UNUSABLE_SCANS = {
     # the answer's shape is wrong and the chunk has no finer split
     'patient_context_invalid_items': lambda payload: {'patient_context': [], 'note': 'synthetic'},
+    # a quotation the source does not hold, again after the bounded repair
+    'patient_context_unsupported_items': lambda payload: {'patient_context': [{
+        'category': 'living', 'text': '合成の別の文。', 'evidence': '合成の別の文。',
+        'subject': 'unspecified', 'details': []}]},
     # more items than one answer may carry, and nothing finer to split into
     'patient_context_unsplittable_assertion': lambda payload: {
         'patient_context': [{}] * (plan.MAX_SCAN_ITEMS + 1)},
@@ -1853,7 +1857,7 @@ def _unusable_scan(runtime, cfg, monkeypatch, failure):
     return _wire(monkeypatch, script)
 
 
-@pytest.mark.parametrize('failure', sorted(_UNUSABLE_SCANS))
+@pytest.mark.parametrize('failure', ['patient_context_invalid_items', 'patient_context_unsplittable_assertion'])
 def test_paid_scan_answer_that_fails_validation_is_never_resent_and_local_replaces_it(
         runtime, real_cloud, monkeypatch, failure):
     """Owner decision 2026-12-03: the same request is not sent again for a paid answer local
@@ -1890,6 +1894,28 @@ def test_paid_scan_answer_that_fails_validation_is_never_resent_and_local_replac
     assert readiness.context_view_input(ledger.db, 1, cfg=cfg)
     assert len([payload for payload in sent if 'source' in payload]) == 1
     assert _usage(ledger)[:len(paid)] == paid
+
+
+def test_paid_scan_unsupported_remnant_completes_without_local_replacement(runtime, real_cloud, monkeypatch):
+    """A paid cloud scan gets the same bounded repair and partial acceptance as a local scan."""
+    ledger, clock, local_calls = runtime
+    cfg, _ = real_cloud
+    sent = _unusable_scan(runtime, cfg, monkeypatch, 'patient_context_unsupported_items')
+    outcome = step(runtime, cfg=cfg)
+    assert outcome['status'] == 'progressed', outcome
+    scan_prompts = [payload for payload in sent if 'source' in payload]
+    assert len(scan_prompts) == 2 and 'rejected' not in scan_prompts[0] and 'rejected' in scan_prompts[1]
+    content, meta = _scan_rows(ledger)[-1]
+    assert content['complete'] and content['dropped'] == {'unsupported': 1, 'invalid': 0}
+    assert content['rejected'] == {'not_verbatim_or_invalid': 1} and content['repairs'] == 1
+    assert not _validation_failures(ledger) and not _local_fallback_scans(ledger)
+    assert not local_calls and not _dispositions(ledger)
+    paid = _usage(ledger)
+    _drain(runtime, cfg)
+    assert _usage(ledger)[:len(paid)] == paid
+    clock.mono += refresh.HISTORY_WAIT_S + 1
+    outcome = step(runtime, cfg=cfg)
+    assert len([payload for payload in sent if 'source' in payload]) == 2
 
 
 def test_paid_scan_answer_that_fails_validation_without_local_capacity_waits_for_local_work(

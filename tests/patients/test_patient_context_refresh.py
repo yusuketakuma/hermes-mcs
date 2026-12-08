@@ -1417,7 +1417,9 @@ def test_unsupported_items_get_one_repair_with_reasons_but_no_text(runtime, monk
     finish(runtime)
     assert [p.get('rejected') for p in scans] == [None, [{'index': 0, 'reason': 'not_verbatim_or_invalid'}]]
     assert document(led, patient_context_refresh_state.SCAN)['complete']
-    assert document(led, patient_context_refresh_state.SCAN)['repairs'] == 1
+    scan = document(led, patient_context_refresh_state.SCAN)
+    assert scan['repairs'] == 1 and 'dropped' not in scan
+    assert len(scan['facts']) == 1 and scan['facts'][0]['evidence'] == scan['facts'][0]['text']
     assert patient_context_refresh_readiness.lane_metrics(led.db)['lanes']['B']['repair'] == 1
 
 
@@ -1514,13 +1516,18 @@ def test_a_json_schema_rejection_degrades_to_object_and_completes_the_scan(runti
         formats.append(kwargs.get('response_format'))
         if len(formats) == 1:
             return {'status': 400, 'finish_reason': None, 'text': ''}
-        return _quote(payload['source'])
+        return {**_quote(payload['source']), 'usage': {'prompt_tokens': 11, 'completion_tokens': 3}}
 
     monkeypatch.setattr(context_refresh.local_llm, 'admitted_chat', chat)
     finish(runtime)
     assert formats[0]['type'] == 'json_schema'
     assert formats[1] == {'type': 'json_object'}
-    assert document(led, patient_context_refresh_state.SCAN)['complete']
+    scan = document(led, patient_context_refresh_state.SCAN)
+    assert scan['complete']
+    assert scan['llm_calls'][0]['format'] == 'object'
+    assert scan['llm_calls'][0]['input_tokens'] == 11 and scan['llm_calls'][0]['output_tokens'] == 3
+    assert scan['llm_calls'][0]['split'] == 0 and scan['llm_calls'][0]['repair'] is False
+    assert type(scan['llm_calls'][0]['seconds']) in (int, float)
 
 
 def test_a_repair_that_stops_at_the_budget_is_replanned_too(runtime, monkeypatch):
@@ -1719,3 +1726,32 @@ def test_a_failing_count_never_changes_the_worker_unit(runtime, monkeypatch, cap
     step(runtime)
     assert '"context_status_record_failed"' not in capsys.readouterr().err
     assert _work_counts(led) == []
+
+
+def test_scan_acceptance_keeps_the_pre_f_contract_for_supported_answers():
+    import patient_context_scan
+    body = '合成の管理者が服薬を支援。'
+    reference = {'token': 'S1', 'key': 'medication_manager', 'value': '合成の管理者',
+                 'drug_names': [], 'project_id': 1, 'message_id': 1, 'content_hash': 'a' * 64,
+                 'fingerprint': 'b' * 64, 'parent_fingerprint': 'c' * 64, 'posted_at_ts': 1}
+    detail = {'key': 'medication_manager', 'value': '合成の管理者', 'evidence': body,
+              'refers_to': reference}
+    item = {'category': 'medication_management', 'text': body, 'evidence': body,
+            'subject': 'patient', 'details': [detail]}
+    source = {'body_text': body, 'items': [], 'content_hash': 'x', 'project_id': 1,
+              'message_id': 1, 'source': 'test'}
+    result = patient_context_scan.scan_source(
+        source, {}, 'w', answer_for=lambda payload: {'patient_context': [item]}, clock=lambda: 1)
+    assert result['complete'] and 'dropped' not in result
+    assert result['facts'][0]['details'][0]['refers_to'] == reference
+
+    missing_subject = dict(item)
+    missing_subject.pop('subject')
+    answers = []
+    def answer(payload):
+        answers.append(payload)
+        return {'patient_context': [item] if 'rejected' in payload else [missing_subject]}
+    result = patient_context_scan.scan_source(source, {}, 'w', answer_for=answer, clock=lambda: 1)
+    assert len(answers) == 2 and answers[1]['rejected'] == [
+        {'index': 0, 'reason': 'not_verbatim_or_invalid'}]
+    assert result['complete'] and 'dropped' not in result and result['repairs'] == 1
