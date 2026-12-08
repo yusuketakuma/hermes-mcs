@@ -1849,12 +1849,15 @@ def test_a_failed_source_is_unreflected_but_does_not_block_publication(runtime, 
     for _ in range(12):
         result = step(runtime)
         assert result['status'] in ('progressed', 'deferred'), result
-        view = patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
-        if view is not None:
+        scans = [json.loads(row[0]) for row in led.db.execute(
+            'SELECT content FROM artifacts WHERE kind=? AND project_id=1',
+            (patient_context_refresh_state.SCAN,))]
+        if any(scan.get('complete') and scan.get('audited') and not scan.get('failure') for scan in scans):
             break
         clock.wall += 300
     else:
-        pytest.fail('the successful scan was not audited')
+        pytest.fail('the successful scan was not audited before the publication was rechecked')
+    view = patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
     assert view is not None
     assert {fact['message_id'] for fact in view['facts']} == {1}
     assert view['coverage']['unreflected'] == 1 and view['coverage']['partial']
@@ -1972,9 +1975,9 @@ def test_quality_held_scan_reopens_once_but_does_not_publish_without_quality_pas
     assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG) is not None
 
 
-def _stale_lane_a_failure(led, clock):
+def _stale_lane_a_failure(led, clock, *, held=True):
     progress = document(led, patient_context_refresh_state.PROGRESS)
-    progress.update(failure='patient_context_length_stop', held=True, attempts=5,
+    progress.update(failure='patient_context_length_stop', held=held, attempts=5,
                     next_try=clock.wall + 3600, retry_generation=patient_context_refresh_state.RETRY_GENERATION - 1,
                     retry_model='synthetic-old')
     with led.db:
@@ -2010,14 +2013,33 @@ def test_reopened_failure_counts_a_new_failure_from_one(runtime, monkeypatch):
     led, clock, _ = runtime
     seed(led)
     finish(runtime)
-    monkeypatch.setattr(context_refresh.local_llm, 'resolve', lambda cfg: ('http://invalid.test', 'synthetic-next'))
-    _stale_lane_a_failure(led, clock)
-    import patient_context_quota as quota
+    monkeypatch.setattr(patient_context_quality_receipts, '_summary_quality_required', lambda *a, **k: True)
+    _stale_lane_a_failure(led, clock, held=False)
+    calls, original_quality = [], patient_context_quality_controller._quality_step
+    def held_once(*args, **kwargs):
+        if not calls:
+            calls.append('held')
+            return 'held', None
+        return original_quality(*args, **kwargs)
+    monkeypatch.setattr(patient_context_quality_controller, '_quality_step', held_once)
     result = step(runtime)
-    assert (result['status'], result['lane'], result.get('reason')) == (
-        'deferred', 'A', 'patient_context_generation_interval'), result
-    clock.wall += quota.INTERVAL
-    clock.mono += quota.INTERVAL
+    assert (result.get('status'), result.get('lane'), result.get('reason')) == (
+        'deferred', 'A', 'summary_quality_held'), result
+    progress = document(led, patient_context_refresh_state.PROGRESS)
+
+    # Force a real regeneration after the quality wait; the retry marks must already
+    # be settled by then, so this failure is the reopened unit's first new failure.
+    row = led.db.execute('SELECT artifact_id,content FROM artifacts WHERE kind=? AND project_id=1 '
+                         'ORDER BY artifact_id DESC LIMIT 1', (patient_context_refresh_state.KIND,)).fetchone()
+    overview = json.loads(row['content'])
+    overview['facts_sig'] = 'synthetic-regeneration-required'
+    led.db.execute('UPDATE artifacts SET content=? WHERE artifact_id=?', (json.dumps(overview), row['artifact_id']))
+    led.db.commit()
+    wait = progress.get('quality_wait_until') or clock.wall
+    delta = max(wait, clock.wall + 86400) - clock.wall + 1
+    clock.wall += delta
+    clock.mono += delta
+
     original = context_refresh.local_llm.admitted_chat
     def fail_summary(*args, **kwargs):
         payload = json.loads(args[1])
@@ -2026,10 +2048,11 @@ def test_reopened_failure_counts_a_new_failure_from_one(runtime, monkeypatch):
         return original(*args, **kwargs)
     monkeypatch.setattr(context_refresh.local_llm, 'admitted_chat', fail_summary)
     result = step(runtime)
-    assert (result['status'], result['lane'], result.get('reason')) == ('failed', 'A', 'patient_context_length_stop'), result
+    assert (result.get('status'), result.get('lane'), result.get('reason')) == (
+        'failed', 'A', 'patient_context_length_stop'), result
     progress = document(led, patient_context_refresh_state.PROGRESS)
     assert progress['attempts'] == 1 and progress['next_try'] - progress['last_attempt'] == 600
-    assert progress['retry_model'] == 'synthetic-next'
+    assert progress['retry_model'] == 'synthetic'
 
 
 def test_reopened_scan_failure_is_not_reopened_by_an_audit_hold(runtime, monkeypatch):
