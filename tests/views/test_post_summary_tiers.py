@@ -265,6 +265,26 @@ def test_screen_zones_point_at_the_source_in_utf16_offsets():
     assert local_chat_view._summary_zones(zones, '別の本文')[1]['items'][0]['spans'] == []
 
 
+def test_screen_zones_use_the_filtered_point_headline(tmp_path):
+    store = ledger.Ledger(str(tmp_path / 'ledger.db'))
+    try:
+        body = '合成です。薬剤師へ残薬を確認してください。'
+        llm = {'points': ['残薬を確認', '食事の確認'],
+               'requests': [{'to': '薬剤師', 'kind': 'request', 'action': '残薬を確認',
+                             'evidence': '残薬を確認してください'}]}
+        with store.db:
+            store.db.execute("INSERT INTO messages(message_id,project_id,body_state,content_hash,body_text) "
+                             "VALUES(1,1,'full','synthetic-hash',?)", (body,))
+        store.artifact_add('extract_llm', json.dumps(llm), project_id=1, message_id=1,
+                           meta={'hash': 'synthetic-hash', VERSION_KEY: CURRENT_VERSION})
+        lines, _, zones = structured_view.tiered_summary(store.db, 1, clarity=True)
+        assert lines[0] == '要点: 食事の確認'
+        headline = next(zone for zone in zones if zone.key == 'headline')
+        assert [item.text for item in headline.items] == ['要点: 食事の確認']
+    finally:
+        store.close()
+
+
 def test_dosing_times_are_drawn_only_when_every_written_word_is_a_known_time():
     written = {'朝夕食後': ' 朝●昼○夕●寝○', '毎食後': ' 朝●昼●夕●寝○', '夕食後と眠前': ' 朝○昼○夕●寝●',
                '1日1回朝食後': ' 朝●昼○夕○寝○', '就寝前': ' 朝○昼○夕○寝●',
