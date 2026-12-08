@@ -370,3 +370,67 @@ def test_revoke_passes_while_shared_to_reduce_exposure(led):
     assert led.db.execute("SELECT state FROM notification_renders WHERE delivery_id=?",
                           (revoke["delivery_id"],)).fetchone()[0] == "delivered"
     assert len([kw for kind, kw in client2.calls if kind == "delete"]) == 1
+
+
+def test_external_shared_hold_resumes_attachment_file_group(led, tmp_path):
+    """Attachment/file-group dependent parts resume with the same held spec."""
+    from slack_testkit import _attach
+
+    _seed_thread(led, mids=(100,))
+    ids = [_attach(led, tmp_path, name=f"synthetic-hold-{index}.bin",
+                   blob=f"synthetic-hold-{index}".encode())
+           for index in range(2)]
+    assert _dispatch(led, _intent(led), SLACK)["dispatched"]
+    world = _mkworld(led)
+    _channel_info(world.client, "external")
+    render = _latest_render(led)
+
+    async def hold():
+        assert await world.sender.bind()
+        assert world.worker.acquire_scope_lock()
+        try:
+            await world.worker.tick()
+            assert _drain(led, world.root) == 1
+            await world.worker.tick()
+            assert _drain(led, world.root) >= 1
+        finally:
+            world.worker.release_scope_lock()
+    asyncio.run(hold())
+
+    parts = {p["part_id"]: p for p in _parts(led, render["delivery_id"])}
+    attachment_ids = [f"attach:{aid:04d}" for aid, _path, _blob in ids]
+    assert all(parts[part_id]["state"] == "held" and
+               parts[part_id]["error_code"] == "channel_external_shared"
+               for part_id in [*attachment_ids, "file_group"])
+    assert not world.client.upload_calls
+
+    client2 = type(world.client)()
+    _channel_info(client2, "private")
+    sender2 = SlackCardAdapter(
+        SimpleNamespace(client=client2), team_id=SCOPE["team_id"],
+        application_id=SCOPE["application_id"], channel_id=SCOPE["channel_id"],
+        profile=SCOPE["profile"])
+    reg2 = registry.Registry(world.dirs["state"], scope=SCOPE)
+    worker2 = DeliveryWorker(sender=sender2, settings=SCOPE, root=str(world.root),
+                             reg=reg2, worker_id=registry.new_worker_id(),
+                             log=lambda *_a, **_k: None)
+
+    async def resume():
+        assert await sender2.bind()
+        assert worker2.acquire_scope_lock()
+        try:
+            await worker2.reload_reconcile()
+            for _ in range(10):
+                await worker2.tick()
+                _drain(led, world.root)
+        finally:
+            worker2.release_scope_lock()
+    asyncio.run(resume())
+
+    assert len(client2.upload_calls) == 2
+    parts = {p["part_id"]: p for p in _parts(led, render["delivery_id"])}
+    assert all(parts[part_id]["state"] == "delivered"
+               for part_id in [*attachment_ids, "file_group"])
+    row = led.db.execute("SELECT state,parts_state FROM notification_renders WHERE delivery_id=?",
+                         (render["delivery_id"],)).fetchone()
+    assert tuple(row) == ("delivered", "complete")
