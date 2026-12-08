@@ -709,6 +709,21 @@ def test_task_status_transition_and_stale_reject(led, tmp_path):
     assert out2["outcome"] == "rejected" and out2["error"] == "stale_task"
 
 
+def test_tasks_view_counts_the_tasks_past_its_row_limit(led, tmp_path):
+    card, spec = _delivered_card(led, tmp_path)
+    limit = notify_actions.TASK_VIEW_LIMIT
+    for i in range(limit):
+        _request(led, src_mid=100, title=f"合成タスク{i}")
+    r = _tasks_click(led, spec)
+    assert len(r["tasks"]) == limit and r["tasks_more"] == 0
+    assert all("total" not in t for t in r["tasks"])
+    for i in range(2):
+        _request(led, src_mid=101, title=f"合成の追加{i}")
+    r = _tasks_click(led, spec, suffix="cd")
+    assert len(r["tasks"]) == limit and r["tasks_more"] == 2
+    assert "tasks_more" in notify_actions.LIVE_RESULT_KEYS
+
+
 def test_task_status_done_absorbs_and_terminal_rejected(led, tmp_path):
     card, spec = _delivered_card(led, tmp_path)
     rid = _request(led, src_mid=100)

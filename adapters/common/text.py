@@ -366,9 +366,10 @@ def view_answer(result: dict | None, allowed,
         return [(m, None) for m in body_messages(result, plain=plain)]
     if action == "tasks":
         items = result.get("tasks") or []
+        more = tasks_more(result)
         if items and not plain:
-            return _task_answers(items)
-        return ([(task_list_text(items, plain=plain), items)] if items
+            return _task_answers(items, more)
+        return ([(task_list_text(items, plain=plain, more=more), items)] if items
                 else [(NO_TASKS_TEXT, None)])
     if action == "list":
         return [(m, None) for m in list_messages(result, allowed, markdown, plain=plain)]
@@ -437,12 +438,22 @@ def preview_text(action: str, payload: dict, markdown: bool, target: str | None 
             + CONFIRM_TTL_NOTE)
 
 
-def _task_answers(items: list) -> list:
+def tasks_more(result: dict) -> int:
+    """How many of a task view's tasks the runner left past its row limit."""
+    more = result.get("tasks_more")
+    return more if type(more) is int and more > 0 else 0
+
+
+def tasks_more_text(more: int) -> str:
+    return f"ほか{more}件のタスクは一覧に表示していません。"
+
+
+def _task_answers(items: list, more: int = 0) -> list:
     """Bound Discord task text and keep each group's controls on its final chunk."""
     answer, group = [], []
 
-    def flush(tasks):
-        chunks = split_body(task_list_text(tasks), max_chunks=None)
+    def flush(tasks, more=0):
+        chunks = split_body(task_list_text(tasks, more=more), max_chunks=None)
         answer.extend((chunk, tasks if i == len(chunks) - 1 else None)
                       for i, chunk in enumerate(chunks))
 
@@ -452,13 +463,14 @@ def _task_answers(items: list) -> list:
             group = []
         group.append(item)
     if group:
-        flush(group)
+        flush(group, more)
     return answer
 
 
-def task_list_text(items: list, *, plain: bool = False) -> str:
+def task_list_text(items: list, *, plain: bool = False, more: int = 0) -> str:
     """Ephemeral task list — one line per request, status mark first so
-    the scan order matches the transition buttons below it."""
+    the scan order matches the transition buttons below it; ``more``
+    tasks past the view limit are counted on the last line."""
     marks = {"open": "⬜", "in_progress": "⏳", "done": "✅"}
     lines = ["📋 タスク一覧" if plain else "📋 **タスク一覧**"]
     for t in items:
@@ -471,6 +483,8 @@ def task_list_text(items: list, *, plain: bool = False) -> str:
                      f"#{t['request_id']} "
                      + _literal(str(t['title']) + (" — " + "・".join(meta)
                                                    if meta else ""), plain))
+    if more:
+        lines.append(tasks_more_text(more))
     return "\n".join(lines)
 
 

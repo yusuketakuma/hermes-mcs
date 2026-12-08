@@ -214,7 +214,7 @@ def test_batch_body_plan_and_tasks_span_the_batch_not_one_thread(led):
     card = led.db.execute("SELECT * FROM notification_cards").fetchone()
     plan = notify_parts._thread_plan_ids(led.db, card, [100], waiting=frozenset())
     assert plan == [100, 200]
-    items, _tokens = notify_actions._thread_tasks(led.db, card,
+    items, _tokens, _more = notify_actions._thread_tasks(led.db, card,
         {"need_source_gen": 0, "need_manifest_id": 0, "need_ui_rev": 0}, NOW)
     assert [item["title"] for item in items] == ["別スレッドの依頼"]
 

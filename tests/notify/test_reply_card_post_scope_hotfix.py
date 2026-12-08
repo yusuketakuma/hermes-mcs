@@ -105,7 +105,7 @@ def test_task_list_and_footer_have_the_same_post_owner(led):
     done = _add_request(led, title="合成の完了済み", src_mid=101, status="done")
     _add_request(led, title="合成の取消済み", src_mid=101, status="cancelled")
     for mid, card in cards.items():
-        items, contexts = notify_actions._thread_tasks(
+        items, contexts, _more = notify_actions._thread_tasks(
             led.db, card, _task_token(led, card), NOW)
         assert {item["request_id"] for item in items} == (
             {ids[mid], done} if mid == 101 else {ids[mid]})
@@ -117,7 +117,7 @@ def test_task_list_and_footer_have_the_same_post_owner(led):
 def test_legacy_task_lists_still_include_root_and_reply_tasks(led, layout):
     root = {**_post_cards(led)[100], "layout": layout}
     ids = {_add_request(led, src_mid=mid) for mid in (100, 101, 102)}
-    items, _ = notify_actions._thread_tasks(led.db, root, _task_token(led, root), NOW)
+    items, _, _more = notify_actions._thread_tasks(led.db, root, _task_token(led, root), NOW)
     assert {item["request_id"] for item in items} == ids
 
 
@@ -138,7 +138,7 @@ def test_task_transition_refreshes_only_cards_displaying_its_source(led, monkeyp
     led.db.execute("UPDATE notification_cards SET layout=? WHERE card_id=?",
                    (root_layout, cards[100]["card_id"]))
     rid = _add_request(led, src_mid=101)
-    items, _ = notify_actions._thread_tasks(
+    items, _, _more = notify_actions._thread_tasks(
         led.db, cards[101], _task_token(led, cards[101]), NOW)
     token = items[0]["transitions"]["done"]["token"]
     led.db.commit()
