@@ -762,7 +762,7 @@ def _summary(db, mid, *, drug_candidates, plain, request_first, grouped, tiered,
         unsupported = any(line.startswith(('服薬管理（', '閾値超過の測定値')) for line in lines)
         frame = post_summary.post_summary_from_documents(
             v1, llm, body=body or "", patient_name=patient_name, default_subject=default,
-            legacy_lines=lines, selected_facts=selected is not None, clarity=clarity)
+            legacy_lines=lines, selected_facts=selected is not None)
         if tiered:
             import post_summary_tiers
             # the summary sentence leads; 要点 restates the rows below it, so it only stands in for a missing summary

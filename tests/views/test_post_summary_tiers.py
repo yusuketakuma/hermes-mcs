@@ -107,7 +107,7 @@ def test_rows_that_read_the_same_are_one_item_and_a_confirmed_reading_drops_its_
     assert len(frame.groups[0].rows) == 6  # the IR keeps every record and its evidence
     assert post_summary_tiers.render_tiered(frame)[0] == [
         '👪 ご家族・ほかの方: 訪問',
-        '❔ 原文で確かめる 2件: 受診/検査(対象:家族) ・ 受診/検査(対象:未確認)']
+        '❔ 原文で確かめる 3件: 受診/検査(対象:家族) ・ 受診/検査(対象:未確認)']
     zones = {zone.key: zone for zone in post_summary_tiers.tiers(frame)}
     # one line still stands for each record it merged
     assert [len(item.rows) for item in zones['unverified'].items] == [2, 1]
@@ -206,6 +206,16 @@ def test_points_stand_in_only_for_a_missing_summary_and_repeat_once(tmp_path):
         '要点: 合成要点 / 別の要点', '🌡 測定: 体温 37.1℃']
     assert _lines(tmp_path / 'summary', '体温は37.1℃', {**content, 'summary': '合成の概要'}, tiered=True) == [
         '合成の概要', '🌡 測定: 体温 37.1℃']
+
+
+def test_the_same_post_keeps_layout_9_wording_and_uses_clarity_wording_on_layout_11(tmp_path):
+    body = '合成です。受診かもしれません。'
+    llm = {'event_records': [{'kind': 'exam', 'evidence': '受診かもしれません', 'unverified': True}]}
+    (tmp_path / 'nine').mkdir()
+    (tmp_path / 'eleven').mkdir()
+    assert _lines(tmp_path / 'nine', body, llm, tiered=True) == ['❔ 原文で確かめる 1件: 受診/検査']
+    assert _lines(tmp_path / 'eleven', body, llm, tiered=True, clarity=True) == [
+        '🔎 本文で確認が必要 1件: ほか: 受診の記載 1件']
 
 
 def test_clarity_points_drop_only_items_the_zones_already_read(tmp_path):

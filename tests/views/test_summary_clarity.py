@@ -1,6 +1,6 @@
-"""Synthetic contracts for the layout-10/11 summary clarity wording: read-time
-re-verification of candidate rows, the ❔ zone cleanup and the rule line parting
-it from the confirmed output. Fully synthetic fixtures only."""
+"""Synthetic contracts for the layout-10/11 summary clarity wording: the check
+section's label and parting line, counted label-only rows, duplicate suppression,
+and 要点 deduplication. Fully synthetic fixtures only."""
 import post_summary
 import post_summary_tiers
 from post_summary_tiers import SUMMARY_RULE
@@ -11,11 +11,11 @@ def _frame(llm, body, **kwargs):
 
 
 def _tiered(llm, body, **kwargs):
-    return post_summary_tiers.render_tiered(_frame(llm, body, clarity=kwargs.pop('clarity', True)), clarity=True, **kwargs)[0]
+    return post_summary_tiers.render_tiered(_frame(llm, body), clarity=True, **kwargs)[0]
 
 
 def _unverified_zone(llm, body, **kwargs):
-    _, zones = post_summary_tiers.render_tiered(_frame(llm, body, clarity=True), clarity=True, **kwargs)
+    _, zones = post_summary_tiers.render_tiered(_frame(llm, body), clarity=True, **kwargs)
     return next((zone for zone in zones if zone.key == 'unverified'), None)
 
 
@@ -27,91 +27,44 @@ _BODY = ('合成の看護師です。本日14時に訪問しました。体温37
 def _post(**overrides):
     post = {
         'summary': '合成の記録です',
-        'symptoms': [{'text': '咳', 'evidence': '昨夜から咳があります', 'unverified': True}],
+        'symptoms': [{'text': '咳', 'evidence': '昨夜から咳があります'}],
     }
     post.update(overrides)
     return post
 
 
-def test_verbatim_symptom_with_clear_assertion_confirms():
-    lines = _tiered(_post(), _BODY)
-    assert any('咳' in line and '状態' in line for line in lines)
-    assert not any('本文で確認が必要' in line for line in lines)
+def test_verbatim_symptom_candidate_is_never_promoted_at_read_time():
+    lines = _tiered({'symptoms': [{'text': '咳', 'evidence': '昨夜から咳があります', 'unverified': True}]}, _BODY)
+    assert any('本文で確認が必要' in line and '咳' in line for line in lines)
+    assert not any('状態' in line and '咳' in line for line in lines)
 
 
-def test_same_row_stays_candidate_without_clarity():
-    frame = _frame(_post(), _BODY, clarity=False)
-    lines, _ = post_summary_tiers.render_tiered(frame, clarity=True)
+def test_generator_shaped_key_omission_is_never_promoted():
+    # validator key deletion and model omission have the same stored shape; neither is re-judged here
+    lines = _tiered({'symptoms': [
+        {'text': '発熱', 'evidence': '発熱しないか心配しています', 'unverified': True}]},
+        '合成です。発熱しないか心配しています。')
     assert any('本文で確認が必要' in line for line in lines)
+    assert not any('発熱なし' in line for line in lines)
 
 
-def test_negated_symptom_confirms_with_negation_shown():
-    post = _post(symptoms=[{'text': '頭痛', 'evidence': '頭痛はありません', 'unverified': True}])
-    lines = _tiered(post, _BODY)
-    assert any('頭痛なし' in line for line in lines)
-    assert not any('本文で確認が必要' in line for line in lines)
+def test_generator_shown_unknown_event_state_is_never_promoted():
+    lines = _tiered({'event_records': [
+        {'kind': 'discharge', 'status': 'unknown', 'negated': None,
+         'evidence': 'ご本人は本日退院しました。上記の記載は誤りです', 'unverified': True}]},
+        '合成です。ご本人は本日退院しました。上記の記載は誤りです。')
+    assert any('本文で確認が必要' in line for line in lines)
+    assert not any(line.startswith('📅') and '退院' in line for line in lines)
 
 
-def test_surface_outside_evidence_stays_candidate():
-    post = _post(symptoms=[{'text': 'めまい', 'evidence': '昨夜から咳があります', 'unverified': True}])
-    assert any('本文で確認が必要' in line for line in _tiered(post, _BODY))
-
-
-def test_missing_evidence_stays_candidate():
-    post = _post(symptoms=[{'text': '咳', 'unverified': True}])
-    assert any('本文で確認が必要' in line for line in _tiered(post, _BODY))
-
-
-def test_uncertain_wording_never_resolves():
-    body = '合成です。咳があるかもしれません。'
-    item = {'text': '咳', 'evidence': '咳があるかもしれません', 'unverified': True}
-    assert post_summary._recheck(item, body, '咳', 'patient') is None
-
-
-def test_subject_mismatch_never_resolves():
-    body = '合成です。長女が咳がありますと言っていました。'
-    item = {'text': '咳', 'evidence': '長女が咳があります', 'subject': 'patient', 'unverified': True}
-    assert post_summary._recheck(item, body, '咳', 'patient') is None
-
-
-def test_definite_family_scope_matching_row_subject_resolves():
-    body = '合成です。長女が咳がありますと言っていました。'
-    item = {'text': '咳', 'evidence': '長女が咳があります', 'unverified': True}
-    resolved = post_summary._recheck(item, body, '咳', 'family')
-    assert resolved is not None and resolved[1] is False
-
-
-def test_stored_period_mismatch_stays_candidate():
-    post = _post(symptoms=[{'text': '咳', 'evidence': '昨夜から咳があります', 'status': 'planned', 'unverified': True}])
-    assert any('本文で確認が必要' in line for line in _tiered(post, _BODY))
-
-
-def test_completed_visit_event_confirms():
-    post = _post(symptoms=[], event_records=[
-        {'kind': 'visit', 'date_text': '本日14時', 'evidence': '本日14時に訪問しました', 'unverified': True}])
-    lines = _tiered(post, _BODY)
-    assert not any('本文で確認が必要' in line for line in lines)
-
-
-def test_label_only_event_stays_candidate():
-    post = _post(symptoms=[], event_records=[
-        {'kind': 'care', 'evidence': '12/10に受診予定です', 'unverified': True}])
-    assert any('本文で確認が必要' in line for line in _tiered(post, _BODY))
-
-
-def test_verbatim_request_stays_candidate_even_when_fully_written():
-    # requests are outside read-time re-verification: the validator's reasons
-    # (foreign target, wording mismatch, adjacent cancellation, condition/due
-    # mismatch) cannot be re-judged from the surface alone
-    post = _post(symptoms=[], requests=[
-        {'to': '薬剤師', 'kind': 'request', 'action': '一包化の確認',
-         'evidence': '一包化の確認をお願いします', 'unverified': True}])
-    lines = _tiered(post, _BODY)
+def test_verbatim_event_candidate_is_never_promoted_at_read_time():
+    lines = _tiered({'event_records': [
+        {'kind': 'visit', 'date_text': '本日14時', 'evidence': '本日14時に訪問しました', 'unverified': True}]}, _BODY)
     assert any('本文で確認が必要' in line for line in lines)
 
 
 def test_rule_line_parts_confirmed_output_from_check_zone():
-    post = _post()  # one confirming symptom; add a staying candidate
+    post = _post()
     post['symptoms'].append({'text': 'めまい', 'evidence': '昨夜から咳があります', 'unverified': True})
     lines = _tiered(post, _BODY)
     assert SUMMARY_RULE in lines
@@ -125,31 +78,55 @@ def test_no_rule_line_without_check_zone():
     assert SUMMARY_RULE not in lines
 
 
-def test_no_rule_line_without_clarity():
+def test_no_rule_line_or_clarity_label_without_clarity():
     post = _post()
     post['symptoms'].append({'text': 'めまい', 'evidence': '昨夜から咳があります', 'unverified': True})
-    frame = _frame(post, _BODY, clarity=False)
-    lines, _ = post_summary_tiers.render_tiered(frame, clarity=False)
+    lines, _ = post_summary_tiers.render_tiered(_frame(post, _BODY), clarity=False)
     assert SUMMARY_RULE not in lines
     assert any('原文で確かめる' in line for line in lines)
     assert not any('本文で確認が必要' in line for line in lines)
 
 
-def test_candidate_contained_in_confirmed_line_drops_out():
-    # the confirmed row shows the same wording; the candidate repeat adds nothing to check
-    post = _post(symptoms=[
+def test_candidate_same_kind_time_subject_and_polarity_as_confirmed_line_drops_out():
+    post = {'symptoms': [
         {'text': '咳', 'evidence': '昨夜から咳があります'},
-        {'text': '咳', 'evidence': '昨夜から咳があります', 'unverified': True, 'subject': 'patient'}])
+        {'text': '咳', 'evidence': '昨夜から咳があります', 'unverified': True, 'subject': 'patient'}]}
+    assert _unverified_zone(post, _BODY) is None
+
+
+def test_candidate_with_another_time_stays_in_the_check_zone():
+    post = {'symptoms': [
+        {'text': '咳', 'evidence': '昨夜から咳があります', 'onset': '本日'},
+        {'text': '咳', 'evidence': '昨夜から咳があります', 'onset': '昨日', 'unverified': True}]}
     zone = _unverified_zone(post, _BODY)
-    assert zone is None
+    assert zone is not None and any('咳' in item.text for item in zone.items)
+
+
+def test_suppressed_candidates_still_count_when_the_zone_remains():
+    post = {'symptoms': [
+        {'text': '咳', 'evidence': '昨夜から咳があります'},
+        {'text': '咳', 'evidence': '昨夜から咳があります', 'unverified': True},
+        {'text': 'めまい', 'evidence': 'めまいがあります', 'unverified': True}]}
+    zone = _unverified_zone(post, '合成です。昨夜から咳があります。めまいがあります。')
+    assert zone is not None
+    assert zone.label.startswith('🔎 本文で確認が必要 2件')
+    assert [item.text for item in zone.items] == ['めまい']
+
+
+def test_request_candidate_is_never_suppressed_by_a_confirmed_event():
+    body = '合成です。訪問しました。ケアマネへ訪問日の変更をお願いします。'
+    post = {'event_records': [{'kind': 'visit', 'evidence': '訪問しました'}],
+            'requests': [{'to': 'ケアマネ', 'kind': 'request', 'action': '訪問日の変更',
+                          'evidence': '訪問日の変更をお願いします', 'unverified': True}]}
+    zone = _unverified_zone(post, body)
+    assert zone is not None and any('訪問日の変更' in item.text for item in zone.items)
 
 
 def test_label_only_rows_close_the_check_listing_as_one_counted_line():
-    post = _post(symptoms=[
-        {'text': 'めまい', 'evidence': '昨夜から咳があります', 'unverified': True}],
-        event_records=[
-            {'kind': 'care', 'status': 'planned', 'evidence': '12/10に受診予定です', 'unverified': True},
-            {'kind': 'exam', 'evidence': '昨夜から咳があります', 'unverified': True}])
+    post = {'symptoms': [{'text': 'めまい', 'evidence': '昨夜から咳があります', 'unverified': True}],
+            'event_records': [
+                {'kind': 'care', 'status': 'planned', 'evidence': '12/10に受診予定です', 'unverified': True},
+                {'kind': 'exam', 'evidence': '昨夜から咳があります', 'unverified': True}]}
     zone = _unverified_zone(post, _BODY)
     assert zone is not None
     assert zone.label.startswith('🔎 本文で確認が必要 3件')
@@ -161,16 +138,15 @@ def test_label_only_rows_also_consolidate_in_the_others_zone():
     body = '合成です。長女が受診したそうです。長女の介護の話です。'
     frame = _frame({'event_records': [
         {'kind': 'exam', 'subject': 'family', 'evidence': '長女が受診したそうです'},
-        {'kind': 'care', 'subject': 'family', 'evidence': '長女の介護の話です'}]}, body, clarity=True)
+        {'kind': 'care', 'subject': 'family', 'evidence': '長女の介護の話です'}]}, body)
     _, zones = post_summary_tiers.render_tiered(frame, clarity=True)
     zone = next(zone for zone in zones if zone.key == 'others')
     assert [item.text for item in zone.items] == ['ほか: 介護・受診の記載 2件']
 
 
 def _headline_lines(llm, body, points, clarity=True):
-    frame = _frame(llm, body, clarity=clarity)
     headline = ['要点: ' + ' / '.join(points)]
-    return post_summary_tiers.render_tiered(frame, headline, clarity=clarity)[0]
+    return post_summary_tiers.render_tiered(_frame(llm, body), headline, clarity=clarity)[0]
 
 
 def test_point_items_read_in_zones_drop_out_but_unlisted_items_stay():
@@ -216,32 +192,29 @@ def test_point_headline_is_untouched_without_clarity():
 
 def _padded_post(pad):
     filler = 'あ' * pad
-    return _post(symptoms=[
+    return {'symptoms': [
         {'text': '咳', 'evidence': '昨夜から咳があります'},
-        {'text': 'めまい' + filler, 'evidence': '昨夜から咳があります', 'unverified': True}])
+        {'text': 'めまい' + filler, 'evidence': '昨夜から咳があります', 'unverified': True}]}
 
 
 def test_over_budget_still_falls_back_to_legacy_with_rule_line():
     # the rule line counts toward the same 1000 budget: over it, the post keeps legacy lines
-    lines, zones = post_summary_tiers.render_tiered(
-        _frame(_padded_post(990), _BODY, clarity=True), clarity=True, max_chars=1000)
+    lines, zones = post_summary_tiers.render_tiered(_frame(_padded_post(990), _BODY), clarity=True, max_chars=1000)
     assert zones == ()
     assert lines == ['legacy']
 
 
 def test_within_budget_keeps_tiered_with_rule_line():
-    lines, zones = post_summary_tiers.render_tiered(
-        _frame(_padded_post(10), _BODY, clarity=True), clarity=True, max_chars=1000)
+    lines, zones = post_summary_tiers.render_tiered(_frame(_padded_post(10), _BODY), clarity=True, max_chars=1000)
     assert zones != ()
     assert SUMMARY_RULE in lines
 
 
 def test_negation_mismatch_candidate_survives_next_to_confirmed_negation():
-    # candidate 発熱 (not negated) inside confirmed 発熱なし is a contradiction cue, never suppressed
-    post = _post(symptoms=[
+    post = {'symptoms': [
         {'text': '発熱', 'evidence': '発熱はありません', 'negated': True},
-        {'text': '発熱', 'unverified': True}])
-    lines = _tiered(post, _BODY)
+        {'text': '発熱', 'unverified': True}]}
+    lines = _tiered(post, '合成です。発熱はありません。')
     assert any('発熱なし' in line for line in lines)
     assert any('本文で確認が必要' in line for line in lines)
 
@@ -252,7 +225,6 @@ def test_summary_rule_never_collides_with_structural_section_split():
     # line must be a different string, and the original body must stay whole on its side
     import notify_render  # noqa: PLC0415
     assert SUMMARY_RULE != notify_render.SECTION_RULE
-    lines = _tiered(_post(), _BODY)  # confirming symptom only; add a staying candidate for the parting line
     post = _post()
     post['symptoms'].append({'text': 'めまい', 'evidence': '昨夜から咳があります', 'unverified': True})
     lines = _tiered(post, _BODY)

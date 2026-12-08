@@ -282,12 +282,13 @@ def _consolidate_label_only_events(items):
 
 
 def _covered_by_shown(row, shown_rows):
-    """Whether a candidate row only restates what a confirmed row already shows:
-    same subject, same negation, and its line contains, or is contained in, the
-    confirmed line. A negation mismatch is a contradiction cue and always stays."""
+    """Whether a non-request candidate only restates a confirmed row of the same
+    kind, time, subject and negation, with one line containing the other."""
+    if row.domain == 'request_instruction_progress':
+        return False
     text = _field_text(row)
     for srow in shown_rows:
-        if row.subject != srow.subject:
+        if row.kind != srow.kind or row.time != srow.time or row.subject != srow.subject:
             continue
         if bool((row.state or {}).get('negated')) != bool((srow.state or {}).get('negated')):
             continue
@@ -331,6 +332,7 @@ def tiers(frame, carried=None, clarity=False):
     labels = _zone_labels(clarity)
     for key in labels:
         items = placed.get(key, {})
+        item_count = len(items)
         if key == 'unverified':
             # a candidate that repeats a confirmed line adds nothing to check
             items = {item: found for item, found in items.items()
@@ -344,7 +346,6 @@ def tiers(frame, carried=None, clarity=False):
                 zones.append(TierZone(key, labels[key], extra))
             continue
         # the count tells how much the original holds, including rows one aggregate line stands for
-        item_count = len(items)
         label = labels[key] + (f' {item_count}件' if key == 'unverified' else '')
         # a zone whose every row lacks a named subject says so once, on its label
         unnamed = all(unknown for _, unknown in items)
