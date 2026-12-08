@@ -589,6 +589,28 @@ def test_v3_outer_header_hides_member_metadata_and_scales_to_1000_attachments(wo
     assert mcs_restore.writers_resumed(str(adopt)) is True
 
 
+def test_generation_proof_shards_over_previous_cap_remain_readable(world, tmp_path):
+    records_root = tmp_path / "records-many-proofs"
+    records_root.mkdir(mode=0o700)
+    records = backup_evidence.open_records(str(records_root), world[3])
+    directory = records_root / "generation_receipts"
+    directory.mkdir(mode=0o700)
+    proof = {"sha256": "a" * 64, "created_at": 90, "verified_at": 95,
+             "format_version": 3}
+    source = directory / "source.tmp"
+    source.write_text(json.dumps({"v": 1, "proof": proof}, separators=(",", ":")))
+    source.chmod(0o600)
+    for index in range(10001):
+        name = "snapshot-" + f"{index:032x}" + ".mcsb.json"
+        os.link(source, directory / name)
+    source.unlink()
+
+    proofs = backup_evidence.read_generation_proofs(records, {})
+
+    assert len(proofs) == 10001
+    assert proofs["snapshot-" + f"{10000:032x}" + ".mcsb"] == proof
+
+
 def test_corrupt_historical_proof_shards_do_not_block_recording_new_successes(
         world, tmp_path):
     receipt = _create(world)

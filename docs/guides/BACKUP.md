@@ -335,7 +335,7 @@ member 証拠は暗号化 bundle の inner manifest と、復元・訓練先の 
 世代ごとの検証済み `sha256` とクラウド HEAD の証拠は、それぞれ1世代ずつ `generation_receipts/`・`cloud_objects/`
 の小さなJSONへ分け、読めない・一致しないものは世代数の証拠にしない。
 過去の証拠1件が壊れていても新しい保存やクラウド送信の成功記録は止めないが、
-世代数や間引きは証拠を読めない状態として fail closed になる。backup CLI は通知先へ
+世代数や間引きは証拠を読めない状態として fail closed になり、健康監視は `backup_generation_evidence_invalid` を返す。backup CLI は通知先へ
 直接送信せず、保存ごとの控えだけを私有の `backup_receipt_notices/` へ原子的に残す。
 この控えを私有記録へ残せない場合は、backup を成功として記録しない。
 定期実行では `--state-dir` が data ディレクトリなので、通知処理はこの控えを既存の

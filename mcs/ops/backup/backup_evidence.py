@@ -213,7 +213,6 @@ def read_state(records: Records, policy: BackupPolicy):
 _BUNDLE_NAME = r"snapshot-[0-9a-f]{32}\.mcsb"
 _GENERATION_RECEIPTS = "generation_receipts"
 _CLOUD_OBJECTS = "cloud_objects"
-_EVIDENCE_LIMIT = 10000
 
 
 def _valid_bundle_name(name) -> bool:
@@ -254,9 +253,7 @@ def _read_evidence(records: Records, dirname: str, validator) -> dict:
     proofs = {}
     try:
         with os.scandir(root) as entries:
-            for count, entry in enumerate(entries, 1):
-                if count > _EVIDENCE_LIMIT:
-                    raise BackupError("backup_record_invalid")
+            for entry in entries:
                 if entry.name.startswith("."):
                     continue
                 match = re.fullmatch(r"(" + _BUNDLE_NAME + r")\.json", entry.name)

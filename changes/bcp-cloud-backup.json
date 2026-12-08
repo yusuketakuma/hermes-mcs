@@ -12,7 +12,7 @@
     "max_rpo_secondsを超えた世代の復元は、対象bundleと独立receiptを指定し、失われる範囲の構造化プレビューを確認して--confirm-humanと理由を付けた場合だけ許可されます。プレビューだけではdestinationを作らず、理由本文ではなくSHA-256を記録します。",
     "復元採用のplan、approve、初回resumeはledgerだけでなく、grouped bundleのhomecareのhash・inventoryと添付全件のhash・sizeをbundle_members.jsonへ束縛します。認証memberに無いhomecareや添付、attachments中間symlink、配置後の改ざんや欠落はfail closedです。採用後の正当なlive DB書込みと添付のprune欠落は許し、存在する添付はhash・sizeを照合します。homecareはinode/deviceで束縛して削除・置換を拒否します。",
     "backup_state.jsonとdrillの運用記録は読取り上限内に保つため、添付を含むmember一覧やmemberごとのSHAを複写しません。世代・クラウドHEADの証拠は1件ずつ generation_receipts/ と cloud_objects/ の小さなJSONに分けて保存し、member証拠は暗号化bundleと復元・訓練先のbundle_members.jsonが持ちます。期限切れ世代の復元記録は厳密な境界形状だけを採用計画へ通し、member証拠導入前に承認されたv1復元先はmembers_sha256が無い旧形状としてだけ互換判定します。",
-    "generation_receipts/ や cloud_objects/ の過去の証拠1件が壊れていても、新しい保存やクラウド送信の成功記録は停止しません。壊れた証拠は隠さず、世代数・健康監視・間引きは証拠を読めない状態として fail closed になります。",
+    "generation_receipts/ や cloud_objects/ の過去の証拠1件が壊れていても、新しい保存やクラウド送信の成功記録は停止しません。壊れた証拠は隠さず、generation_retention の有無にかかわらず健康監視で backup_generation_evidence_invalid を返し、世代数・間引きは証拠を読めない状態として fail closed になります。証拠件数だけを理由に世代集計を失敗させる固定件数上限は設けません。",
     "外付けSSDの自動間引きは既定で無効です。有効化した場合も世代順は書き換え可能なmtimeではなく検証済みreceiptのcreated_atで決め、最新receiptを残し、全対象世代の検証記録と現在hashが揃わなければ削除しません。クラウド側はMCSから削除せず、Object Lockと事業者側ライフサイクルに任せます。"
   ],
   "refs": [
