@@ -41,7 +41,7 @@ def _work_unit(u):
         if (u.generation_claim is not None and not u.generation_decision['resume'] and not u.generation_quality
                 and not u.generation_uncertain and not u.generation_contacted and (u.deferred_reason in (
                     'patient_context_capacity_or_deadline', 'patient_context_admission_deferred', 'patient_context_turn_busy',
-                    'patient_context_endpoint_unsent', 'patient_context_local_capacity', 'patient_context_cloud_not_sent')
+                    'patient_context_endpoint_unsent', 'patient_context_local_capacity')
                     or u.deferred_reason.startswith('patient_context_cloud_deferred:'))
                 and (u.provider is None or not u.provider.possibly_sent)):
             u.return_generation('unsent', proven_unsent=True)

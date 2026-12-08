@@ -1832,7 +1832,6 @@ def test_a_failed_source_is_unreflected_but_does_not_block_publication(runtime, 
         pytest.fail('the successful and failed scans were not both recorded')
     assert all(not scan.get('audited') for scan in scans)
 
-    # Lane A first: even with an overview row written for this input, whole publication waits for the audit.
     monkeypatch.setattr(patient_context_schedule, 'lane_rotation', prefer('A'))
     result = step(runtime)
     assert (result['status'], result['lane']) == ('progressed', 'A'), result
@@ -1840,12 +1839,12 @@ def test_a_failed_source_is_unreflected_but_does_not_block_publication(runtime, 
     row = led.db.execute('SELECT artifact_id,meta FROM artifacts WHERE kind=? AND project_id=1 '
                          'ORDER BY artifact_id DESC LIMIT 1', (patient_context_refresh_state.KIND,)).fetchone()
     meta = json.loads(row['meta'])
-    assert meta.pop('source_scope') == [1, 2]
-    led.db.execute('UPDATE artifacts SET meta=? WHERE artifact_id=?', (json.dumps(meta), row['artifact_id']))
-    led.db.commit()
-    assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG) is None
+    assert meta['source_scope'] == [1, 2]
+    view = patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
+    assert view is not None
+    assert {fact['message_id'] for fact in view['facts']} == {1}
+    assert view['coverage']['unreflected'] == 1 and view['coverage']['partial']
 
-    # After the usable source's audit passes, the failure is a settled gap: publish with exactly one unreflected source.
     monkeypatch.setattr(patient_context_schedule, 'lane_rotation', prefer('C'))
     for _ in range(12):
         result = step(runtime)
@@ -1982,15 +1981,6 @@ def _stale_lane_a_failure(led, clock):
         patient_context_refresh_state._replace(led, patient_context_refresh_state.PROGRESS, 1, progress, {})
 
 
-def _require_quality_recheck(led):
-    row = led.db.execute('SELECT artifact_id,meta FROM artifacts WHERE kind=? AND project_id=1 '
-                         'ORDER BY artifact_id DESC LIMIT 1', (patient_context_refresh_state.KIND,)).fetchone()
-    meta = json.loads(row['meta'])
-    meta.pop('quality_audit_key', None)
-    led.db.execute('UPDATE artifacts SET meta=? WHERE artifact_id=?', (json.dumps(meta), row['artifact_id']))
-    led.db.commit()
-
-
 @pytest.mark.parametrize('blocker', ['quality', 'generation'])
 def test_reopened_failure_is_not_reopened_by_unavailable_quality_or_generation_wait(runtime, monkeypatch, blocker):
     led, clock, _ = runtime
@@ -2023,6 +2013,9 @@ def test_reopened_failure_counts_a_new_failure_from_one(runtime, monkeypatch):
     monkeypatch.setattr(context_refresh.local_llm, 'resolve', lambda cfg: ('http://invalid.test', 'synthetic-next'))
     _stale_lane_a_failure(led, clock)
     import patient_context_quota as quota
+    result = step(runtime)
+    assert (result['status'], result['lane'], result.get('reason')) == (
+        'deferred', 'A', 'patient_context_generation_interval'), result
     clock.wall += quota.INTERVAL
     clock.mono += quota.INTERVAL
     original = context_refresh.local_llm.admitted_chat

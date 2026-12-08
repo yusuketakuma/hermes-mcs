@@ -1358,8 +1358,9 @@ def test_removed_cloud_settings_with_an_unreadable_key_file_never_wait_for_the_c
     clock.mono += quota.INTERVAL
     for _ in range(2):
         outcome = step(runtime, cfg=cfg)
-        assert (outcome['status'], outcome['reason'], outcome['cloud_refusal']) == (
+        assert (outcome['status'], outcome.get('reason'), outcome.get('cloud_refusal')) == (
             'deferred', 'patient_context_cloud_not_sent', 'repeat_success'), outcome
+        clock.wall += 61
         clock.mono += 61
     assert not local_calls and readiness.context_view_input(ledger.db, 1, cfg=cfg)
     # A new input of the same patient is finished locally like any other.
@@ -1916,6 +1917,7 @@ def test_replaced_failed_cloud_scan_is_not_resent_when_cloud_returns(runtime, re
     paid, scan_posts = _usage(ledger), len([payload for payload in sent if 'source' in payload])
     scan_rows = _scan_rows(ledger)
     reserve_count = len(ledger.artifacts('cloud_usage_reserve'))
+    assert _dispositions(ledger) == replaced
     _switch_off(cfg, monkeypatch)
     clock.wall += quota.INTERVAL
     clock.mono += quota.INTERVAL
