@@ -335,7 +335,6 @@ def tiers(frame, carried=None, clarity=False):
     labels = _zone_labels(clarity)
     for key in labels:
         items = placed.get(key, {})
-        item_count = len(items)
         if key == 'unverified':
             # a candidate that repeats a confirmed line adds nothing to check
             items = {item: found for item, found in items.items()
