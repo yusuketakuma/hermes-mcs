@@ -1355,8 +1355,7 @@ def test_removed_cloud_settings_with_an_unreadable_key_file_never_wait_for_the_c
     # Nothing would come back from a cloud this configuration does not ask. The completed
     # scan is evidence without asking that cloud again, so no scan wait or local rescan appears.
     outcome = step(runtime, cfg=cfg)
-    assert (outcome['status'], outcome['lane']) == ('progressed', 'A'), outcome
-    assert outcome.get('reason') != 'patient_context_cloud_not_sent'
+    assert (outcome['status'], outcome['lane'], outcome.get('reason')) == ('progressed', 'A', None), outcome
     assert outcome.get('cloud_refusal') != 'repeat_success'
     assert not _local_sources(local_calls) and readiness.context_view_input(ledger.db, 1, cfg=cfg)
     # A new input of the same patient is finished locally like any other.
@@ -1869,6 +1868,36 @@ def test_paid_scan_answer_that_fails_validation_is_never_resent_and_local_replac
     assert readiness.context_view_input(ledger.db, 1, cfg=cfg)
     assert len([payload for payload in sent if 'source' in payload]) == prompts
     assert _usage(ledger)[:len(paid)] == paid
+
+
+def test_replaced_failed_cloud_scan_is_not_resent_when_cloud_returns(runtime, real_cloud, monkeypatch):
+    """A failed cloud scan replaced locally stays replaced across off -> on."""
+    ledger, clock, local_calls = runtime
+    cfg, _ = real_cloud
+    sent = _unusable_scan(runtime, cfg, monkeypatch, 'patient_context_invalid_items')
+    for _ in range(cloud_request_guard.FAILED_SEND_BILLED_LIMIT + 2):
+        outcome = step(runtime, cfg=cfg)
+        clock.mono += refresh.HISTORY_WAIT_S + 1
+        if outcome['status'] != 'deferred':
+            break
+    assert outcome['status'] == 'progressed' and outcome['cloud_refusal'] == 'repeat_failed'
+    assert _local_sources(local_calls) and _local_fallback_scans(ledger)
+    replaced = _dispositions(ledger)
+    assert replaced and set(dict(replaced).values()) == {'superseded_local'}
+    _drain(runtime, cfg)
+    paid, scan_posts = _usage(ledger), len([payload for payload in sent if 'source' in payload])
+    _switch_off(cfg, monkeypatch)
+    clock.wall += quota.INTERVAL
+    clock.mono += quota.INTERVAL
+    _drain(runtime, cfg)
+    cfg['cloud_llm']['mode'] = 'on'
+    clock.wall += quota.INTERVAL
+    clock.mono += quota.INTERVAL
+    outcomes = _drain(runtime, cfg)
+    assert not [outcome for outcome in outcomes if outcome.get('cloud_refusal') == 'result_missing']
+    assert len([payload for payload in sent if 'source' in payload]) == scan_posts
+    assert _usage(ledger)[:len(paid)] == paid and _dispositions(ledger) == replaced
+    assert readiness.context_view_input(ledger.db, 1, cfg=cfg)
 
 
 def test_paid_scan_answer_that_fails_validation_without_local_capacity_waits_for_local_work(

@@ -189,6 +189,7 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
                            "incomplete", "excluded", "observed_empty"), 0)
     usable = 0
     publishable = 0
+    gaps = 0
     counts["total"] = len(sources)
     for source in sources:
         if source.get("body_state") == "deleted":
@@ -204,8 +205,11 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
             counts["audited"] += int(audited)
             skipped = patient_context_refresh_sources._scan_ready(scan) and not audited
             counts["skipped"] += int(skipped)
-            usable += int(patient_context_refresh_sources._scan_usable(scan))
-            publishable += int(patient_context_refresh_sources._scan_publishable(scan))
+            scan_usable = patient_context_refresh_sources._scan_usable(scan)
+            scan_publishable = patient_context_refresh_sources._scan_publishable(scan)
+            usable += int(scan_usable)
+            publishable += int(scan_publishable)
+            gaps += int(scan_publishable and not scan_usable)
             if not audited and not skipped:
                 counts["held" if scan.get("held") or scan.get("quality_state") == "held"
                        else "failed" if scan.get("failure") else "pending"] += 1
@@ -262,7 +266,8 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
     # unchanged because `_scan_publishable` does not admit an unsettled quality state.
     eligible = bool(not patient_context_refresh_state._out_of_scope(snapshot)
                     and patient_context_refresh_state.options(cfg)["enabled"]
-                    and acquired_empty and counts["eligible"] == publishable and (usable or not counts["eligible"])
+                    and acquired_empty and counts["eligible"] == counts["audited"] + counts["skipped"] + gaps
+                    and (usable or not counts["eligible"])
                     and not counts["incomplete"]
                     and (source_keys is not None and progress.get('source_sig') != snapshot['source_sig']
                          or not progress.get("held") and not progress.get("failure"))
@@ -665,21 +670,14 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
         or snapshot.get('source_coverage', {}).get('unreflected')
         or not snapshot["dependencies"]["complete"] or not patient_context_refresh_state._sources_intact(snapshot["sources"])
         or not snapshot["attachment_coverage"]["complete"] or any(not patient_context_refresh_sources._scan_ready(scan) for scan in required_scans))
-    improvement_work = [patient_context_refresh_sources._scan_improvement_candidate(scan, snapshot["route"], cfg)
-                        for scan in scans]
-    improvement_audit = [scan.get("_improvement_scan") or {} for scan in scans]
     pending = {"A": (summary_needed or cloud_summary_needed and cloud_ready) and local_ready and _ready(summary_wait, now, cfg),
-               "B": any(not scan.get("complete") and _ready(scan, now, cfg) for scan in required_scans)
-                    or any(work is not None and _ready(work, now, cfg) for work in improvement_work),
+               "B": any(not scan.get("complete") and _ready(scan, now, cfg) for scan in required_scans),
                "C": any(scan.get("complete") and _ready(scan, now, cfg)
                         and (not patient_context_refresh_sources._scan_ready(scan)
                              # An estimate reads no key and asks nothing: a due question counts as work.
                              and (recheck["source"] or estimate or not patient_context_refresh_sources._reask_due(scan))
                              or recheck["source"] and scan.get("_audit_skipped"))
-                        for scan in scans)
-                    or any(improvement.get("complete") and _ready(improvement, now, cfg)
-                           and not patient_context_refresh_sources._scan_audit_settled(improvement)
-                           for improvement in improvement_audit)}
+                        for scan in scans)}
     return snapshot, progress, pending
 
 

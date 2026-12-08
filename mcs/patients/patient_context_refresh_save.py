@@ -354,7 +354,7 @@ def _record_replacements(u):
         # The source's cloud scan cites receipts that are now ended: it can never
         # verify again, and would shadow the local scan once the cloud route returns.
         patient_context_refresh_state._retire_cloud_scan_tx(
-            ledger, u.pid, u.source["message_id"], u.meta["source_key"], u.meta["source_sig"], u.meta.get("improvement"))
+            ledger, u.pid, u.source["message_id"], u.meta["source_key"], u.meta["source_sig"])
     return None
 
 

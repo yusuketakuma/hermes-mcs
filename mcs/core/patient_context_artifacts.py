@@ -542,7 +542,7 @@ def facts_signature(facts):
 
 
 # Backend identity shared by a scan header and every one of its chunks.
-BINDING_KEYS = ('contract', 'provider', 'route_provider', 'provenance', 'improvement')
+BINDING_KEYS = ('contract', 'provider', 'route_provider', 'provenance')
 
 
 def backend_binding(meta):

@@ -342,13 +342,8 @@ def _artifact_meta(kind, meta, mid):
     if kind in (SCAN, CHUNK):
         meta.setdefault("source_key", mid if mid is not None else 0)
     if kind == SCAN:
-        backend = [meta.get('contract'), meta.get('provider'),
-                   meta.get('source_binding'), _local_producer(meta)]
-        if meta.get('improvement') is not None:
-            backend.append(meta.get('improvement'))
-        if meta.get('improvement_signal') is not None:
-            backend.append(meta.get('improvement_signal'))
-        meta['backend_slot'] = _digest(backend)
+        meta['backend_slot'] = _digest([meta.get('contract'), meta.get('provider'),
+                                        meta.get('source_binding'), _local_producer(meta)])
     return meta
 
 
@@ -357,32 +352,19 @@ def _local_producer(meta):
     return None if meta.get("provider") else (meta.get("provenance") or {}).get("model")
 
 
-def _improvement_signal(cfg):
-    """The retry contract, generation and local model an improvement rebuild belongs to."""
-    import local_llm
-    return [RETRY_GENERATION, _checks(), local_llm.resolve(cfg)[1] if cfg is not None else None]
-
-
-def _unit_key(source_sig, chunk_span, contract, provider, local_model, occurrence, improvement=None,
-              improvement_signal=None):
+def _unit_key(source_sig, chunk_span, contract, provider, local_model, occurrence):
     """One source unit per input, scan contract and producing backend.
 
     `provider` is the route's provider (a local fallback keeps its cloud route),
     so a fallback unit never collides with a plain local unit of the same model."""
-    values = [source_sig, chunk_span, contract, provider, local_model, occurrence]
-    if improvement is not None:
-        values.append(improvement)
-    if improvement_signal is not None:
-        values.append(improvement_signal)
-    return _digest(values)
+    return _digest([source_sig, chunk_span, contract, provider, local_model, occurrence])
 
 
 def _stored_unit_key(meta, chunk_span):
     """The unit key of a stored source unit, from its own backend identity."""
     return _unit_key(meta["source_sig"], chunk_span, meta["contract"],
                      meta.get("provider") or meta.get("route_provider"),
-                     _local_producer(meta), meta["source_occurrence"], meta.get("improvement"),
-                     meta.get("improvement_signal"))
+                     _local_producer(meta), meta["source_occurrence"])
 
 
 def _replace(ledger, kind, pid, content, meta, mid=None, *, write_count=None, keep=None):
@@ -409,7 +391,7 @@ def _replace(ledger, kind, pid, content, meta, mid=None, *, write_count=None, ke
     return artifact_id
 
 
-def _retire_cloud_scan_tx(ledger, pid, mid, source_key, source_sig, improvement=None):
+def _retire_cloud_scan_tx(ledger, pid, mid, source_key, source_sig):
     """Take one source input's cloud scan and its units out of every selection.
 
     Local work replaced their paid requests, so their receipts can never verify again. The
@@ -422,9 +404,8 @@ def _retire_cloud_scan_tx(ledger, pid, mid, source_key, source_sig, improvement=
         + current_meta_pred("meta", target=CURRENT_VERSION)
         + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.source_key') IS ? "
         "AND json_extract(meta,'$.source_sig') IS ? AND json_type(meta,'$.provider')='object' "
-        "AND json_extract(meta,'$.invalidated') IS NOT 1 "
-        "AND COALESCE(json_extract(meta,'$.improvement'),0)=? END",
-        (SCAN, CHUNK, pid, mid or None, source_key, source_sig, int(improvement is True)))
+        "AND json_extract(meta,'$.invalidated') IS NOT 1 END",
+        (SCAN, CHUNK, pid, mid or None, source_key, source_sig))
 
 
 def _save_source_chunk_tx(ledger, pid, mid, source_key, chunk_span, facts, meta):
@@ -521,7 +502,7 @@ def _cloud_provenance(provider_contract, model, selection):
 
 
 # Backend identity of one artifact, copied as a whole whenever a row is reused.
-_BACKEND_KEYS = ("contract", "provider", "route_provider", "local_fallback", "model", "provenance", "sent_provider", "improvement")
+_BACKEND_KEYS = ("contract", "provider", "route_provider", "local_fallback", "model", "provenance", "sent_provider")
 
 
 def _record_backend(meta, provenance, *, provider=None, route_provider=None, sent_provider=None):

@@ -259,28 +259,9 @@ def _scan_choice_rank(doc, meta, artifact_id=0):
 
 
 
-def _scan_audit_settled(doc):
-    return bool(doc.get("audited") is True or doc.get("source_quality_state") == "skipped")
-
-def _select_scan_rows(rows):
-    """Select the readable scan and expose a parallel improvement checkpoint.
-
-    Improvement rows never displace the scan they are rebuilding until complete;
-    even then they replace it only when they did not drop more items."""
-    def best(candidates):
-        return max(candidates, key=lambda row: _scan_choice_rank(row[1], row[2], row[0]), default=None)
-    base = best([row for row in rows if row[2].get("improvement") is not True])
-    improvement_rows = [row for row in rows if row[2].get("improvement") is True]
-    improvement = max(improvement_rows, key=lambda row: row[0], default=None)
-    active = base
-    if improvement is not None:
-        idoc = improvement[1]
-        if base is None or (idoc.get("complete")
-                and int(_scan_audit_settled(idoc)) >= int(_scan_audit_settled(base[1]))
-                and _scan_dropped(idoc) <= _scan_dropped(base[1])):
-            active = improvement
-    return active, None if improvement is active else improvement
-
+def _select_scan_row(rows):
+    """Select the readable scan: quality-passed complete rows, then cloud rows, then newer rows."""
+    return max(rows, key=lambda row: _scan_choice_rank(row[1], row[2], row[0]), default=None)
 
 def _binding(meta):
     return context_artifacts.backend_binding(meta)
@@ -310,17 +291,13 @@ def _current_scans_snapshot(db, pid, sources, route, *, cfg=None, check_quality=
                 stored.setdefault(key, []).append((row[0], doc, meta))
     result = {}
     for key, source in by_key.items():
-        active, improvement = _select_scan_rows(stored.get(key, []))
+        active = _select_scan_row(stored.get(key, []))
         if active is None:
             continue
         _, doc, meta = active
-        scan = {**doc, "_source_meta":meta,
-                "_binding": _binding(meta),
-                **({"_provider_contract": meta["provider"]} if meta.get("provider") else {})}
-        if improvement is not None:
-            _, idoc, imeta = improvement
-            scan["_improvement_scan"] = {**idoc, "_source_meta":imeta, "_binding":_binding(imeta)}
-        result[key] = scan
+        result[key] = {**doc, "_source_meta":meta,
+                       "_binding": _binding(meta),
+                       **({"_provider_contract": meta["provider"]} if meta.get("provider") else {})}
     # Coverage and content digests are batched; fact JSON is decoded only
     # when the caller consumes a completed source.
     ranges, units, proofs = {}, {}, {}
@@ -561,38 +538,6 @@ def _scan_publishable(scan):
     return bool(gap and not scan.get("_quality_block") and not scan.get("_quality_held")
                 and scan.get("quality_state") not in ("held", "failed")
                 and not patient_context_refresh_state.quality_unsettled(scan.get("quality_state")))
-
-
-def _scan_improvement_signal_stale(scan, cfg):
-    """Whether a completed improvement checkpoint belongs to an older retry signal."""
-    meta = scan.get("_source_meta") if isinstance(scan.get("_source_meta"), dict) else {}
-    return meta.get("improvement_signal") != patient_context_refresh_state._improvement_signal(cfg)
-
-
-def _scan_improvement_candidate(scan, route, cfg):
-    """The improvement row lane B should continue, or ``{}`` when a new signal restarts it."""
-    if not _scan_improvement_due(scan, route, cfg):
-        return None
-    improvement = scan.get("_improvement_scan") or {}
-    if improvement.get("complete"):
-        if (not _scan_audit_settled(improvement)
-                or not _scan_improvement_signal_stale(improvement, cfg)):
-            return None
-        return {}
-    return improvement
-
-
-def _scan_improvement_due(scan, route, cfg):
-    """Whether a complete scan with dropped items deserves a low-priority rebuild."""
-    if not scan.get("complete") or not _scan_dropped(scan):
-        return False
-    if scan.get("checks") != patient_context_refresh_state._checks() \
-            or scan.get("retry_generation") != patient_context_refresh_state.RETRY_GENERATION:
-        return True
-    if cfg is None:
-        return False
-    import local_llm
-    return scan.get("retry_model") != local_llm.resolve(cfg)[1]
 
 
 def _scan_facts_sig(sources, scans):

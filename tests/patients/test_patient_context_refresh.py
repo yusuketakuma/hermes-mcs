@@ -1742,31 +1742,7 @@ def test_protected_hold_resumes_once_for_missing_or_old_retry_generation(field):
     saved = {**progress, 'retry_generation': patient_context_refresh_state.RETRY_GENERATION}
     assert not patient_context_refresh_readiness._ready(saved, 1001)
 
-
-def test_retiring_an_improvement_cloud_scan_keeps_the_original_scan_valid(runtime):
-    from inference_version import CURRENT_VERSION, VERSION_KEY
-    led, _, _ = runtime
-    seed(led)
-    provider = {'backend': 'synthetic-cloud', 'model': 'synthetic-cloud-model'}
-    meta = {VERSION_KEY: CURRENT_VERSION, 'source_key': 1, 'source_sig': 'a' * 64,
-            'provider': provider, 'provenance': {'backend': 'synthetic-cloud', 'model': provider['model'], 'profile': None}}
-    original = led.artifact_add(patient_context_refresh_state.SCAN, '{}', project_id=1, message_id=1, meta=meta)
-    improvement = led.artifact_add(patient_context_refresh_state.SCAN, '{}', project_id=1, message_id=1,
-                                   meta={**meta, 'improvement': True})
-    led.db.execute('BEGIN')
-    try:
-        patient_context_refresh_state._retire_cloud_scan_tx(led, 1, 1, 1, 'a' * 64, improvement=True)
-        led.db.commit()
-    except Exception:
-        led.db.rollback()
-        raise
-    states = {row['artifact_id']: json.loads(row['meta']).get('invalidated')
-              for row in led.artifacts(patient_context_refresh_state.SCAN)}
-    assert states[original] is not True
-    assert states[improvement] is True
-
-
-def test_existing_unit_and_backend_slot_values_do_not_change_without_improvement():
+def test_existing_unit_and_backend_slot_values_do_not_change():
     meta = {'source_sig': 'a' * 64, 'contract': {'facts': 1},
             'provenance': {'backend': 'local', 'model': 'm', 'profile': None},
             'source_occurrence': {'source_binding': 'b' * 64}}
@@ -1777,39 +1753,6 @@ def test_existing_unit_and_backend_slot_values_do_not_change_without_improvement
     assert artifact['backend_slot'] == '5914b959c9d2adeea93d5932997bf0317937c649d051c112aaa996e266e7e7a4'
 
 
-def test_zero_dropped_cross_origin_completed_scan_is_not_improvement_due():
-    scan = {'complete': True, 'dropped': {'unsupported': 0, 'invalid': 0},
-            'checks': 'old', 'retry_generation': 0,
-            '_source_meta': {'provider': {'backend': 'cloud'}, 'provenance': {'backend': 'cloud', 'model': 'cloud-model'}}}
-    assert not patient_context_refresh_sources._scan_improvement_due(scan, {'provider': None, 'local_model': 'local'}, None)
-
-
-def test_dropped_scan_improvement_is_due_only_after_a_retry_signal_change():
-    scan = {'complete': True, 'dropped': {'unsupported': 1, 'invalid': 0},
-            'checks': patient_context_refresh_state._checks(),
-            'retry_generation': patient_context_refresh_state.RETRY_GENERATION,
-            '_source_meta': {'provenance': {'backend': 'local', 'model': 'synthetic-local'}}}
-    route = {'provider': None, 'local_model': 'synthetic-local', 'contract': {}}
-    assert not patient_context_refresh_sources._scan_improvement_due(scan, route, None)
-    old = {**scan, 'retry_generation': patient_context_refresh_state.RETRY_GENERATION - 1}
-    assert patient_context_refresh_sources._scan_improvement_due(old, route, None)
-
-
-def test_dropped_scan_rebuild_keeps_the_old_scan_until_it_drops_no_more():
-    meta = {'contract': {}, 'provenance': {'backend': 'local', 'model': 'synthetic-local'}}
-    base = (1, {'complete': True, 'dropped': {'unsupported': 2, 'invalid': 0}}, meta)
-    improvement_meta = {**meta, 'improvement': True}
-    incomplete = (2, {'complete': False, 'cursor': 1}, improvement_meta)
-    active, parallel = patient_context_refresh_sources._select_scan_rows([base, incomplete])
-    assert active is base and parallel is incomplete
-    worse = (3, {'complete': True, 'dropped': {'unsupported': 3, 'invalid': 0}}, improvement_meta)
-    active, _ = patient_context_refresh_sources._select_scan_rows([base, worse])
-    assert active is base
-    same = (4, {'complete': True, 'dropped': {'unsupported': 2, 'invalid': 0}}, improvement_meta)
-    active, parallel = patient_context_refresh_sources._select_scan_rows([base, same])
-    assert active is same and parallel is None
-
-
 def test_scan_publishable_admits_failure_hold_and_dropped_but_not_unfinished_or_quality_hold():
     publishable = patient_context_refresh_sources._scan_publishable
     assert publishable({'complete': True, 'audited': True})
@@ -1818,10 +1761,11 @@ def test_scan_publishable_admits_failure_hold_and_dropped_but_not_unfinished_or_
     assert publishable({'complete': True, 'audited': True, 'dropped': {'unsupported': 1, 'invalid': 0}})
     assert not publishable({})
     assert not publishable({'failure': 'context_timeout', 'quality_state': 'held'})
+    assert not publishable({'complete': True, 'audited': True, 'quality_state': 'failed'})
     assert not publishable({'complete': True, 'audited': True, 'quality_state': 'held', '_quality_held': True})
 
 
-def test_a_failed_source_is_unreflected_but_does_not_block_publication(runtime, monkeypatch):
+def test_a_failed_source_is_unreflected_but_does_not_block_publication(runtime, monkeypatch, audit_before_overview):
     led, clock, _ = runtime
     seed(led, body='生活環境: 合成の成功する記録。')
     seed(led, 2, body='生活環境: 合成の失敗する記録。')
@@ -1833,13 +1777,26 @@ def test_a_failed_source_is_unreflected_but_does_not_block_publication(runtime, 
         return original(*args, **kwargs)
     monkeypatch.setattr(context_refresh.local_llm, 'admitted_chat', fail_bad_source)
     doc = None
+    unaudited_gap_seen = False
+    view = None
     for _ in range(90):
         result = step(runtime)
         assert result['status'] in ('progressed', 'failed'), result
+        scans = [json.loads(row[0]) for row in led.db.execute(
+            'SELECT content FROM artifacts WHERE kind=? AND project_id=1',
+            (patient_context_refresh_state.SCAN,))]
+        unaudited = any(scan.get('complete') and not scan.get('failure') and scan.get('audited') is not True
+                        for scan in scans)
+        failed = any(scan.get('failure') for scan in scans)
+        if unaudited and failed:
+            assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG) is None
+            unaudited_gap_seen = True
+        view = patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
         doc = document(led)
-        if doc is not None:
+        if doc is not None and view is not None:
             break
         clock.wall += 300
+    assert unaudited_gap_seen
     assert doc is not None
     scans = [json.loads(row[0]) for row in led.db.execute(
         'SELECT content FROM artifacts WHERE kind=? AND project_id=1',
@@ -1849,7 +1806,7 @@ def test_a_failed_source_is_unreflected_but_does_not_block_publication(runtime, 
     view = patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
     assert view is not None
     assert {fact['message_id'] for fact in view['facts']} == {1}
-    assert view['coverage']['unreflected'] >= 1 and view['coverage']['partial']
+    assert view['coverage']['unreflected'] == 1 and view['coverage']['partial']
 
 
 def test_reopened_failure_is_retried_before_untried_backlog_without_blocking_it(runtime, monkeypatch):
@@ -1910,47 +1867,28 @@ def test_dropped_completed_scan_uses_passed_facts_and_counts_unreflected(runtime
     _mark_latest_scan_dropped(led, old_generation=False)
     view = patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
     assert view is not None and view['facts']
-    assert view['coverage']['unreflected'] >= 1 and view['coverage']['partial']
+    assert view['coverage']['unreflected'] == 1 and view['coverage']['partial']
 
 
-def test_completed_dropped_scan_rebuilds_in_low_priority_and_keeps_old_scan_visible(runtime):
+def test_quality_held_scan_reopens_once_but_does_not_publish_without_quality_pass(runtime, monkeypatch):
     led, clock, _ = runtime
     seed(led)
     finish(runtime)
-    _mark_latest_scan_dropped(led)
-    snapshot, _, pending = patient_context_refresh_readiness._pending(led.db, 1, CFG, now=None)
-    assert pending['B'] and snapshot['sources']
-    result = step(runtime)
-    assert result['status'] == 'progressed' and result['lane'] == 'B'
-    view = patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
-    assert view is not None and view['facts']
-    assert view['coverage']['unreflected'] >= 1
-
-
-def test_rejected_improvement_waits_for_its_own_signal_change():
-    cfg = dict(CFG)
-    signal = patient_context_refresh_state._improvement_signal(cfg)
-    scan = {'complete': True, 'dropped': {'unsupported': 1, 'invalid': 0},
-            'checks': patient_context_refresh_state._checks(),
-            'retry_generation': patient_context_refresh_state.RETRY_GENERATION,
-            'retry_model': 'synthetic'}
-    improvement = {'complete': True, 'audited': True,
-                   '_source_meta': {'improvement_signal': signal}}
-    active = {**scan, '_improvement_scan': improvement}
-    assert patient_context_refresh_sources._scan_improvement_candidate(active, {'provider': None}, cfg) is None
-    stale = {**improvement, '_source_meta': {'improvement_signal': ['old']}}
-    active = {**scan, '_improvement_scan': stale}
-    assert patient_context_refresh_sources._scan_improvement_candidate(active, {'provider': None}, cfg) == {}
-
-
-def test_improvement_signal_changes_the_unit_but_plain_rows_keep_theirs():
-    meta = {'source_sig': 'a' * 64, 'contract': {'facts': 1},
-            'provenance': {'backend': 'local', 'model': 'm', 'profile': None},
-            'source_occurrence': {'source_binding': 'b' * 64}}
-    plain = patient_context_refresh_state._stored_unit_key(meta, [0, 1])
-    signalled = patient_context_refresh_state._stored_unit_key(
-        {**meta, 'improvement': True, 'improvement_signal': ['new']}, [0, 1])
-    other = patient_context_refresh_state._stored_unit_key(
-        {**meta, 'improvement': True, 'improvement_signal': ['other']}, [0, 1])
-    assert plain == '6d6cfefe7af038ec3ab71ce1a9f3bc5c8f01af7f2eeaf9066259306d57c1145e'
-    assert signalled != plain and signalled != other
+    snapshot = patient_context_refresh_sources._snapshot(led.db, 1, CFG, hydrate=False)
+    scans = patient_context_refresh_sources._current_scans(led.db, 1, snapshot['sources'], snapshot['route'], cfg=CFG)
+    scan = scans[1]
+    key = patient_context_refresh_sources._source_quality_state_key(
+        led.db, 1, CFG, snapshot['sources'][0], scan['_chunks_sig'])
+    row = led.db.execute('SELECT artifact_id,content FROM artifacts WHERE kind=? AND project_id=1 ORDER BY artifact_id DESC LIMIT 1',
+                         (patient_context_refresh_state.SCAN,)).fetchone()
+    doc = json.loads(row['content'])
+    doc.update(quality_state='held', quality_hold_key=key)
+    led.db.execute('UPDATE artifacts SET content=? WHERE artifact_id=?', (json.dumps(doc), row['artifact_id']))
+    led.db.commit()
+    assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG) is None
+    step(runtime)
+    clock.wall += 300
+    step(runtime)
+    scans = patient_context_refresh_sources._current_scans(led.db, 1, snapshot['sources'], snapshot['route'], cfg=CFG)
+    assert scans[1].get('_quality_held') or scans[1].get('quality_state') in ('held', 'unknown')
+    assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG) is None
