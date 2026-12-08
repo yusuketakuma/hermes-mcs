@@ -663,6 +663,11 @@ def test_turning_batching_off_releases_pending_batches_at_once(led):
     assert notify_batch.release_immediate(led, off, NOW + 60) == 0
 
 
+# Discord cards covering a whole thread (no per-post reply cards), as in #862
+WHOLE_THREAD = {**batch_cfg("facility"),
+                "notify": {**batch_cfg("facility")["notify"], "reply_cards": False}}
+
+
 def _cards_sharing_one_task(led, tmp_path, monkeypatch):
     """Resident B's thread root 200 on an ordinary card, its reply 201 (with a
     task) and resident A's post 100 on one facility batch card."""
@@ -672,20 +677,26 @@ def _cards_sharing_one_task(led, tmp_path, monkeypatch):
     _patient(led, 2, name="患者B")
     _msg(led, 200, pid=2, body="入居者Bの起点")
     _msg(led, 201, pid=2, parent=200, body="入居者Bの返信")
-    _llm_extract(led, 200, {"urgency": "routine", "requests": []}, pid=2)
-    assert _dispatch(led, _intent(led, pid=2, payload={"message_ids": [200]}),
-                     now=NOW)["dispatched"] is True
     _llm_extract(led, 100, {"urgency": "routine", "requests": []})
-    _llm_extract(led, 201, {"urgency": "routine", "requests": []}, pid=2)
+    for mid in (200, 201):
+        _llm_extract(led, mid, {"urgency": "routine", "requests": []}, pid=2)
+    # B's root is due now (no digest level), so it gets its ordinary card
+    assert _dispatch(led, _intent(led, pid=2, payload={"message_ids": [200]}),
+                     cfg=WHOLE_THREAD, now=NOW)["dispatched"] is True
     ev = _intent(led, payload={"message_ids": [100, 201], "_patient_batch": True,
                                "group": ["facility", 1], "groups": {"1": [100], "2": [201]}})
-    assert _dispatch(led, ev, cfg=batch_cfg("facility"), now=NOW)["dispatched"] is True
+    assert _dispatch(led, ev, cfg=WHOLE_THREAD, now=NOW)["dispatched"] is True
     ordinary = dict(led.db.execute("SELECT * FROM notification_cards WHERE card_key=?",
                                    ("v1|thread|2|200",)).fetchone())
     batch = dict(led.db.execute("SELECT * FROM notification_cards "
                                 "WHERE card_key LIKE 'v1|facility-batch|%'").fetchone())
-    from notify_card_identity import batch_groups
+    from notify_card_identity import batch_groups, own_post
+    from notify_render import source_fingerprint
     assert batch_groups(batch) == {1: [100], 2: [201]}
+    # the ordinary card shows its whole thread, reply 201 included
+    assert own_post(ordinary) is None
+    for card in (ordinary, batch):
+        assert card["source_fp"] in (None, source_fingerprint(led.db, card)), card["card_key"]
     rid = _add_request(led, title="合成の依頼", pid=2, src_mid=201)
     return ordinary, batch, rid
 
@@ -721,8 +732,9 @@ def test_a_task_done_on_one_card_refreshes_every_card_showing_it(led, tmp_path, 
     result = notify_actions.apply_notification(led, {
         "version": 1, "op": "notification", "command_id": f"{token}:{'ab' * 8}",
         "actor": "discord:1001", "token": token, "origin": ORIGIN,
-    }, batch_cfg("facility"), now=NOW + 1)
-    assert result["outcome"] == "applied" and result["status"] == "done", result
+    }, WHOLE_THREAD, now=NOW + 1)
+    assert (result["outcome"], result.get("error")) == ("applied", None)
+    assert result["status"] == "done"
     assert result["delivery_id"] == f"synthetic-render-{face['card_id']}"
     assert sorted(set(refreshed)) == sorted({ordinary["card_id"], batch["card_id"]})
 
@@ -731,9 +743,9 @@ def test_a_landed_task_refreshes_the_batch_card_holding_its_post(led, tmp_path, 
     import notify_cards
     ordinary, batch, _rid = _cards_sharing_one_task(led, tmp_path, monkeypatch)
     refreshed = _record_renders(monkeypatch)
-    notify_cards.rerender_message_cards(led, batch_cfg("facility"), 2, 201, now=NOW + 1)
+    notify_cards.rerender_message_cards(led, WHOLE_THREAD, 2, 201, now=NOW + 1)
     assert sorted(set(refreshed)) == sorted({ordinary["card_id"], batch["card_id"]})
     refreshed.clear()
     # resident A's post is on the batch card only
-    notify_cards.rerender_message_cards(led, batch_cfg("facility"), 1, 100, now=NOW + 1)
+    notify_cards.rerender_message_cards(led, WHOLE_THREAD, 1, 100, now=NOW + 1)
     assert refreshed == [batch["card_id"]]
