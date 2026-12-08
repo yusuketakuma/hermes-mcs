@@ -16,6 +16,7 @@
     {"name": "v1.2.2", "color": "5319e7", "description": "版: v1.2.2 に入れる"},
     {"name": "v1.3.4", "color": "5319e7", "description": "版: v1.3.4 に入れる"},
     {"name": "v1.4.0", "color": "5319e7", "description": "版: v1.4.0 に入れる"},
+    {"name": "v1.4.1", "color": "5319e7", "description": "版: v1.4.1 に入れる"},
     {"name": "v1.5.0", "color": "5319e7", "description": "版: v1.5.0 に入れる"},
     {"name": "v1.6.0", "color": "5319e7", "description": "版: v1.6.0 に入れる"},
     {"name": "v1.7.0", "color": "5319e7", "description": "版: v1.7.0 に入れる"},
@@ -77,5 +78,5 @@
     {"name": "失敗:利用枠", "color": "c5def5", "description": "自動化: AIの利用枠・予算の不足で失敗。有料経路へ切り替えず保留"},
     {"name": "失敗:不明", "color": "c5def5", "description": "自動化: 結果不明。同じ作業を再発注せず人が確認"}
   ],
-  "milestones": [{"title": "v1.2.0", "description": "ラベル v1.2.0 と同じ範囲"}, {"title": "v1.2.2", "description": "ラベル v1.2.2 と同じ範囲"}]
+  "milestones": [{"title": "v1.2.0", "description": "ラベル v1.2.0 と同じ範囲"}, {"title": "v1.2.2", "description": "ラベル v1.2.2 と同じ範囲"}, {"title": "v1.4.1", "description": "ラベル v1.4.1 と同じ範囲"}]
 }
