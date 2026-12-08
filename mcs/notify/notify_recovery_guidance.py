@@ -79,19 +79,23 @@ def recovery_guidance(kind, transport, error_code, attempt_id) -> dict:
         not_sent["proof_any_of"] = [_DEPENDENCY_PROOF]
     if not card and code == BEYOND_HORIZON:
         not_sent["proof_any_of"] = ["api_rejected", "remote_absent"]
-    return {"error_code": code, "available": available,
-            "reason": None if available else "attempt_or_transport_unverified",
-            "command": "ops.card_resolve" if card else "ops.card_part_resolve",
-            "preview": None if card else "card_part_plan",
-            "next_action": "inspect_remote_and_journal" if available else "inspect_worker_journal",
-            "requirements": {"human_confirmation": True, "actor": True, "reason": True,
-                             "evidence_fields": ["method", "ref"],
-                             "worker_stopped_for_all_results": not card,
-                             "mark_delivered": {"remote_identity": "message_id" if card else
-                                                "card_message_id_and_exact_file_set" if kind == "file_group" else "remote_id"},
-                             "mark_not_sent": not_sent},
-            "final_scope_and_journal_validation_required": True,
-            "automatic_resend": False}
+    out = {"error_code": code, "available": available,
+           "reason": None if available else "attempt_or_transport_unverified",
+           "command": "ops.card_resolve" if card else "ops.card_part_resolve",
+           "preview": None if card else "card_part_plan",
+           "next_action": "inspect_remote_and_journal" if available else "inspect_worker_journal",
+           "requirements": {"human_confirmation": True, "actor": True, "reason": True,
+                            "evidence_fields": ["method", "ref"],
+                            "worker_stopped_for_all_results": not card,
+                            "mark_delivered": {"remote_identity": "message_id" if card else
+                                               "card_message_id_and_exact_file_set" if kind == "file_group" else "remote_id"},
+                            "mark_not_sent": not_sent},
+           "final_scope_and_journal_validation_required": True,
+           "automatic_resend": False}
+    if code == "channel_external_shared":
+        out["next_action"] = "remove_external_share_and_restart_gateway"
+        out["resume"] = "Slack Connect / 外部共有を解除し、gateway を再起動してください。チャンネル種別は bind 時にだけ再判定されるため、再起動なしでは送信は再開しません。"
+    return out
 
 
 def part_hold_report(ledger) -> dict:

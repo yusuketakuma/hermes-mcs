@@ -11,7 +11,7 @@ import json
 import time
 from collections.abc import Mapping
 
-from adapters.common import envelopes, eventlog, routes
+from adapters.common import envelopes, eventlog, journal, routes
 from adapters.common.spec import post_scoped, reply_card_key, token_map
 from adapters.common.worker import SendNotAdmitted, WorkspaceDeliveryWorker as _BaseWorker
 
@@ -183,7 +183,6 @@ class SlackCardAdapter:
         kinds = {}
         client = self._client
         for channel_id in sorted(routes.channel_ids(self._settings, "slack")):
-            kind = "unverified"
             kind = await conversation_kind(client, channel_id)
             kinds[channel_id] = kind
             if kind in ("public", "unverified"):
@@ -352,6 +351,31 @@ class DeliveryWorker(SlackFileParts, _BaseWorker):
     def _validate_spec(self, spec):
         validate(spec)
 
+    def _resumable_result(self, row):
+        return (row.get("phase") == "result"
+                and row.get("error_code") == "channel_external_shared")
+
+    def _terminal_dead(self, claim):
+        outcome = claim.get("outcome") or {}
+        return outcome.get("error_code") != "channel_external_shared"
+
+    async def _pre_send(self, claim):
+        spec = claim["spec"]
+        if spec.get("op") == "revoke":
+            return None              # deleting only shrinks the exposure
+        delivery = spec.get("delivery") or {}
+        channel = delivery.get("channel_id") or self._settings["channel_id"]
+        if isinstance(channel, str) and self._sender.channel_hold(channel):
+            return {"result": "not_sent", "error_code": "channel_external_shared"}
+        return None
+
+    def _held_before(self, delivery_id) -> bool:
+        """Whether this worker plane already classified the render as held."""
+        return any(self._resumable_result(row)
+                   for row in journal.all_rows(self._jview.refresh())
+                   if str(row.get("delivery_id")) == str(delivery_id)
+                   and not row.get("part_id"))
+
     async def _fresh_claim(self, path, spec, now):
         """A channel held at bind time is not even begun while that worker lives.
 
@@ -360,7 +384,8 @@ class DeliveryWorker(SlackFileParts, _BaseWorker):
         """
         delivery = spec.get("delivery") if isinstance(spec, dict) else None
         channel = (delivery or {}).get("channel_id") or self._settings["channel_id"]
-        if isinstance(channel, str) and self._sender.channel_hold(channel):
+        if isinstance(channel, str) and self._sender.channel_hold(channel) \
+                and self._held_before(spec["delivery_id"]):
             return None
         return await super()._fresh_claim(path, spec, now)
 

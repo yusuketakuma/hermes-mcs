@@ -232,11 +232,16 @@ class JournalMixin:
                       for r in rows)
         unknown = next((r.get("result") for r in reversed(rows)
                         if r.get("phase") == "receipt"), env.get("result")) == "unknown"
+        wire_rows = [r for r in rows
+                     if r.get("phase") in ("started", "result") and not r.get("part_id")]
+        resumable_hold = bool(wire_rows) and all(self._resumable_result(r) for r in wire_rows)
         if claim is not None and claim.get("attempt_id") == aid:
             await self._drop_claim(
-                claim, dead=unknown or granted
-                or claim.get("phase") != "begin_sent")
+                claim, dead=(unknown or granted
+                             or claim.get("phase") != "begin_sent")
+                and not resumable_hold)
         elif claim is None and (granted or unknown) \
+                and not resumable_hold \
                 and not self._reg.is_dead(env["delivery_id"]) \
                 and os.path.isfile(os.path.join(
                     self._dirs["render"], env["delivery_id"] + ".json")):
