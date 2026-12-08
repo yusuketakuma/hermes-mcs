@@ -2,7 +2,7 @@
   "category": "added",
   "title": "ローカル LLM の各呼出しの計測を mcs.log に残す",
   "summary": "抽出・抽出の修復・意味解析・患者コンテキストの走査と要約・OCR 済みのページ本文の抽出がローカル LLM を呼ぶたびに、経路・秒数・プロンプト評価数・キャッシュ再利用数・生成数・プロンプト評価と生成の所要ミリ秒・終了理由を1行 JSON で mcs.log に記録します。OCR の実行そのものは計測しません。本文やプロンプトは記録しません。抽出結果・意味解析・患者コンテキストの内容や更新順は変わりません。",
-  "upgrade": "関連する worker の再起動後に、新しい呼出しから記録されます。利用者の操作は不要です。既存の mcs.log の保管方針は変わりません。候補指紋が読むファイル（local_llm.py・extract_llm_engine.py・extract_llm_runner.py・attachment_inference.py・semantic_transport.py・patient_context_quality_controller.py）を変えるため、意味解析の candidate_fingerprint が変わります。コードを読んだ範囲の見込みでは、semantic.fact_source が legacy なら候補指紋は意味解析の方針に入らないので、意味解析は止まりません。legacy 以外（canonical など）では、昇格の証拠の候補指紋が合わなくなって設定の検査で意味解析が止まり、新しい候補での評価と承認のやり直しが要る場合があります。本番の fact_source は未確認なので、適用前に確かめてください。",
+  "upgrade": "関連する worker の再起動後に、新しい呼出しから記録されます。既存の mcs.log の保管方針は変わりません。候補指紋が読むファイル（local_llm.py・extract_llm_engine.py・extract_llm_runner.py・attachment_inference.py・semantic_transport.py・patient_context_quality_controller.py）を変えるため、意味解析の candidate_fingerprint が変わります。semantic.fact_source が legacy の環境では、意味解析は止まりません。legacy 以外（canonical など）の環境では、昇格の証拠の候補指紋が合わなくなり、設定の検査で意味解析が止まります。適用前に semantic.fact_source を確認し、legacy 以外であれば、新しい候補で評価と承認をやり直してください。",
   "details": [
     "計測は共通のローカル transport で行い、各経路は計測用の内部名だけを渡します。\"ocr\" の経路は OCR 済みのページ本文を抽出する処理で、OCR の実行（attachment_ocr）は含みません。",
     "各行は event、ts、route、seconds、status、prompt_n、cache_n、predicted_n、prompt_ms、predicted_ms、finish_reason、error の数値と固定名だけを持ち、本文・プロンプト・モデル出力を含みません。",
