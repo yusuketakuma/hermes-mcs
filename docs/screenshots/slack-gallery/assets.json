@@ -1,7 +1,7 @@
 {
   "01-overview": {
-    "svg": "32c5ce3a1c5068282991fa05b50a4ad7e242dd206a14603b6cf8a392588bf68e",
-    "png": "e8a3eb895108a1c1f6dc3cb4c1a9dc64de1fad7eba05abae35e415f1a7c0ca09"
+    "svg": "9da3d51b4b7edf4a532884681b5284a5fbf7c59745395be4904bbcb63a9572e1",
+    "png": "3a946a2e546b0f9e3c11e9fc68ea0d1127c8075d23aeaa8258d0502fe2740012"
   },
   "02-notification": {
     "svg": "6f777762f006651663b1285c251ef15965b04ad27cf89e25450fc33db4ef5ce0",
@@ -13,26 +13,26 @@
   },
   "04-task-form": {
     "svg": "0cf9d0d6876f4b3ab1e696a2be50e3db75bb9903f3286ee44479646ae6299bdc",
-    "png": "5573a5ec45b7e2f4e7789a5c2c432416989a02e23565608498c8076ea30256eb"
+    "png": "90ae2a8274d525f2b89eb5c5dde30dde9caaaf74ec4b51603caeb24582b770cf"
   },
   "05-task-preview": {
     "svg": "37f36fd185fb7d9fb3bcc54cf6144b3d228b8c549c7772811f0caf92412561f7",
-    "png": "29d0b0f285bbce92a503122e70704ad93687a3455a6b0d0bd97df62d656501aa"
+    "png": "5d07006c382c6c719065a50bad3bba86ab37ffdaa846f4951473643253ae5c17"
   },
   "06-task-list": {
     "svg": "2dd4de406a28c318ce3b45ebfc985ee99549b51bd38c870fa72e84cd4463cc07",
-    "png": "b8c03fd6b3ffbbeded478f4ff936f51dc36be36d74b90b43d536379775ba5e6d"
+    "png": "609af411611351d53decc531c5b2b216abd155e824d7ac4dd42e19acfabc1d48"
   },
   "07-patient-summary": {
     "svg": "bb555413f197707dc91c2c3ea316be43ed334eac96de8e73af7fe1c7394b46c0",
-    "png": "fe0f0d485b8fa7dceedaa77fe056967bd7232b1eadd6f2838bfbb5ad132a3116"
+    "png": "52d5ff77227e6583d6ed827403cd0f901344190b50f4942e2ff61689dc1c12d1"
   },
   "08-urgent-notice": {
     "svg": "cb26b5c884c4721d3b5568c098020d2f6c7159ec3aea06ef6abe710f6da71284",
-    "png": "dbf2282759279ee4cdf732488fbbcc283dcd56f3a886fd8b5c76baa2a02f077e"
+    "png": "e8ccdd6f2fe2c1a2a29e681623316f8677d9c26d8a9a1b31452391888a7c739b"
   },
   "09-initial-history": {
     "svg": "9020549dc70eb325e101462d33649ecfafe9ff080e64a416db714176c1e2f215",
-    "png": "bbb07c3cd85127d2b3d75aeab2da840a28f11b4fa254b81e4980c84fbfce3a8c"
+    "png": "3a100224ee15fd346623c72c157eb9905b4c6ddb4bda051088c8725c90e90303"
   }
 }

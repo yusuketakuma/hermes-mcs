@@ -1244,15 +1244,19 @@ function checkPostSummaryZones() {
     summary_lines: ["合成の概要", "🌡 測定: 体温 37.1℃", "🩺 状態: 咳"], summary_state: "done",
     summary_zones: [{key: "headline", label: "", more: 0, items: [{text: "合成の概要", inline: false, spans: []}]},
       {key: "measurements", label: "🌡 測定", more: 0, items: [{text: "体温 37.1℃", inline: true, spans: [at("37.1℃")]}]},
-      {key: "others", label: "👪 ご家族・ほかの方", more: 2, items: [{text: "咳", inline: true, spans: [at("咳がある")]}]}]};
+      {key: "others", label: "👪 ご家族・ほかの方", more: 2, items: [{text: "咳", inline: true, spans: [at("咳がある")]}]},
+      {key: "unverified", label: "🔎 本文で確認が必要", more: 0, total: 3,
+       items: [{text: "ほか: 介護・受診/検査・訪問の記載 3件", inline: false, spans: []}]}]};
   const node = vm.runInContext("post", sandbox)(row, true);
   const contentBox = find(node, child => child.className === "post-content");
   const summary = find(contentBox, child => child.className === "post-summary"), body = contentBox.children[1];
   assert.equal(summary.open, true);                       // the detail opens the summary; the timeline keeps it closed
   assert.equal(vm.runInContext("post", sandbox)(row, false).querySelector(".post-summary").open, false);
   assert.deepEqual(summary.querySelectorAll(".zone-count").map(child => [child.textContent, child.className]),
-    [["🌡 1", "zone-count zone-change"], ["👪 3", "zone-count zone-aside"]]);
-  assert.deepEqual(summary.querySelectorAll(".zone").map(child => child.className), ["zone zone-head", "zone zone-change", "zone zone-aside"]);
+    [["🌡 1", "zone-count zone-change"], ["👪 3", "zone-count zone-aside"], ["🔎 3", "zone-count zone-aside"]]);
+  assert.deepEqual(summary.querySelectorAll(".zone").map(child => child.className),
+    ["zone zone-head", "zone zone-change", "zone zone-aside", "zone zone-aside"]);
+  assert.equal(summary.querySelectorAll(".summary-rule").length, 1);
   assert.match(content(summary), /ほか2件/);
   assert.equal(summary.querySelectorAll(".zone-source").length, 2);   // the headline quotes nothing, so it is not a button
   const [reading, cough] = summary.querySelectorAll(".zone-source");

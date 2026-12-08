@@ -390,6 +390,14 @@ class ScanCache:
                       for ent in files.values()])
 
 
+def _phase_key(row, order):
+    """Causal order of one journal row: its timestamp, scan order only for ties/legacy rows."""
+    ts = row.get("ts", 0)
+    if type(ts) not in (int, float) or (type(ts) is float and not math.isfinite(ts)):
+        ts = 0
+    return ts, order
+
+
 def unfinished(records: dict[str, list[dict]]) -> dict[str, dict]:
     """Classify attempts that never reached a factual result.
 
@@ -403,11 +411,13 @@ def unfinished(records: dict[str, list[dict]]) -> dict[str, dict]:
     """
     out: dict[str, dict] = {}
     for aid, rows in records.items():
-        phases = {r["phase"] for r in rows if r.get("phase") in PHASES}
-        if "result" in phases or "denied" in phases or "receipt" in phases:
+        states = [(_phase_key(r, i), r["phase"]) for i, r in enumerate(rows) if r.get("phase") in PHASES]
+        started = [key for key, phase in states if phase == "started"]
+        terminal = [key for key, phase in states if phase in ("result", "denied", "receipt")]
+        if terminal and (not started or max(terminal) > max(started)):
             continue
         last = rows[-1]
-        kind = "post_http" if "started" in phases else "pre_http"
+        kind = "post_http" if started else "pre_http"
         out[aid] = {"phase": kind, "record": last, "rows": rows}
     return out
 
@@ -418,9 +428,11 @@ def unreported(records: dict[str, list[dict]]) -> dict[str, dict]:
     Re-publishing the same factual receipt is idempotent runner-side."""
     out: dict[str, dict] = {}
     for aid, rows in records.items():
-        phases = {r["phase"] for r in rows if r.get("phase") in PHASES}
-        if "result" in phases and "receipt" not in phases:
-            result_row = next(r for r in reversed(rows)
-                              if r.get("phase") == "result")
-            out[aid] = {"record": result_row, "rows": rows}
+        states = [(_phase_key(r, i), r) for i, r in enumerate(rows) if r.get("phase") in PHASES]
+        results = [(key, r) for key, r in states if r["phase"] == "result"]
+        receipts = [key for key, r in states if r["phase"] == "receipt"]
+        if results:
+            key, result = max(results, key=lambda item: item[0])
+            if not receipts or max(receipts) < key:
+                out[aid] = {"record": result, "rows": rows}
     return out
