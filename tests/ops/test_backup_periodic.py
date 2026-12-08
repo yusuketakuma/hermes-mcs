@@ -36,7 +36,7 @@ def test_periodic_drill_retains_one_held_slot_and_does_not_infer_escrow(world, t
     slot = Path(policy.scratch_dir) / "periodic-drill"
     assert notify_spool.restore_awaiting_consent(str(slot / "held"))
     assert (slot / "held/ledger.db").is_file()
-    assert (slot / "work/ledger.gz").is_file()
+    assert (slot / "work/payload.gz").is_file()
     state = evidence.read_state(records, policy)
     assert state["last_periodic_drill_at"] == NOW
     assert "last_escrow_drill_at" not in state

@@ -34,22 +34,24 @@ def test_grouped_roundtrip_drill_restores_same_generation_homecare(world, monkey
     receipt = _create(world)
     manifest, _ciphertext = _parts(Path(receipt["bundle"]))
 
-    assert manifest["v"] == 2
+    assert manifest["v"] == 3
     assert manifest["group"] == {
         "kind": "local_daily_generation", "generation": "20261003",
         "pairing": "same_generation_date",
-        "attachment_payloads_included": False,
-        "homecare_files_included": False}
-    assert [member["role"] for member in manifest["members"]] == ["ledger", "homecare"]
+        "attachment_payloads_included": True,
+        "attachment_payload_scope": "downloaded_current_payloads",
+        "homecare_files_included": False,
+        "homecare_files_status": "unsupported_format_absent"}
+    assert [member["role"] for member in manifest["members"]] == ["ledger", "homecare", "attachment"]
     assert manifest["members"][1]["sha256"] == backup.file_sha256(paired)
-    assert receipt["format_version"] == 2
+    assert receipt["format_version"] == 3
     assert receipt["group_generation"] == "20261003"
 
     target = Path(policy.scratch_dir) / "group-drill"
     report = backup.verify(receipt["bundle"], receipt["sha256"], policy,
                            lambda: KEY, drill_destination=str(target))
 
-    assert report["backup_format"] == 2
+    assert report["backup_format"] == 3
     assert report["group"]["generation"] == "20261003"
     assert backup.file_sha256(target / "ledger.db") == backup.file_sha256(snapshot)
     assert backup.file_sha256(target / "homecare.db") == backup.file_sha256(paired)
@@ -59,7 +61,6 @@ def test_grouped_roundtrip_drill_restores_same_generation_homecare(world, monkey
     evidence = json.loads((target / "bundle_members.json").read_text())
     homecare = evidence["members"][1]
     assert homecare["file"] == "homecare.db"
-    assert homecare["source_name"] == "homecare-20261003.db"
     assert homecare["inventory"]["migrations"]["core"] >= 1
     assert set(homecare["inventory"]["counts"]) == set(backup_evidence.HOMECARE_COUNT_TABLES)
     assert homecare["inventory"]["counts"]["patients"] == 0
@@ -76,14 +77,14 @@ def test_grouped_restore_places_homecare_beside_legacy_held_ledger(world, monkey
     report = backup.restore(receipt["bundle"], receipt["sha256"], policy,
                             lambda: KEY, destination=str(target))
 
-    assert report["backup_format"] == 2
+    assert report["backup_format"] == 3
     assert backup.file_sha256(target / "ledger.db") == backup.file_sha256(snapshot)
     assert backup.file_sha256(target / "homecare.db") == backup.file_sha256(paired)
     restore_report = json.loads((target / "restore.json").read_text())
     assert set(restore_report) == {"v", "sha256", "plain_sha256", "verified_at", "inventory",
                                    "restore_pending", "attachment_payloads_included"}
     evidence = json.loads((target / "bundle_members.json").read_text())
-    assert evidence["backup_format"] == 2
+    assert evidence["backup_format"] == 3
     assert evidence["group"]["pairing"] == "same_generation_date"
 
     plan = mcs_restore.plan(str(target), source_sha256=receipt["sha256"])
@@ -212,7 +213,7 @@ def test_readiness_plan_reports_paired_homecare_inventory(world, monkeypatch, tm
     assert facts["homecare_inventory"]["migrations"]["core"] >= 1
     assert facts["homecare_inventory_complete"] is True
     assert facts["homecare_files_included"] is False
-    assert facts["attachment_payloads_included"] is False
+    assert facts["attachment_payloads_included"] is True
 
 
 def test_periodic_drill_retains_and_records_validated_group(world, monkeypatch, tmp_path):
@@ -238,7 +239,7 @@ def test_periodic_drill_retains_and_records_validated_group(world, monkeypatch, 
     assert (slot / "work/payload.gz").is_file()
     state = backup_evidence.read_state(records, policy)
     record = records.load(state["periodic_drill_attempt"]["record"])
-    assert record["report"]["backup_format"] == 2
+    assert record["report"]["backup_format"] == 3
     assert record["report"]["group"]["generation"] == "20261003"
     assert record["report"]["members"][1]["role"] == "homecare"
 
@@ -269,7 +270,7 @@ def test_cli_offsite_accepts_explicit_same_generation_pair(world, monkeypatch, t
         "--homecare-snapshot", str(paired)], keychain_reader=lambda: KEY) == 0
 
     result = json.loads(capsys.readouterr().out)
-    assert result["format_version"] == 2
+    assert result["format_version"] == 3
     assert result["group_generation"] == "20261003"
     state = json.loads((tmp_path / "records/backup_state.json").read_text())
     assert state["receipt"]["member_sha256"]["homecare"] == result["member_sha256"]["homecare"]

@@ -110,6 +110,61 @@ def test_backup_health_requires_drill_and_keeps_records_out_of_output(
         with_db.close()
 
 
+def test_backup_health_surfaces_method_generations_immutability_and_escrow_overdue(
+        backup_settings):
+    root, config = backup_settings
+    policy_path = root / "policy.json"
+    document = json.loads(policy_path.read_text())
+    document["generation_retention"] = {"daily": 1, "weekly": 1, "monthly": 1}
+    document["cloud"] = {
+        "endpoint": "https://backup.invalid", "bucket": "facility-backups",
+        "region": "ap-northeast-1", "region_jurisdiction": "jp", "url_style": "path",
+        "write_access_key_env": "CLOUD_WRITE_ACCESS", "write_secret_key_env": "CLOUD_WRITE_SECRET",
+        "read_access_key_env": "CLOUD_READ_ACCESS", "read_secret_key_env": "CLOUD_READ_SECRET",
+        "timeout_seconds": 5, "require_object_lock": True, "min_retention_seconds": 60}
+    document["independent_escrow_interval_seconds"] = 10
+    policy_path.write_text(json.dumps({**document, "scheduled": True}))
+    policy_path.chmod(0o600)
+    state = {"v": 1, "policy_id": "fictional", "last_offsite_at": 100,
+             "last_verify_at": 100, "last_drill_at": 100,
+             "source_last_successful_run": 100,
+             "cloud_objects": {
+                 "snapshot-" + "a" * 32 + ".mcsb": {
+                     "object": "snapshot-" + "a" * 32 + ".mcsb",
+                     "sha256": "a" * 64, "size": 10, "uploaded_at": 100,
+                     "object_lock_retain_until": 200}}}
+    state_path = root / "data" / "backup_state.json"
+    state_path.write_text(json.dumps(state))
+    state_path.chmod(0o600)
+
+    health = health_report.backup_health(config, 100)
+
+    assert health["methods"]["offsite"]["meets_required_generations"] is False
+    assert health["methods"]["cloud"]["generation_count"] == 1
+    assert health["methods"]["cloud"]["immutable_count"] == 1
+    assert health["methods"]["cloud"]["latest_at"] == 100
+    assert "backup_generation_retention_short" in health["reasons"]
+    assert health["independent_escrow_overdue"] is True
+    assert "backup_escrow_drill_overdue" in health["reasons"]
+    assert "CLOUD_READ_SECRET" not in json.dumps(health)
+
+
+def test_backup_health_without_generation_policy_does_not_judge(backup_settings):
+    root, config = backup_settings
+    state = {"v": 1, "policy_id": "fictional", "last_offsite_at": 100,
+             "last_verify_at": 100, "last_drill_at": 100,
+             "source_last_successful_run": 100}
+    state_path = root / "data" / "backup_state.json"
+    state_path.write_text(json.dumps(state))
+    state_path.chmod(0o600)
+
+    health = health_report.backup_health(config, 100)
+
+    assert health["methods"]["offsite"]["required_tier_counts"] is None
+    assert health["methods"]["offsite"]["meets_required_generations"] is None
+    assert "backup_generation_retention_short" not in health["reasons"]
+
+
 def test_invalid_private_policy_is_a_safe_failed_health_state(backup_settings):
     root, config = backup_settings
     (root / "policy.json").chmod(0o644)

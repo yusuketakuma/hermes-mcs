@@ -110,6 +110,14 @@ FAILURE_CODES = frozenset({
     "backup_local_name_invalid", "backup_restore_copy_mismatch", "backup_restore_disk_low",
     "backup_homecare_schema_invalid", "backup_homecare_pair_required",
     "backup_homecare_generation_mismatch", "backup_group_size_exceeded",
+    "backup_attachment_payload_invalid", "backup_attachment_payload_missing",
+    "backup_cloud_policy_required", "backup_cloud_credential_unavailable",
+    "backup_cloud_redirect_refused", "backup_cloud_upload_failed",
+    "backup_cloud_download_failed", "backup_cloud_size_mismatch",
+    "backup_cloud_checksum_mismatch", "backup_cloud_object_lock_missing",
+    "backup_cloud_object_lock_retention_short",
+    "backup_expired_generation_requires_human_approval",
+    "backup_prune_unverified_generation", "backup_prune_policy_required",
 })
 
 
@@ -199,6 +207,129 @@ def read_state(records: Records, policy: BackupPolicy):
 
 
 
+def _tier_counts(timestamps: list[float]) -> dict[str, int]:
+    """Distinct local day, ISO week and month represented by generation times."""
+    days, weeks, months = set(), set(), set()
+    import datetime as _datetime
+    for value in timestamps:
+        date = _datetime.date.fromtimestamp(value)
+        iso = date.isocalendar()
+        days.add(date.toordinal())
+        weeks.add((iso.year, iso.week))
+        months.add((date.year, date.month))
+    return {"daily": len(days), "weekly": len(weeks), "monthly": len(months)}
+
+
+def _method_report(times: list[float] | None, immutable_times: list[float],
+                   policy: BackupPolicy, *, policy_evaluated: bool) -> dict:
+    now = time.time()
+    counts = _tier_counts(times) if times is not None else None
+    required = ({"daily": policy.generation_retention.daily,
+                 "weekly": policy.generation_retention.weekly,
+                 "monthly": policy.generation_retention.monthly}
+                if policy.generation_retention is not None else None)
+    meets = None
+    if required is not None and policy_evaluated and counts is not None:
+        meets = all(counts[name] >= required[name] for name in ("daily", "weekly", "monthly"))
+    return {"latest_at": max(times) if times else None,
+            "generation_count": len(times) if times is not None else None,
+            "immutable_count": sum(1 for value in immutable_times if value > now),
+            "tier_counts": counts,
+            "required_tier_counts": required if policy_evaluated else None,
+            "meets_required_generations": meets,
+            "policy_evaluated": policy_evaluated}
+
+
+def _scan_generation_files(root: Path, pattern: str, *, limit: int = 10000) -> list[float] | None:
+    try:
+        require_private_directory(root)
+        times = []
+        with os.scandir(root) as entries:
+            for count, entry in enumerate(entries, 1):
+                if count > limit:
+                    return None
+                if re.fullmatch(pattern, entry.name) is None:
+                    continue
+                st = entry.stat(follow_symlinks=False)
+                if stat.S_ISREG(st.st_mode):
+                    times.append(st.st_mtime)
+        return times
+    except (OSError, BackupError):
+        return None
+
+
+def generation_methods(state_dir: str, policy: BackupPolicy, state) -> dict:
+    """Redacted per-medium generation evidence without opening databases or network sockets."""
+    local_times = _scan_generation_files(Path(state_dir) / "backups", r"ledger-[0-9]{8}\.db")
+    offsite_times = _scan_generation_files(Path(policy.destination), r"snapshot-[0-9a-f]{32}\.mcsb")
+    now = time.time()
+    cloud_times: list[float] = []
+    cloud_lock_until: list[float] = []
+    objects = state.get("cloud_objects")
+    if isinstance(objects, dict):
+        for key, value in objects.items():
+            if (not isinstance(key, str)
+                    or re.fullmatch(r"snapshot-[0-9a-f]{32}\.mcsb", key) is None
+                    or not isinstance(value, dict)):
+                continue
+            uploaded = value.get("uploaded_at")
+            retain = value.get("object_lock_retain_until")
+            if finite_number(uploaded) and 0 <= uploaded <= now:
+                cloud_times.append(uploaded)
+                if finite_number(retain):
+                    cloud_lock_until.append(retain)
+    methods = {
+        "local": _method_report(local_times, [], policy, policy_evaluated=False),
+        "offsite": _method_report(offsite_times, [], policy, policy_evaluated=True),
+    }
+    if policy.cloud is not None:
+        cloud_report = _method_report(
+            cloud_times, cloud_lock_until, policy, policy_evaluated=True)
+        cloud_report["evidence_basis"] = "successful_upload_records_not_remote_listing"
+        methods["cloud"] = cloud_report
+    return methods
+
+
+def validate_cloud_success(result) -> dict:
+    if (not isinstance(result, dict)
+            or not isinstance(result.get("object"), str)
+            or re.fullmatch(r"snapshot-[0-9a-f]{32}\.mcsb", result["object"]) is None
+            or not isinstance(result.get("sha256"), str)
+            or re.fullmatch(r"[0-9a-f]{64}", result["sha256"]) is None
+            or type(result.get("size")) is not int or result["size"] < 1
+            or not finite_number(result.get("uploaded_at"))
+            or not finite_number(result.get("object_lock_retain_until"))):
+        raise BackupError("backup_record_invalid")
+    return {"object": result["object"], "sha256": result["sha256"], "size": result["size"],
+            "uploaded_at": result["uploaded_at"],
+            "object_lock_retain_until": result["object_lock_retain_until"]}
+
+
+def record_cloud_success(records: Records, state, result) -> dict:
+    """Record cloud success independently; never revise local offsite evidence."""
+    proof = validate_cloud_success(result)
+    objects = dict(state.get("cloud_objects") if isinstance(state.get("cloud_objects"), dict) else {})
+    objects[proof["object"]] = proof
+    if len(objects) > 10000:
+        raise BackupError("backup_record_invalid")
+    update = {**state, "cloud_objects": objects,
+              "last_cloud_upload_at": proof["uploaded_at"],
+              "last_cloud_upload_status": "ok",
+              "last_cloud_object": proof["object"]}
+    update.pop("last_cloud_error", None)
+    records.write("backup_state.json", update)
+    return update
+
+
+def record_cloud_failure(records: Records, state, exc: BaseException) -> dict:
+    """Record cloud failure independently; never revoke a completed local backup."""
+    update = {**state, "last_cloud_upload_attempt_at": time.time(),
+              "last_cloud_upload_status": "failed",
+              "last_cloud_error": failure_code(exc)}
+    records.write("backup_state.json", update)
+    return update
+
+
 def status(state_dir: str, policy: BackupPolicy
            ) -> dict[str, str | int | float | bool | None]:
     """Read redacted local status without keys, SQLite, writes or service calls."""
@@ -240,8 +371,31 @@ def status(state_dir: str, policy: BackupPolicy
         if isinstance(offsite_at, (int, float)) and isinstance(source_at, (int, float)) else None)
     out["last_verify_key_source"] = (state.get("last_verify_key_source")
         if state.get("last_verify_key_source") in ("keychain", "key_fd") else None)
+    for field in ("last_cloud_upload_at", "last_cloud_upload_attempt_at"):
+        value = state.get(field)
+        if value is not None and (not finite_number(value) or value < 0):
+            raise BackupError("backup_record_invalid")
+        out[field] = value
+    out["last_cloud_upload_status"] = (state.get("last_cloud_upload_status")
+        if state.get("last_cloud_upload_status") in ("ok", "failed") else None)
+    out["last_cloud_error"] = (state.get("last_cloud_error")
+        if state.get("last_cloud_error") in FAILURE_CODES else None)
+    out["last_ssd_prune_at"] = (state.get("last_ssd_prune_at")
+        if finite_number(state.get("last_ssd_prune_at")) else None)
+    out["last_ssd_prune_status"] = (state.get("last_ssd_prune_status")
+        if state.get("last_ssd_prune_status") in ("ok", "unverified", "partial_failed") else None)
+    deleted_count = state.get("last_ssd_prune_deleted_count")
+    out["last_ssd_prune_deleted_count"] = (deleted_count
+        if type(deleted_count) is int and deleted_count >= 0 else None)
     out["recovery_scope"] = "collect_only"
-    out["expired_bundle_override_available"] = False
+    out["expired_bundle_override_available"] = True
+    out["methods"] = generation_methods(state_dir, policy, state)
+    escrow_interval = policy.independent_escrow_interval_seconds
+    if escrow_interval is not None:
+        escrow_at = out["last_escrow_drill_at"]
+        out["independent_escrow_interval_seconds"] = escrow_interval
+        out["independent_escrow_overdue"] = (
+            escrow_at is None or time.time() - escrow_at >= escrow_interval)
     out["last_action"] = state.get("last_action") if state.get("last_action") in (
         "offsite", "verify", "drill", "restore") else None
     # A later verify/drill success must not hide a failed offsite attempt.
@@ -285,21 +439,41 @@ def failure_code(exc: BaseException) -> str:
 def record_success(records: Records, state, action: str, result, *,
                     key_source: str = "unknown", destination: str | None = None,
                     escrow_reason: str | None = None,
+                    approval_reason: str | None = None,
                     max_steps: int | None = None, deadline: float | None = None) -> dict:
     if escrow_reason is not None and (action != "drill" or key_source != "key_fd"
             or not isinstance(escrow_reason, str) or not escrow_reason.strip()
             or len(escrow_reason) > 2000):
+        raise BackupError("backup_escrow_attestation_invalid")
+    if approval_reason is not None and (action not in ("verify", "drill", "restore")
+            or not isinstance(approval_reason, str) or not approval_reason.strip()
+            or len(approval_reason) > 2000):
         raise BackupError("backup_escrow_attestation_invalid")
     # Caller retains record_lock across the completed action and these writes.
     now = time.time()
     update = {**state, "last_action": action, "last_action_status": "ok",
               "last_attempt_at": now}
     update.pop("last_error", None)
+    if approval_reason is not None:
+        update["last_expired_generation_approval"] = {
+            "at": now, "action": action,
+            "reason_sha256": hashlib.sha256(approval_reason.encode()).hexdigest(),
+            "receipt_sha256": result.get("sha256")}
     if action == "offsite":
         update.pop("last_offsite_error", None)
+        receipts = dict(state.get("generation_receipts")
+                        if isinstance(state.get("generation_receipts"), dict) else {})
+        name = Path(result["bundle"]).name
+        if re.fullmatch(r"snapshot-[0-9a-f]{32}\.mcsb", name) is not None:
+            receipts[name] = {"sha256": result["sha256"],
+                              "created_at": result["created_at"], "verified_at": now,
+                              "format_version": result.get("format_version", 1)}
+            if len(receipts) > 10000:
+                raise BackupError("backup_record_invalid")
         update.update(last_offsite_at=now,
                       last_offsite_status="ok", last_offsite_attempt_at=now,
-                      receipt=result, last_bundle_created_at=result["created_at"],
+                      receipt=result, generation_receipts=receipts,
+                      last_bundle_created_at=result["created_at"],
                       source_last_successful_run=result["last_successful_run"])
     else:
         update.update(last_verify_at=result["verified_at"],
@@ -318,6 +492,10 @@ def record_success(records: Records, state, action: str, result, *,
                                 "escrow_verified_at": now if escrow_reason is not None else None,
                                 "escrow_reason_sha256": (hashlib.sha256(escrow_reason.encode()).hexdigest()
                                     if escrow_reason is not None else None),
+                                "expired_generation_approval": ({
+                                    "reason_sha256": hashlib.sha256(approval_reason.encode()).hexdigest(),
+                                    "receipt_sha256": result.get("sha256")}
+                                    if approval_reason is not None else None),
                                 "held_render_count": held_render_count(destination, **(
                                     {"max_steps": max_steps, "deadline": deadline}
                                     if max_steps is not None else {})),
@@ -374,15 +552,65 @@ class PeriodicDrill:
     max_seconds: float
     max_records: int
     retain_plaintext: bool
+    source: str = "offsite"
 
     def validate(self):
         if (self.retain_plaintext is not True
+                or self.source not in ("offsite", "cloud")
                 or any(type(value) is not int or value < 1 for value in (
                     self.interval_seconds, self.max_steps, self.max_records))
                 or not 100 <= self.max_steps <= 1_000_000_000
                 or self.max_records > 1000
                 or not finite_number(self.max_seconds) or not 0 < self.max_seconds <= 3600):
             raise BackupError("backup_policy_required")
+
+
+@dataclass(frozen=True, slots=True)
+class GenerationRetention:
+    """Owner-explicit generation targets; absent means no judgement, never a default."""
+
+    daily: int
+    weekly: int
+    monthly: int
+
+    def validate(self):
+        if any(type(value) is not int or value < 1 or value > 10000
+               for value in (self.daily, self.weekly, self.monthly)):
+            raise BackupError("backup_policy_required")
+
+
+@dataclass(frozen=True, slots=True)
+class SsdPrunePolicy:
+    """Opt-in thinning of the encrypted removable medium after verified successes."""
+
+    enabled: bool
+    daily: int
+    weekly: int
+    monthly: int
+
+    def validate(self):
+        if (type(self.enabled) is not bool or any(
+                type(value) is not int or value < 1 or value > 10000
+                for value in (self.daily, self.weekly, self.monthly))):
+            raise BackupError("backup_prune_policy_required")
+
+
+@dataclass(frozen=True, slots=True)
+class CloudPolicy:
+    """Owner-explicit S3-compatible destination and separated credential names."""
+
+    endpoint: str
+    bucket: str
+    region: str
+    region_jurisdiction: str
+    url_style: str
+    write_access_key_env: str
+    write_secret_key_env: str
+    read_access_key_env: str
+    read_secret_key_env: str
+    timeout_seconds: int
+    require_object_lock: bool
+    min_retention_seconds: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -401,6 +629,10 @@ class BackupPolicy:
     max_rpo_seconds: int
     max_snapshot_bytes: int
     periodic_drill: PeriodicDrill | None = None
+    generation_retention: GenerationRetention | None = None
+    ssd_prune: SsdPrunePolicy | None = None
+    cloud: CloudPolicy | None = None
+    independent_escrow_interval_seconds: int | None = None
 
     def validate(self) -> None:
         if (not isinstance(self.policy_id, str)
@@ -419,6 +651,23 @@ class BackupPolicy:
             if not isinstance(self.periodic_drill, PeriodicDrill):
                 raise BackupError("backup_policy_required")
             self.periodic_drill.validate()
+        if self.generation_retention is not None:
+            if not isinstance(self.generation_retention, GenerationRetention):
+                raise BackupError("backup_policy_required")
+            self.generation_retention.validate()
+        if self.ssd_prune is not None:
+            if not isinstance(self.ssd_prune, SsdPrunePolicy):
+                raise BackupError("backup_prune_policy_required")
+            self.ssd_prune.validate()
+        if self.cloud is not None:
+            if not isinstance(self.cloud, CloudPolicy):
+                raise BackupError("backup_cloud_policy_required")
+            import cloud_s3
+            cloud_s3.validate_cloud_policy(self.cloud)
+        if self.independent_escrow_interval_seconds is not None and (
+                type(self.independent_escrow_interval_seconds) is not int
+                or self.independent_escrow_interval_seconds < 1):
+            raise BackupError("backup_policy_required")
         dest, scratch = Path(self.destination), Path(self.scratch_dir)
         for path in (dest, scratch):
             require_private_directory(path)
@@ -459,6 +708,26 @@ def load_policy(path: str | Path, *, require_scheduled: bool = False) -> tuple[B
             raise BackupError("backup_policy_required")
         document["periodic_drill"] = PeriodicDrill(**periodic)
         document["periodic_drill"].validate()
+    retention = document.get("generation_retention")
+    if retention is not None:
+        if not isinstance(retention, dict):
+            raise BackupError("backup_policy_required")
+        document["generation_retention"] = GenerationRetention(**retention)
+        document["generation_retention"].validate()
+    prune = document.get("ssd_prune")
+    if prune is not None:
+        if not isinstance(prune, dict):
+            raise BackupError("backup_prune_policy_required")
+        document["ssd_prune"] = SsdPrunePolicy(**prune)
+        document["ssd_prune"].validate()
+    cloud = document.get("cloud")
+    if cloud is not None:
+        if not isinstance(cloud, dict):
+            raise BackupError("backup_cloud_policy_required")
+        try:
+            document["cloud"] = CloudPolicy(**cloud)
+        except TypeError:
+            raise BackupError("backup_cloud_policy_required") from None
     return BackupPolicy(**document), scheduled
 
 
@@ -1028,8 +1297,10 @@ def plan(policy_path: str | Path, *, snapshot: str | None = None,
                          source_rpo_seconds=time.time() - source_at,
                          source_free_bytes=shutil.disk_usage(source.parent).free,
                          source_and_medium_same_device=source.stat().st_dev == medium.stat().st_dev,
-                         attachment_payloads_included=False,
+                         attachment_payloads_included=True,
+                         attachment_payload_scope="downloaded_current_payloads",
                          homecare_files_included=False,
+                         homecare_files_status="unsupported_format_absent",
                          source_completeness_proven=False)
             paired = paired_homecare_snapshot(
                 snapshot, explicit=homecare_snapshot,

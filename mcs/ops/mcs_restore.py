@@ -49,6 +49,7 @@ class Binding(TypedDict):
     report_identity: dict[str, int]
     marker_sha256: str
     marker_identity: dict[str, int]
+    members_sha256: str | None
 
 
 class Plan(TypedDict):
@@ -148,7 +149,7 @@ def _binding(path, fd, source_sha256, *, static=True) -> Binding:
             or report["sha256"] != source_sha256
             or not valid_hash(report["plain_sha256"])
             or report["restore_pending"] is not True
-            or report["attachment_payloads_included"] is not False
+            or type(report["attachment_payloads_included"]) is not bool
             or type(report["verified_at"]) not in (int, float)
             or not finite_number(report["verified_at"])
             or report["verified_at"] <= 0
@@ -179,6 +180,36 @@ def _binding(path, fd, source_sha256, *, static=True) -> Binding:
         st = os.stat("ledger.db", dir_fd=fd, follow_symlinks=False)
         _private_file(st)
         db_identity = _identity(st)
+    members_hash = None
+    if report["attachment_payloads_included"] is True:
+        evidence, members_hash, _members_identity = _read(fd, "bundle_members.json")
+        members = evidence.get("members") if isinstance(evidence, dict) else None
+        group = evidence.get("group") if isinstance(evidence, dict) else None
+        if (not isinstance(members, list) or len(members) > 10000
+                or evidence.get("backup_format") != 3 or not isinstance(group, dict)
+                or group.get("attachment_payloads_included") is not True
+                or group.get("attachment_payload_scope") != "downloaded_current_payloads"):
+            raise RestoreConsentError("restore_metadata_mismatch")
+        ledger_members = [member for member in members
+                          if isinstance(member, dict) and member.get("role") == "ledger"]
+        if (len(ledger_members) != 1
+                or ledger_members[0].get("sha256") != report["plain_sha256"]):
+            raise RestoreConsentError("restore_metadata_mismatch")
+        seen = set()
+        for member in members:
+            if not isinstance(member, dict) or member.get("role") != "attachment":
+                continue
+            attachment_id = member.get("attachment_id")
+            if (type(attachment_id) is not int or attachment_id < 1
+                    or attachment_id in seen
+                    or member.get("file") != f"attachments/{attachment_id}"
+                    or not valid_hash(member.get("sha256"))
+                    or type(member.get("size")) is not int or member["size"] <= 0):
+                raise RestoreConsentError("restore_metadata_mismatch")
+            seen.add(attachment_id)
+            _, attachment_digest, _attachment_identity = _read(fd, member["file"], database=True)
+            if attachment_digest != member["sha256"]:
+                raise RestoreConsentError("restore_database_hash_mismatch")
     _same_directory(path, fd)
     return {
         "purpose": PURPOSE, "destination": str(path),
@@ -188,6 +219,7 @@ def _binding(path, fd, source_sha256, *, static=True) -> Binding:
         "plain_sha256": report["plain_sha256"],
         "report_sha256": report_hash, "report_identity": report_identity,
         "marker_sha256": marker_hash, "marker_identity": marker_identity,
+        "members_sha256": members_hash,
     }
 
 

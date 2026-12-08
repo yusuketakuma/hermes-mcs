@@ -77,7 +77,7 @@ def _change_inventory(receipt, mutate):
     raw = path.read_bytes()
     length = int.from_bytes(raw[8:12], "big")
     manifest = json.loads(raw[12:12 + length])
-    mutate(manifest["inventory"])
+    mutate(manifest.get("inventory") or manifest["members"][0]["inventory"])
     header = backup._canonical(manifest)
     signed = raw[:8] + len(header).to_bytes(4, "big") + header + raw[12 + length:-32]
     tag = hmac.new(backup._mac_key(KEY, bytes.fromhex(manifest["mac_salt"])), signed, hashlib.sha256)

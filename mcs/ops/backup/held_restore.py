@@ -115,6 +115,10 @@ def publish_new_members(target: Path, pinned: os.stat_result,
         if before is not None:
             before()
         for plain, name, plain_sha256 in members:
+            relative = Path(name)
+            if (relative.is_absolute() or ".." in relative.parts
+                    or name in ("", ".", "..") or len(relative.parts) > 2):
+                raise backup_evidence.BackupError("backup_format_invalid")
             staging = target / (".restore-" + os.urandom(16).hex())
             copy_private(plain, staging, limit)
             with staging.open("rb") as stream:
@@ -124,10 +128,15 @@ def publish_new_members(target: Path, pinned: os.stat_result,
             if name == "ledger.db" and len(members) > 1:
                 # Commit prior paired members before the consent/adoption commit point.
                 fsync_dir(target)
-            os.link(staging, target / name)
+            destination = target / relative
+            if destination.parent != target:
+                destination.parent.mkdir(mode=0o700, exist_ok=True)
+            os.link(staging, destination)
             published.add(name)
             staging.unlink()
             staging = None
+            if destination.parent != target:
+                fsync_dir(destination.parent)
         fsync_dir(target)
     except (OSError, backup_evidence.BackupError):
         # A concurrent collision belongs to somebody else. Keep both it
