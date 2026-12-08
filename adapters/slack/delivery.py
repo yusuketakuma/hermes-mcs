@@ -181,9 +181,9 @@ class SlackCardAdapter:
         a client without conversations_info — leave that channel
         unverified and never affect bind or the other channels."""
         kinds = {}
-        client = self._client
+        client = self.single_attempt()
         for channel_id in sorted(routes.channel_ids(self._settings, "slack")):
-            kind = await conversation_kind(client, channel_id)
+            kind = "unverified" if client is None else await conversation_kind(client, channel_id)
             kinds[channel_id] = kind
             if kind in ("public", "unverified"):
                 # operator-actionable diagnostic: kind + opaque ID only.
