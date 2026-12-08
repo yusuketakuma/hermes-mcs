@@ -1146,9 +1146,8 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                 try:
                     generation = runtime.payload_generation(runtime.parse_payload(job))
                     digest = _input_hold_digest(ledger, job, scfg, policy)
-                    if digest is None:
-                        raise ValueError('semantic_input_hold_digest_unavailable')
-                    _record_input_hold(ledger, token, generation, digest)
+                    if digest is not None:
+                        _record_input_hold(ledger, token, generation, digest)
                 except Exception:
                     result["errors"].append("semantic: input_hold_state_unsaved")
             # Only a hold known to wait on an input change takes the hourly

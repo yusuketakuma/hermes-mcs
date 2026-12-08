@@ -110,7 +110,7 @@ def _record_input_hold(ledger, token, generation, digest) -> None:
         entries = dict(sched.get('input_holds') or {})
         prior = entries.get(key)
         if prior is None and len(entries) >= _INPUT_HOLD_MAX:
-            raise ValueError('semantic_input_holds_capacity')
+            raise ValueError('semantic_scheduler_invalid')
         now = time.time()
         if prior is not None and prior['g'] == generation and prior['d'] == digest:
             first, count = prior['t'], prior['n'] + 1
