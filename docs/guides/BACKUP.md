@@ -40,9 +40,9 @@ receipt条件が揃わない場合は、復元せずに構造化JSONの `expired
 |---|---|---|
 | ローカル日次 backup | [daily_backup](../../mcs/core/local_backup.py) が静的な `ledger-YYYYMMDD.db` を検証して保存。MCS 訪問薬剤管理の台帳 `data/homecare.db` があれば `homecare-YYYYMMDD.db` も同様に保存。現行 `BACKUP_KEEP=3`。一覧・検査・保留付き復元は[ローカル日次 backup の確認と復元](#local) | 同じ端末の平文 DB。端末喪失の対策ではない |
 | 暗号化 offsite | 静的な ledger DB を gzip、固定 `/usr/bin/openssl`、encrypt-then-MAC で `.mcsb` へ。新規作成は v3。homecare 利用がある場合は同じ日付の `homecare-YYYYMMDD.db` を ledger と同じ grouped payload に入れ、現行保存形式の添付本体も入れる。公開前の復号検証と公開後の SHA 照合を実施 | 明示したディレクトリへ書くのみ。mount・同期先への転送完了・媒体の存続は別確認 |
-| SHA receipt | `bundle`、全ファイル `sha256`、時刻、`policy_id`、最後の正常 run 時刻。v3 では format、世代（あれば）、ledger/homecare/添付各 member の SHA も入る | 暗号化媒体と独立に保管しなければ、媒体ごとの置換や古い正当な世代への差替えを検出できない |
+| SHA receipt | `bundle`、全ファイル `sha256`、時刻、`policy_id`、最後の正常 run 時刻。v3 の stdout receipt では format、世代（あれば）、ledger/homecare/添付各 member の SHA も入る | 暗号化媒体と独立に保管しなければ、媒体ごとの置換や古い正当な世代への差替えを検出できない |
 | 鍵 escrow | `keygen` が人の明示操作で表示する 64 桁の小文字 hex（32 バイト） | Keychain は端末と共に失われる。外部保管者・回復手段が必要 |
-| ローカル運用記録 | `backup_state.json`、`drills/*.json`、`key_escrow.json` | 鍵値は保存しない。このディレクトリだけに receipt を置くと、端末喪失時に receipt も失う |
+| ローカル運用記録 | `backup_state.json`、`drills/*.json`、`key_escrow.json`、世代証拠 `generation_receipts/*.json`、クラウド証拠 `cloud_objects/*.json` | 鍵値は保存しない。このディレクトリだけに receipt を置くと、端末喪失時に receipt も失う |
 
 暗号化対象は DB と現行形式の添付本体。format v1 は ledger だけを持つ既存互換形式で、
 grouped形式は修正後の format v3 に一本化しました（このPR内の中間 v2 は読みません）。
@@ -329,7 +329,11 @@ ledger だけの新しい backup を作らず失敗する。
 homecare を使う環境では `--snapshot-dir` の日次backup形を使う。
 v3 では ledger・homecare・添付本体の平文サイズ合計を `max_snapshot_bytes` に対して検査する。
 
-成功の receipt は stdout と `backup_state.json` に保存される。backup CLI は通知先へ
+成功の receipt は stdout と `backup_state.json` に保存される。stdout receipt には member ごとの SHA が入るが、
+`backup_state.json` と drill の運用記録は読取り上限内に保つため member 一覧や member ごとの SHA を複写しない。
+member 証拠は暗号化 bundle の inner manifest と、復元・訓練先の `bundle_members.json` が持つ。
+世代ごとの検証済み `sha256` とクラウド HEAD の証拠は、それぞれ1世代ずつ `generation_receipts/`・`cloud_objects/`
+の小さなJSONへ分け、読めない・一致しないものは世代数の証拠にしない。backup CLI は通知先へ
 直接送信せず、保存ごとの控えだけを私有の `backup_receipt_notices/` へ原子的に残す。
 この控えを私有記録へ残せない場合は、backup を成功として記録しない。
 定期実行では `--state-dir` が data ディレクトリなので、通知処理はこの控えを既存の

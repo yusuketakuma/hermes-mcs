@@ -139,7 +139,7 @@ def test_cli_record_lock_spans_action_and_success_evidence(tmp_path, monkeypatch
     monkeypatch.setattr(evidence, "atomic_write", publish)
     assert backup.main(["offsite", "--policy", "synthetic-policy", "--state-dir", str(root),
                         "--keychain", "--snapshot", "synthetic.db"], keychain_reader=lambda: key) == 0
-    assert calls == ["action", "evidence"]
+    assert calls == ["action", "evidence", "evidence"]
     assert json.loads(capsys.readouterr().out)["created_at"] == 100
     assert json.loads((root / "backup_state.json").read_text())["last_action_status"] == "ok"
     # The original caller scope, not the evidence helper, releases the action lock.

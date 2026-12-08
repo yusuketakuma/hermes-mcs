@@ -56,15 +56,7 @@ def _inventory(destination: Path) -> list[str]:
 
 def _proof_time(proof, path: Path) -> float | None:
     """Validated receipt/proof creation time; mutable media mtimes are never evidence."""
-    if (not isinstance(proof, dict)
-            or set(proof) != {"sha256", "created_at", "verified_at", "format_version"}
-            or not isinstance(proof.get("sha256"), str)
-            or re.fullmatch(r"[0-9a-f]{64}", proof["sha256"]) is None
-            or not backup_evidence.finite_number(proof.get("created_at"))
-            or proof["created_at"] <= 0
-            or not backup_evidence.finite_number(proof.get("verified_at"))
-            or proof["verified_at"] <= 0
-            or proof.get("format_version") not in (1, 3)
+    if (not backup_evidence.valid_generation_proof(proof)
             or not path.exists() or file_sha256(path) != proof["sha256"]):
         return None
     return proof["created_at"]
@@ -83,9 +75,8 @@ def prune_ssd_generations(records, policy, state) -> dict:
     settings.validate()
     destination = Path(policy.destination)
     names = _inventory(destination)
-    proofs = state.get("generation_receipts")
-    if not isinstance(proofs, dict):
-        proofs = {}
+    state = backup_evidence.migrate_generation_receipts(records, state)
+    proofs = backup_evidence.read_generation_proofs(records, state)
     items = []
     unverified = False
     # Every bundle-shaped file must have a strict matching proof before any
@@ -100,8 +91,10 @@ def prune_ssd_generations(records, policy, state) -> dict:
     if unverified:
         result = {"status": "unverified", "deleted": 0,
                   "error": "backup_prune_unverified_generation"}
+        latest = backup_evidence.migrate_generation_receipts(
+            records, backup_evidence.read_state(records, policy))
         records.write("backup_state.json", {
-            **backup_evidence.read_state(records, policy),
+            **latest,
             "last_ssd_prune_at": time.time(),
             "last_ssd_prune_status": "unverified",
             "last_ssd_prune_error": "backup_prune_unverified_generation"})
@@ -122,13 +115,12 @@ def prune_ssd_generations(records, policy, state) -> dict:
         except OSError:
             errors.append(name)
             break
-    latest = backup_evidence.read_state(records, policy)
-    generation_receipts = dict(latest.get("generation_receipts")
-                               if isinstance(latest.get("generation_receipts"), dict) else {})
     for name in deleted:
-        generation_receipts.pop(name, None)
+        backup_evidence.delete_generation_proof(records, name)
+    latest = backup_evidence.migrate_generation_receipts(
+        records, backup_evidence.read_state(records, policy))
     status = "partial_failed" if errors else "ok"
-    update = {**latest, "generation_receipts": generation_receipts,
+    update = {**latest,
               "last_ssd_prune_at": time.time(),
               "last_ssd_prune_status": status,
               "last_ssd_prune_deleted_count": len(deleted)}

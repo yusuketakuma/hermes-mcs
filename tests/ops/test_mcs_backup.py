@@ -156,9 +156,12 @@ def test_cloud_upload_success_is_recorded_independently(world, tmp_path, capsys,
         assert stored["last_cloud_upload_status"] == "ok"
         assert stored["last_cloud_upload_at"] == output["created_at"]
         assert len(state["objects"]) == 1
-        cloud_object = stored["cloud_objects"][Path(output["bundle"]).name]
+        record_objects = backup_evidence.read_cloud_object_proofs(
+            backup_evidence.open_records(str(records_dir), policy), stored)
+        cloud_object = record_objects[Path(output["bundle"]).name]
         assert cloud_object["sha256"] == output["sha256"]
         assert cloud_object["object_lock_mode"] == "COMPLIANCE"
+        assert "cloud_objects" not in stored
     finally:
         server.shutdown()
         thread.join(timeout=2)
@@ -531,6 +534,21 @@ def test_v3_outer_header_hides_member_metadata_and_scales_to_1000_attachments(wo
         db.commit()
 
     receipt = _create(world)
+
+    records_root = tmp_path / "records-1000"
+    records_root.mkdir(mode=0o700)
+    records = backup_evidence.open_records(str(records_root), policy)
+    with backup_evidence.record_lock(records):
+        updated = backup_evidence.record_success(
+            records, backup_evidence.read_state(records, policy), "offsite", receipt)
+    assert "member_sha256" not in updated["receipt"]
+    assert (records_root / "backup_state.json").stat().st_size < backup_evidence.MAX_RECORD_BYTES
+    proofs = backup_evidence.read_generation_proofs(records, updated)
+    assert proofs[Path(receipt["bundle"]).name]["sha256"] == receipt["sha256"]
+    with pytest.raises(backup_evidence.BackupError, match="backup_record_invalid"):
+        records.write("oversized.json", {"v": 1, "padding": "x" * backup_evidence.MAX_RECORD_BYTES})
+    assert not (records_root / "oversized.json").exists()
+
     raw = Path(receipt["bundle"]).read_bytes()
     assert raw.startswith(backup.MAGIC)
     header_size = int.from_bytes(raw[len(backup.MAGIC):len(backup.MAGIC) + 4], "big")
@@ -694,7 +712,7 @@ def test_ssd_prune_without_complete_verification_deletes_nothing(world, monkeypa
         monkeypatch.setattr(backup.time, "time", lambda: NOW + 3600)
         second = backup.offsite(str(world[0]), policy, lambda: KEY)
         state = backup_evidence.record_success(records, state, "offsite", second)
-        state["generation_receipts"].pop(Path(second["bundle"]).name)
+        backup_evidence.delete_generation_proof(records, Path(second["bundle"]).name)
         result = retention_prune.prune_ssd_generations(records, policy, state)
 
     assert result["status"] == "unverified"

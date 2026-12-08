@@ -136,9 +136,9 @@ def test_backup_health_surfaces_method_generations_immutability_and_escrow_overd
                      "object_lock_mode": "COMPLIANCE"},
                  "snapshot-" + "c" * 32 + ".mcsb": {
                      "object": "snapshot-" + "c" * 32 + ".mcsb",
-                     "sha256": "c" * 64, "size": 10, "uploaded_at": 100,
-                     "object_lock_retain_until": 200,
-                     "object_lock_mode": "GOVERNANCE"}}}
+                     "sha256": "c" * 64, "size": 10, "uploaded_at": 10,
+                     "object_lock_retain_until": 50,
+                     "object_lock_mode": "COMPLIANCE"}}}
     state_path = root / "data" / "backup_state.json"
     state_path.write_text(json.dumps(state))
     state_path.chmod(0o600)
@@ -168,6 +168,33 @@ def _generation_health_state(root, config):
     state_path.write_text(json.dumps(state))
     state_path.chmod(0o600)
     return state_path
+
+
+def test_embedded_generation_and_cloud_proofs_migrate_to_bounded_shards(backup_settings):
+    root, config = backup_settings
+    state_path = _generation_health_state(root, config)
+    bundle = "snapshot-" + "a" * 32 + ".mcsb"
+    proof = {"sha256": "a" * 64, "created_at": 90, "verified_at": 95,
+             "format_version": 3}
+    cloud = {"object": bundle, "sha256": "a" * 64, "size": 10,
+             "uploaded_at": 100, "object_lock_retain_until": 200,
+             "object_lock_mode": "COMPLIANCE"}
+    state = json.loads(state_path.read_text())
+    state.update(generation_receipts={bundle: proof}, cloud_objects={bundle: cloud})
+    state_path.write_text(json.dumps(state))
+    state_path.chmod(0o600)
+    policy, _disabled = backup_evidence.load_policy(config["backup"]["policy"])
+    records = backup_evidence.open_records(str(root / "data"), policy)
+
+    migrated = backup_evidence.migrate_generation_receipts(records, state)
+    migrated = backup_evidence.migrate_cloud_objects(records, migrated)
+
+    assert "generation_receipts" not in migrated
+    assert "cloud_objects" not in migrated
+    assert backup_evidence.read_generation_proofs(records, migrated)[bundle] == proof
+    assert backup_evidence.read_cloud_object_proofs(records, migrated)[bundle] == cloud
+    assert (root / "data/generation_receipts" / (bundle + ".json")).stat().st_size < 1024
+    assert (root / "data/cloud_objects" / (bundle + ".json")).stat().st_size < 1024
 
 
 def test_unproven_offsite_file_is_not_counted_as_generation_evidence(backup_settings):

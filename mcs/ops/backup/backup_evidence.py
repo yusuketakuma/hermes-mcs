@@ -31,7 +31,7 @@ from ledger_static_contract import static_contract_ok
 from maintenance_errors import MaintenanceError
 from mcs_queries import REPLY_GAP
 from stats_math import finite_number
-from safe_io import atomic_write, fdopen_owned
+from safe_io import atomic_write, fdopen_owned, fsync_dir
 from mcs_util import has_sqlite_sidecars, strict_json
 
 MAX_RECORD_BYTES = 65536
@@ -160,9 +160,12 @@ class Records:
 
     def write(self, name: str, value) -> None:
         self.check()
+        rendered = json.dumps(value, sort_keys=True, allow_nan=False).encode("utf-8")
+        if len(rendered) > MAX_RECORD_BYTES:
+            raise BackupError("backup_record_invalid")
         atomic_write(str(self.root / name),
-                     lambda stream: json.dump(value, stream, sort_keys=True,
-                                              allow_nan=False), mode=0o600)
+                     lambda stream: stream.write(rendered), mode=0o600,
+                     binary=True)
 
 
 
@@ -204,6 +207,178 @@ def read_state(records: Records, policy: BackupPolicy):
     if value.get("policy_id") != policy.policy_id:
         raise BackupError("backup_state_policy_mismatch")
     return value
+
+
+
+_BUNDLE_NAME = r"snapshot-[0-9a-f]{32}\.mcsb"
+_GENERATION_RECEIPTS = "generation_receipts"
+_CLOUD_OBJECTS = "cloud_objects"
+_EVIDENCE_LIMIT = 10000
+
+
+def _valid_bundle_name(name) -> bool:
+    return isinstance(name, str) and re.fullmatch(_BUNDLE_NAME, name) is not None
+
+
+def valid_generation_proof(proof) -> bool:
+    """Strict per-generation proof shape kept outside the small state record."""
+    return (isinstance(proof, dict)
+            and set(proof) == {"sha256", "created_at", "verified_at", "format_version"}
+            and isinstance(proof.get("sha256"), str)
+            and re.fullmatch(r"[0-9a-f]{64}", proof["sha256"]) is not None
+            and finite_number(proof.get("created_at")) and proof["created_at"] > 0
+            and finite_number(proof.get("verified_at")) and proof["verified_at"] > 0
+            and proof.get("format_version") in (1, 3))
+
+
+def _evidence_directory(records: Records, dirname: str, *, create: bool) -> Path | None:
+    records.check()
+    root = records.root / dirname
+    if not os.path.lexists(root):
+        if not create:
+            return None
+        try:
+            root.mkdir(mode=0o700)
+        except FileExistsError:
+            pass
+        except OSError:
+            raise BackupError("backup_record_invalid") from None
+    require_private_directory(root)
+    return root
+
+
+def _read_evidence(records: Records, dirname: str, validator) -> dict:
+    root = _evidence_directory(records, dirname, create=False)
+    if root is None:
+        return {}
+    proofs = {}
+    try:
+        with os.scandir(root) as entries:
+            for count, entry in enumerate(entries, 1):
+                if count > _EVIDENCE_LIMIT:
+                    raise BackupError("backup_record_invalid")
+                if entry.name.startswith("."):
+                    continue
+                match = re.fullmatch(r"(" + _BUNDLE_NAME + r")\.json", entry.name)
+                if match is None:
+                    raise BackupError("backup_record_invalid")
+                try:
+                    value = records.load(dirname + "/" + entry.name)
+                except OSError:
+                    raise BackupError("backup_record_invalid") from None
+                if (not isinstance(value, dict) or set(value) != {"v", "proof"}
+                        or value["v"] != 1 or not validator(value["proof"])):
+                    raise BackupError("backup_record_invalid")
+                bundle_name = match.group(1)
+                proof = value["proof"]
+                if dirname == _CLOUD_OBJECTS and proof.get("object") != bundle_name:
+                    raise BackupError("backup_record_invalid")
+                proofs[bundle_name] = proof
+    except OSError:
+        raise BackupError("backup_record_invalid") from None
+    return proofs
+
+
+def _write_evidence(records: Records, dirname: str, bundle_name: str, proof, validator) -> None:
+    if not _valid_bundle_name(bundle_name) or not validator(proof):
+        raise BackupError("backup_record_invalid")
+    _evidence_directory(records, dirname, create=True)
+    records.write(dirname + "/" + bundle_name + ".json", {"v": 1, "proof": proof})
+
+
+def _delete_evidence(records: Records, dirname: str, bundle_name: str) -> None:
+    if not _valid_bundle_name(bundle_name):
+        raise BackupError("backup_record_invalid")
+    root = _evidence_directory(records, dirname, create=False)
+    if root is None:
+        return
+    try:
+        os.unlink(root / (bundle_name + ".json"))
+    except FileNotFoundError:
+        return
+    except OSError:
+        raise BackupError("backup_record_invalid") from None
+    fsync_dir(root)
+
+
+def _legacy_evidence(state, key: str, validator) -> dict:
+    legacy = state.get(key)
+    if legacy is None:
+        return {}
+    if not isinstance(legacy, dict):
+        raise BackupError("backup_record_invalid")
+    proofs = {}
+    for name, proof in legacy.items():
+        if not _valid_bundle_name(name) or not validator(proof):
+            raise BackupError("backup_record_invalid")
+        proofs[name] = proof
+    return proofs
+
+
+def _valid_cloud_proof(proof) -> bool:
+    if (not isinstance(proof, dict) or set(proof) != {
+            "object", "sha256", "size", "uploaded_at",
+            "object_lock_retain_until", "object_lock_mode"}):
+        return False
+    try:
+        validate_cloud_success(proof)
+    except BackupError:
+        return False
+    return True
+
+
+def read_generation_proofs(records: Records, state) -> dict:
+    proofs = _legacy_evidence(state, "generation_receipts", valid_generation_proof)
+    proofs.update(_read_evidence(records, _GENERATION_RECEIPTS, valid_generation_proof))
+    return proofs
+
+
+def read_cloud_object_proofs(records: Records, state) -> dict:
+    proofs = _legacy_evidence(state, "cloud_objects", _valid_cloud_proof)
+    proofs.update(_read_evidence(records, _CLOUD_OBJECTS, _valid_cloud_proof))
+    if any(proof["object"] != name for name, proof in proofs.items()):
+        raise BackupError("backup_record_invalid")
+    return proofs
+
+
+def migrate_generation_receipts(records: Records, state) -> dict:
+    """Move pre-shard embedded generation proofs into bounded per-generation records."""
+    proofs = _legacy_evidence(state, "generation_receipts", valid_generation_proof)
+    for name, proof in proofs.items():
+        _write_evidence(records, _GENERATION_RECEIPTS, name, proof, valid_generation_proof)
+    if "generation_receipts" not in state:
+        return state
+    update = dict(state)
+    update.pop("generation_receipts", None)
+    return update
+
+
+def migrate_cloud_objects(records: Records, state) -> dict:
+    """Move pre-shard embedded cloud proofs into bounded per-object records."""
+    proofs = _legacy_evidence(state, "cloud_objects", _valid_cloud_proof)
+    for name, proof in proofs.items():
+        _write_evidence(records, _CLOUD_OBJECTS, name, proof, _valid_cloud_proof)
+    if "cloud_objects" not in state:
+        return state
+    update = dict(state)
+    update.pop("cloud_objects", None)
+    return update
+
+
+def write_generation_proof(records: Records, bundle_name: str, proof) -> None:
+    _write_evidence(records, _GENERATION_RECEIPTS, bundle_name, proof, valid_generation_proof)
+
+
+def delete_generation_proof(records: Records, bundle_name: str) -> None:
+    _delete_evidence(records, _GENERATION_RECEIPTS, bundle_name)
+
+
+def write_cloud_object_proof(records: Records, proof) -> None:
+    if isinstance(proof, dict):
+        bundle_name = proof.get("object")
+    else:
+        bundle_name = None
+    _write_evidence(records, _CLOUD_OBJECTS, bundle_name, proof, _valid_cloud_proof)
 
 
 
@@ -290,13 +465,7 @@ def _proven_offsite_times(names: list[str] | None, proofs) -> tuple[list[float] 
     unproven = 0
     for name in names:
         proof = proofs.get(name)
-        if (not isinstance(proof, dict)
-                or set(proof) != {"sha256", "created_at", "verified_at", "format_version"}
-                or not isinstance(proof.get("sha256"), str)
-                or re.fullmatch(r"[0-9a-f]{64}", proof["sha256"]) is None
-                or not finite_number(proof.get("created_at")) or proof["created_at"] <= 0
-                or not finite_number(proof.get("verified_at")) or proof["verified_at"] <= 0
-                or proof.get("format_version") not in (1, 3)):
+        if not valid_generation_proof(proof):
             unproven += 1
             continue
         times.append(proof["created_at"])
@@ -305,27 +474,30 @@ def _proven_offsite_times(names: list[str] | None, proofs) -> tuple[list[float] 
 
 def generation_methods(state_dir: str, policy: BackupPolicy, state) -> dict:
     """Redacted per-medium generation evidence without opening databases or network sockets."""
+    records = open_records(state_dir, policy)
     local_times = _scan_generation_files(Path(state_dir) / "backups", r"ledger-[0-9]{8}\.db")
     offsite_names = _scan_generation_names(
         Path(policy.destination), r"snapshot-[0-9a-f]{32}\.mcsb")
+    try:
+        generation_proofs = read_generation_proofs(records, state)
+    except BackupError:
+        generation_proofs = {}
     offsite_times, unproven_offsite = _proven_offsite_times(
-        offsite_names, state.get("generation_receipts"))
+        offsite_names, generation_proofs)
     now = time.time()
     cloud_times: list[float] = []
     cloud_lock_until: list[float] = []
-    objects = state.get("cloud_objects")
-    if isinstance(objects, dict):
-        for key, value in objects.items():
-            if (not isinstance(key, str)
-                    or re.fullmatch(r"snapshot-[0-9a-f]{32}\.mcsb", key) is None
-                    or not isinstance(value, dict)):
-                continue
-            uploaded = value.get("uploaded_at")
-            retain = value.get("object_lock_retain_until")
-            if finite_number(uploaded) and 0 <= uploaded <= now:
-                cloud_times.append(uploaded)
-                if value.get("object_lock_mode") == "COMPLIANCE" and finite_number(retain):
-                    cloud_lock_until.append(retain)
+    try:
+        objects = read_cloud_object_proofs(records, state)
+    except BackupError:
+        objects = {}
+    for value in objects.values():
+        uploaded = value.get("uploaded_at")
+        retain = value.get("object_lock_retain_until")
+        if finite_number(uploaded) and 0 <= uploaded <= now:
+            cloud_times.append(uploaded)
+            if value.get("object_lock_mode") == "COMPLIANCE" and finite_number(retain):
+                cloud_lock_until.append(retain)
     offsite_report = _method_report(offsite_times, [], policy, policy_evaluated=True)
     offsite_report["evidence_basis"] = "strict_receipt_created_at_and_file_existence_not_byte_revalidation"
     offsite_report["unproven_file_count"] = unproven_offsite
@@ -348,9 +520,10 @@ def validate_cloud_success(result) -> dict:
             or not isinstance(result.get("sha256"), str)
             or re.fullmatch(r"[0-9a-f]{64}", result["sha256"]) is None
             or type(result.get("size")) is not int or result["size"] < 1
-            or not finite_number(result.get("uploaded_at"))
+            or not finite_number(result.get("uploaded_at")) or result["uploaded_at"] <= 0
             or result.get("object_lock_mode") != "COMPLIANCE"
-            or not finite_number(result.get("object_lock_retain_until"))):
+            or not finite_number(result.get("object_lock_retain_until"))
+            or result["object_lock_retain_until"] <= result["uploaded_at"]):
         raise BackupError("backup_record_invalid")
     return {"object": result["object"], "sha256": result["sha256"], "size": result["size"],
             "uploaded_at": result["uploaded_at"],
@@ -361,11 +534,12 @@ def validate_cloud_success(result) -> dict:
 def record_cloud_success(records: Records, state, result) -> dict:
     """Record cloud success independently; never revise local offsite evidence."""
     proof = validate_cloud_success(result)
-    objects = dict(state.get("cloud_objects") if isinstance(state.get("cloud_objects"), dict) else {})
-    objects[proof["object"]] = proof
-    if len(objects) > 10000:
+    state = migrate_cloud_objects(records, state)
+    objects = read_cloud_object_proofs(records, state)
+    if proof["object"] not in objects and len(objects) >= _EVIDENCE_LIMIT:
         raise BackupError("backup_record_invalid")
-    update = {**state, "cloud_objects": objects,
+    write_cloud_object_proof(records, proof)
+    update = {**state,
               "last_cloud_upload_at": proof["uploaded_at"],
               "last_cloud_upload_status": "ok",
               "last_cloud_object": proof["object"]}
@@ -489,6 +663,19 @@ def failure_code(exc: BaseException) -> str:
 
 
 
+def record_evidence_result(result) -> dict:
+    """Bounded local-record form of a backup/verification result.
+
+    Member hashes and authenticated member lists remain inside the encrypted
+    bundle and the restore/drill destination's member evidence file. They are
+    not duplicated into small state or drill records.
+    """
+    bounded = dict(result)
+    bounded.pop("member_sha256", None)
+    bounded.pop("members", None)
+    return bounded
+
+
 def record_success(records: Records, state, action: str, result, *,
                     key_source: str = "unknown", destination: str | None = None,
                     escrow_reason: str | None = None,
@@ -503,6 +690,8 @@ def record_success(records: Records, state, action: str, result, *,
             or len(approval_reason) > 2000):
         raise BackupError("backup_escrow_attestation_invalid")
     # Caller retains record_lock across the completed action and these writes.
+    state = migrate_generation_receipts(records, state)
+    state = migrate_cloud_objects(records, state)
     now = time.time()
     update = {**state, "last_action": action, "last_action_status": "ok",
               "last_attempt_at": now}
@@ -514,18 +703,18 @@ def record_success(records: Records, state, action: str, result, *,
             "receipt_sha256": result.get("sha256")}
     if action == "offsite":
         update.pop("last_offsite_error", None)
-        receipts = dict(state.get("generation_receipts")
-                        if isinstance(state.get("generation_receipts"), dict) else {})
         name = Path(result["bundle"]).name
-        if re.fullmatch(r"snapshot-[0-9a-f]{32}\.mcsb", name) is not None:
-            receipts[name] = {"sha256": result["sha256"],
-                              "created_at": result["created_at"], "verified_at": now,
-                              "format_version": result.get("format_version", 1)}
-            if len(receipts) > 10000:
+        proof = {"sha256": result["sha256"],
+                 "created_at": result["created_at"], "verified_at": now,
+                 "format_version": result.get("format_version", 1)}
+        if _valid_bundle_name(name):
+            receipts = read_generation_proofs(records, state)
+            if name not in receipts and len(receipts) >= _EVIDENCE_LIMIT:
                 raise BackupError("backup_record_invalid")
+            write_generation_proof(records, name, proof)
         update.update(last_offsite_at=now,
                       last_offsite_status="ok", last_offsite_attempt_at=now,
-                      receipt=result, generation_receipts=receipts,
+                      receipt=record_evidence_result(result),
                       last_bundle_created_at=result["created_at"],
                       source_last_successful_run=result["last_successful_run"])
     else:
@@ -552,7 +741,7 @@ def record_success(records: Records, state, action: str, result, *,
                                 "held_render_count": held_render_count(destination, **(
                                     {"max_steps": max_steps, "deadline": deadline}
                                     if max_steps is not None else {})),
-                                "report": result})
+                                "report": record_evidence_result(result)})
             if escrow_reason is not None:
                 update["last_escrow_drill_at"] = now
                 update["last_escrow_drill_record"] = name

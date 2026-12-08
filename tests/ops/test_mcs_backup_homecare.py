@@ -441,7 +441,9 @@ def test_periodic_drill_retains_and_records_validated_group(world, monkeypatch, 
     record = records.load(state["periodic_drill_attempt"]["record"])
     assert record["report"]["backup_format"] == 3
     assert record["report"]["group"]["generation"] == "20261003"
-    assert record["report"]["members"][1]["role"] == "homecare"
+    assert "members" not in record["report"]
+    members = json.loads((slot / "held/bundle_members.json").read_text())["members"]
+    assert members[1]["role"] == "homecare"
 
 
 def test_readiness_plan_blocks_missing_same_generation_pair(world, monkeypatch, tmp_path):
@@ -473,7 +475,8 @@ def test_cli_offsite_accepts_explicit_same_generation_pair(world, monkeypatch, t
     assert result["format_version"] == 3
     assert result["group_generation"] == "20261003"
     state = json.loads((tmp_path / "records/backup_state.json").read_text())
-    assert state["receipt"]["member_sha256"]["homecare"] == result["member_sha256"]["homecare"]
+    assert result["member_sha256"]["homecare"]
+    assert "member_sha256" not in state["receipt"]
 
 
 def test_fixed_external_snapshot_fails_closed_when_state_evidences_homecare(world, monkeypatch, tmp_path, capsys):
