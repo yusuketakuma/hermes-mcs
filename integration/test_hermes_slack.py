@@ -244,10 +244,13 @@ def test_connected_secondary_sdk_client_posts_card_without_retrying(tmp_path, mo
     async def fake_http(**request):
         method = request["api_url"].rsplit("/", 1)[-1]
         seen.append((method, request["retry_handlers"], request["req_args"]))
-        data = ({"ok": True, "team_id": "T_SYNTHETIC"}
-                if method == "auth.test" else
-                {"ok": True, "channel": "C_SYNTHETIC",
-                 "ts": "1790000000.000001"})
+        if method == "auth.test":
+            data = {"ok": True, "team_id": "T_SYNTHETIC"}
+        elif method == "conversations.info":
+            data = {"ok": True, "channel": {"id": "C_SYNTHETIC", "is_private": True}}
+        else:
+            data = {"ok": True, "channel": "C_SYNTHETIC",
+                    "ts": "1790000000.000001"}
         return {"data": data, "headers": {}, "status_code": 200}
 
     monkeypatch.setattr(async_base_client, "_request_with_session", fake_http)
@@ -272,9 +275,10 @@ def test_connected_secondary_sdk_client_posts_card_without_retrying(tmp_path, mo
     assert asyncio.run(send()) == {
         "result": "delivered", "message_id": "1790000000.000001",
     }
-    assert [method for method, _, _ in seen] == ["auth.test", "chat.postMessage"]
-    assert seen[1][1] == []
-    assert seen[1][2]["json"]["blocks"][0]["type"] == "header"
+    assert [method for method, _, _ in seen] == [
+        "auth.test", "conversations.info", "chat.postMessage"]
+    assert seen[1][1] == [] and seen[2][1] == []
+    assert seen[2][2]["json"]["blocks"][0]["type"] == "header"
     assert client.retry_handlers is original_handlers
 
 
