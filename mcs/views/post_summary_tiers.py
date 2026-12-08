@@ -200,13 +200,18 @@ def _text(row, zone):
     return text
 
 
-def _label_only_event(found):
-    """Whether every row behind one displayed line is only an event kind label."""
+def _labelish_event(found):
+    """Whether every row is an event with no detail fields, including rows with status marks."""
     return all(
         row.kind in ('event', 'event_record')
-        and row.subject == 'patient'
         and not any(row.fields.get(field) for field in _EVENT_DETAIL_FIELDS)
-        and _field_text(row) == str(row.fields.get('label') or '')
+        for row in found)
+
+
+def _label_only_event(found, zone):
+    """Whether one displayed line is exactly the event kind label in that zone."""
+    return _labelish_event(found) and all(
+        row.subject != 'unknown' and _text(row, zone) == str(row.fields.get('label') or '')
         for row in found)
 
 
@@ -242,7 +247,11 @@ def _point_covered(point, rows):
         if bool((row.state or {}).get('negated')) != negated:
             continue
         text = _compare_text(_field_text(row))
-        if text and normalized in text:
+        at = text.find(normalized) if text else -1
+        if at >= 0:
+            following = text[at + len(normalized):at + len(normalized) + 1]
+            if normalized[-1:].isdigit() and following in '.0123456789':
+                continue
             return True
     return False
 
@@ -259,16 +268,21 @@ def _filtered_point_headline(headline, zones, point_items=None):
     return ([_POINT_HEADING + _POINT_SEPARATOR.join(kept)] if kept else []) + list(headline[1:])
 
 
-def _consolidate_label_only_events(items):
-    """Move bare event-label entries into one trailing counted line.
+def _consolidate_label_only_events(items, zone):
+    """Order content rows, status-marked bare event rows, then one aggregate.
 
     Returns ``(visible_items, hidden_detail_count)``; one slot is reserved for
     the aggregate when the detailed rows alone would fill the aside cap."""
-    detailed, label_only = [], []
+    detailed, marked, label_only = [], [], []
     for item in items:
-        (label_only if _label_only_event(item[1]) else detailed).append(item)
+        if _label_only_event(item[1], zone):
+            label_only.append(item)
+        elif _labelish_event(item[1]):
+            marked.append(item)
+        else:
+            detailed.append(item)
     if not label_only:
-        return items, 0
+        return detailed + marked, 0
     labels = []
     rows = []
     for _, found in label_only:
@@ -283,9 +297,10 @@ def _consolidate_label_only_events(items):
     else:
         text = f"ほか: {'・'.join(sorted(labels))}の記載 {count}件"
         aggregate = ((text, False), tuple(rows))
-    detail_cap = ASIDE_CAP - 1 if len(detailed) + 1 > ASIDE_CAP else len(detailed)
-    visible = detailed[:detail_cap] + [aggregate]
-    return visible, len(detailed) - detail_cap
+    visible_details = detailed + marked
+    detail_cap = ASIDE_CAP - 1 if len(visible_details) + 1 > ASIDE_CAP else len(visible_details)
+    visible = visible_details[:detail_cap] + [aggregate]
+    return visible, len(visible_details) - detail_cap
 
 
 def tiers(frame, carried=None, clarity=False):
@@ -330,9 +345,8 @@ def tiers(frame, carried=None, clarity=False):
             if extra:
                 zones.append(TierZone(key, labels[key], extra))
             continue
-        # the count tells how much the original holds, including rows one aggregate line stands for
-        if not clarity:
-            item_count = len(items)
+        # the count tells how much is actually listed, including rows one aggregate line stands for
+        item_count = len(items)
         label = labels[key] + (f' {item_count}件' if key == 'unverified' else '')
         # a zone whose every row lacks a named subject says so once, on its label
         unnamed = all(unknown for _, unknown in items)
@@ -342,13 +356,13 @@ def tiers(frame, carried=None, clarity=False):
         ordered = list(items.items())
         hidden_details = 0
         if clarity and key in ('unverified', 'others'):
-            ordered, hidden_details = _consolidate_label_only_events(ordered)
+            ordered, hidden_details = _consolidate_label_only_events(ordered, key)
         listed = ordered[:ASIDE_CAP] if capped else ordered
         zones.append(TierZone(key, label, tuple(
             TierItem(text + (_SUBJECT_MARK if unknown and not unnamed else ''), tuple(found),
                      inline=(found[0].kind in _INLINE_KINDS and len(text) <= _INLINE_MAX
                              and not text.startswith('ほか: ')
-                             and not (clarity and key in ('unverified', 'others') and _label_only_event(found))))
+                             and not (clarity and key in ('unverified', 'others') and _label_only_event(found, key))))
             for (text, unknown), found in listed) + extra,
             more=hidden_details + len(ordered) - len(listed)))
     return tuple(zones)

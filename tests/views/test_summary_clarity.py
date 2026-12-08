@@ -102,14 +102,14 @@ def test_candidate_with_another_time_stays_in_the_check_zone():
     assert zone is not None and any('咳' in item.text for item in zone.items)
 
 
-def test_suppressed_candidates_still_count_when_the_zone_remains():
+def test_exactly_duplicated_candidates_do_not_count_when_hidden():
     post = {'symptoms': [
         {'text': '咳', 'evidence': '昨夜から咳があります'},
         {'text': '咳', 'evidence': '昨夜から咳があります', 'unverified': True},
         {'text': 'めまい', 'evidence': 'めまいがあります', 'unverified': True}]}
     zone = _unverified_zone(post, '合成です。昨夜から咳があります。めまいがあります。')
     assert zone is not None
-    assert zone.label.startswith('🔎 本文で確認が必要 2件')
+    assert zone.label.startswith('🔎 本文で確認が必要 1件')
     assert [item.text for item in zone.items] == ['めまい']
 
 
@@ -150,7 +150,26 @@ def test_label_only_rows_also_consolidate_in_the_others_zone():
         {'kind': 'care', 'subject': 'family', 'evidence': '長女の介護の話です'}]}, body)
     _, zones = post_summary_tiers.render_tiered(frame, clarity=True)
     zone = next(zone for zone in zones if zone.key == 'others')
-    assert [item.text for item in zone.items] == ['受診/検査', '介護']
+    assert [item.text for item in zone.items] == ['ほか: 介護・受診/検査の記載 2件']
+
+
+def test_status_marked_bare_events_do_not_hide_detailed_rows_under_the_cap():
+    post = {'event_records': [
+        {'kind': 'visit', 'status': 'planned', 'evidence': '昨夜から咳があります', 'unverified': True},
+        {'kind': 'exam', 'status': 'planned', 'evidence': '昨夜から咳があります', 'unverified': True},
+        {'kind': 'care', 'status': 'planned', 'evidence': '昨夜から咳があります', 'unverified': True},
+        {'kind': 'discharge', 'date_text': '本日', 'evidence': '昨夜から咳があります', 'unverified': True}]}
+    zone = _unverified_zone(post, _BODY)
+    assert zone is not None
+    assert zone.items[0].text == '退院(本日)'
+    assert [item.text for item in zone.items[1:]] == ['訪問(予定)', '受診/検査(予定)']
+    assert zone.more == 1
+
+
+def test_point_matching_does_not_stop_inside_a_number():
+    body = '合成です。体温は37.8℃です。'
+    lines = _headline_lines({'vitals': {'bt': 37.8}}, body, ['体温37'])
+    assert lines[0] == '要点: 体温37'
 
 
 def _headline_lines(llm, body, points, clarity=True):
