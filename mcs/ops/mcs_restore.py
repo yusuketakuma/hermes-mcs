@@ -113,18 +113,19 @@ def _same_directory(path, fd):
         raise RestoreConsentError("restore_destination_replaced")
 
 
-def _private_file(st):
+def _private_file(st, *, allow_hardlinks=False):
     if (not stat.S_ISREG(st.st_mode) or stat.S_IMODE(st.st_mode) != 0o600
-            or st.st_uid != os.getuid() or st.st_nlink != 1):
+            or st.st_uid != os.getuid()
+            or (st.st_nlink != 1 and not allow_hardlinks)):
         raise RestoreConsentError("restore_private_file_required")
 
 
-def _read(fd, name, *, database=False):
+def _read(fd, name, *, database=False, include_size=False, allow_hardlinks=False):
     opened = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
                      dir_fd=fd)
     with fdopen_owned(opened, "rb") as stream:
         before = os.fstat(stream.fileno())
-        _private_file(before)
+        _private_file(before, allow_hardlinks=allow_hardlinks)
         digest = hashlib.sha256()
         raw = b""
         for chunk in iter(lambda: stream.read(65536), b""):
@@ -137,15 +138,78 @@ def _read(fd, name, *, database=False):
         current = os.stat(name, dir_fd=fd, follow_symlinks=False)
         if (_stamp(before) != _stamp(after) or _stamp(current) != _stamp(after)):
             raise RestoreConsentError("restore_file_changed")
-    return (None if database else parse_command(raw),
-            digest.hexdigest(), _identity(after))
+    result = (None if database else parse_command(raw),
+              digest.hexdigest(), _identity(after))
+    return (*result, after.st_size) if include_size else result
 
 
-def _member_file(fd, name):
+class _MemberMissing(FileNotFoundError):
+    """Internal control flow for an authenticated member absent after pruning."""
+
+
+def _private_directory(st):
+    if (not stat.S_ISDIR(st.st_mode) or stat.S_IMODE(st.st_mode) != 0o700
+            or st.st_uid != os.getuid()):
+        raise RestoreConsentError("restore_metadata_mismatch")
+
+
+def _member_file(fd, name, *, allow_hardlinks=False):
+    member_fd = fd
+    close_fd = False
     try:
-        return _read(fd, name, database=True)
+        leaf = name
+        if name.startswith("attachments/"):
+            leaf = name.split("/", 1)[1]
+            if not leaf.isdigit() or str(int(leaf)) != leaf:
+                raise RestoreConsentError("restore_metadata_mismatch")
+            try:
+                member_fd = os.open("attachments", os.O_RDONLY | os.O_DIRECTORY
+                                    | os.O_NOFOLLOW, dir_fd=fd)
+            except FileNotFoundError:
+                raise _MemberMissing(name) from None
+            close_fd = True
+            _private_directory(os.fstat(member_fd))
+        elif "/" in name or name in ("", ".", ".."):
+            raise RestoreConsentError("restore_metadata_mismatch")
+        return _read(member_fd, leaf, database=True, include_size=True,
+                     allow_hardlinks=allow_hardlinks)
+    except FileNotFoundError:
+        raise _MemberMissing(name) from None
     except OSError:
         raise RestoreConsentError("restore_database_hash_mismatch") from None
+    finally:
+        if close_fd:
+            os.close(member_fd)
+
+
+def _member_present(fd, name):
+    try:
+        os.stat(name, dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        raise RestoreConsentError("restore_metadata_mismatch") from None
+    return True
+
+
+def _attachment_entries(fd):
+    try:
+        directory_fd = os.open("attachments", os.O_RDONLY | os.O_DIRECTORY
+                               | os.O_NOFOLLOW, dir_fd=fd)
+    except FileNotFoundError:
+        return set()
+    except OSError:
+        raise RestoreConsentError("restore_metadata_mismatch") from None
+    try:
+        _private_directory(os.fstat(directory_fd))
+        names = set(os.listdir(directory_fd))
+        for name in names:
+            if not name.isdigit() or str(int(name)) != name:
+                raise RestoreConsentError("restore_metadata_mismatch")
+            _private_file(os.stat(name, dir_fd=directory_fd, follow_symlinks=False))
+        return names
+    finally:
+        os.close(directory_fd)
 
 
 def _read_member_evidence(fd, name):
@@ -266,11 +330,18 @@ def _validate_member_evidence(
                 homecare_identity = _identity(homecare_st)
         if not static:
             # After consent consumption the databases are live and attachment
-            # payloads remain subject to normal retention pruning. Rehashing or
-            # requiring member content here would revoke consent on valid writes
-            # or pruning; only the homecare inode/device remains pinned because
-            # replacing that live database is not a valid write. Attachments get
-            # no identity binding because pruning may legitimately remove them.
+            # payloads remain subject to normal retention pruning. Database bytes
+            # are intentionally not rehashed, and an absent attachment may have
+            # been pruned. An existing attachment is still authenticated member
+            # content: prune deletion is the only accepted post-resume exception.
+            if role == "attachment":
+                try:
+                    _unused, digest, _member_identity, member_size = _member_file(
+                        fd, filename, allow_hardlinks=True)
+                except _MemberMissing:
+                    continue
+                if digest != member["sha256"] or member_size != member["size"]:
+                    raise RestoreConsentError("restore_database_hash_mismatch")
             continue
         if role in ("ledger", "homecare"):
             for suffix in ("-wal", "-shm", "-journal"):
@@ -279,8 +350,11 @@ def _validate_member_evidence(
                 except FileNotFoundError:
                     continue
                 raise RestoreConsentError("restore_static_database_required")
-        _unused, digest, _member_identity = _member_file(fd, filename)
-        if digest != member["sha256"]:
+        try:
+            _unused, digest, _member_identity, member_size = _member_file(fd, filename)
+        except _MemberMissing:
+            raise RestoreConsentError("restore_database_hash_mismatch") from None
+        if digest != member["sha256"] or member_size != member["size"]:
             raise RestoreConsentError("restore_database_hash_mismatch")
         if static and role == "ledger":
             if not backup_evidence.inventory_matches(
@@ -293,6 +367,10 @@ def _validate_member_evidence(
     if ledger_count != 1 or "ledger.db" not in seen_files:
         raise RestoreConsentError("restore_metadata_mismatch")
     if any(role == "homecare" for role in database_roles) and "homecare.db" not in seen_files:
+        raise RestoreConsentError("restore_metadata_mismatch")
+    if static and "homecare" not in database_roles and _member_present(fd, "homecare.db"):
+        raise RestoreConsentError("restore_metadata_mismatch")
+    if static and _attachment_entries(fd) != {str(item) for item in seen_attachments}:
         raise RestoreConsentError("restore_metadata_mismatch")
     return members_hash, homecare_identity
 
@@ -350,6 +428,9 @@ def _binding(path, fd, source_sha256, *, static=True) -> Binding:
         db_identity = _identity(st)
     members_hash, homecare_identity = _validate_member_evidence(
         path, fd, report, static=static)
+    if static and report.get("backup_format", 1) != 3 and (
+            _member_present(fd, "homecare.db") or _member_present(fd, "attachments")):
+        raise RestoreConsentError("restore_metadata_mismatch")
     if report.get("backup_format") == 3 and report["attachment_payloads_included"] is not True:
         raise RestoreConsentError("restore_metadata_mismatch")
     if report.get("backup_format") == 1 and report["attachment_payloads_included"] is not False:

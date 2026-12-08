@@ -43,7 +43,7 @@
   そのため、ログイン可能な別のアカウントがあるMacでは、自動ログインはCDP付きChromeを起動せず、
   パスワードも入力せずに`manual_required:multi_user_host`で止まる。単一ユーザーのMacで運用する
 - ローカルLLM の推論経路は loopback 固定・proxy 無効
-- クラウド backup は policy で明示した施設所有の S3 互換 endpoint へ、Mac上で暗号化済みの `.mcsb` だけを PUT/HEAD/GET する。平文・患者情報を含む未暗号化メタデータ・復号鍵は送らない。SigV4、短いtimeout、redirect拒否、proxy非使用で、offsite receipt SHAに束縛し、送信後に size/checksum/Object Lock保持期限と `COMPLIANCE` modeを確認する。`GOVERNANCE` やmode不明は immutable evidence にしない。write-only と read-only の資格情報を分け、`.env`（0600）からだけ読み、ログへ出さない。国内リージョンは policy で明示し、国外リージョンは拒否する（`mcs/ops/backup/cloud_s3.py`）
+- クラウド backup は policy で明示した施設所有の S3 互換 endpoint へ、Mac上で暗号化済みの `.mcsb` だけを PUT/HEAD/GET する。平文・患者情報を含む未暗号化メタデータ・復号鍵は送らない。bundleはsymlinkを辿らずregular fileかつpolicy上限以内だけを開き、SigV4、短いtimeout、redirect拒否、proxy非使用で、offsite receipt SHAに束縛し、送信後に size/checksum/Object Lock保持期限と `COMPLIANCE` modeを確認する。`GOVERNANCE` やmode不明は immutable evidence にしない。write-only と read-only の資格情報を分け、`.env`（0600）からだけ読み、ログへ出さない。国内リージョンは policy で明示し、国外リージョンは拒否する（`mcs/ops/backup/cloud_s3.py`）
 - MCS 訪問薬剤管理の常駐モード（`mcs_local_chat.py --tailnet-host <名前>.ts.net --socket <path>`、在宅ケア台帳とアクセスログの置き場所が必須。`mcs setup remote` が設定した Mac だけ常駐サービス `ai.mcs.local-chat` として動く）は所有者だけが使える Unix socket にだけ待ち受け、
   `tailscale serve` が tailnet 内の端末へ HTTPS で公開する（Funnel で一般公開しない。TCP の待ち受けと `--port` は使えない）。Tailscale のデーモン（root）からの接続だけを tailnet 経由と認め、
   その要求の `Tailscale-User-Login` が、登録リンク（30分・1回だけ有効）で発行した職員セッションのログインと一致する在籍中の職員にだけ応答する。

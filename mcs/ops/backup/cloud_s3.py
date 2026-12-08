@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import re
 import ssl
+import stat
 import time
 from urllib.parse import quote, urlsplit
 
@@ -174,6 +175,9 @@ def _request(cloud, method: str, key: str, *, purpose: str, payload_sha256: str,
     try:
         connection.request(method, path, body=body, headers=signed)
         return connection.getresponse()
+    except backup_evidence.BackupError:
+        connection.close()
+        raise
     except (OSError, http.client.HTTPException, TimeoutError):
         connection.close()
         action = "upload" if method == "PUT" else "download"
@@ -221,23 +225,47 @@ def head_object(cloud, key: str, *, purpose="read") -> dict:
             "last_modified": headers.get("last-modified")}
 
 
-def _stream_checksums(stream) -> tuple[str, str, str, int]:
+def _stream_checksums(stream, *, max_bytes: int) -> tuple[str, str, str, int]:
     sha256 = hashlib.sha256()
     md5 = hashlib.md5()  # required object-integrity header, not a security proof
     size = 0
-    for chunk in iter(lambda: stream.read(_CHUNK), b""):
+    while size <= max_bytes:
+        chunk = stream.read(min(_CHUNK, max_bytes + 1 - size))
+        if not chunk:
+            break
         sha256.update(chunk)
         md5.update(chunk)
         size += len(chunk)
+    if size > max_bytes:
+        raise backup_evidence.BackupError("backup_bundle_size_or_type_invalid")
     return (sha256.hexdigest(), base64.b64encode(md5.digest()).decode("ascii"),
             base64.b64encode(sha256.digest()).decode("ascii"), size)
+
+
+class _BoundedBody:
+    """File-like upload body whose total reads stop at the validated ceiling."""
+
+    def __init__(self, stream, max_bytes: int):
+        self._stream = stream
+        self._max_bytes = max_bytes
+        self._read = 0
+
+    def read(self, size=-1):
+        remaining = self._max_bytes + 1 - self._read
+        if size is None or size < 0 or size > remaining:
+            size = remaining
+        chunk = self._stream.read(size)
+        self._read += len(chunk)
+        if self._read > self._max_bytes:
+            raise backup_evidence.BackupError("backup_bundle_size_or_type_invalid")
+        return chunk
 
 
 def _file_stamp(st) -> tuple[int, int, int, int, int]:
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
 
-def put_object(cloud, bundle: Path, *, expected_sha256: str) -> dict:
+def put_object(cloud, bundle: Path, *, expected_sha256: str, max_bytes: int) -> dict:
     """Upload one pinned encrypted bundle and prove its retained remote identity.
 
     The checksum pass and the upload body use the same open file description.
@@ -250,9 +278,19 @@ def put_object(cloud, bundle: Path, *, expected_sha256: str) -> dict:
     if (re.fullmatch(r"snapshot-[0-9a-f]{32}\.mcsb", bundle.name) is None
             or re.fullmatch(r"[0-9a-f]{64}", expected_sha256 or "") is None):
         raise backup_evidence.BackupError("backup_cloud_policy_required")
-    with bundle.open("rb") as body:
+    if type(max_bytes) is not int or max_bytes < 1:
+        raise backup_evidence.BackupError("backup_bundle_size_or_type_invalid")
+    try:
+        opened = os.open(bundle, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        raise backup_evidence.BackupError("backup_bundle_size_or_type_invalid") from None
+    with os.fdopen(opened, "rb") as body:
         before = os.fstat(body.fileno())
-        payload_sha256, content_md5, checksum_sha256, size = _stream_checksums(body)
+        if (not stat.S_ISREG(before.st_mode) or before.st_size < 1
+                or before.st_size > max_bytes):
+            raise backup_evidence.BackupError("backup_bundle_size_or_type_invalid")
+        payload_sha256, content_md5, checksum_sha256, size = _stream_checksums(
+            body, max_bytes=max_bytes)
         if not hmac.compare_digest(payload_sha256, expected_sha256):
             raise backup_evidence.BackupError("backup_cloud_bundle_changed")
         stamp_before = _file_stamp(before)
@@ -263,11 +301,13 @@ def put_object(cloud, bundle: Path, *, expected_sha256: str) -> dict:
         }
         body.seek(0)
         response = _request(cloud, "PUT", bundle.name, purpose="write",
-                            payload_sha256=payload_sha256, body=body,
+                            payload_sha256=payload_sha256,
+                            body=_BoundedBody(body, max_bytes),
                             extra_headers=headers)
         _finish(response, "upload", allowed=(200,))
         body.seek(0)
-        reread_sha256, _md5, _checksum, reread_size = _stream_checksums(body)
+        reread_sha256, _md5, _checksum, reread_size = _stream_checksums(
+            body, max_bytes=max_bytes)
         after = os.fstat(body.fileno())
         if (reread_size != size or reread_sha256 != payload_sha256
                 or _file_stamp(after) != stamp_before):

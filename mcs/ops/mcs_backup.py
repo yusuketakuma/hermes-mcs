@@ -1136,7 +1136,8 @@ def main(argv: list[str] | None = None, *,
                     try:
                         uploaded = cloud_s3.put_object(
                             getattr(policy, "cloud", None), Path(result["bundle"]),
-                            expected_sha256=result["sha256"])
+                            expected_sha256=result["sha256"],
+                            max_bytes=backup_evidence.bundle_ceiling(policy))
                         updated_state = backup_evidence.record_cloud_success(
                             records, updated_state, uploaded)
                         result = {**result, "cloud_upload": {

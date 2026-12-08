@@ -1,6 +1,7 @@
 """Fully synthetic grouped ledger+home-care encrypted backup contracts."""
 from dataclasses import asdict, replace
 import json
+import os
 from pathlib import Path
 import sqlite3
 
@@ -125,6 +126,8 @@ def test_grouped_writers_resumed_allows_normal_live_database_writes(world, monke
         db.execute("PRAGMA user_version=1")
     with sqlite3.connect(target / "homecare.db") as db:
         db.execute("PRAGMA user_version=1")
+    os.link(target / "attachments" / "1", target / "attachments" / "1.jpg")
+    assert mcs_restore.writers_resumed(str(target)) is True
     (target / "attachments" / "1").unlink()
 
     assert mcs_restore.writers_resumed(str(target)) is True
@@ -183,6 +186,113 @@ def test_missing_grouped_homecare_blocks_restore_plan(world, monkeypatch, tmp_pa
 
     with pytest.raises(mcs_restore.RestoreConsentError, match="restore_database_hash_mismatch"):
         mcs_restore.plan(str(target), source_sha256=receipt["sha256"])
+
+
+def test_attachments_intermediate_symlink_blocks_restore_plan(world, tmp_path):
+    policy = world[3]
+    receipt = _create(world)
+    parent = tmp_path / "symlink-terminal"
+    parent.mkdir(mode=0o700)
+    target = parent / "data"
+    backup.restore(receipt["bundle"], receipt["sha256"], policy,
+                   lambda: KEY, destination=str(target))
+    evidence = json.loads((target / "bundle_members.json").read_text())
+    attachment = next(member for member in evidence["members"] if member["role"] == "attachment")
+    member = target / attachment["file"]
+    payload = member.read_bytes()
+    member.unlink()
+    member.parent.rmdir()
+    evil = tmp_path / "evil-attachments"
+    evil.mkdir(mode=0o700)
+    evil_member = evil / member.name
+    evil_member.write_bytes(payload)
+    evil_member.chmod(0o600)
+    (target / "attachments").symlink_to(evil, target_is_directory=True)
+
+    with pytest.raises(mcs_restore.RestoreConsentError):
+        mcs_restore.plan(str(target), source_sha256=receipt["sha256"])
+
+
+def test_foreign_attachment_payload_blocks_restore_plan(world, tmp_path):
+    policy = world[3]
+    receipt = _create(world)
+    parent = tmp_path / "foreign-attachment-terminal"
+    parent.mkdir(mode=0o700)
+    target = parent / "data"
+    backup.restore(receipt["bundle"], receipt["sha256"], policy,
+                   lambda: KEY, destination=str(target))
+    foreign = target / "attachments" / "999"
+    foreign.write_bytes(b"foreign synthetic payload")
+    foreign.chmod(0o600)
+
+    with pytest.raises(mcs_restore.RestoreConsentError, match="restore_metadata_mismatch"):
+        mcs_restore.plan(str(target), source_sha256=receipt["sha256"])
+
+
+def test_foreign_homecare_blocks_explicit_snapshot_restore_plan(world, tmp_path):
+    policy = world[3]
+    receipt = _create(world)
+    parent = tmp_path / "foreign-homecare-terminal"
+    parent.mkdir(mode=0o700)
+    target = parent / "data"
+    backup.restore(receipt["bundle"], receipt["sha256"], policy,
+                   lambda: KEY, destination=str(target))
+    foreign = target / "homecare.db"
+    foreign.write_bytes(b"foreign synthetic homecare")
+    foreign.chmod(0o600)
+
+    with pytest.raises(mcs_restore.RestoreConsentError, match="restore_metadata_mismatch"):
+        mcs_restore.plan(str(target), source_sha256=receipt["sha256"])
+
+
+@pytest.mark.parametrize("replace_file", [False, True])
+def test_post_resume_existing_attachment_tamper_is_rejected(world, monkeypatch, tmp_path, replace_file):
+    _paired_homecare(world, monkeypatch)
+    target, _receipt, _approval = _resumed_grouped_restore(world, tmp_path, "tampered-attachment")
+    attachment = target / "attachments" / "1"
+    original = attachment.read_bytes()
+    mutated = bytes([original[0] ^ 1]) + original[1:]
+    assert len(mutated) == len(original)
+    if replace_file:
+        attachment.unlink()
+        attachment.write_bytes(mutated)
+        attachment.chmod(0o600)
+    else:
+        with attachment.open("r+b") as stream:
+            stream.write(mutated)
+
+    assert mcs_restore.writers_resumed(str(target)) is False
+
+
+def test_restore_publishes_ledger_after_paired_members(world, monkeypatch, tmp_path):
+    _paired_homecare(world, monkeypatch)
+    receipt = _create(world)
+    parent = tmp_path / "ordering-terminal"
+    parent.mkdir(mode=0o700)
+    target = parent / "data"
+    published = []
+    real_link = os.link
+
+    def observing_link(src, dst, *, src_dir_fd=None, dst_dir_fd=None,
+                       follow_symlinks=True):
+        published.append(Path(dst).name)
+        return real_link(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd,
+                         follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(os, "link", observing_link)
+    backup.restore(receipt["bundle"], receipt["sha256"], world[3],
+                   lambda: KEY, destination=str(target))
+
+    assert published[-1] == "ledger.db"
+    assert set(published) == {"ledger.db", "homecare.db", "1"}
+
+    published.clear()
+    drill = Path(world[3].scratch_dir) / "ordered-drill"
+    backup.verify(receipt["bundle"], receipt["sha256"], world[3], lambda: KEY,
+                  drill_destination=str(drill))
+
+    assert published[-1] == "ledger.db"
+    assert set(published) == {"ledger.db", "homecare.db", "1"}
 
 
 def test_missing_same_generation_homecare_fails_closed(world, monkeypatch):

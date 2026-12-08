@@ -180,10 +180,11 @@ def cloud_stub(tmp_path, monkeypatch):
     server.server_close()
 
 
-def _put(policy, bundle):
+def _put(policy, bundle, *, max_bytes=1024 * 1024):
     return cloud_s3.put_object(
         policy, bundle,
-        expected_sha256=hashlib.sha256(bundle.read_bytes()).hexdigest())
+        expected_sha256=hashlib.sha256(bundle.read_bytes()).hexdigest(),
+        max_bytes=max_bytes)
 
 
 def test_sigv4_upload_head_checksum_and_object_lock(cloud_stub):
@@ -211,6 +212,29 @@ def test_sigv4_upload_head_checksum_and_object_lock(cloud_stub):
     assert re.search(r"Signature=([0-9a-f]{64})", authorization).group(1) == expected
     head = next(item for item in state["requests"] if item[0] == "HEAD")
     assert "Credential=read-access/" in head[2]["authorization"]
+
+
+def test_bundle_symlink_or_special_file_is_rejected_before_checksum(cloud_stub):
+    _server, state, policy, bundle = cloud_stub
+    link = bundle.with_name("snapshot-" + "b" * 32 + ".mcsb")
+    link.symlink_to("/dev/zero")
+    before = len(state["requests"])
+
+    with pytest.raises(backup_evidence.BackupError, match="bundle_size_or_type_invalid"):
+        cloud_s3.put_object(policy, link, expected_sha256="0" * 64,
+                            max_bytes=1024 * 1024)
+
+    assert len(state["requests"]) == before
+
+
+def test_bundle_over_upload_ceiling_is_rejected_before_checksum(cloud_stub):
+    _server, state, policy, bundle = cloud_stub
+    before = len(state["requests"])
+
+    with pytest.raises(backup_evidence.BackupError, match="bundle_size_or_type_invalid"):
+        _put(policy, bundle, max_bytes=bundle.stat().st_size - 1)
+
+    assert len(state["requests"]) == before
 
 
 def test_download_writes_new_private_bounded_file(cloud_stub):
@@ -273,11 +297,35 @@ def test_bundle_mutation_after_checksum_before_upload_fails_closed(cloud_stub, m
         _put(policy, bundle)
 
 
+@pytest.mark.parametrize("mode", ["grow", "shrink"])
+def test_bundle_size_change_around_upload_fails_closed(cloud_stub, monkeypatch, mode):
+    _server, _state, policy, bundle = cloud_stub
+    original_request = cloud_s3._request
+    original = bundle.read_bytes()
+
+    def poisoned_request(cloud, method, key, *, purpose, payload_sha256, body=None,
+                         extra_headers=None):
+        if method == "PUT":
+            if mode == "grow":
+                with bundle.open("ab") as stream:
+                    stream.write(b"x")
+            else:
+                bundle.write_bytes(original[:-1])
+        return original_request(cloud, method, key, purpose=purpose,
+                                payload_sha256=payload_sha256, body=body,
+                                extra_headers=extra_headers)
+
+    monkeypatch.setattr(cloud_s3, "_request", poisoned_request)
+    with pytest.raises(backup_evidence.BackupError,
+                         match="cloud_(bundle_changed|upload_failed)"):
+        _put(policy, bundle)
+
+
 def test_expected_receipt_sha_is_required_before_upload(cloud_stub):
     _server, state, policy, bundle = cloud_stub
     before = len(state["requests"])
     with pytest.raises(backup_evidence.BackupError, match="cloud_bundle_changed"):
-        cloud_s3.put_object(policy, bundle, expected_sha256="0" * 64)
+        cloud_s3.put_object(policy, bundle, expected_sha256="0" * 64, max_bytes=1024 * 1024)
     assert len(state["requests"]) == before
 
 

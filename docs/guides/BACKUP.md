@@ -499,7 +499,8 @@ read-only鍵をuploadに使いません。値はログ・receipt・healthへ出�
 }
 ```
 
-送信は SigV4 の PUT で、Content-MD5 と SHA-256 checksum を付けます。offsiteで確定したreceipt SHAと同じ開いたファイルを
+送信は SigV4 の PUT で、Content-MD5 と SHA-256 checksum を付けます。bundle は symlinkを辿らず、regular fileかつ
+policyのbundle上限以内のものだけを開き、checksumとupload bodyの読取りも同じ上限で止めます。offsiteで確定したreceipt SHAと同じ開いたファイルを
 checksumとuploadに使い、PUT後にも同一ファイルのSHA・サイズ・metadataを再照合して、checksum後・upload前後の置換や書換えを
 成功証拠にしません。送信後に read-only 資格情報の HEAD で size・checksum・Object Lock保持期限を確認し、
 `x-amz-object-lock-mode` が `COMPLIANCE` でない応答（missingまたは `GOVERNANCE` を含む）は immutable evidence として扱わず失敗にします。
@@ -559,9 +560,10 @@ backup_with_escrow restore \
    inventory の一致、私有権限を確認する。配置競合が起きても既存 ledger を置換せず、
    競合ファイルと hold を保持する。サービス起動・配送照合・通知・原本へのコピーは
    この CLI は行わない。`mcs_restore` のplan/approve/初回resumeは ledger に加え、grouped bundleでは
-   `homecare.db` と添付全件のSHA・inventory・欠落を `bundle_members.json` と照合し、改ざんではfail closedになります。
-   採用後のwriters_resumed・重複resumeでは、`bundle_members.json` 自体のcanonical/hashとbindingは維持しますが、
-   正当なlive DB書込みや添付本体の通常pruneでconsentを取り消さないようmember本体を再照合しません。
+   `homecare.db` のSHA・inventoryと添付全件のSHA・size・欠落を `bundle_members.json` と照合し、
+   認証されたmemberに無い `homecare.db`・添付・中間 `attachments/` symlinkもfail closedにします。
+   採用後のwriters_resumed・重複resumeでは、正当なlive DB書込みでconsentを取り消さないようDB本体を再照合しません。
+   添付は欠落している場合だけ通常pruneとして許し、存在する添付はmember evidenceのSHA・sizeに一致することを確認します。
    ledgerに加えてhomecareもinode/deviceで束縛し、削除・別DBへの置換は拒否します。添付にはpruneを許すためinode/device束縛を付けません。
 7. [同意・稼働再開の境界](#consent)で停止する。成功した復号・配置を
    通知再開や原本上書きの許可として扱わない。
