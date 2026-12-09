@@ -473,7 +473,7 @@ def test_cloud_fields_report_config_or_default_without_patient_ids(conf):
 
 def test_semantic_mode_is_never_reported_as_auto(conf):
     semantic = settings_cli.state(json.loads(conf.read_text()), root=conf.parent)["semantic"]
-    assert semantic["mode"] == {"value": "off", "source": "default"}
+    assert semantic["mode"] == {"value": "assist", "source": "default"}
 
 
 def test_local_ai_shows_effective_values_and_their_source(conf, monkeypatch):

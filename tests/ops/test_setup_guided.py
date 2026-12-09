@@ -41,7 +41,7 @@ def test_recommended_path_keeps_settings_and_collects_authority(monkeypatch):
     setup_wizard.wizard(cfg)
     assert 'trickle_pages' not in seen and cfg['trickle_pages'] == 7
     assert 'semantic.mode' not in seen and 'mode' not in cfg.get('semantic', {})
-    assert semantic_policy.semantic_config(cfg, key_present=False)[0]['mode'] == 'off'
+    assert semantic_policy.semantic_config(cfg, key_present=False)[0]['mode'] == 'assist'
     assert semantic_policy.semantic_config(cfg, key_present=True)[0]['mode'] == 'assist'
     assert semantic_policy.semantic_config(cfg, key_present=True)[0]['daily_request_budget'] == 10000
     assert 'cloud_llm' not in cfg

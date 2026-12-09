@@ -8,9 +8,9 @@
 
 ## キーと自動有効化
 
-| サービス | `.env` の変数名 | mode未指定でキーがある場合 | 処理対象 |
+| サービス | `.env` の変数名 | キーがある場合の追加処理 | 処理対象 |
 |---|---|---|---|
-| Jev | `TYPESAFE_API_KEY` | `semantic.mode=assist`（`semantic.judge=jev` の場合） | 外部Jevによる意味チェック |
+| Jev | `TYPESAFE_API_KEY` | 意味解析はキーなしでもローカルで `semantic.mode=assist`。キーは外部Jevの確認を追加（`semantic.judge=jev` の場合） | 外部Jevによる意味チェック |
 | Anthropic | `MCS_ANTHROPIC_API_KEY` | `cloud_llm.mode=on` | 患者コンテキストの作成・更新と、その品質修復（保存済み投稿の再抽出・意味解析は、再開期間を設定した間だけ。下の「保存済み投稿の再抽出」の説明を参照） |
 | OpenAI | `MCS_OPENAI_API_KEY` | `cloud_llm.mode=on` | 選択した場合、Anthropicと同じ処理対象 |
 
@@ -27,9 +27,9 @@ modeと対象患者の設定を両方省略した場合、自動有効化され�
 キーがない場合は外部へ送信しません。個別投稿の抽出・意味解析はローカルで継続し、クラウドは患者文脈の作成・更新に使います。クラウドを利用できない間も、ローカルでは受付条件を満たす処理を進めます。途中結果の処理先、品質の不合格、未精算の送信記録は保持し、切り替えただけで公開条件を解除しません。
 `config.json` を読み取れない間（JSON構文の誤り、重複キー、NaNなど）は、キーがあってもAnthropic・OpenAIへ送信せず、保存済み回答の採用も保留します。設定の確認不能だけでは回答を破棄せず、利用記録も保持します。
 `mcs_setup.py check` で設定ファイルの問題を確認してください。
-今の `mode` が設定に書かれた値か、キーの有無で決まった既定の値かは、`mcs settings list` で確認できます。`list` は送信の判定と同じ関数で実際の動作を決め、送信を止める理由（キー・施設の確認・費用上限・期限など）をすべて表示します（[SETTINGS.md](SETTINGS.md)）。
+クラウドの `mode` が設定に書かれた値か、キーの有無で決まった既定の値かは、`mcs settings list` で確認できます。`list` は送信の判定と同じ関数で実際の動作を決め、送信を止める理由（キー・施設の確認・費用上限・期限など）をすべて表示します（[SETTINGS.md](SETTINGS.md)）。
 
-Jevの自動有効化は `summary_mode`、`loop_mode`、`extract_qc`、canonicalへの切替を変更しません。
+Jevキーの追加は `summary_mode`、`loop_mode`、`extract_qc`、canonicalへの切替を変更しません。
 `enforce` や公開判定に必要な評価・承認も従来どおりです。
 
 ## 利用先とAPI別の予算

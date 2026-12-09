@@ -303,7 +303,7 @@ WIZARD = [
     ]),
     ("外部サービスによる追加解析", [
         ("semantic.mode", "choice:auto,off,shadow,assist,enforce", "auto",
-         "auto=このMCSの.envにキーがあれば追加解析を使用。対象の投稿本文をJev APIへ送信します。"
+         "auto=意味解析をこのMacのAIで実行し、Jevのキーがあれば外部Jevでも確認します。"
          "off=使わない / shadow=比較用 / assist=解析結果を使用 / enforce=承認済みの通知判断に使用", None),
         ("semantic.project_ids", "intlist", None,
          "対象プロジェクトID・カンマ区切り（autoで未指定なら全対象、手動有効化時は必須）",
@@ -1033,7 +1033,9 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
     local_judge = semantic["judge"] == "local"
     active_features = (semantic["summary_mode"] != "off" or semantic["loop_mode"] != "off"
                        or semantic["extract_qc"] != "off")
-    active_mode = semantic["mode"] != "off" or "mode" not in (cfg.get("semantic") or {})
+    active_mode = semantic["mode"] != "off"
+    if semantic_policy.primary_verdicts_consumed(semantic):
+        print(f"  意味解析: 対象プロジェクト {project_scope} の投稿本文をこのMacのAIで解析します。")
     if local_judge and active_mode and active_features:
         print(f"  ローカルJev形式追加解析: 対象プロジェクト {project_scope} の投稿本文を、"
               "機能ごとの許可条件がそろった場合にこのMacのAIで評価します。TypeSafeへは送りません。")
@@ -1041,6 +1043,8 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
         print("  ローカルJev形式追加解析: 無効（有効なmodeと機能が必要です）")
     elif jev_held:
         print("  外部Jev追加解析: 無効。" + external_transfer.hold_message("Jev", transfer_status()))
+    elif active_mode and active_features and semantic["daily_request_budget"] > 0 and not jev_key:
+        print("  外部Jev追加解析: 未導入（Jevへの送信は行いません。意味解析はこのMacで継続します）")
     elif (active_mode and active_features and semantic["daily_request_budget"] > 0):
         print(f"  外部Jev追加解析: 対象プロジェクト {project_scope} の投稿本文を、"
               "機能ごとの許可条件がそろった場合にJev APIへ送ります。患者名を含む本文は匿名化しません。")

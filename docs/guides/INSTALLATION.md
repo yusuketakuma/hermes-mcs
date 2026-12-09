@@ -129,7 +129,7 @@ B は `install.sh --mode standalone`（[STANDALONE.md](STANDALONE.md)）の場�
 | MCSスタンプ | MCS本人ID・1人の操作者・対話通知が揃うと省略時ON。`stamps.enabled=false`で無効。押下者取得は既定OFF |
 | ローカルAIの抽出・要約 | ローカルLLMを使う。`--no-llm`では別途準備が必要。未解析・処理待ち・失敗を表示。共有brokerは別の明示設定（`config.json` の `local_llm.admission`、`MCS_LLM_ADMISSION` も可）で既定OFF。受付を再開する処理がないため、有効にすると`mcs_setup.py check`がエラーになる。有効にしない |
 | 患者コンテキスト・原記録の閲覧 | `patient_context`の生成・限定閲覧は省略時ON。不正設定は停止。新着抽出への`patient_state_context`は別設定で既定OFF。登録薬剤・検査GETの`clinical_metadata`も既定OFF |
-| Jev形式の追加解析・canonical | `semantic.judge=local` または外部Jevキーがありmode未指定ならassist。外部Jevは1日10000要求で、明示modeで予算省略時は0。`summary_mode`・`loop_mode`は既定assist・`extract_qc`は既定OFF。本文の外部送信には対象・予算等の条件が必要 |
+| Jev形式の追加解析・canonical | mode未指定ならローカルでassist。外部Jevキーは品質確認を追加する任意設定で、外部Jevは1日10000要求、明示modeで予算省略時は0。`summary_mode`・`loop_mode`は既定assist・`extract_qc`は既定OFF。本文の外部送信には対象・予算等の条件が必要 |
 | 医薬品照合・公開薬情報 | 辞書は出所・SHA・承認へ束縛。公開マスターの薬品名・一般疾患だけをTinyFish経由で照会。トークンなしの場合は停止 |
 | ローカル診断・共有表示 | `mcs doctor`の既定では追加probeなし。`--share`は固定項目の表示と手動コピー |
 | CSDCの接続監視 | 状態送信・pollの専用ジョブは `sdc.enabled` を省略すると有効。送信には接続先の登録と同意が必要。[導入方式ごとの配置と停止](SDC_SELF_MONITORING.md) |
@@ -152,7 +152,7 @@ B は `install.sh --mode standalone`（[STANDALONE.md](STANDALONE.md)）の場�
 | Google Chrome | MCS にログインしたプロファイルで CDP ポート `:9333` を使う |
 | ディスク | `--preflight`の導入前閾値は基本6 GBに、選択されたモデルの容量を加えた値（Qwen3.5-9Bでは約12 GB、Qwen4-35B-A3Bでは約38 GB）。`--no-llm`または必要なモデルファイルがすべて既存なら6 GB。閾値は長期運用の必要容量ではなく、DB・添付・ログ・バックアップは利用量に応じた余裕が必要 |
 | MCS アカウント | ログイン ID とパスワード（自動再ログイン `auto_login` で使用） |
-| TYPESAFE_API_KEY | 外部Jev用。MCSの `.env`（0600）に登録し、`semantic.judge=jev` でmode未指定ならassistで自動使用 |
+| TYPESAFE_API_KEY | 外部Jev用。MCSの `.env`（0600）に登録すると、`semantic.judge=jev` の品質確認で使用。未登録でも意味解析はローカルで動く |
 | MCS_ANTHROPIC_API_KEY | Anthropic用。MCSの `.env`（0600）に登録し、利用先の設定に従って患者文脈更新・履歴解析に使用 |
 | MCS_OPENAI_API_KEY | OpenAI用。MCSの `.env`（0600）に登録し、選択時は用途別モデルで患者文脈更新・履歴解析に使用 |
 | 通知先アプリ | Slack app・Discord botは両形態で作成・権限設定（付録A/B）。Path Bでは[独立モード](STANDALONE.md#slackとdiscordの接続準備)へ認証情報を登録する。LINE WORKS Botは両形態で[独立接続](LINEWORKS.md)を設定 |
@@ -621,11 +621,11 @@ Hermes cron、手動crontab、旧抽出LaunchAgentを同時に登録しないで
 | `vital_urgency.thresholds` | object | SpO2≤90 / SBP≤90 / SBP≥180 / BS≤70 | 閾値の上書き（`spo2_lte` / `sbp_lte` / `sbp_gte` / `bs_lte`） |
 | `local_llm.url` | str | `http://127.0.0.1:8080/v1/chat/completions` | ローカルLLMのエンドポイント（loopback http のみ — それ以外は `check` が拒否。別ポートの自前サーバを指せる） |
 | `local_llm.model` | str | `Qwen3.5-9B`（install.sh の新規導入では選択値を保存） | モデル名（OpenAI 互換 API の `model` フィールド） |
-| `semantic.mode` | choice | `semantic.judge=local` またはJevキーありなら`assist`、なしなら`off` | `off`以外は `semantic.judge` の判定器で意味解析を実行。明示OFFを維持。`shadow`=記録のみ、`assist`=既存の支援経路、`enforce`=評価・承認を満たした判定への使用 |
+| `semantic.mode` | choice | `assist` | `off`以外は意味解析をローカルで実行し、`semantic.judge` の判定器で確認する。明示OFFを維持。`shadow`=記録のみ、`assist`=既存の支援経路、`enforce`=評価・承認を満たした判定への使用 |
 | `semantic.judge` | choice | `jev` | 判定器。`jev`=TypeSafeの外部Jev API（キーと送信承認が必要）、`local`=同じ質問形と回答検証をローカルLLMで行う opt-in（mode省略時は `assist` として有効）。`local` の判定は `local-jev/<モデル>` としてJevと区別して記録。実モデルでの同等性が確認されるまで既定は `jev` |
-| `semantic.project_ids` | list[int] / null | 自動有効化で対象も省略なら全対象 | 対象プロジェクトID。手動でmodeを有効にする場合は明示必須。`null`=全対象、`[]`=対象なし |
+| `semantic.project_ids` | list[int] / null | mode省略で対象も省略なら全対象 | 対象プロジェクトID。手動でmodeを有効にする場合は明示必須。`null`=全対象、`[]`=対象なし |
 | `semantic.extract_qc` | choice | `off` | `annotate`=抽出結果への Jev 形式の監査注記 |
-| `semantic.daily_request_budget` | int | 自動modeは10000、明示modeは0 | 外部Jev APIへの日本時間の1日あたりHTTP要求数。再試行も加算。0は停止、10000超でも実効上限10000。`semantic.judge=local` のローカル推論には適用しない |
+| `semantic.daily_request_budget` | int | mode省略は10000、明示modeは0 | 外部Jev APIへの日本時間の1日あたりHTTP要求数。再試行も加算。0は停止、10000超でも実効上限10000。`semantic.judge=local` のローカル推論には適用しない |
 | `semantic.job_budget_seconds` | num | 既定 | 意味解析の1ジョブの時間予算・秒（5〜1260）。バックログでは1220以上で、通信後に実行ロックを取り直す余裕540秒を全量確保 |
 | `semantic.reprocess_daily_job_limit` | int | 200 | 過去投稿の再処理が日本時間の1日に再採用する投稿の上限（0〜10000）。再採用の理由がある投稿1件を1と数える。新着投稿と1件の明示的な再実行は対象外。上限後は翌日0時（日本時間）まで待ち、同じ位置から再開。0は上限なし |
 | `semantic.reprocess_patient_daily_limit` | int | 20 | 同じ再処理が日本時間の1日に1患者で再採用する投稿の上限（0〜1000）。超えた投稿は飛ばしたことにせず、翌日にその投稿から再開。0は上限なし |
@@ -731,7 +731,7 @@ Hermes cronは定期8件を実行します。`backup.enabled=true` の場合は�
 | Hermes の通知接続が常駐管理されていません | `services` を実行（`hermes gateway install`+`start` で常駐化） |
 | 通知接続が更新前のプログラムで動いています（注意） | `hermes gateway restart`（§A-6） |
 | 意味解析は有効ですが、TYPESAFE_API_KEYを取得できません（no_api_key） | `semantic.judge=jev` で `semantic.mode` を `off` 以外に明示した環境で必須 — `~/.mcs/.env` に登録。`semantic.judge=local`、`mode=off`、mode を省略しキーがない環境は Jev を使わず、この警告は出ません（最後の環境は「情報: Jev: 未導入」を1行表示） |
-| 抽出の監査注記（semantic.extract_qc=annotate）は、意味解析が無効のため作成されません（extract_qc_inactive） | 対処は止まっている理由で分かれ、警告文が理由に合う対処を示す（`semantic_policy.off_cause`）。semantic の設定に問題があるときは、mode やキーの状態にかかわらず、まず同じチェックの問題・注意に従って設定を直す。設定に問題がない場合だけ次に進む。`semantic.mode=off` を明示：mode を `off` 以外に変え、`semantic.project_ids` を設定する。`semantic.judge=jev` では 0 より大きい `semantic.daily_request_budget` も設定する（mode を明示すると上限の既定は 0。キーが未登録なら登録も必要。キーを登録しても off は変わらない）。`semantic.judge=local` では Jev のキーと上限は不要。`semantic.judge=jev` で mode を省略しキーなし：TYPESAFE_API_KEY を登録する（mode を設定する場合は上と同じく `project_ids` と上限も必要）。`semantic.judge=local` で mode を省略した場合は追加解析が有効なので、この理由にはならない。mode を省略しキーはあるが施設の確認で保留：キーの再登録ではなく、施設の確認で Jev を含めて記録する（同じチェックの Jev 送信停止の注意を参照）。注記が不要ならどの場合も `extract_qc` を外す |
+| 抽出の監査注記（semantic.extract_qc=annotate）は作成されません（extract_qc_inactive） | 警告文が理由に合う対処を示す。semantic の設定に問題があるときは、まず同じチェックの問題・注意に従って設定を直す。`semantic.mode=off` を明示している場合は mode を `off` 以外に変え、`semantic.project_ids` を設定する。`semantic.judge=jev` でキーがない場合は TYPESAFE_API_KEY を登録する。上限が0の場合は 0 より大きい `semantic.daily_request_budget` を設定する（mode を明示すると上限の既定は0）。施設の確認で保留されている場合は、キーの再登録ではなく施設の確認で Jev を含めて記録する。`semantic.judge=local` では Jev のキーと上限は不要。注記が不要なら `extract_qc` を外す |
 
 
 ### 7-3. その他の症状

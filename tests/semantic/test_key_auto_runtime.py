@@ -23,22 +23,30 @@ def test_explicit_mode_without_budget_keeps_zero_requests(mode):
     assert resolved["daily_request_budget"] == 0
 
 
-def test_key_auto_runs_assist_summary_and_loops_without_notification_promotion(tmp_path, monkeypatch):
-    monkeypatch.setattr(jev, "api_key", lambda root=None: "synthetic-unused-key")
+@pytest.mark.parametrize("key", [None, "synthetic-unused-key"])
+def test_default_runs_assist_summary_and_loops_without_notification_promotion(tmp_path, monkeypatch, key):
+    monkeypatch.setattr(jev, "api_key", lambda root=None: key)
     db = _seeded(tmp_path)
     client = _FakeJev()
+    client.api_key = key
     try:
         result = {"errors": []}
         assert run_check._semantic_enabled(db, {}, result)
         out = semantic_drain.run_due(
             db, {}, result, time.monotonic() + 300, jev_client=client,
             llm_fn=_llm)
-        # key-auto defaults summary and loops to assist: jobs run and their
-        # advisory output is produced, but nothing is promoted to notices
+        # Semantic is local-first: jobs run with or without the optional Jev
+        # key, while assist output is never promoted to notices.
         assert out["mode"] == "assist" and out["done"] >= 1
-        assert client.requests_made >= 1 and run_check._semantic_seeding({})
+        assert (client.requests_made >= 1) is (key is not None)
+        assert run_check._semantic_seeding({})
         assert db.artifacts("semantic_assess", message_id=1)
         assert db.artifacts("semantic_summary", message_id=1)
+        if key is None:
+            assess = db.artifacts("semantic_assess", message_id=1)[-1]
+            meta = json.loads(assess["meta"])
+            assert meta["technical_status"] == "skipped"
+            assert meta["jev_skip_reason"] == "not_configured"
         assert not db.db.execute("SELECT 1 FROM notify_outbox WHERE kind='semantic_notice'").fetchone()
         assert run_check._semantic_skipped({}, "background_worker")["mode"] == "assist"
     finally:
@@ -59,7 +67,7 @@ def test_explicit_disable_or_empty_scope_prevents_auto_replay(tmp_path, monkeypa
         db.close()
 
 
-def test_removed_key_closes_auto_mode_at_side_effect_guard(tmp_path, monkeypatch):
+def test_removed_key_leaves_local_semantic_open_at_side_effect_guard(tmp_path, monkeypatch):
     key = ["synthetic-unused-key"]
     monkeypatch.setattr(jev, "api_key", lambda root=None: key[0])
     db = _seeded(tmp_path)
@@ -70,8 +78,7 @@ def test_removed_key_closes_auto_mode_at_side_effect_guard(tmp_path, monkeypatch
                     load_cfg=lambda _: {}, parse_cfg=semantic_policy.runtime_config)
         runtime.guard(db, runtime.JobToken.from_row(row), **args)
         key[0] = None
-        with pytest.raises(runtime.RuntimeOff):
-            runtime.guard(db, runtime.JobToken.from_row(row), **args)
+        runtime.guard(db, runtime.JobToken.from_row(row), **args)
     finally:
         db.close()
 
