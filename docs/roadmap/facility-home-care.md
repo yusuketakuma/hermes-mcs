@@ -192,6 +192,10 @@
 
 読めていない部分は、実証先での聞き取り（MP-71）と一次資料の確認（MP-72）で埋めます。
 
+## v1.5.0 の設計・資料
+
+この版で base に実装済みの台帳契約は [../specs/homecare-facilities.md](../specs/homecare-facilities.md) を正本とします。入居者の単位は [../specs/homecare-patient-unit.md](../specs/homecare-patient-unit.md)、公開一次情報は [../specs/facility-home-care-primary-sources.md](../specs/facility-home-care-primary-sources.md)、完全合成データは `evaluation/v150_homecare/`、聞き取り票は [../guides/HOMECARE_PILOT_INTERVIEW.md](../guides/HOMECARE_PILOT_INTERVIEW.md) を使います。
+
 ## タスク一覧
 
 優先順位は段の順、段の中は上から順です。

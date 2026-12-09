@@ -1,0 +1,573 @@
+{
+  "mode": "rules_only",
+  "per_resident": {
+    "R001": {
+      "fn": 6,
+      "fp": 0,
+      "precision": 1.0,
+      "recall": 0.8,
+      "tp": 24
+    },
+    "R002": {
+      "fn": 0,
+      "fp": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "tp": 6
+    },
+    "R003": {
+      "fn": 0,
+      "fp": 0,
+      "precision": 1.0,
+      "recall": 1.0,
+      "tp": 6
+    },
+    "R004": {
+      "fn": 0,
+      "fp": 0,
+      "precision": null,
+      "recall": null,
+      "tp": 0
+    },
+    "R005": {
+      "fn": 0,
+      "fp": 0,
+      "precision": null,
+      "recall": null,
+      "tp": 0
+    },
+    "R006": {
+      "fn": 0,
+      "fp": 0,
+      "precision": null,
+      "recall": null,
+      "tp": 0
+    },
+    "R007": {
+      "fn": 0,
+      "fp": 0,
+      "precision": null,
+      "recall": null,
+      "tp": 0
+    },
+    "R008": {
+      "fn": 0,
+      "fp": 0,
+      "precision": null,
+      "recall": null,
+      "tp": 0
+    }
+  },
+  "post_exact_match_rate": 0.9,
+  "posts": 60,
+  "rows": [
+    {
+      "case_id": "RM001",
+      "exact": true,
+      "expected": [
+        "R001"
+      ],
+      "predicted": [
+        "R001"
+      ]
+    },
+    {
+      "case_id": "RM002",
+      "exact": true,
+      "expected": [
+        "R001",
+        "R002"
+      ],
+      "predicted": [
+        "R001",
+        "R002"
+      ]
+    },
+    {
+      "case_id": "RM003",
+      "exact": true,
+      "expected": [],
+      "predicted": []
+    },
+    {
+      "case_id": "RM004",
+      "exact": true,
+      "expected": [],
+      "predicted": []
+    },
+    {
+      "case_id": "RM005",
+      "exact": true,
+      "expected": [],
+      "predicted": []
+    },
+    {
+      "case_id": "RM006",
+      "exact": false,
+      "expected": [
+        "R001"
+      ],
+      "predicted": []
+    },
+    {
+      "case_id": "RM007",
+      "exact": true,
+      "expected": [
+        "R001"
+      ],
+      "predicted": [
+        "R001"
+      ]
+    },
+    {
+      "case_id": "RM008",
+      "exact": true,
+      "expected": [
+        "R003"
+      ],
+      "predicted": [
+        "R003"
+      ]
+    },
+    {
+      "case_id": "RM009",
+      "exact": true,
+      "expected": [
+        "R001"
+      ],
+      "predicted": [
+        "R001"
+      ]
+    },
+    {
+      "case_id": "RM010",
+      "exact": true,
+      "expected": [],
+      "predicted": []
+    },
+    {
+      "case_id": "RM011",
+      "exact": true,
+      "expected": [
+        "R001"
+      ],
+      "predicted": [
+        "R001"
+      ]
+    },
+    {
+      "case_id": "RM012",
+      "exact": true,
+      "expected": [
+        "R001",
+        "R002"
+      ],
+      "predicted": [
+        "R001",
+        "R002"
+      ]
+    },
+    {
+      "case_id": "RM013",
+      "exact": true,
+      "expected": [],
+      "predicted": []
+    },
+    {
+      "case_id": "RM014",
+      "exact": true,
+      "expected": [],
+      "predicted": []
+    },
+    {
+      "case_id": "RM015",
+      "exact": true,
+      "expected": [],
+      "predicted": []
+    },
+    {
+      "case_id": "RM016",
+      "exact": false,
+      "expected": [
+        "R001"
+      ],
+      "predicted": []
+    },
+    {
+      "case_id": "RM017",
+      "exact": true,
+      "expected": [
+        "R001"
+      ],
+      "predicted": [
+        "R001"
+      ]
+    },
+    {
+      "case_id": "RM018",
+      "exact": true,
+      "expected": [
+        "R003"
+      ],
+      "predicted": [
+        "R003"
+      ]
+    },
+    {
+      "case_id": "RM019",
+      "exact": true,
+      "expected": [
+        "R001"
+      ],
+      "predicted": [
+        "R001"
+      ]
+    },
+    {
+      "case_id": "RM020",
+      "exact": true,
+      "expected": [],
+      "predicted": []
+    },
+    {
+      "case_id": "RM021",
+      "exact": true,
+      "expected": [
+        "R001"
+      ],
+      "predicted": [
+        "R001"
+      ]
+    },
+    {
+      "case_id": "RM022",
+      "exact": true,
+      "expected": [
+        "R001",
+        "R002"
+      ],
+      "predicted": [
+        "R001",
+        "R002"
+      ]
+    },
+    {
+      "case_id": "RM023",
+      "exact": true,
+      "expected": [],
+      "predicted": []
+    },
+    {
+      "case_id": "RM024",
+      "exact": true,
+      "expected": [],
+      "predicted": []
+    },
+    {
+      "case_id": "RM025",
+      "exact": true,
+      "expected": [],
+      "predicted": []
+    },
+    {
+      "case_id": "RM026",
+      "exact": false,
+      "expected": [
+        "R001"
+      ],
+      "predicted": []
+    },
+    {
+      "case_id": "RM027",
+      "exact": true,
+      "expected": [
+        "R001"
+      ],
+      "predicted": [
+        "R001"
+      ]
+    },
+    {
+      "case_id": "RM028",
+      "exact": true,
+      "expected": [
+        "R003"
+      ],
+      "predicted": [
+        "R003"
+      ]
+    },
+    {
+      "case_id": "RM029",
+      "exact": true,
+      "expected": [
+        "R001"
+      ],
+      "predicted": [
+        "R001"
+      ]
+    },
+    {
+      "case_id": "RM030",
+      "exact": true,
+      "expected": [],
+      "predicted": []
+    },
+    {
+      "case_id": "RM031",
+      "exact": true,
+      "expected": [
+        "R001"
+      ],
+      "predicted": [
+        "R001"
+      ]
+    },
+    {
+      "case_id": "RM032",
+      "exact": true,
+      "expected": [
+        "R001",
+        "R002"
+      ],
+      "predicted": [
+        "R001",
+        "R002"
+      ]
+    },
+    {
+      "case_id": "RM033",
+      "exact": true,
+      "expected": [],
+      "predicted": []
+    },
+    {
+      "case_id": "RM034",
+      "exact": true,
+      "expected": [],
+      "predicted": []
+    },
+    {
+      "case_id": "RM035",
+      "exact": true,
+      "expected": [],
+      "predicted": []
+    },
+    {
+      "case_id": "RM036",
+      "exact": false,
+      "expected": [
+        "R001"
+      ],
+      "predicted": []
+    },
+    {
+      "case_id": "RM037",
+      "exact": true,
+      "expected": [
+        "R001"
+      ],
+      "predicted": [
+        "R001"
+      ]
+    },
+    {
+      "case_id": "RM038",
+      "exact": true,
+      "expected": [
+        "R003"
+      ],
+      "predicted": [
+        "R003"
+      ]
+    },
+    {
+      "case_id": "RM039",
+      "exact": true,
+      "expected": [
+        "R001"
+      ],
+      "predicted": [
+        "R001"
+      ]
+    },
+    {
+      "case_id": "RM040",
+      "exact": true,
+      "expected": [],
+      "predicted": []
+    },
+    {
+      "case_id": "RM041",
+      "exact": true,
+      "expected": [
+        "R001"
+      ],
+      "predicted": [
+        "R001"
+      ]
+    },
+    {
+      "case_id": "RM042",
+      "exact": true,
+      "expected": [
+        "R001",
+        "R002"
+      ],
+      "predicted": [
+        "R001",
+        "R002"
+      ]
+    },
+    {
+      "case_id": "RM043",
+      "exact": true,
+      "expected": [],
+      "predicted": []
+    },
+    {
+      "case_id": "RM044",
+      "exact": true,
+      "expected": [],
+      "predicted": []
+    },
+    {
+      "case_id": "RM045",
+      "exact": true,
+      "expected": [],
+      "predicted": []
+    },
+    {
+      "case_id": "RM046",
+      "exact": false,
+      "expected": [
+        "R001"
+      ],
+      "predicted": []
+    },
+    {
+      "case_id": "RM047",
+      "exact": true,
+      "expected": [
+        "R001"
+      ],
+      "predicted": [
+        "R001"
+      ]
+    },
+    {
+      "case_id": "RM048",
+      "exact": true,
+      "expected": [
+        "R003"
+      ],
+      "predicted": [
+        "R003"
+      ]
+    },
+    {
+      "case_id": "RM049",
+      "exact": true,
+      "expected": [
+        "R001"
+      ],
+      "predicted": [
+        "R001"
+      ]
+    },
+    {
+      "case_id": "RM050",
+      "exact": true,
+      "expected": [],
+      "predicted": []
+    },
+    {
+      "case_id": "RM051",
+      "exact": true,
+      "expected": [
+        "R001"
+      ],
+      "predicted": [
+        "R001"
+      ]
+    },
+    {
+      "case_id": "RM052",
+      "exact": true,
+      "expected": [
+        "R001",
+        "R002"
+      ],
+      "predicted": [
+        "R001",
+        "R002"
+      ]
+    },
+    {
+      "case_id": "RM053",
+      "exact": true,
+      "expected": [],
+      "predicted": []
+    },
+    {
+      "case_id": "RM054",
+      "exact": true,
+      "expected": [],
+      "predicted": []
+    },
+    {
+      "case_id": "RM055",
+      "exact": true,
+      "expected": [],
+      "predicted": []
+    },
+    {
+      "case_id": "RM056",
+      "exact": false,
+      "expected": [
+        "R001"
+      ],
+      "predicted": []
+    },
+    {
+      "case_id": "RM057",
+      "exact": true,
+      "expected": [
+        "R001"
+      ],
+      "predicted": [
+        "R001"
+      ]
+    },
+    {
+      "case_id": "RM058",
+      "exact": true,
+      "expected": [
+        "R003"
+      ],
+      "predicted": [
+        "R003"
+      ]
+    },
+    {
+      "case_id": "RM059",
+      "exact": true,
+      "expected": [
+        "R001"
+      ],
+      "predicted": [
+        "R001"
+      ]
+    },
+    {
+      "case_id": "RM060",
+      "exact": true,
+      "expected": [],
+      "predicted": []
+    }
+  ],
+  "schema": "hermes-mcs.resident-matching-metrics.v1",
+  "synthetic": true,
+  "unknown_rate_on_resident_expected": 0.16666666666666666,
+  "wrong_resident_assignment_count": 0
+}
