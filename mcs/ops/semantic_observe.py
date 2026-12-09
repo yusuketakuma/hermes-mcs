@@ -404,7 +404,11 @@ def _extract_recent(c, *, checkpoint=lambda: None) -> dict:
 
 _QUALITY_ARRAY_FIELDS = ("meds", "symptoms", "labs", "requests", "event_records",
                          "patient_context", "allergies", "vital_readings")
-_UNVERIFIED_FIELDS = ("meds", "symptoms", "labs", "requests", "event_records", "allergies")
+# Only axes whose validator itself writes an item-level `unverified` mark.
+# event_records have no such mark, and clinical_allergies marks every kept
+# allergy candidate unverified, so their shares would be misleading rather than
+# a validation-quality measurement.
+_UNVERIFIED_FIELDS = ("meds", "symptoms", "labs", "requests")
 
 
 def _extract_quality_sql():
