@@ -653,8 +653,8 @@ def test_extract_quality_unverified_is_fail_closed_and_vitals_count_numeric_entr
         assert group["categories"]["vitals"]["unverified"] is None
         assert group["categories"]["requests"]["unverified"] == 1
         assert group["categories"]["requests"]["unverified_share"] == 1 / 2
-        assert group["categories"]["event_records"]["unverified"] is None
-        assert group["categories"]["event_records"]["unverified_share"] is None
+        assert group["categories"]["event_records"]["unverified"] == 1
+        assert group["categories"]["event_records"]["unverified_share"] == 1 / 2
         assert group["categories"]["allergies"]["unverified"] is None
         assert group["categories"]["allergies"]["unverified_share"] is None
     finally:

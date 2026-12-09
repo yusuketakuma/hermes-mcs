@@ -108,6 +108,34 @@ def test_services_install_and_retire_the_resident_agent_beside_either_runtime(mo
     assert retired == [{"ai.mcs.local-chat"}]
 
 
+def test_a_symlinked_route_settings_file_does_not_reload_the_resident_agent(tmp_path, monkeypatch):
+    import service_management
+
+    agents = tmp_path / "agents"
+    agents.mkdir()
+    paths = SimpleNamespace(platform="darwin", agents_dir=str(agents), checkout=str(REPO), uid=501)
+    converged = []
+    monkeypatch.setattr(service_launchd, "agent_loaded", lambda label, *, paths: True)
+    monkeypatch.setattr(service_launchd, "agent_reconcile",
+                        lambda label, dst, note, dry, *, paths: converged.append(label) or True)
+    monkeypatch.setattr(service_management, "loaded_remote_settings",
+                        lambda *, paths: (agents / "ai.mcs.local-chat.plist").exists() and plistlib.loads(
+                            (agents / "ai.mcs.local-chat.plist").read_bytes())["EnvironmentVariables"][
+                            "MCS_REMOTE_ACCESS_SETTINGS"] or None)
+    target = tmp_path / "route-target.json"
+    target.write_text('{"depart_time": "09:00"}')
+    link = tmp_path / "route-link.json"
+    link.symlink_to(target)
+    subs = {"PYTHON": "/venv/python3", "REPO": str(REPO), "DATA": str(tmp_path / "data"), "RUN_LOG_HELPER": "/h.py"}
+    manifest = {"agents": []}
+    cfg = {"runtime_mode": "hermes",
+           "remote_access": {"tailnet_host": HOST, "route_settings": str(link)}}
+    assert service_management.sync_remote_access(subs, cfg, manifest, lambda _m: None, False, paths=paths) == 0
+    target.write_text('{"depart_time": "10:00"}')
+    assert service_management.sync_remote_access(subs, cfg, manifest, lambda _m: None, False, paths=paths) == 0
+    assert converged == ["ai.mcs.local-chat"]
+
+
 def test_a_code_change_under_the_loaded_sources_reloads_the_resident_agent(tmp_path, monkeypatch):
     import service_management
 
