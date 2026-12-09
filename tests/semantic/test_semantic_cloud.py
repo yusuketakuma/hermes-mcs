@@ -1564,6 +1564,8 @@ def test_process_job_owned_scope_proven_on_resolved_settings(cloud, variant, ord
         del cfg['cloud_llm']['mode']
         monkeypatch.setattr(cloud_policy, 'api_key', lambda *a: None)
         monkeypatch.setattr(cloud_policy, 'provider_key', lambda *a, **kw: None)
+        # This case is a key read that proves nothing, not LP4's proven absent key file.
+        monkeypatch.setattr(cloud_policy, 'private_env_problem', lambda *a: 'env_file_unreadable')
     elif variant == 'explicit_off':
         cfg['cloud_llm']['mode'] = 'off'
     elif variant == 'dry_run':
