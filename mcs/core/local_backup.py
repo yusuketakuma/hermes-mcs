@@ -454,6 +454,8 @@ def _applied_operation_backups(db_path: str, deadline: float) -> set[str] | None
     path relative to the ledger's data directory or an absolute one); None
     when the ledger cannot be read within ``deadline``."""
     data_dir = os.path.dirname(os.path.abspath(db_path))
+    if monotonic() >= deadline:
+        return None
     try:
         with closing(sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True,
                                      timeout=max(0.0, min(5.0, deadline - monotonic())))) as db:
@@ -461,6 +463,8 @@ def _applied_operation_backups(db_path: str, deadline: float) -> set[str] | None
             rows = db.execute("SELECT receipt_json FROM command_receipts WHERE outcome='applied' "
                               "AND typeof(receipt_json)='text' AND instr(receipt_json,'op-')>0").fetchall()
     except (OSError, sqlite3.Error):
+        return None
+    if monotonic() >= deadline:   # a short read can finish between progress checks
         return None
     named = set()
     for (raw,) in rows:
