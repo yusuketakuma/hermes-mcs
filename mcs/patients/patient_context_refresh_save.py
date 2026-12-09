@@ -88,8 +88,8 @@ def _read_save_proofs(u):
 
 
 def _wait_run_lock(u):
-    """Take the run lock for the save. A completed paid unit that would wait longer is suspended instead, and
-    checked again when its caller resumes it.
+    """Take the run lock for the save. A completed unit (a paid one, or a local result) that would wait longer is
+    suspended instead, and checked again when its caller resumes it.
 
     A generator for ``yield from``: it yields the suspended pass's result and receives ``(cfg, deadline, admit,
     complete)`` on resume. Returns the lock's descriptor and None, or None and the pass's result."""
@@ -105,12 +105,16 @@ def _wait_run_lock(u):
     stats["work_ms"] = _elapsed_ms(u.selected_at)
     fd = patient_context_refresh_state.acquire_run_lock()
     while fd is None:
+        # A local result is kept like a paid answer: dropping it would run the same inference again.
         retainable = (u.lane in ("A", "B") and u.failure is None and u.deferred_reason is None
-                      and u.result is not None and u.provider is not None
-                      and bool(getattr(u.provider, "completed_reservations", ())))
-        if retainable and u.completed_receipts is None:
+                      and u.result is not None
+                      and (u.provider is None or bool(getattr(u.provider, "completed_reservations", ()))))
+        if retainable and completed_cfg is None:
+            # A kept local result completed no paid request: its receipts are empty, and the save
+            # checks it again as a kept unit (``_recheck_provider``).
             try:
-                u.completed_receipts = _completed_cloud_receipts(ledger, u.provider)
+                u.completed_receipts = (_completed_cloud_receipts(ledger, u.provider)
+                                        if u.provider is not None else {})
             except ValueError:
                 return None, {"status": "source_changed", "done": 0}
             completed_cfg = copy.deepcopy(cfg)
@@ -139,17 +143,18 @@ def _wait_run_lock(u):
                     or not extract_llm._same_but_operating_limits(resume_cfg, completed_cfg)
                     or notify_spool.restore_writer_hold(notify_spool.data_root(ledger)) is not None):
                 return None, {"status": "source_changed", "done": 0}
-            try:
-                u.guard_provider(u.provider)
-                if _completed_cloud_receipts(ledger, u.provider) != u.completed_receipts:
-                    raise ValueError("patient_context_cloud_receipt_changed")
-            except cloud_inference.CloudObservationIncomplete:
-                return None, {"status": "deferred", "done": 0, "reason": "patient_context_readiness_unverified"}
-            except cloud_inference.CloudFallback:
-                u.discard_if_changed()
-                return None, {"status": "source_changed", "done": 0}
-            except ValueError:
-                return None, {"status": "source_changed", "done": 0}
+            if u.provider is not None:
+                try:
+                    u.guard_provider(u.provider)
+                    if _completed_cloud_receipts(ledger, u.provider) != u.completed_receipts:
+                        raise ValueError("patient_context_cloud_receipt_changed")
+                except cloud_inference.CloudObservationIncomplete:
+                    return None, {"status": "deferred", "done": 0, "reason": "patient_context_readiness_unverified"}
+                except cloud_inference.CloudFallback:
+                    u.discard_if_changed()
+                    return None, {"status": "source_changed", "done": 0}
+                except ValueError:
+                    return None, {"status": "source_changed", "done": 0}
             u.data_version = ledger.db.execute("PRAGMA data_version").fetchone()[0]
             u.fresh = patient_context_refresh_sources._snapshot(ledger.db, pid, cfg, hydrate=False, source_keys=source_keys)
             u.scans_now = patient_context_refresh_state._scan_sig(ledger.db, pid, source_keys=source_keys)
@@ -250,20 +255,21 @@ def _recheck_guards(u):
 
 
 def _recheck_provider(u):
-    """In the save transaction, check again the cloud unit that answered, and that a resumed unit's receipts are unchanged.
+    """In the save transaction, check again the writer of a unit kept across the lock wait, the cloud unit that
+    answered, and that a resumed unit's receipts are unchanged.
 
-    Returns the pass's result after a rollback when the cloud unit no longer holds, else None."""
+    Returns the pass's result after a rollback when the writer or the cloud unit no longer holds, else None."""
     import extract_llm
     import cloud_inference
     ledger, provider, completed_receipts = u.ledger, u.provider, u.completed_receipts
-    if provider is None:
-        return None
     if completed_receipts is not None:
         import notify_spool
         if (not extract_llm._writer_current(full=True)
                 or notify_spool.restore_writer_hold(notify_spool.data_root(ledger)) is not None):
             ledger.db.rollback()
             return {"status": "source_changed", "done": 0}
+    if provider is None:
+        return None
     try:
         u.guard_provider(provider)
         if completed_receipts is not None:
@@ -497,6 +503,12 @@ def _save_summary_quality_wait(u, quality, wait):
         + min(wait * 2 ** min(repeats, 16), patient_context_refresh_state.SUMMARY_QUALITY_WAIT_MAX_S)))
 
 
+# The failure state of a scan row, as ``patient_context_refresh_readiness._reopened`` clears it (``next_try``,
+# also part of it, is rewritten by the hold). An audit hold is no failure of the scan: a failure kept with
+# the hold would refuse the next audit of the row again.
+_AUDIT_HOLD_DROPPED = ("failure", "held", "attempts", "failure_at")
+
+
 def _save_audit_hold(u):
     """Lane C: keep a held or refused audit with the source's row, with when it may run again."""
     ledger, cfg, pid, saved, source = u.ledger, u.cfg, u.pid, u.saved, u.source
@@ -516,7 +528,7 @@ def _save_audit_hold(u):
                and type(prior) is int and prior >= 0 else 0)
     wait = min(60 * 2 ** min(repeats, 16), patient_context_refresh_state.SUMMARY_QUALITY_WAIT_MAX_S)
     patient_context_refresh_state._replace(ledger, patient_context_refresh_state.SCAN, pid,
-        {**{k: v for k, v in saved.items() if not k.startswith("_")},
+        {**{k: v for k, v in saved.items() if not k.startswith("_") and k not in _AUDIT_HOLD_DROPPED},
          "audited": False, "quality_state": quality,
          "quality_refused_sig": (saved["_chunks_sig"] if refused
                                  or patient_context_refresh_state.quality_refused(quality) else None),
@@ -544,7 +556,9 @@ def _save_overview(u):
     usable = (not scan_rows or any(patient_context_refresh_sources._scan_usable(scan) for scan in scan_rows)) \
         and all(patient_context_refresh_sources._scan_publishable(scan) for scan in scan_rows)
     intact = patient_context_refresh_state._sources_intact(snapshot["sources"]) and snapshot["attachment_coverage"]["complete"]
-    prior_failure = patient_context_quality_receipts._has_prior_quality_failure(ledger.db, pid)
+    quality_input_key = (u.quality_identity or {}).get("input_key", u.summary_input_key)
+    prior_failure = patient_context_quality_receipts._summary_prior_quality_failure(
+        ledger.db, pid, quality_input_key)
     quality_ok = (not (u.quality_required or prior_failure) or u.quality_identity is not None
                   and (not u.quality_skipped or not prior_failure))
     ready = bool(patient_context_refresh_state.options(cfg)["publication"] and usable and intact

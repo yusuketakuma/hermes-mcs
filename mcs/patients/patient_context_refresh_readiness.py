@@ -179,6 +179,24 @@ def _legacy_publication_snapshot(db, pid, cfg, doc, meta, snapshot):
     return prior if prior['source_sig'] == meta.get('source_sig') else None
 
 
+def _summary_quality_input_key(db, pid, cfg, snapshot, workday_id, *, read_proof=None):
+    """The exact quality input of this snapshot, recomputed without extending stored formats."""
+    if (not isinstance(workday_id, str)
+            or not patient_context_quality_receipts._summary_quality_failure_recorded(db, pid)):
+        return None
+    owns_read = not db.in_transaction
+    if owns_read:
+        db.execute("BEGIN")
+    try:
+        return patient_context_refresh_sources._summary_quality_input_facts(
+            db, pid, cfg, snapshot, workday_id, read_proof=read_proof)[3]
+    except (ValueError, TypeError, KeyError, OSError, RuntimeError):
+        return None
+    finally:
+        if owns_read:
+            db.rollback()
+
+
 def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=None):
     sources = snapshot["sources"]
     scans = patient_context_refresh_sources._scans_from_read(db, pid, sources, snapshot["route"], cfg, read_proof)
@@ -245,7 +263,10 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
                     [context_plan.source_key(s) for s in sources] if "publication_cutoff" in snapshot else source_keys)
                and patient_context_refresh_sources._summary_valid(db, pid, doc, {context_plan.source_key(s): s for s in sources},
                                   allow_historical=bool(meta.get("quality_audit_key")))
-               and (not patient_context_quality_receipts._summary_quality_required(db, pid, snapshot)
+               and (not patient_context_quality_receipts._summary_quality_required(
+                        db, pid, snapshot, _summary_quality_input_key(
+                            db, pid, cfg, snapshot, meta.get("workday_id") or meta.get("night_id"),
+                            read_proof=read_proof))
                     or _quality_publication_allowed(db, pid, cfg, doc, meta, read_proof=read_proof,
                         cutoff=snapshot.get("publication_cutoff"))))
     if publication is not None:
@@ -625,7 +646,13 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
             scans.append(scan)
             # Local audits and summaries may advance while raw cloud inspection remains due.
             required_scans.append({} if _needs_cloud_scan(scan, cloud_scan) else scan)
-    quality_required = patient_context_quality_receipts._summary_quality_required(db, pid, snapshot)
+    overview_bound = _bound_signature_matches(db, pid, cfg, meta, snapshot, snapshots, read=read)
+    scans_unchanged = _scans_unchanged(db, pid, meta, snapshot["sources"], stored, source_keys)
+    quality_input_key = _summary_quality_input_key(
+        db, pid, cfg, snapshot,
+        patient_context_refresh_state.workday_window(
+            now if now is not None else patient_context_refresh_state.time.time())[0])
+    quality_required = patient_context_quality_receipts._summary_quality_required(db, pid, snapshot, quality_input_key)
     summary_skipped = meta.get("quality_audit_status") == "SKIPPED"
     source_skipped = any(scan.get("_audit_skipped") for scan in scans)
     # A source question left without an answer may be asked once more only while Jev can take it.
@@ -659,7 +686,7 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
         # Planning may conservatively recheck an unchanged PASS after config edits;
         # execution still validates policy and reuses receipts before any request.
         quality_changed = meta.get("quality_schedule_key") != patient_context_refresh_state._digest([cfg, patient_context_refresh_state._quality_assessment_code()])
-    summary_needed = (not old or not _bound_signature_matches(db, pid, cfg, meta, snapshot, snapshots, read=read)
+    summary_needed = (not old or not overview_bound
                     # Same route test as the display (`current` above): A->B->A must rebuild, not stay hidden.
                     or not patient_context_refresh_state.route_accepts(snapshot["route"], meta)
                     or meta.get("publication_requested", meta.get("published")) != patient_context_refresh_state.options(cfg)["publication"]
@@ -669,7 +696,7 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
                     or quality_changed
                     # The display shows an overview only while it reads the stored scans it was
                     # made from (`current` above), so a change to those scans makes it due here.
-                    or not _scans_unchanged(db, pid, meta, snapshot["sources"], stored, source_keys)
+                    or not scans_unchanged
                     or progress.get("summary_pending", False))
     cloud_summary_needed = (cloud_scan and bool(old.get('facts'))
                             and meta.get("provider") != snapshot["route"]["provider"]
@@ -763,23 +790,33 @@ def lane_metrics(db) -> dict:
     C = finished scans awaiting audit; split/repair count history scans that
     took the finer plan or passed the one bounded repair. A latest row whose
     content is not a JSON object is counted in ``invalid_rows`` only, never
-    raised and never in a lane or quality count. The caller bounds time."""
-    from patient_context_status import _object, latest_current_pred
+    raised and never in a lane or quality count. The fixed top-level fields
+    are extracted together in SQL instead of rereading each large scan for
+    every field and again for quality counts."""
+    from patient_context_status import latest_current_pred
     lanes = {lane: dict.fromkeys(("length_stop", "unsupported", "other_failure", "split", "repair"), 0)
              for lane in "ABC"}
     invalid_rows = 0
-    valid = _object("a.content")
+    quality = dict.fromkeys(("none", "pending", "deferred", "held", "failed",
+                             "unavailable", "unknown", "budget", "disabled", "other"), 0)
+    valid_object = ("json_valid(a.content) AND "
+                    "substr(ltrim(a.content,char(9)||char(10)||char(13)||' '),1,1)='{'")
     for row in db.execute(
-            "SELECT CASE WHEN a.kind=? THEN 'A' WHEN json_extract(CASE WHEN " + valid + " THEN a.content END,'$.complete') THEN 'C' "
-            "ELSE 'B' END AS lane, json_extract(CASE WHEN " + valid + " THEN a.content END,'$.failure') AS failure, "
-            "SUM(COALESCE(json_extract(CASE WHEN " + valid + " THEN a.content END,'$.split'),0)>0) AS split, "
-            "SUM(COALESCE(json_extract(CASE WHEN " + valid + " THEN a.content END,'$.repairs'),0)>0) AS repair, "
-            "COUNT(*) AS n, SUM(NOT (" + valid + ")) AS invalid "
-            "FROM artifacts a JOIN patients p ON p.project_id=a.project_id "
+            "WITH lane_rows AS MATERIALIZED (SELECT a.kind, CASE WHEN " + valid_object
+            + " THEN json_extract(a.content,'$.complete','$.failure','$.split','$.repairs','$.quality_state')"
+            " END AS fields FROM artifacts a JOIN patients p ON p.project_id=a.project_id "
             "WHERE a.kind IN (?,?) AND COALESCE(p.is_archived,0)=0 AND "
             + current_meta_pred("a.meta", target=patient_context_refresh_state.CURRENT_VERSION)
-            + " AND (a.kind!=? OR " + latest_current_pred() + ") "
-            "GROUP BY 1,2", (patient_context_refresh_state.PROGRESS, patient_context_refresh_state.PROGRESS, patient_context_refresh_state.SCAN, patient_context_refresh_state.SCAN, patient_context_refresh_state.SCAN)):
+            + " AND (a.kind!=? OR " + latest_current_pred() + ")) "
+            "SELECT CASE WHEN kind=? THEN 'A' WHEN json_extract(fields,'$[0]') THEN 'C' ELSE 'B' END AS lane, "
+            "json_extract(fields,'$[1]') AS failure, "
+            "SUM(COALESCE(json_extract(fields,'$[2]'),0)>0) AS split, "
+            "SUM(COALESCE(json_extract(fields,'$[3]'),0)>0) AS repair, "
+            "COUNT(*) AS n, SUM(fields IS NULL) AS invalid, json_extract(fields,'$[4]') AS qs "
+            "FROM lane_rows GROUP BY 1,2,7",
+            (patient_context_refresh_state.PROGRESS, patient_context_refresh_state.SCAN,
+             patient_context_refresh_state.SCAN, patient_context_refresh_state.SCAN,
+             patient_context_refresh_state.PROGRESS)):
         invalid_rows += row[5]
         lane, failure = row[0], row[1]
         if failure:
@@ -787,22 +824,17 @@ def lane_metrics(db) -> dict:
         if lane != "A":
             lanes["B"]["split"] += row[2]
             lanes["B"]["repair"] += row[3]
+            valid_count = row[4] - row[5]
+            if valid_count:
+                raw = row[6]
+                state = raw.partition(":")[0] if type(raw) is str and raw else "none"
+                quality[state if state in quality else "other"] += valid_count
     published = db.execute(
         "SELECT COUNT(*) FROM artifacts a JOIN patients p ON p.project_id=a.project_id "
         "WHERE a.kind IN (?,?) AND COALESCE(p.is_archived,0)=0 AND " + current_meta_pred("a.meta", target=patient_context_refresh_state.CURRENT_VERSION)
         + " AND CASE WHEN json_valid(a.meta) "
         "THEN json_extract(a.meta,'$.published')=1 ELSE 0 END", (patient_context_refresh_state.KIND,
         patient_context_refresh_state.LEGACY_KIND)).fetchone()[0]
-    quality = dict.fromkeys(("none", "pending", "deferred", "held", "failed",
-                             "unavailable", "unknown", "budget", "disabled", "other"), 0)
-    for row in db.execute(
-            "SELECT json_extract(CASE WHEN " + valid + " THEN a.content END,'$.quality_state') AS qs, COUNT(*) "
-            "FROM artifacts a JOIN patients p ON p.project_id=a.project_id "
-            "WHERE a.kind=? AND COALESCE(p.is_archived,0)=0 AND " + latest_current_pred()
-            + " AND " + valid + " GROUP BY 1", (patient_context_refresh_state.SCAN, patient_context_refresh_state.SCAN)):
-        raw = row[0]
-        state = raw.partition(":")[0] if type(raw) is str and raw else "none"
-        quality[state if state in quality else "other"] += row[1]
     return {"lanes": lanes, "quality": quality, "published": published, "invalid_rows": invalid_rows}
 
 

@@ -145,6 +145,10 @@ def test_saved_source_failure_checks_each_unaudited_source_of_the_patient(
         snapshot = sources._snapshot(led.db, 1, CFG, hydrate=False)
         return sources._current_scans(led.db, 1, snapshot["sources"], snapshot["route"], cfg=CFG)
 
+    # An audit turn may finish the first source's repair before lane B scans the second one.
+    # This test checks the unread receipts, so the repair stays deferred while the second scan is made.
+    monkeypatch.setattr(patient_context_quality_controller, "_source_quality_repair_step",
+                        lambda *args, **kwargs: ("deferred", None))
     seed(led, mid=2, body='完全合成の連絡事項。')
     for _ in range(8):
         if scans().get(2, {}).get("complete"):

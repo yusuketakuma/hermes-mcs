@@ -50,6 +50,7 @@ Hermesなしの形態（Path B）の場合は、同ガイドのB-1〜B-2で本�
    message と postback イベントを有効にします。公開 URL は
    reverse proxy からローカルの `127.0.0.1:8788/lineworks/callback`
    へ転送します。自己署名証明書は使えません。文章だけの通知では Callback URL は不要です。
+   Callback を reverse proxy の後ろに置く場合は、proxy で要求本文をバッファし、同時接続数を制限してください。
 
 Bot 登録は Console と管理者画面の二段階です。外部 LINE/LINE WORKS
 ユーザーを含むトークルームでは Bot を使用できず、500 名以上では

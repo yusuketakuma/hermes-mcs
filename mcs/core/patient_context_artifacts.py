@@ -13,7 +13,7 @@ import re
 
 from cloud_policy import reservation_evidence_batch
 
-from inference_version import CURRENT_VERSION, current_meta_pred, is_current, read_version
+from inference_version import CURRENT_VERSION, VERSION_KEY, current_meta_pred, is_current, read_version
 from mcs_util import loads_dict, payload_hash, strict_json, valid_hash
 
 SCAN_KIND = 'patient_context_scan_v1'
@@ -170,7 +170,8 @@ def candidate_rows(db, pid, source_key, candidate_ref, *, source_sig=None, sourc
         raise _invalid()
     rows = staged_rows(db, pid, source_key, candidate_ref['repair_input_key'],
         source_sig=origin['source_sig'], binding=quality_binding(origin), source_binding=origin['source_binding'],
-        source_occurrence=saved_occurrence, body_size=body_size, repair_provider=origin.get('repair_provider'))
+        source_occurrence=saved_occurrence, body_size=body_size, repair_provider=origin.get('repair_provider'),
+        repair_backend=repair_backend(origin))
     if (origin.get('model') != (origin.get('provider') or {}).get('model')
             or payload_hash([[row['artifact_id'], row['content'], row['meta']] for row in rows]) != candidate_ref['chunks_sig']):
         raise _invalid()
@@ -179,13 +180,20 @@ def candidate_rows(db, pid, source_key, candidate_ref, *, source_sig=None, sourc
 
 
 def staged_rows(db, pid, source_key, repair_input_key, *, source_sig, binding, source_binding,
-                source_occurrence=None, body_size, require_complete=True, repair_provider=None):
-    """Validate stored unit parts and origin; incomplete ranges are allowed only for explicit staging reads."""
+                source_occurrence=None, body_size, require_complete=True, repair_provider=None,
+                repair_backend=None):
+    """Validate stored unit parts and origin; incomplete ranges are allowed only for explicit staging reads.
+
+    ``repair_backend`` is the header's (``repair_backend(header meta)``): every part must carry
+    the same mark. A local part holds no reservation or answer evidence and names its own model."""
     source_key = _key(pid, source_key)
     if (not valid_hash(repair_input_key) or not valid_hash(source_sig) or not valid_hash(source_binding)
             or not isinstance(binding, dict) or not isinstance(binding.get('contract'), dict)
-            or type(body_size) is not int or body_size <= 0 or type(require_complete) is not bool):
+            or type(body_size) is not int or body_size <= 0 or type(require_complete) is not bool
+            or repair_backend not in (None, LOCAL_REPAIR)
+            or repair_backend is not None and repair_provider is not None):
         raise _invalid()
+    local = repair_backend == LOCAL_REPAIR
     before = _fence(db)
     contract, provider = binding['contract'], binding.get('provider')
     if provider is not None and not isinstance(provider, dict):
@@ -201,13 +209,16 @@ def staged_rows(db, pid, source_key, repair_input_key, *, source_sig, binding, s
                 'body_length': body_size}
     if repair_provider is not None:
         expected['repair_provider'] = repair_provider
+    if local:
+        expected['repair_backend'] = LOCAL_REPAIR
     if source_occurrence is not None:
         expected['source_occurrence'] = _occurrence(pid, source_occurrence, source_binding)
     _check_metadata(db, CANDIDATE_KIND, pid, repair=True)
     rows = _rows(db, "SELECT * FROM artifacts WHERE kind=? AND project_id=? AND json_extract(meta,'$.repair_input_key')=? "
                  'ORDER BY artifact_id', (CANDIDATE_KIND, pid, repair_input_key))
-    receipt_ids = [decode_document(row['meta'], metadata=True).get('reservation_artifact_id') for row in rows]
-    evidence_by_id = reservation_evidence_batch(db, receipt_ids)
+    if not local:
+        receipt_ids = [decode_document(row['meta'], metadata=True).get('reservation_artifact_id') for row in rows]
+        evidence_by_id = reservation_evidence_batch(db, receipt_ids)
     units, spans = {}, []
     for row in rows:
         meta, doc = decode_document(row['meta'], metadata=True), decode_document(row['content'])
@@ -221,12 +232,14 @@ def staged_rows(db, pid, source_key, repair_input_key, *, source_sig, binding, s
                 or not is_current(meta) or meta.get('invalidated') not in (None, False, 0)
                 or type(meta.get('source_occurrence_version')) is not int or meta['source_occurrence_version'] != 1
                 or any(payload_hash(meta.get(key)) != payload_hash(value) for key, value in expected.items())
-                or row['model'] != repair_model or not valid_hash(meta.get('unit_key'))
+                or not valid_hash(meta.get('unit_key'))
                 or repair_provider is None and 'repair_provider' in meta
-                or type(meta.get('reservation_artifact_id')) is not int or not 0 < meta['reservation_artifact_id'] < 2**63
-                or not isinstance(meta.get('reservation_id'), str) or re.fullmatch('[0-9a-f]{32}', meta['reservation_id']) is None
-                or not valid_hash(meta.get('request_fp')) or doc.get('phase') not in ('complete', 'split')
-                or not valid_hash(doc.get('receipt_sig'))):
+                or doc.get('phase') not in ('complete', 'split')
+                or (_local_slot_invalid(row, meta, doc) if local else
+                    row['model'] != repair_model or 'repair_backend' in meta
+                    or type(meta.get('reservation_artifact_id')) is not int or not 0 < meta['reservation_artifact_id'] < 2**63
+                    or not isinstance(meta.get('reservation_id'), str) or re.fullmatch('[0-9a-f]{32}', meta['reservation_id']) is None
+                    or not valid_hash(meta.get('request_fp')) or not valid_hash(doc.get('receipt_sig')))):
             raise _invalid()
         span, part, parts, facts = (doc.get(key) for key in ('chunk_span', 'part', 'parts', 'facts'))
         if (not isinstance(span, list) or len(span) != 2 or any(type(n) is not int for n in span)
@@ -234,9 +247,13 @@ def staged_rows(db, pid, source_key, repair_input_key, *, source_sig, binding, s
                 or not 0 <= part < parts <= body_size or not isinstance(facts, list)
                 or doc['phase'] == 'split' and (part != 0 or parts != 1 or facts)):
             raise _invalid()
-        binding = (doc['phase'], span, parts, meta['reservation_artifact_id'], meta['reservation_id'], meta['request_fp'], doc['receipt_sig'])
+        if local:
+            # A local unit is bound by its plan and its model; nothing was reserved or paid.
+            binding = (doc['phase'], span, parts, row['model'])
+        else:
+            binding = (doc['phase'], span, parts, meta['reservation_artifact_id'], meta['reservation_id'], meta['request_fp'], doc['receipt_sig'])
         unit = units.get(meta['unit_key'])
-        if unit is None:
+        if unit is None and not local:
             evidence = evidence_by_id[meta['reservation_artifact_id']]
             reservation = evidence['reservation']
             if (reservation['reservation_id'] != meta['reservation_id'] or reservation['request_fp'] != meta['request_fp']
@@ -261,6 +278,7 @@ def staged_rows(db, pid, source_key, repair_input_key, *, source_sig, binding, s
                     raise _invalid() from None
                 if actual != provider:
                     raise _invalid()
+        if unit is None:
             unit = units[meta['unit_key']] = {'binding': binding, 'seen': set()}
         if unit['binding'] != binding or part in unit['seen']:
             raise _invalid()
@@ -604,6 +622,68 @@ def quality_binding(value):
     return {'contract': value.get('contract'), 'provider': value.get('provider') or value.get('route_provider')}
 
 
+# The mark of a source repair the local model makes. Its header and parts share the cloud
+# repair's kinds and origin, and carry none of the keys below, which only a reserved and
+# paid cloud repair has: its reservation, and its answer's proof against the audit.
+LOCAL_REPAIR = 'local'
+CLOUD_REPAIR_KEYS = ('reservation_artifact_id', 'reservation_id', 'request_fp',
+                     'repair_provider', 'quality_assessment', 'quality_threshold', 'source_question_format')
+
+
+def repair_backend(meta):
+    """``LOCAL_REPAIR`` for a source-repair row the local model made, None for a cloud one.
+
+    Any other mark, or cloud evidence on a marked row, is invalid."""
+    if not isinstance(meta, dict) or 'repair_backend' not in meta:
+        return None
+    if meta['repair_backend'] != LOCAL_REPAIR or any(key in meta for key in CLOUD_REPAIR_KEYS):
+        raise _invalid()
+    return LOCAL_REPAIR
+
+
+def _local_slot_invalid(row, meta, doc):
+    """A local part must name the local model that answered it and hold no paid evidence."""
+    value = meta.get('provenance')
+    return (repair_backend(meta) != LOCAL_REPAIR or 'receipt_sig' in doc or _INTERNAL_PROOF in doc
+            or not isinstance(value, dict) or set(value) != {'backend', 'model', 'profile'}
+            or value['backend'] != LOCAL_REPAIR or value['profile'] is not None
+            or not isinstance(value['model'], str) or not value['model'] or row['model'] != value['model'])
+
+
+def repair_origin(source, occurrence, binding, *, repair_input_key, audit_key, failure_key, chunks_sig,
+                  protected_sig, receipts_sig, local=False):
+    """The origin of one source repair, which its header and every part carry.
+
+    ``binding`` is ``quality_binding`` of the scan being repaired, so the repair keeps the
+    identity of its audit whichever backend made the scan. A local repair is marked; the
+    cloud adds its own answer evidence to an unmarked origin."""
+    origin = {VERSION_KEY: CURRENT_VERSION, 'repair_input_key': repair_input_key,
+              'source_key': context_plan.source_key(source), 'source_sig': context_plan.source_signature(source),
+              'original_source_sig': context_plan.original_source_signature(source),
+              'source_binding': occurrence['source_binding'], 'source_occurrence_version': 1,
+              'source_occurrence': occurrence, 'body_length': source['body_length'],
+              'contract': binding['contract'], 'original_audit_key': audit_key, 'original_failure_key': failure_key,
+              'original_chunks_sig': chunks_sig, 'protected_sig': protected_sig,
+              'original_receipts_sig': receipts_sig, 'plan': PLAN_VERSION}
+    if binding['provider']:
+        origin.update(provider=binding['provider'], model=binding['provider']['model'])
+    if local:
+        origin['repair_backend'] = LOCAL_REPAIR
+    return origin
+
+
+def local_repair_unit_key(repair_input_key, span, split):
+    """The key of one local repair unit, apart from every cloud unit key (``source-repair-unit/1``)."""
+    return _digest(['source-repair-unit/local/1', repair_input_key, span, split, PLAN_VERSION])
+
+
+def local_repair_slot_meta(origin, unit_key, model):
+    """The metadata of one part of a local repair unit: its origin, its unit and the local model."""
+    if repair_backend(origin) != LOCAL_REPAIR or not isinstance(model, str) or not model:
+        raise _invalid()
+    return {**origin, 'unit_key': unit_key, 'provenance': {'backend': LOCAL_REPAIR, 'model': model, 'profile': None}}
+
+
 def quality_failed(db, pid, identity):
     return db.execute("SELECT 1 FROM artifacts WHERE kind=? AND project_id=? AND "
                       + current_meta_pred("meta", target=CURRENT_VERSION)
@@ -653,7 +733,12 @@ def source_occurrence(db, pid, source):
 
 # Bump when repair evidence or resumption rules change: it is part of the
 # source quality hold key, so every held source is re-evaluated once.
-SOURCE_REPAIR_RULE = 3
+# 4 (#851 LP2, #874): a repair is bound to the QA identity of the scan it repairs, not the
+# route, so a cloud repair with every part saved is adopted with the cloud off, and the local
+# model repairs where the cloud has no work. Each held source passes lane C once and settles
+# from its stored answers and repair rows, without asking Jev again or calling the local model;
+# only a ready cloud repair never checked as a candidate gets that check.
+SOURCE_REPAIR_RULE = 4
 
 
 def source_repair_inputs(db, pid, captured, threshold):

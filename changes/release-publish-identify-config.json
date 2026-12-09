@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "自動公開の必須設定をidentifyへ渡し、不足を開始前に識別",
+  "summary": "release-publishは、中央API・受入方針・検証closureの必須設定をidentifyでも受け取り、設定が無いまま artifact 取得や中央登録へ進まず、不足している設定名を示して停止します。同じ名前のActions secretに設定された値もvariableと同様に読みます。",
+  "upgrade": "自動公開を運用するには、environment `mcs-release-publish` またはrepositoryのActions variableに `MCS_PUBLISH_API_BASE`・`MCS_RELEASE_POLICY_SHA256`・`MCS_VERIFIER_CLOSURE_SHA256`・`MCS_PUBLISH_TOOLCHAIN_SHA256` を設定してください。secretへ既に設定している場合は追加操作は不要です。これらの値は秘密値ではありません。",
+  "details": [
+    "identifyは公開開始前に必須値の形式を検査し、値そのものをログへ出しません。",
+    "受入hintとacceptance artifactを取得するstepへ、検証closureと公開toolchainのSHA256もvariableまたはsecretから渡します。",
+    "tag CIの成功確認、tagとSHAの照合、Releaseの下書き確認、中央の再照合は変更していません。"
+  ],
+  "refs": [
+    ".github/workflows/release-publish.yml",
+    "scripts/development/check_release_publish_config.py",
+    "tests/meta/test_release_publish_config.py"
+  ]
+}

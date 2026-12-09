@@ -88,10 +88,14 @@ def test_notification_readers_use_separate_time_budget(stored, monkeypatch, read
         monkeypatch.setattr(notify_recovery_guidance, "part_hold_report", read)
         report = health_report.part_holds_health(stored, NOW)
         if recorded:
+            observation = report.pop("observation")
             assert report == {"parts": {}, "status": "recorded", "observed_at": NOW}
+            assert observation["stop"] == "complete"
         else:
+            observation = report.pop("observation")
             assert report == {"status": "unknown", "observed_at": NOW,
                               "reason": "observation_limit"}
+            assert observation["stop"] == "time_limit"
 
     assert stored.in_transaction and stored.total_changes == before
     assert stored.getlimit(sqlite3.SQLITE_LIMIT_LENGTH) == original_limit
@@ -308,6 +312,54 @@ def test_exhausted_sql_budget_reports_unknowns_never_fake_counts(stored, monkeyp
     assert stored.execute("SELECT 1").fetchone()[0] == 1
 
 
+def test_part_holds_carries_the_previous_report_and_explains_the_time_stop(
+        stored, tmp_path, monkeypatch):
+    previous = {"parts": {"send_outcome_unknown": 2}, "status": "recorded",
+                "observed_at": NOW - 30}
+    path = tmp_path / "health.json"
+    path.write_text(json.dumps({"notify": {"part_holds": previous}}))
+    monkeypatch.setattr(health_report, "HEALTH_FILE", str(path))
+    clock = [100.0]
+    monkeypatch.setattr(health_report.time, "monotonic", lambda: clock[0])
+
+    def slow_read(db):
+        clock[0] += health_report.NOTIFICATION_OBSERVATION_S + 0.1
+        return {"parts": {}}
+    monkeypatch.setattr(notify_recovery_guidance, "part_hold_report", slow_read)
+    report = health_report.part_holds_health(stored, NOW)
+    assert report["status"] == "stale_measurement"
+    assert report["parts"] == previous["parts"]
+    assert report["observed_at"] == previous["observed_at"]
+    assert report["reason"] == "observation_limit"
+    assert report["age_s"] == 30.0
+    assert report["observation"]["stop"] == "time_limit"
+
+
+def test_part_holds_budget_exhaustion_names_the_missing_shared_budget(stored):
+    report = health_report.part_holds_health(stored, NOW, seconds=0)
+    assert report["status"] == "unknown"
+    assert report["reason"] == "observation_limit"
+    assert report["observation"]["stop"] == "budget_exhausted"
+
+
+def test_coverage_failure_carries_the_previous_count_as_stale(stored, monkeypatch):
+    previous = {"extract_version": 12, "current": 7, "eligible": 9, "poison_gated": 1,
+                "ratio": 0.7778, "counted_at": NOW - 4000, "source": "ledger-a",
+                "status": "recorded"}
+    monkeypatch.setattr(health_report, "prev_health",
+                        lambda: {"extract_v2_coverage": previous})
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("observation_limit")
+    monkeypatch.setattr(health_report, "bounded_health_read", fail)
+    coverage = health_report._coverage_section(stored, NOW, "ledger-a", 12, lambda: 1.0)
+    assert coverage["status"] == "stale_measurement"
+    assert coverage["current"] == 7 and coverage["eligible"] == 9
+    assert coverage["counted_at"] == previous["counted_at"]
+    assert coverage["reason"] == "observation_limit"
+    assert coverage["age_s"] == 4000.0
+
+
 def test_pending_count_exhaustion_is_unknown_not_a_fake_zero(stored, monkeypatch):
     def fail_breakdown(*args, **kwargs):
         raise RuntimeError("synthetic diagnostic failure")
@@ -406,6 +458,25 @@ def test_extract_import_does_not_spend_the_sql_budget(stored, monkeypatch):
     monkeypatch.setattr(health_report.time, "monotonic", lambda: clock[0])
     report = health_report.build_health(stored, {"errors": [], "notify": {}}, "ok", cfg={})
     assert report["extract_v2_coverage"]["status"] == "recorded"
+
+
+def test_coverage_runs_after_the_verdict_reads(stored, monkeypatch):
+    """A coverage count that exhausts the shared window cannot erase the
+    collection, stall or guard observations used by the verdict."""
+    clock = [100.0]
+    monkeypatch.setattr(health_report.time, "monotonic", lambda: clock[0])
+
+    def slow_coverage(db, now, source, extract_version, remaining):
+        clock[0] += health_report.HEALTH_SQL_BUDGET_S + 1
+        return {"extract_version": extract_version, "current": None, "eligible": None,
+                "poison_gated": None, "ratio": None, "counted_at": None,
+                "source": source, "status": "unknown", "reason": "observation_limit"}
+    monkeypatch.setattr(health_report, "_coverage_section", slow_coverage)
+    report = health_report.build_health(stored, {"errors": [], "notify": {}}, "ok", cfg={})
+    assert report["semantic_intake_unstored"] == "none_observed"
+    assert report["stall_check"]["status"] == "recorded"
+    assert report["ledger_guards"]["state"] == "known"
+    assert report["extract_v2_coverage"]["status"] == "unknown"
 
 
 def test_coverage_joins_count_distinct_messages(stored, monkeypatch):

@@ -13,6 +13,7 @@ import extract_llm_source_contract
 import extract_llm_store
 
 import patient_context_quality_controller
+import patient_context_quota
 from inference_version import VERSION_KEY
 import patient_context_quality_receipts
 import patient_context_refresh_readiness
@@ -482,6 +483,108 @@ def test_malformed_quality_receipt_never_looks_like_absent_work(tmp_path, kind):
             patient_context_quality_receipts._quality_integrity(led.db, 1)
     finally:
         led.close()
+
+
+def _quality_receipt_meta(input_key):
+    return {VERSION_KEY: patient_context_refresh_state.CURRENT_VERSION,
+            'input_key': input_key, 'candidate_key': '2' * 64,
+            'failure_key': '3' * 64, 'audit_key': '4' * 64}
+
+
+def test_summary_prior_failure_matches_input_and_newer_pass_resolves_it(tmp_path):
+    led = _ledger(tmp_path)
+    try:
+        led.ensure_patient(1)
+        input_key, other_key = 'a' * 64, 'b' * 64
+        led.artifact_add(patient_context_refresh_state.QUALITY_FAIL, '{}', project_id=1,
+                         meta=_quality_receipt_meta(input_key))
+        assert patient_context_quality_receipts._summary_prior_quality_failure(led.db, 1, input_key)
+        assert not patient_context_quality_receipts._summary_prior_quality_failure(led.db, 1, other_key)
+        led.artifact_add(patient_context_refresh_state.QUALITY_PASS, '{}', project_id=1,
+                         meta={key: value for key, value in _quality_receipt_meta(input_key).items()
+                               if key != 'failure_key'})
+        assert not patient_context_quality_receipts._summary_prior_quality_failure(led.db, 1, input_key)
+        led.artifact_add(patient_context_refresh_state.QUALITY_FAIL, '{}', project_id=1,
+                         meta=_quality_receipt_meta(input_key))
+        assert patient_context_quality_receipts._summary_prior_quality_failure(led.db, 1, input_key)
+    finally:
+        led.close()
+
+
+def test_summary_prior_failure_row_without_provable_input_fails_closed(tmp_path):
+    led = _ledger(tmp_path)
+    try:
+        led.ensure_patient(1)
+        input_key, other_key = 'a' * 64, 'b' * 64
+        artifact = led.artifact_add(patient_context_refresh_state.QUALITY_FAIL, '{}', project_id=1,
+                                    meta=_quality_receipt_meta(other_key))
+        led.db.execute("UPDATE artifacts SET meta='{broken' WHERE artifact_id=?", (artifact,))
+        led.db.commit()
+        assert patient_context_quality_receipts._summary_prior_quality_failure(led.db, 1, input_key)
+        led.db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=?",
+                       (json.dumps({VERSION_KEY: patient_context_refresh_state.CURRENT_VERSION}), artifact))
+        led.db.commit()
+        assert patient_context_quality_receipts._summary_prior_quality_failure(led.db, 1, input_key)
+    finally:
+        led.close()
+
+
+def _overview_input_key(led, cfg, workday_id, *, source_keys=None):
+    led.db.execute('BEGIN')
+    try:
+        snapshot = patient_context_refresh_sources._snapshot(led.db, 1, cfg, hydrate=True, source_keys=source_keys)
+        _, _, _, all_facts, quality_state = patient_context_refresh_sources._all_facts(
+            led.db, 1, snapshot, workday_id, include_all=True, cfg=cfg)
+        return patient_context_refresh_sources._quality_input_key(led.db, 1, snapshot, all_facts, quality_state)
+    finally:
+        led.db.rollback()
+
+
+def _record_summary_failure(led, clock, input_key):
+    identity = {'input_key': input_key, 'candidate_key': 'b' * 64,
+                'failure_key': 'c' * 64, 'audit_key': 'd' * 64, 'fact_ids': ['e' * 64]}
+    claim = patient_context_quality_receipts._quality_claim(led, 1, input_key, clock.mono + 60, lambda *_: True)
+    assert claim is not None
+    patient_context_quality_receipts._quality_store_answers(
+        led, 1, identity, claim, {'e' * 64: {'choice': 'important_missing', 'confidence': 1.0}},
+        lambda *_: True, 0.9, set())
+    patient_context_quality_receipts._quality_release(led, 1, input_key, claim)
+
+
+def test_same_input_failure_keeps_the_overview_out_of_publication(runtime):
+    led, clock, _ = runtime
+    seed(led, body='生活環境: 合成の初回記録。')
+    finish(runtime)
+    _, first_meta = patient_context_refresh_state._latest(led.db, patient_context_refresh_state.KIND, 1)
+    assert first_meta['published'] is True
+    input_key = _overview_input_key(led, CFG, first_meta['workday_id'], source_keys=first_meta.get('source_scope'))
+    _record_summary_failure(led, clock, input_key)
+    assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG) is None
+
+
+def test_changed_input_publishes_without_waiting_for_an_old_input_failure(runtime):
+    led, clock, _ = runtime
+    seed(led, body='生活環境: 合成の初回記録。')
+    finish(runtime)
+    _, first_meta = patient_context_refresh_state._latest(led.db, patient_context_refresh_state.KIND, 1)
+    assert first_meta['published'] is True
+    input_key = _overview_input_key(led, CFG, first_meta['workday_id'], source_keys=first_meta.get('source_scope'))
+    _record_summary_failure(led, clock, input_key)
+
+    seed(led, mid=2, body='生活環境: 合成の追加記録。')
+    clock.wall += patient_context_quota.INTERVAL
+    for _ in range(40):
+        outcome = step(runtime)
+        _, meta = patient_context_refresh_state._latest(led.db, patient_context_refresh_state.KIND, 1)
+        if meta['source_sig'] != first_meta['source_sig']:
+            assert meta['published'] is True
+            assert 'quality_audit_key' not in meta
+            assert 'quality_input_key' not in meta
+            assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG) is not None
+            return
+        assert (outcome['status'] == 'progressed'
+                or outcome.get('reason') in ('summary_quality_deferred', 'source_quality_deferred')), outcome
+    pytest.fail('changed synthetic input never produced a new overview')
 
 
 @pytest.fixture

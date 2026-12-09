@@ -24,6 +24,11 @@ BACKUPS = "mcs-log-backups"
 LOCK_WAIT_S = 120     # a wedged holder must not stall every service behind this helper
 BLOCK = 65536
 MAX_STATE = 262144
+# Unreferenced copies rotate() keeps in BACKUPS, newest first. Rotation
+# archives the log at 5 MiB (maintenance.LOG_MAX); at the ~17 MB a day seen
+# in production that is about three a day, so 100 copies (~500 MiB) hold
+# roughly four weeks of logs. Copies the state still names are never counted.
+ARCHIVE_KEEP = 100
 LEGACY_NAMES = tuple(name + suffix for name in (
     "run.log", "extract_drain.log", "extract_drain_2.log", "cloud_backlog.log", "extract_llm.log",
     "semantic_drain.log", "standalone.log", "cron.log", "llamacpp-restart.log",
@@ -494,6 +499,60 @@ def _recover(directory, backup, state):
         raise RunLogError("run_log_state_invalid") from None
 
 
+def _referenced(state):
+    """Stage names the state still needs (a pending write's stage, archive
+    or next import copy, and each source's import copy); None when any
+    entry is not in a shape this version wrote, so nothing is pruned."""
+    names = set()
+    pending = state["pending"]
+    if pending is not None:
+        if not isinstance(pending, dict) or not isinstance(pending.get("next_source", {}), dict):
+            return None
+        names.update(pending.get(key) for key in ("archive", "stage"))
+        names.add(pending.get("next_source", {}).get("backup"))
+    for record in state["sources"].values():
+        if not isinstance(record, dict):
+            return None
+        names.add(record.get("backup"))
+    return names
+
+
+def _prune_archives(backup, state):
+    """Delete the oldest unreferenced stage-named copies beyond ARCHIVE_KEEP.
+
+    Rotation archives and import copies the state no longer names share
+    one name shape, so the cap counts both; copies the state still names
+    are kept and not counted. Runs under the log lock only."""
+    keep = _referenced(state)
+    if keep is None:
+        return 0
+    found = []
+    for name in os.listdir(backup):
+        try:
+            _stage_name(name)
+        except RunLogError:
+            continue
+        if name in keep:
+            continue
+        try:
+            info = os.stat(name, dir_fd=backup, follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISREG(info.st_mode):
+            found.append((info.st_mtime_ns, name))
+    found.sort()
+    removed = 0
+    for _mtime, name in found[:max(0, len(found) - ARCHIVE_KEEP)]:
+        try:
+            os.unlink(name, dir_fd=backup)
+            removed += 1
+        except FileNotFoundError:
+            pass
+    if removed:
+        os.fsync(backup)
+    return removed
+
+
 def _prepare(directory, backup, state, stage, *, start=0, source=None, next_source=None):
     with _file(backup, stage) as staged, _file(directory, LOG, os.O_RDWR | os.O_CREAT | os.O_APPEND) as live:
         end = os.fstat(staged).st_size
@@ -640,7 +699,9 @@ def _migrate_one(directory, backup, state, name):
 
 
 def migrate(data_dir, names=None):
-    """Import verified growing prefixes of allowlisted old logs; retain every original and backup."""
+    """Import verified growing prefixes of allowlisted old logs; retain every original.
+    Each source's newest import copy stays while the state names it; older
+    ones count toward rotate()'s ARCHIVE_KEEP like rotation archives."""
     names = LEGACY_NAMES if names is None else tuple(names)
     if any(name not in LEGACY_NAMES for name in names) or len(set(names)) != len(names):
         raise ValueError("run_log_legacy_name_invalid")
@@ -656,7 +717,8 @@ def migrate(data_dir, names=None):
 
 
 def retire_drifted(data_dir):
-    """Re-baseline recorded old logs that migrate() refuses; keep every original and import.
+    """Re-baseline recorded old logs that migrate() refuses; keep every original.
+    An import copy the state stops naming counts toward rotate()'s ARCHIVE_KEEP.
 
     Installed helper copies that predate this command run their own
     migrate(), so the result uses only shapes they already accept: no record
@@ -693,7 +755,8 @@ def enable_rotation(data_dir, *, legacy_writers_closed):
 
 
 def rotate(data_dir, max_bytes=5 * 1024 * 1024):
-    """Archive the active inode once cooperative writers are proven; never copytruncate."""
+    """Archive the active inode once cooperative writers are proven; never copytruncate.
+    A rotation then keeps only the newest ARCHIVE_KEEP unreferenced copies."""
     if type(max_bytes) is not int or max_bytes < 1:
         raise ValueError("run_log_rotation_limit_invalid")
     with _locked(data_dir) as (directory, backup, state):
@@ -709,6 +772,7 @@ def rotate(data_dir, max_bytes=5 * 1024 * 1024):
                                 "size": info.st_size, "sha256": _digest(live, info.st_size)}
             _save(directory, backup, state)
         _recover(directory, backup, state)
+        _prune_archives(backup, state)
         return {"rotated": True, "archive": BACKUPS + "/" + archive}
 
 

@@ -13,6 +13,7 @@ from test_patient_context_refresh import runtime as runtime
 from test_anthropic_context_refresh import cloud as cloud
 
 import patient_context_refresh as refresh
+import patient_context_refresh_state as state
 import cloud_inference
 import pytest
 import time
@@ -60,9 +61,11 @@ def test_uncertain_prior_request_cannot_be_converted_to_skip(quality_owner):
 def test_prior_negative_quality_answer_cannot_be_converted_to_skip(quality_owner):
     ledger, clock, cfg, doc, sends, behavior = quality_owner
     behavior['negative'] = True
+    _, base_meta = state._shown(ledger.db, 1)
     status, identity = refresh._quality_step(
         ledger, 1, cfg, '2026-10-17', doc, clock.mono + 600, lambda: True,
-        cloud_mode=extract_llm._cloud_mode(ledger, cfg, 'patient_context', 1))
+        cloud_mode=extract_llm._cloud_mode(ledger, cfg, 'patient_context', 1),
+        base_meta=base_meta)
     assert status == 'pending' and sends
     assert refresh._quality_failed(ledger.db, 1, identity)
     original = [(row['artifact_id'], row['content'], row['meta'])
@@ -72,7 +75,8 @@ def test_prior_negative_quality_answer_cannot_be_converted_to_skip(quality_owner
     cfg['semantic']['daily_request_budget'] = 0
     status, after_identity = refresh._quality_step(
         ledger, 1, cfg, '2026-10-17', doc, clock.mono + 600, lambda: True,
-        cloud_mode=extract_llm._cloud_mode(ledger, cfg, 'patient_context', 1))
+        cloud_mode=extract_llm._cloud_mode(ledger, cfg, 'patient_context', 1),
+        base_meta=base_meta)
     assert status in ('held', 'deferred', 'unknown')
     assert after_identity == identity
     assert refresh._quality_failed(ledger.db, 1, identity)

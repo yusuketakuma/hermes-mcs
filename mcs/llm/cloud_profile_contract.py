@@ -120,6 +120,35 @@ def selection_contract(selection):
     return {key: selection[key] for key in CONTRACT_FIELDS}
 
 
+def configured_contract(cfg, *, route):
+    """What the configuration sends ``route`` -> [[provider, {purpose: contract}], ...], or None.
+
+    Every provider the configuration may send to, in preference order, with each
+    purpose's contract (:func:`selection_contract`). Read from the configuration
+    alone: the mode, the keys and the facility review decide whether and to which
+    listed provider a unit sends, never what it sends. None while the cloud block
+    is invalid or the route is unknown."""
+    purposes = dict(_ROUTE_PURPOSES).get(route)
+    settings, errors = cloud_policy.cloud_config(cfg)
+    if purposes is None or errors:
+        return None
+    block = cfg.get("cloud_llm") if isinstance(cfg, dict) else None
+    providers = settings["provider_order"] if settings["provider"] == "auto" else [settings["provider"]]
+    if isinstance(block, dict) and "model" in block:
+        # An explicit model is sent only by its own provider (cloud_policy.select_settings).
+        providers = [name for name in providers if name == cloud_policy.model_provider(settings["model"])]
+    contract = []
+    for provider in providers:
+        pin = {}
+        for purpose in purposes:
+            selection, errors = profile_for_settings(cfg, settings, route=route, purpose=purpose, provider=provider)
+            if errors or selection is None:
+                return None
+            pin[purpose] = selection_contract(selection)
+        contract.append([provider, pin])
+    return contract
+
+
 def _contract_config(cfg, provider, root=None, *, wait=True):
     """``cfg`` as the pinned ``provider`` reads it -> configuration, or None while unverified.
 

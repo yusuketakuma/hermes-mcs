@@ -41,9 +41,10 @@ from extract_llm_context import (
     _extraction_dispatch_current,
     _frame_medications,
     _frame_refs,
+    _guard_superseded_request,
 )
 from extract_llm_engine import (
-    first_request_prompt,
+    first_request_prompts,
     llm_extract,
 )
 from extract_llm_errors import (
@@ -149,8 +150,9 @@ _SETTLED_REPEAT_REFUSALS = frozenset({"repeat_success", "repeat_failed"})
 # How long a local lane holds such a settled repeat.
 _SETTLED_REPEAT_HOLD_S = 3600
 # Prepare refusals whose head keeps a bounded claim, so the next pass reaches the rows behind it.
-# The cloud lookahead holds only the hold set and a superseded multi-piece load: its other
-# prepare-context refusals are selected again by the next pass (c0f5bfb85).
+# The cloud lookahead holds only the hold set and a superseded load (a frame's retired records
+# in its own model scope): its other prepare-context refusals are selected again by the next
+# pass (c0f5bfb85).
 _LOCAL_PREPARE_HOLDS = cloud_backlog_codes._PREPARE_CONTEXT_REJECTION_CODES | cloud_backlog_codes._HOLD_DEFER_REASONS
 _CLOUD_PREPARE_HOLDS = cloud_backlog_codes._HOLD_DEFER_REASONS | {"prepare_context_load_superseded"}
 
@@ -802,40 +804,41 @@ class _ExtractPass:
             # All ledger reads marshal to the owner thread: pool workers
             # share one sqlite connection and would raise ProgrammingError.
             binding = {"value": None}
+            # Repair prompts this run cleared; the adoption re-verifies them too.
+            repairs = []
             def request_guard(prompt, kind="first"):
-                if kind != "first":
+                if kind not in ("first", "repair"):
                     return "cloud_unit_unresolved"
                 def check():
                     if binding["value"] is None:
                         binding["value"] = _chunk_context(r, ctx, checkpoint=True)
-                    cloud_inference.guard_reextract_local(
-                        self.ledger, load_config(), prompt,
-                        project_id=r["project_id"], message_id=r["message_id"],
-                        unit_key=str(r["message_id"]), owner={},
-                        input_binding=binding["value"])
+                    _guard_superseded_request(self.ledger, load_config(), r, (prompt,),
+                                              binding["value"])
                 try:
                     self._owner_call(check)
                 except (cloud_client.CloudError, cloud_inference.CloudFallback,
                         ValueError, TypeError, KeyError, sqlite3.Error,
                         OSError, RuntimeError):
                     return "cloud_unit_unresolved"
+                if kind == "repair":
+                    repairs.append(prompt)
                 return None
             # The adoption boundary re-verifies the same request inside the
-            # commit transaction: any reservation/result/disposition that
+            # commit transaction: every root piece's first prompt and every
+            # repair this run sent. Any reservation/result/disposition that
             # appeared after dispatch must still satisfy the strict
             # all-valid/different-fingerprint rule or the write is rejected.
             def adoption_guard():
                 try:
-                    cloud_inference.guard_reextract_local(
-                        self.ledger, load_config(),
-                        first_request_prompt(
+                    _guard_superseded_request(
+                        self.ledger, load_config(), r,
+                        [*first_request_prompts(
                             r["body_text"], context=ctx, hints=hints,
                             medication_hints=_frame_medications(r),
                             references=_frame_refs(r), feedback=None,
-                            posted_at=r["posted_at"]),
-                        project_id=r["project_id"], message_id=r["message_id"],
-                        unit_key=str(r["message_id"]), owner={},
-                        input_binding=_chunk_context(r, ctx, checkpoint=True))
+                            posted_at=r["posted_at"], chunk_size=r["_chunk_size"]),
+                         *repairs],
+                        _chunk_context(r, ctx, checkpoint=True))
                 except (cloud_client.CloudError, cloud_inference.CloudFallback,
                         ValueError, TypeError, KeyError, sqlite3.Error,
                         OSError, RuntimeError):

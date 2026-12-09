@@ -1,0 +1,12 @@
+{
+  "category": "fixed",
+  "title": "ローカルLLMの出力形式の判定を接続先とモデルごとに保持",
+  "summary": "ローカルLLMの接続先やモデルを切り替えても、別の接続先で調べた出力形式の判定を使い回さなくなりました。一方で形式を落とした判定が、もう一方へ波及することもなくなります。",
+  "upgrade": "追加の操作は不要です。抽出ワーカーの再起動で反映されます。意味解析の fact_source が shadow・canonical の場合は、候補指紋が変わるので承認の再確認が要ります（legacy は不要です）。",
+  "details": [
+    "response_format の判定（schema・object・plain）を (endpoint, model) ごとに保存し、判定の再利用・期限・格下げを対象ごとに解決する。",
+    "schema は従来どおり期限なく再利用し、object・plain は対象ごとに600秒の待ちの後で上位の形式を確かめ直す。",
+    "実行中に変わる判定の保存先を、意味解析の候補指紋から外した。"
+  ],
+  "refs": ["mcs/extract/llm/extract_llm_provider.py", "mcs/semantic/semantic_candidate.py"]
+}

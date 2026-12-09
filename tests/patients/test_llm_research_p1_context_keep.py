@@ -150,7 +150,7 @@ def test_lane_b_cursor_survives_short_contention(runtime, monkeypatch):
     assert step(runtime)['lane'] == 'B' and calls[-1]['source'] != first
 
 
-def test_lane_b_result_lost_past_the_cap_is_counted_and_redone(runtime, monkeypatch):
+def test_lane_b_local_result_is_kept_past_the_cap_and_saved_without_a_second_call(runtime, monkeypatch):
     led, clock, calls = runtime
     seed(led, body=TWO_CHUNKS)
     del calls[:]
@@ -159,11 +159,14 @@ def test_lane_b_result_lost_past_the_cap_is_counted_and_redone(runtime, monkeypa
     assert result == {'status': 'deferred', 'done': 0, 'reason': 'run_lock', 'lock_wait_s': 60,
                       'work_ms': 0}
     assert document(led, patient_context_refresh_state.SCAN) is None and len(calls) == 1
-    # the measured loss: a free lock on the next unit re-sends chunk 0
+    # The next pass resumes the kept local result: a free lock saves chunk 0 without asking again.
     monkeypatch.setattr(patient_context_refresh_state, 'acquire_run_lock', lambda: os.open(os.devnull, os.O_RDONLY))
+    resumed = step(runtime)
+    assert resumed['status'] == 'progressed' and resumed['lane'] == 'B'
+    assert len(calls) == 1 and document(led, patient_context_refresh_state.SCAN)['cursor'] == 1
+    # The pass after it is a new unit: the next chunk.
     assert step(runtime)['lane'] == 'B'
-    assert len(calls) == 2 and calls[1]['source'] == calls[0]['source']
-    assert document(led, patient_context_refresh_state.SCAN)['cursor'] == 1
+    assert len(calls) == 2 and calls[1]['source'] != calls[0]['source']
 
 
 def test_progressed_result_reports_zero_wait_when_lock_is_free(runtime):

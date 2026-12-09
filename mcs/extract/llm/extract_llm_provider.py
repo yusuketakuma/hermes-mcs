@@ -42,10 +42,16 @@ from extract_llm_source_contract import (
     _MODEL_PIN,
 )
 
-_FMT_MODE = None  # None=unprobed | "schema" | "object" | "plain"
+_FMT_MODE = None  # active target: None=unprobed | "schema" | "object" | "plain"
 
 
 _FMT_TS = 0.0
+
+
+# Every target keeps its own probe verdict. The active target is mirrored in
+# the legacy pair above so existing callers and tests keep one coherent view.
+_FMT_CACHE = {}
+_FMT_TARGET = None
 
 
 _PROBE_RETRY_S = 600
@@ -70,6 +76,38 @@ def _resolved_llm() -> tuple[str, str]:
             resolved_model(cfg))
 
 
+def _format_cache_entry(key):
+    """Return the target's cached verdict; the legacy pair seeds only its own target."""
+    entry = _FMT_CACHE.get(key)
+    if entry is not None:
+        return entry
+    if _FMT_MODE is not None and (_FMT_TARGET is None or _FMT_TARGET == key):
+        return (_FMT_MODE, _FMT_TS)
+    return None
+
+
+def _store_format_cache(key, mode, ts):
+    """Store one target's verdict and mirror the newest one for legacy observers."""
+    global _FMT_MODE, _FMT_TS, _FMT_TARGET
+    _FMT_CACHE[key] = (mode, ts)
+    _FMT_TARGET = key
+    _FMT_MODE = mode
+    _FMT_TS = ts
+
+
+def _cached_format(key):
+    """The target's usable format verdict, or None when unprobed/stale."""
+    entry = _format_cache_entry(key)
+    if entry is None:
+        return None
+    mode, ts = entry
+    if mode == "schema":
+        return mode
+    if mode is not None and time.monotonic() - ts < _PROBE_RETRY_S:
+        return mode
+    return None
+
+
 def _probe_format(deadline: float | None = None,
                   error_out: dict | None = None) -> str | None:
     """Detect the best response_format the server accepts, via the
@@ -78,13 +116,10 @@ def _probe_format(deadline: float | None = None,
     with prose means the constraint silently failed open.  Probe failure
     only downgrades the mode — it never raises into the extraction
     path."""
-    global _FMT_MODE, _FMT_TS
-    if _FMT_MODE == "schema":
-        return _FMT_MODE
-    if _FMT_MODE is not None \
-            and time.monotonic() - _FMT_TS < _PROBE_RETRY_S:
-        return _FMT_MODE
     endpoint, model = _resolved_llm()
+    cached = _cached_format((endpoint, model))
+    if cached is not None:
+        return cached
     err_out: dict = error_out if error_out is not None else {}
     if local_llm.admission_enabled():
         # T20: the probe sends real inference POSTs — it passes the
@@ -104,9 +139,8 @@ def _probe_format(deadline: float | None = None,
         # a probe run that ended unobserved/unconfirmed is not a verdict —
         # defer the body even when a stale mode is still cached
         return None
-    _FMT_MODE = mode
-    _FMT_TS = time.monotonic()
-    return _FMT_MODE
+    _store_format_cache((endpoint, model), mode, time.monotonic())
+    return mode
 
 
 def _leaf_record(meta, r, evidence, content):
@@ -456,7 +490,6 @@ def _llm_call(prompt: str, deadline: float | None = None,
     downgrades preceded the answer. Known limit: a probe or downgrade
     whose call then returns None/_DEFERRED without a note is uncounted
     (the row re-runs)."""
-    global _FMT_MODE
     if provider is not None:
         if deadline is not None and deadline - time.monotonic() < (need_s or 0):
             _CALL_NOTES.defer_reason = "deadline"
@@ -492,16 +525,12 @@ def _llm_call(prompt: str, deadline: float | None = None,
     # resolve the format cache once: a hit is used to completion and
     # only a miss pays the probe margin inside the shared turn — a TTL
     # crossing between two reads must not split probe and body turns
-    cached = (_FMT_MODE
-              if _FMT_MODE == "schema"
-              or _FMT_MODE is not None
-              and time.monotonic() - _FMT_TS < _PROBE_RETRY_S
-              else None)
+    endpoint, model = _resolved_llm()
+    cached = _cached_format((endpoint, model))
     probe_due = cached is None
     margin = local_llm.PROBE_TURN_MIN_S if probe_due else 0.0
     turn_deadline = (deadline if deadline is not None
                      else time.monotonic() + TIMEOUT)
-    endpoint, model = _resolved_llm()
     downgrades = 0
     probe_err: dict = {}
     # a probe that reached the wire is accounted exactly once: either it
@@ -656,7 +685,10 @@ def _llm_call(prompt: str, deadline: float | None = None,
             # ladder ends at "plain" (no format to blame), and a plain-mode
             # rejection is the message's own failure.
             if status in (400, 404, 422) and fmt != "plain":
-                fmt = _FMT_MODE = _NEXT_FMT[fmt]
+                fmt = _NEXT_FMT[fmt]
+                entry = _format_cache_entry((endpoint, model))
+                _store_format_cache((endpoint, model), fmt,
+                                    entry[1] if entry is not None else time.monotonic())
                 downgrades += 1
                 continue
             _integrity_note(response, kind, probe, downgrades, err_out)

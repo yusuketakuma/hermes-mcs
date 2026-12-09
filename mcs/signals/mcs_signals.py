@@ -185,7 +185,8 @@ def _resolution(db, old, now, th, sig_cfg):
             if stype == "comm_concentration" and not causes:
                 count = db.execute(
                     "SELECT COUNT(*) FROM messages WHERE project_id=? "
-                    "AND posted_at_ts>=? AND posted_at_ts<?",
+                    "AND posted_at_ts>=? AND posted_at_ts<? "
+                    "AND body_state IS NOT 'deleted'",
                     (pid, now - th["conc_window_h"] * 3600, now)).fetchone()[0]
                 if count < th["conc_min_posts"]:
                     causes.append("volume_below_threshold")

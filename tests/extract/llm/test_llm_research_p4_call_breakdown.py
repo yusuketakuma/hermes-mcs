@@ -127,6 +127,7 @@ def test_format_downgrade_is_counted_on_the_answered_call(monkeypatch):
 
 
 def test_probe_is_counted_once_per_format_check(tmp_path, monkeypatch):
+    monkeypatch.setattr(extract_llm_provider, "_FMT_CACHE", {})
     monkeypatch.setattr(extract_llm, "_FMT_MODE", None)
     monkeypatch.setattr(extract_llm_provider, '_FMT_MODE', extract_llm._FMT_MODE)
     monkeypatch.setattr(extract_llm, "_FMT_TS", 0.0)
@@ -146,6 +147,7 @@ def test_probe_is_counted_once_per_format_check(tmp_path, monkeypatch):
     extract_llm.llm_extract("合成の本文", meta_out=first)
     extract_llm.llm_extract("合成の本文", meta_out=second)
     assert first["probe_runs"] == 1 and second["probe_runs"] == 0
+    monkeypatch.setattr(extract_llm_provider, "_FMT_CACHE", {})
     monkeypatch.setattr(extract_llm, "_FMT_MODE", None)
     monkeypatch.setattr(extract_llm_provider, '_FMT_MODE', extract_llm._FMT_MODE)
     db = _ledger(tmp_path)

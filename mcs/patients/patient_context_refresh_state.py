@@ -8,6 +8,7 @@ import math
 import re
 import time as time
 from error_codes import KNOWN_ERROR_CODES
+import fetch_job_kinds
 import writer_lock
 from writer_lock import acquire_run_lock as acquire_run_lock
 import local_llm
@@ -61,7 +62,7 @@ QUALITY_REPAIR_CANDIDATE = "patient_context_summary_quality_repair_candidate_v1"
 QUALITY_RETRY = "patient_context_summary_quality_retry_v1"
 
 
-QUALITY_CLAIM = "patient_context_summary_quality_claim"
+QUALITY_CLAIM = fetch_job_kinds.PATIENT_CONTEXT_SUMMARY_QUALITY_CLAIM
 
 
 QUALITY_SKIP = "patient_context_summary_quality_skipped_v1"
@@ -194,6 +195,8 @@ QUALITY_DETAIL_CODES = frozenset({
     # repairs
     "cloud_off", "repair_profile", "repair_budget", "repair_deadline", "repair_prompt_capacity",
     "repair_dispatch", "repair_evidence_held", "repair_slot_unknown", "repair_deferred",
+    "repair_local_wait", "repair_local_capacity", "repair_local_held",
+    "repair_other_spent", "repair_evidence_unresolved", "repair_headerless_work",
     # the save-time check
     "save_proof_unread", "save_proof_changed", "save_policy_changed", "save_receipt_invalid",
     "save_repair_unverified",
@@ -406,6 +409,21 @@ def _retire_cloud_scan_tx(ledger, pid, mid, source_key, source_sig):
         "AND json_extract(meta,'$.source_sig') IS ? AND json_type(meta,'$.provider')='object' "
         "AND json_extract(meta,'$.invalidated') IS NOT 1 END",
         (SCAN, CHUNK, pid, mid or None, source_key, source_sig))
+
+
+def _retire_local_unit_tx(ledger, pid, unit_key):
+    """Take the stored rows of one local source unit, which its checkpoint never moved past, out of every selection.
+
+    A local unit is free to run again. The rows stay as invalidated history until the unit's
+    next save replaces every row of its key (:func:`_save_source_chunk_tx`)."""
+    if not ledger.db.in_transaction:
+        raise RuntimeError("patient_context_source_transaction_required")
+    ledger.db.execute(
+        "UPDATE artifacts SET meta=json_set(meta,'$.invalidated',json('true')) "
+        "WHERE kind=? AND project_id=? AND " + current_meta_pred("meta", target=CURRENT_VERSION)
+        + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.unit_key') IS ? "
+        "AND json_type(meta,'$.provider') IS NULL AND json_extract(meta,'$.invalidated') IS NOT 1 END",
+        (CHUNK, pid, unit_key))
 
 
 def _save_source_chunk_tx(ledger, pid, mid, source_key, chunk_span, facts, meta):

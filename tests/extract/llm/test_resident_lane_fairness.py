@@ -1,4 +1,5 @@
 """A lane that serves patient context still gives extraction its turn."""
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -176,6 +177,50 @@ def test_scan_share_cap_returns_the_lane_to_extraction(monkeypatch, tmp_path):
     assert scans[1] >= 20.0 / extract_llm_resident._CONTEXT_SCAN_SHARE_CAP
 
 
+def _run_due_reprocess_backlog_lane(monkeypatch, tmp_path, lane):
+    """Run one scan lane against a large due reprocess-only semantic backlog."""
+    import mcs_util
+    from extract_testkit import _ledger
+
+    monkeypatch.setattr(mcs_util, "CONF_PATH", str(tmp_path / "config.json"))
+    db = _ledger(tmp_path)
+    payload = json.dumps({
+        "eligible": True, "notification_free": True, "reprocess_only": True})
+    db.db.executemany(
+        "INSERT INTO fetch_jobs(kind,project_id,message_id,payload,state,next_try,"
+        "created_at,updated_at) VALUES('semantic',1,?,?,'pending',-1,0,0)",
+        [(mid, payload) for mid in range(1, 1001)])
+    real_semantic_pending = extract_llm_resident._semantic_pending
+
+    def real_probes(module):
+        _semantic_reader(monkeypatch)
+        monkeypatch.setattr(module, "_open_resident_ledger", lambda _: db)
+        monkeypatch.setattr(module, "_semantic_pending", real_semantic_pending)
+
+    return [name for name, _, _ in _run_context_lane(
+        monkeypatch, tmp_path, lane, BUSY, prepare=real_probes)]
+
+
+@pytest.mark.parametrize("lane", ["3", "1"])
+def test_due_reprocess_only_backlog_keeps_completed_scan_units_to_bound(
+        monkeypatch, tmp_path, lane):
+    """A due backlog that cannot notify users is not fresh semantic work: completed scan
+    units still continue to the long-standing three-unit bound before extraction."""
+    events = _run_due_reprocess_backlog_lane(monkeypatch, tmp_path, lane)
+    assert events[:extract_llm_resident._CONTEXT_FIRST_TURNS] == (
+        ["context"] * extract_llm_resident._CONTEXT_FIRST_TURNS)
+    assert events[extract_llm_resident._CONTEXT_FIRST_TURNS:
+                  extract_llm_resident._CONTEXT_FIRST_TURNS + 2] == ["extract", "semantic"]
+
+
+def test_lane2_joins_context_scan_with_only_due_reprocess_backlog(monkeypatch, tmp_path):
+    """Lane 2's stricter join gate uses the same user-facing distinction, so reprocess-only
+    backlog does not keep it out of the night scan."""
+    events = _run_due_reprocess_backlog_lane(monkeypatch, tmp_path, "2")
+    assert events[0] == "extract"
+    assert "context" in events[:6]
+
+
 def test_lane2_resumes_a_carried_result_before_its_night_scan(monkeypatch, tmp_path):
     """At night lane 2 saves the result its extraction carried before it starts a scan."""
 
@@ -259,9 +304,12 @@ def _semantic_reader(monkeypatch, on=True):
     monkeypatch.setattr(extract_llm_resident, "load_config", lambda: cfg)
 
 
-def _job(db, *, next_try, kind="semantic"):
+def _job(db, *, next_try, kind="semantic", payload=None):
+    payload = json.dumps(payload if payload is not None else {
+        "eligible": True, "notification_free": False})
     db.db.execute("INSERT INTO fetch_jobs(kind,project_id,message_id,payload,state,next_try,"
-                  "created_at,updated_at) VALUES(?,1,1,'{}','pending',?,0,0)", (kind, next_try))
+                  "created_at,updated_at) VALUES(?,1,1,?,'pending',?,0,0)",
+                  (kind, payload, next_try))
 
 
 def test_context_backlog_probes_read_real_extraction_and_semantic_rows(tmp_path, monkeypatch):
@@ -303,10 +351,70 @@ def test_context_backlog_probes_read_real_extraction_and_semantic_rows(tmp_path,
         db.db.execute("UPDATE fetch_jobs SET next_try=0 WHERE kind='semantic'")
         assert module._semantic_pending(db, due_only=True) is True
         assert module._context_priority_pending(db, **nothing) is True
+        db.db.execute("DELETE FROM fetch_jobs")
+        _job(db, next_try=0, payload={
+            "eligible": True, "notification_free": True, "reprocess_only": True})
+        assert module._semantic_pending(db, due_only=True) is False
+        assert module._semantic_pending(db, due_only=False) is False
+        assert module._context_priority_pending(db, **nothing) is False
+        assert module._lane2_context_eligible(db, **nothing) is True
+        db.db.execute("DELETE FROM fetch_jobs")
+        _job(db, next_try=0, kind="extract_qc")
+        assert module._semantic_pending(db, due_only=True) is False
+        assert module._lane2_context_eligible(db, **nothing) is True
+        db.db.execute("DELETE FROM fetch_jobs")
+        _job(db, next_try=0)
         # semantic jobs no feature reads stay queued unrun: they are not work for the lane
         _semantic_reader(monkeypatch, on=False)
         assert module._semantic_pending(db, due_only=False) is False
         assert module._lane2_context_eligible(db, **nothing) is True
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("skip,expected", [
+    ("backlog_reserved", True), ("daily_budget", True), ("circuit_open", True),
+    ("review_held", False), ("disabled", False), ("not_configured", False), (None, False)])
+def test_lane2_separates_waiting_qc_from_qc_the_drain_can_finish(tmp_path, monkeypatch, skip, expected):
+    """Lane 2 ignores QC only for the preflight skips that make the drain leave it queued."""
+    import mcs_util
+    from extract_testkit import _ledger
+
+    cfg = {"semantic": {"mode": "assist", "project_ids": [1], "extract_qc": "annotate",
+                        "daily_request_budget": 10}}
+    monkeypatch.setattr(mcs_util, "CONF_PATH", str(tmp_path / "config.json"))
+    monkeypatch.setattr(extract_llm_resident, "load_config", lambda: cfg)
+    monkeypatch.setattr(extract_llm_resident.semantic_jev_window, "jev_preflight_skip",
+                        lambda ledger, scfg, *, lane: skip)
+    db = _ledger(tmp_path)
+    try:
+        _job(db, next_try=0, kind="extract_qc")
+        assert extract_llm_resident._lane2_context_eligible(db) is expected
+    finally:
+        db.close()
+
+
+def test_lane2_ignores_only_qc_that_waits_for_the_backlog_budget(tmp_path, monkeypatch):
+    """A pending QC row keeps lane 2 out while Jev has backlog budget, but not after that
+    budget is exhausted; a semantic job with local work still takes priority either way."""
+    import mcs_util
+    import semantic_jev
+    from extract_testkit import _ledger
+
+    cfg = {"semantic": {"mode": "assist", "project_ids": [1], "extract_qc": "annotate",
+                        "daily_request_budget": 10}}
+    monkeypatch.setattr(mcs_util, "CONF_PATH", str(tmp_path / "config.json"))
+    monkeypatch.setattr(extract_llm_resident, "load_config", lambda: cfg)
+    monkeypatch.setattr(semantic_jev, "api_key", lambda root=None: "synthetic")
+    module = extract_llm_resident
+    db = _ledger(tmp_path)
+    try:
+        _job(db, next_try=0, kind="extract_qc")
+        assert module._lane2_context_eligible(db) is False
+        db.artifact_add('semantic_usage', '{}', meta={'jev_requests': 9})
+        assert module._lane2_context_eligible(db) is True
+        _job(db, next_try=0)
+        assert module._lane2_context_eligible(db) is False
     finally:
         db.close()
 

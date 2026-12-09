@@ -123,7 +123,7 @@ _RUNTIME_STATE.update({
     'extract_llm_call_context': frozenset({'_CALL_NOTES', '_SLOT_OVERRIDE'}),
     'extract_llm_engine': frozenset({'HOME', '_CALL_NOTES', '_DEFERRED'}),
     'extract_llm_prepare': frozenset({'HOME', '_LEFT_ESTIMATE'}),
-    'extract_llm_provider': frozenset({'HOME', '_CALL_NOTES', '_DEFERRED', '_FMT_MODE', '_FMT_TS'}),
+    'extract_llm_provider': frozenset({'HOME', '_CALL_NOTES', '_DEFERRED', '_FMT_MODE', '_FMT_TS', '_FMT_CACHE', '_FMT_TARGET'}),
     'extract_llm_resident': frozenset({'CONF_PATH', 'DB', 'HOME', '_LOADED_SOURCE_DIGESTS', '_LOADED_SOURCE_PATHS', '_RESIDENT_FENCE_LOST', '_RESIDENT_SOURCE_ROOT'}),
     'extract_llm_runner': frozenset({'_CALL_NOTES', '_DEFERRED', '_INHERIT_ADM', '_WRITER_STATE'}),
     'extract_llm_selection': frozenset({'HOME', '_FOCUS', '_INHERIT_ADM', '_LEFT_ESTIMATE'}),
@@ -256,29 +256,19 @@ def loaded_source_contract():
 
 
 def _cloud_contract(cfg):
+    """The semantic cloud send contract: each provider's model and profiles, or None
+    while the configuration plans no semantic cloud route.
+
+    The mode, the keys, the facility review and the project scope only decide
+    whether a unit goes to the cloud, so switching them keeps an approval; a
+    changed model, profile or provider choice asks for a new one. Identity must
+    agree outside the worker; only route_open may send."""
     import cloud_policy
     import cloud_profile_contract
-    # Contract identity must agree outside the worker; only route_open may send.
-    if not cloud_policy.semantic_planned(cfg if isinstance(cfg, dict) else {}):
+    cfg = cfg if isinstance(cfg, dict) else {}
+    if not cloud_policy.semantic_planned(cfg):
         return None
-    block = cfg.get("cloud_llm") if isinstance(cfg, dict) else None
-    _, errors = cloud_policy.cloud_config(cfg)
-    if errors or isinstance(block, dict) and block.get("mode") in ("off", "dry_run"):
-        return None
-    settings, errors = cloud_policy.resolve_settings(cfg)
-    if errors or settings["mode"] in ("off", "dry_run"):
-        return None
-    if not cloud_policy.selected_key(cfg=cfg):
-        return None
-    contract = {key: settings[key] for key in ("mode", "routes", "project_ids", "exclude_project_ids", "model", "provider", "provider_order")}
-    profiles = {}
-    for purpose in ("backlog", "quality_repair"):
-        selection, errors = cloud_profile_contract.resolve_profile(cfg, route="semantic_backlog", purpose=purpose)
-        if errors or selection is None:
-            return None
-        profiles[purpose] = dict(selection)
-    contract["profiles"] = profiles
-    return contract
+    return cloud_profile_contract.configured_contract(cfg, route="semantic_backlog")
 
 
 # Extract settings that only select which work runs, never how a fact is read.

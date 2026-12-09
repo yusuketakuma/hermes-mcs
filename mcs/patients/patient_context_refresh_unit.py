@@ -104,6 +104,7 @@ class _Unit:
         self.takeover = takeover
         self.cloud_requested = cloud_requested
         self.quality_required = quality_required
+        self.summary_input_key = (claim.generation_plan or {}).get('quality_input_key')
         self.cloud_settings = cloud_settings
         self.cloud_selection = cloud_selection
         self.result = None
@@ -153,7 +154,7 @@ class _Unit:
         self.cloud_input = cloud_input
         self.scan_input = None
 
-        # Set when a quality repair, which only the cloud makes, waits for a context child.
+        # Set when a source repair the cloud began waits for a context child to continue it.
         self.repair_waits = False
         # The gate at which the last quality step stopped (observation only; never persisted).
         self.quality_detail = None
@@ -174,11 +175,18 @@ class _Unit:
 
     def quality_step(self, *args, **kwargs):
         """Audit under this unit's cloud mode: a local lane, the takeover included, never sends a
-        repair, which is deferred as with the cloud off. Only where the takeover turned the cloud
-        off (a child would make the repair) does the pass report a wait for a child."""
+        repair. Where the cloud is not on, a source repair the cloud has not begun is made by the
+        local LLM, unless the reason the cloud is off is one to wait for, read as a scan reads it
+        (``cloud_off``). A repair the cloud began is deferred as with the cloud off; only where
+        the takeover turned the cloud off (a child would continue it) does the pass report a wait
+        for a child."""
+        local_repair = None
+        if self.mode != "on":
+            local_repair = "wait" if self.cloud_off(False, False)[0] == "defer" else "local"
         with patient_context_refresh_state.capture_quality_detail() as detail:
             try:
-                status, value = patient_context_quality_controller._quality_step(*args, cloud_mode=self.mode, **kwargs)
+                status, value = patient_context_quality_controller._quality_step(
+                    *args, cloud_mode=self.mode, local_repair=local_repair, local_admit=self.local_admit, **kwargs)
             except Exception as exc:
                 patient_context_refresh_state.record_quality_detail(
                     "deadline" if patient_context_refresh_state.time.monotonic()
@@ -744,7 +752,9 @@ def _open_unit(ledger, cfg, claim, *, now, workday_id, deadline, admit, complete
         # cloud off; the snapshot keeps its cloud route, so the unit's cloud work still counts.
         mode, off_reason = "off", "cloud_worker_unavailable"
     cloud_requested = bool(snapshot["route"]["provider"])
-    quality_required = patient_context_quality_receipts._summary_quality_required(ledger.db, pid, snapshot)
+    planned_quality = (claim.generation_plan or {}).get('quality_required') if lane == 'A' else None
+    quality_required = (planned_quality if planned_quality is not None else
+                        patient_context_quality_receipts._summary_quality_required(ledger.db, pid, snapshot))
     cloud_settings = cloud_inference.resolve_cloud_settings(cfg) if mode in ("on", "shadow", "dry_run") else None
     cloud_selection = None
     if cloud_settings is not None:

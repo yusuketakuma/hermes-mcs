@@ -61,6 +61,16 @@ def test_discord_literal_keeps_mentions_and_urls_verbatim():
     assert out == "<@123> と <@&45> 参照 https://example.invalid/a_b*c 終わり＊"
 
 
+@pytest.mark.parametrize("raw,expected", [
+    ("https://e.invalid/a[x]", "https://e.invalid/a［x］"),
+    ("https://e.invalid/a|x", "https://e.invalid/a｜x"),
+])
+def test_discord_literal_stops_url_before_markup_delimiter(raw, expected):
+    out = present_discord.literal(raw)
+    assert out == expected
+    assert len(out) == len(raw)
+
+
 def test_discord_literal_only_escapes_line_leading_markers():
     assert present_discord.literal("a-b > c # d") == "a-b > c # d"
     assert present_discord.literal("\t- x") == "\t－ x"

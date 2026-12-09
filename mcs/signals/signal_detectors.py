@@ -165,6 +165,7 @@ def _comm_concentration(db, now, th, sig_cfg):
         """SELECT m.project_id, COUNT(*) FROM messages m
            JOIN patients p ON p.project_id=m.project_id
            WHERE m.posted_at_ts >= ? AND m.posted_at_ts < ?
+             AND m.body_state IS NOT 'deleted'
              AND COALESCE(p.is_archived,0)=0
            GROUP BY m.project_id HAVING COUNT(*) >= ?""",
         (now - th["conc_window_h"] * 3600, now,

@@ -33,6 +33,8 @@ _CATEGORY_LABEL = {
 
 
 _LIMITATION_NOTICE = "要約対象外の情報があります。MCS原文を確認してください。"
+# An empty claim list whose one repair is spent is committed NEEDS_REVIEW with this reason.
+EMPTY_SUMMARY_LIMITATION = "要約を作成できなかったため内容は未確認です（MCS原文確認）"
 
 
 def summary_limitations(summary: dict) -> list[str]:
@@ -41,6 +43,7 @@ def summary_limitations(summary: dict) -> list[str]:
                for label in _CATEGORY_LABEL.values()}
     allowed.add(OVERSIZE_LIMITATION)
     allowed.add(OUTPUT_OVERLONG_LIMITATION)
+    allowed.add(EMPTY_SUMMARY_LIMITATION)
     lines = []
     for item in summary.get("code_limitations") or []:
         if isinstance(item, str) and (item in allowed or re.fullmatch(

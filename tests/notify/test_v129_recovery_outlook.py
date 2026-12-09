@@ -65,6 +65,8 @@ def test_health_shows_the_report_and_an_over_budget_read_is_unknown(tmp_path, mo
     assert out["parts"]["held"]["part_budget_exceeded"] == 1
     monkeypatch.setattr(notify_recovery_guidance, "part_hold_report",
                         lambda _db: (_ for _ in ()).throw(RuntimeError("observation_limit")))
-    assert health_report.part_holds_health(db.db, 6.0) == {
-        "status": "unknown", "observed_at": 6.0, "reason": "observation_limit"}
+    report = health_report.part_holds_health(db.db, 6.0)
+    observation = report.pop("observation")
+    assert report == {"status": "unknown", "observed_at": 6.0, "reason": "observation_limit"}
+    assert observation["phase"] == "connection_setup"
     db.close()

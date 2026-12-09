@@ -27,6 +27,7 @@ from extract_llm_context import (
     _chunk_context,
     _context_contract,
     _context_contracts,
+    _guard_superseded_request,
     _medication_reference_current,
     _pending_context_frame,
     _pending_superseded_scan,
@@ -341,18 +342,14 @@ def _prepare_jobs(ledger, rows, target, prefilter: bool, *, allow_cloud=True,
             if rebuild_state in local_rebuild.RUNNABLE:
                 r["_local_rebuild"] = unit
         # Read-only recognition before any owned/provider state is restored:
-        # pending work that is entirely retired-generation becomes an
-        # independent current-contract local attempt. Its financial guard
-        # runs at dispatch against the exact prompt; paid ownership rows
-        # stay untouched and never route this attempt back to cloud.
+        # pending work that is retired-generation (apart from this attempt's
+        # own current local checkpoints) becomes an independent
+        # current-contract local attempt, whatever its piece count. Its
+        # financial guard runs on every exact prompt it sends; paid ownership
+        # rows stay untouched and never route this attempt back to cloud.
         superseded = rebuild_state is None and _pending_superseded_scan(ledger.db, r)
         if superseded:
             r["_superseded_local"] = True
-            if len(plan_chunks(r["body_text"], _CHUNK_SIZE)) > 1:
-                # The migrated contract covers a single-leaf current
-                # request; multi-piece bodies keep the superseded hold.
-                block("prepare_context_load_superseded")
-                continue
         mode = "off" if superseded or rebuild_state is not None else (
             _cloud_mode(ledger, cfg, "reextract", r["project_id"])
             if allow_cloud and _cloud_reextract(ledger, r, background=background) else "off")
@@ -436,7 +433,8 @@ def _prepare_jobs(ledger, rows, target, prefilter: bool, *, allow_cloud=True,
         stage = "load"
         try:
             # A superseded cohort never resumes its retired frames: the
-            # current-contract frame is prepared fresh below, exactly once.
+            # current-contract frame is prepared below (an interrupted attempt
+            # gets the same immutable frame back, so its checkpoints resume).
             frame = None if r.get("_superseded_local") else _pending_context_frame(
                 ledger.db, r, attempt=attempt, enabled=enabled)
             if frame is None:
@@ -450,22 +448,20 @@ def _prepare_jobs(ledger, rows, target, prefilter: bool, *, allow_cloud=True,
                 frame_guard = None
                 if superseded:
                     # Candidate build -> financial guard -> persist the same
-                    # candidate: the guard sees the exact prompt this frame
-                    # will serve, composed by the engine's own builder.
+                    # candidate: the guard sees every exact first prompt this
+                    # frame will serve, composed by the engine's own builder.
                     def frame_guard(frame_doc):
                         bound = {**r, "_frame": frame_doc}
-                        cloud_inference.guard_reextract_local(
-                            ledger, cfg,
-                            extract_llm_engine.first_request_prompt(
+                        _guard_superseded_request(
+                            ledger, cfg, r,
+                            extract_llm_engine.first_request_prompts(
                                 r["body_text"], context=frame_doc["text"],
                                 hints=hints,
                                 medication_hints=frame_doc.get("medication_hints"),
                                 references=frame_doc.get("refs"), feedback=None,
-                                posted_at=r["posted_at"]),
-                            project_id=r["project_id"], message_id=r["message_id"],
-                            unit_key=str(r["message_id"]), owner={},
-                            input_binding=_chunk_context(
-                                bound, frame_doc["text"], checkpoint=True))
+                                posted_at=r["posted_at"],
+                                chunk_size=_saved_chunk_size(ledger.db, bound, frame_doc["text"])),
+                            _chunk_context(bound, frame_doc["text"], checkpoint=True))
                 frame = extraction_context.prepare(ledger, r, model=r["_target"][1],
                     contract=_context_contract(), attempt=attempt, enabled=enabled, base_context=base,
                     version=EXTRACT_VERSION, medication_hints=medication_hints,
@@ -524,7 +520,7 @@ def _plan_units(claimed: list, batch_k: int) -> list:
         # envelope.
         # an approved local rebuild takes the single lane so every dispatch re-proves its permit
         if batch_k >= 2 and r.get("_cloud_mode") != "on" and qc is None and not r["thin_src"] \
-                and r.get("_local_rebuild") is None \
+                and r.get("_local_rebuild") is None and not r.get("_superseded_local") \
                 and ctx is None and not saved \
                 and r["_chunk_size"] == _CHUNK_SIZE \
                 and len(plan_chunks(r["body_text"], _CHUNK_SIZE)) <= 1:

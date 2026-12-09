@@ -102,7 +102,7 @@ REVIEWED = {
     'extract': 'be5cf27c4cb957190036235be962df91a8f66437fd00e310441490869596ea70',
     'extract_evidence_checks': 'be01bb9ca3054380fa511c23e9e883bfc8adda7d9720a675afb17b49f1afa6e3',
     'extract_field_validator': '9bab54c69bd6edfbc469b7ee0f12b77afbc8d9b98fba38effd058778c96c7d0b',
-    'extract_llm_engine': 'b08da6c23060391ccb8d4385d9005840c3cc6be8c93dc00c15b8e28503c63086',
+    'extract_llm_engine': 'fe672e8621d309e7b6500b07b9007236936c76c40cfc610520dc4584a1dccc0d',
     'extract_llm_prompts': 'b1ebb8c8536db15e6d87918526bb9893e595cb02c14cf4b971fac33d071d5ba1',
     'extract_med_grounding': '1a00db7c4de9708a15aa09cd180b9520205e2025f64d1d88bf79b6f913eee5c3',
     'extract_quality': 'b0c67353cc29d76f51c5a819807aa5f338cd6795dbf056ee7c3cd789a188becd',
@@ -130,8 +130,8 @@ REVIEWED = {
 PINNED = {
     ('local_llm', 'chat'): 'b9091da6506a2566dc6adb7a78632c592fbde7fe5ed31d595905f31847924b27',
     ('local_llm', 'probe_format'): 'b7906fa2f594974f1e930a2e289da7d0ed4041d55927d846d9d6fc2ca2925419',
-    ('extract_llm_provider', '_llm_call'): 'e31f6756c3eecde4ef05b184d966c7f8bb8dd86e732318d4876c383c64468681',
-    ('extract_llm_provider', '_probe_format'): '56cf8e0502bbdc4b7ca16ec648d80209937ae5f101f5865ffa482f9a2efe394e',
+    ('extract_llm_provider', '_llm_call'): 'b204c03d33e78fbde5f3d5c5022de463482b3f993fc587b30a2c0345e984b78f',
+    ('extract_llm_provider', '_probe_format'): 'bed1c7a4510db18026fe67e55570795a506c19b683ca1ec1c453c5269f4a9fc6',
     ('mcs_util', 'json_object'): '47c9893fcfc1df06d2d1c77b5a4ca166f1eaf0b6d753b9de5417a3ccfcc379c6',
     ('extract_llm_source_contract', '_rule_hints'): 'b54446d3f1d322a060e236f42c4918b83c58469a53b054ca5bfed82cd3ac3354',
 }

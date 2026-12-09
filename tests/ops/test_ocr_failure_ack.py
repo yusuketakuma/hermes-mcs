@@ -3,6 +3,7 @@ import copy
 import json
 import os
 import sqlite3
+import time
 from types import SimpleNamespace
 import uuid
 
@@ -12,8 +13,10 @@ import attachment_ocr as ocr
 import attachment_ocr_ack as ack
 import ocr_health
 import health_watch
+import local_backup
 import ocr_failure_ack as operator
 from common_testkit import make_ledger
+from mcs_util import canonical
 from extract_testkit import _message
 from test_attachment_ocr_health import CFG, _health, _status
 
@@ -90,7 +93,7 @@ def test_replay_never_reacknowledges_new_failure_or_creates_backup(case):
     first = operator.apply(case.root, req)
     second = operator.apply(case.root, copy.deepcopy(req))
     assert second['replayed'] and second['acknowledgement_ids'] == first['acknowledgement_ids']
-    assert len(list(case.data.glob('ocr_alert_acknowledgements/*/before-*.db'))) == 1
+    assert len(list(case.data.glob('backups/op-ocr_ack-*.db'))) == 1
     with pytest.raises(ValueError, match='command_id_conflict'):
         operator.apply(case.root, {**req, 'reason': '別の合成理由'})
     case.ledger.artifact_add(ocr.KIND, json.dumps(case.doc), project_id=1, message_id=1,
@@ -158,7 +161,7 @@ def test_transaction_failure_is_atomic_and_removes_backup(case):
         operator.apply(case.root, req)
     assert not case.ledger.artifacts(ack.KIND)
     assert not case.db.execute('SELECT 1 FROM command_receipts').fetchone()
-    assert list(case.data.glob('ocr_alert_acknowledgements/*/before-*.db')) == []
+    assert list(case.data.glob('backups/op-ocr_ack-*.db')) == []
 
 
 def test_stale_plan_after_backup_removes_the_copy(case, monkeypatch):
@@ -176,16 +179,16 @@ def test_stale_plan_after_backup_removes_the_copy(case, monkeypatch):
     with pytest.raises(ValueError, match='stale_plan'):
         operator.apply(case.root, req)
     assert not case.ledger.artifacts(ack.KIND)
-    assert list(case.data.glob('ocr_alert_acknowledgements/*/before-*.db')) == []
+    assert list(case.data.glob('backups/op-ocr_ack-*.db')) == []
 
 
 def test_low_disk_rejects_before_creating_backup(case, monkeypatch):
     req = request(case)
-    monkeypatch.setattr(operator.shutil, 'disk_usage', lambda _path: SimpleNamespace(free=0))
+    monkeypatch.setattr(local_backup.shutil, 'disk_usage', lambda _path: SimpleNamespace(free=0))
     with pytest.raises(ValueError, match='backup_disk_low'):
         operator.apply(case.root, req)
     assert not case.ledger.artifacts(ack.KIND)
-    assert list(case.data.glob('ocr_alert_acknowledgements/*/before-*.db')) == []
+    assert list(case.data.glob('backups/op-ocr_ack-*.db')) == []
 
 
 def test_interruption_after_commit_keeps_the_committed_backup(case, monkeypatch):
@@ -218,7 +221,7 @@ def test_interruption_after_commit_keeps_the_committed_backup(case, monkeypatch)
     monkeypatch.setattr(operator.sqlite3, 'connect', connect)
     with pytest.raises(KeyboardInterrupt):
         operator.apply(case.root, req)
-    backups = list(case.data.glob('ocr_alert_acknowledgements/*/before-*.db'))
+    backups = list(case.data.glob('backups/op-ocr_ack-*.db'))
     assert len(backups) == 1
     assert case.db.execute('SELECT 1 FROM command_receipts WHERE command_id=?',
                            (req['command_id'],)).fetchone()
@@ -233,13 +236,52 @@ def test_cli_reports_low_backup_disk_without_a_copy(case, monkeypatch, tmp_path,
     req = request(case)
     plan_path = tmp_path / 'plan.json'
     plan_path.write_text(json.dumps(req['plan']))
-    monkeypatch.setattr(operator.shutil, 'disk_usage', lambda _path: SimpleNamespace(free=0))
+    monkeypatch.setattr(local_backup.shutil, 'disk_usage', lambda _path: SimpleNamespace(free=0))
     rc = operator.main(['--root', str(case.root), 'apply', '--plan', str(plan_path),
                         '--command-id', req['command_id'], '--actor', req['actor'],
                         '--reason', req['reason'], '--confirm-human'])
     assert rc == 2
     assert json.loads(capsys.readouterr().out) == {'outcome': 'rejected', 'error': 'backup_disk_low'}
-    assert list(case.data.glob('ocr_alert_acknowledgements/*/before-*.db')) == []
+    assert list(case.data.glob('backups/op-ocr_ack-*.db')) == []
+
+
+def test_backup_stays_under_the_given_root_and_is_pruned_after_retention(case, monkeypatch, tmp_path):
+    default = tmp_path / 'default-backups'
+    monkeypatch.setattr(local_backup, 'BACKUP_DIR', str(default))
+    req = request(case)
+    receipt = operator.apply(case.root, req)
+    copy_path = case.data / receipt['backup']
+    assert receipt['backup'].startswith('backups/op-ocr_ack-') and copy_path.is_file()
+    assert not default.exists()
+    old = time.time() - local_backup.OPERATION_BACKUP_KEEP_S - 60
+    os.utime(copy_path, (old, old))
+    assert local_backup.prune_operation_backups(str(case.data / 'ledger.db'),
+                                                backup_dir=str(case.data / 'backups')) == 1
+    assert not copy_path.exists()
+    replay = operator.apply(case.root, req)   # the receipt still verifies without its copy
+    assert replay['replayed'] and replay['receipt_state'] == 'saved'
+    assert replay['acknowledgement_ids'] == receipt['acknowledgement_ids']
+
+
+def test_receipts_naming_the_old_per_command_copy_still_verify_and_replay(case):
+    req = request(case)
+    receipt = operator.apply(case.root, req)
+    body = {key: value for key, value in receipt.items() if key not in ('receipt_state', 'replayed')}
+    assert ack.valid_receipt(body)
+    old = {**body, 'backup': f"ocr_alert_acknowledgements/{req['command_id']}/before-ab_1-x.db"}
+    assert ack.valid_receipt(old)
+    for wrong in (f"ocr_alert_acknowledgements/{uuid.uuid4()}/before-ab.db",
+                  'backups/op-notification_cancel-20261209-000000-ab.db',
+                  'backups/before-ab.db', 'backups/op-ocr_ack-20261209-000000-a/b.db',
+                  str(case.data / receipt['backup'])):
+        assert not ack.valid_receipt({**body, 'backup': wrong})
+    with case.db:
+        case.db.execute('UPDATE command_receipts SET receipt_json=? WHERE command_id=?',
+                        (canonical(old).decode(), req['command_id']))
+    (case.data / 'ocr_alert_acknowledgements' / req['command_id'] / 'receipt.json').unlink()
+    replay = operator.apply(case.root, req)
+    assert replay['replayed'] and replay['receipt_state'] == 'saved'
+    assert replay['backup'] == old['backup']
 
 
 def test_receipt_copy_failure_reports_applied_and_replays_only_copy(case, monkeypatch):
@@ -253,7 +295,7 @@ def test_receipt_copy_failure_reports_applied_and_replays_only_copy(case, monkey
     second = operator.apply(case.root, req)
     assert second['replayed'] and second['receipt_state'] == 'saved'
     assert len(case.ledger.artifacts(ack.KIND)) == 1
-    assert len(list(case.data.glob('ocr_alert_acknowledgements/*/before-*.db'))) == 1
+    assert len(list(case.data.glob('backups/op-ocr_ack-*.db'))) == 1
 
 
 def test_external_receipt_after_db_rewind_blocks_automatic_reapply(case):
