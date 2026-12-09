@@ -50,7 +50,8 @@
 - Hermes モード（`runtime_mode` 未指定/`hermes`）では、Slack/Discord の対話カード
   addon は Hermes が接続済みの client と interaction だけを使う。Discord SDK は必要な関数内で遅延 import し、独自 Bot・token 取得・
   REST 接続は行わない。`asyncio` の許可は待機・ローカル I/O の thread 移譲・
-  cancellation に限定する
+  cancellation に限定する。Hermes モードの依存導入では推移的依存に
+  ハッシュ照合がなく、対応は次の版以降で決める（standalone は上記の SHA256 照合）
 - `runtime_mode=standalone` では `adapters/{slack,discord}/standalone.py` が
   `deployment/requirements-standalone.txt` の固定版公式 SDK（`~/.mcs/venv`。導入は `requirements-standalone.lock` の SHA256 と照合）で
   Slack/Discord に接続する。トークンはroot配下の私有JSON（優先）または `.env`（0600）からのみ読み、

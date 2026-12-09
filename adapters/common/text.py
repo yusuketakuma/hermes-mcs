@@ -12,7 +12,7 @@ from . import forms
 
 # kept verbatim: runner footer mentions (pings stay off via
 # allowed_mentions) and URLs (a substitution would break the link)
-_MD_KEEP = re.compile(r"(<@[!&]?\w+>|https?://\S+)")
+_MD_KEEP = re.compile(r"(<@[!&]?\w+>|https?://[^\s<>\[\]|`\\]+)")
 # same-length look-alikes, so escaping never moves a text budget
 _MD_INLINE = str.maketrans("*_~|`[]<\\", "＊＿～｜｀［］＜＼")
 _MD_LINE = re.compile(r"^([ \t]*)(?:(\d+)\.|([#>+-]))", re.M)
