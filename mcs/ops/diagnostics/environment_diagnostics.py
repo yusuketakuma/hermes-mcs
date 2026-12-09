@@ -210,7 +210,7 @@ def _extract_qc_requested(cfg: dict) -> bool:
 
 
 def _qc_remedy(cause: str, key_present: bool, *, local=False) -> str:
-    """The step that turns semantic on for the cause semantic_policy.off_cause names."""
+    """The step that makes requested extract QC active for an off cause or Jev problem."""
     if local:
         if cause == "invalid":
             return "semantic の設定の問題（このチェックの問題・注意を参照）を直してください"
@@ -226,8 +226,23 @@ def _qc_remedy(cause: str, key_present: bool, *, local=False) -> str:
         # an explicit off is never overridden by a key; an explicit mode needs a scope and a budget
         return (f"{key}semantic.mode を off 以外に変更し、semantic.project_ids と"
                 " 0 より大きい semantic.daily_request_budget を設定してください")
+    if cause == "disabled":
+        return "0 より大きい semantic.daily_request_budget を設定してください"
     return ("TYPESAFE_API_KEYを登録してください。semantic.mode を設定する場合は、"
             "semantic.project_ids と 0 より大きい semantic.daily_request_budget も設定してください")
+
+
+def _qc_jev_problem(scfg: dict, key_present: bool) -> str | None:
+    """Why an explicitly requested Jev QC annotation cannot run, or None."""
+    if scfg.get("judge") == "local":
+        return None
+    if scfg.get("jev_held") is True:
+        return "review_held"
+    if not key_present:
+        return "no_key"
+    if scfg.get("daily_request_budget", 0) <= 0:
+        return "disabled"
+    return None
 
 
 def jev_notice(cfg: dict, root) -> str | None:
@@ -384,17 +399,23 @@ def check_environment(cfg: dict, *, paths: service_management.ServicePaths,
                     d + "/" for d in mcs_runtime.GATEWAY_SOURCE_DIRS)
                 + "）が稼働中のサービスより新しくなっています。"
                 "`hermes gateway restart`で新しいプログラムを読み込んでください")
-    from semantic_policy import off_cause
+    from semantic_policy import off_cause, runtime_config
     jev_key_present = bool(mcs_util.private_env_value("TYPESAFE_API_KEY", paths.root))
     cause = off_cause(cfg, key_present=jev_key_present, root=paths.root)
-    if cause is None and not jev_key_present and (cfg.get("semantic") or {}).get("judge") != "local":
+    scfg, _semantic_errors = runtime_config(cfg, root=paths.root)
+    block = cfg.get("semantic") if isinstance(cfg.get("semantic"), dict) else {}
+    qc_requested = _extract_qc_requested(cfg)
+    explicit_mode = isinstance(block, dict) and "mode" in block
+    if (cause is None and not jev_key_present and block.get("judge") != "local"
+            and explicit_mode and not qc_requested):
         # newly diagnosed private-dotenv rule: a warning, so an older updater baseline never sees a new error
         warnings.append("意味解析は有効ですが、TYPESAFE_API_KEYを"
                         "取得できません。外部解析の認証情報を設定してください。エラーコード: "
                         "no_api_key")
-    elif cause is not None and _extract_qc_requested(cfg):
-        warnings.append("抽出の監査注記（semantic.extract_qc=annotate）は、意味解析が無効のため作成されません。"
-                        f"使う場合は{_qc_remedy(cause, jev_key_present, local=(cfg.get('semantic') or {}).get('judge') == 'local')}。エラーコード: extract_qc_inactive")
+    qc_problem = cause or (_qc_jev_problem(scfg, jev_key_present) if qc_requested else None)
+    if qc_requested and qc_problem is not None:
+        warnings.append("抽出の監査注記（semantic.extract_qc=annotate）は作成されません。"
+                        f"使う場合は{_qc_remedy(qc_problem, jev_key_present, local=block.get('judge') == 'local')}。エラーコード: extract_qc_inactive")
     warnings.extend(cloud_setting_warnings(cfg, paths.root))
     labels = launch_agents_to_check(cfg) if paths.platform == "darwin" else []
     if labels:

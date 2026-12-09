@@ -419,7 +419,7 @@ def test_small_reservation_primitive_needs_no_semantic_job(tmp_path):
     db.close()
 
 
-def test_jev_key_based_auto_assist_defaults_to_all_and_hard_cap_but_preserves_explicit_off():
+def test_omitted_mode_defaults_to_all_and_hard_cap_but_preserves_explicit_off():
     cfg, errors = semantic_policy.semantic_config({}, key_present=True)
     assert not errors and cfg["mode"] == "assist"
     assert cfg["daily_request_budget"] == jev.DAILY_REQUEST_LIMIT == 10000 and cfg["project_ids"] is None

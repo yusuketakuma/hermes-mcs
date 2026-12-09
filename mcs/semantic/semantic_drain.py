@@ -704,21 +704,14 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                 # Selection ran without the writer lock. Re-read the full job
                 # and its live admission before any transition or model call.
                 import cloud_policy
-                import cloud_inference
                 fresh = ledger.db.execute('SELECT * FROM fetch_jobs WHERE job_id=?',
                                           (job['job_id'],)).fetchone()
                 live_cfg = load_config(cfg_path) if cfg_path is not None else load_config()
-                live_settings = cloud_inference.resolve_cloud_settings(live_cfg)
-                live_scfg, live_errors = runtime_config(live_cfg)
                 project = job['project_id']
-                if (time.monotonic() >= deadline or fresh is None or tuple(fresh) != tuple(job) or live_errors
-                        or live_scfg['mode'] == 'off' or live_settings['mode'] != 'on'
-                        or 'semantic_backlog' not in live_settings['routes']
-                        or not cloud_policy.route_open("semantic_backlog", live_settings)
-                        or not cloud_policy.selected_key()
-                        or live_settings['project_ids'] is not None and project not in live_settings['project_ids']
-                        or project in live_settings['exclude_project_ids']
-                        or live_scfg['project_ids'] is not None and project not in live_scfg['project_ids']
+                admission = semantic_transport.cloud_lane_admission(
+                    live_cfg, lane='backlog', project_id=project)
+                if (time.monotonic() >= deadline or fresh is None or tuple(fresh) != tuple(job)
+                        or not admission.open
                         or not cloud_policy.history_target_ready(ledger.db, project, job['message_id'])
                         or not mutation.get('cloud_snapshots', {}).get(job['job_id'])
                         or mutation['cloud_snapshots'][job['job_id']] != _cloud_selection_identity(

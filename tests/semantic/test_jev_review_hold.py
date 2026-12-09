@@ -78,10 +78,10 @@ def test_a_hold_never_builds_a_jev_client(home, monkeypatch):
         db.close()
 
 
-def test_omitted_mode_stays_off_under_a_hold(home):
+def test_omitted_mode_runs_locally_under_a_hold(home):
     _review(home, ["anthropic"])
     scfg, _ = semantic_policy.semantic_config({}, key_present=True)
-    assert scfg["mode"] == "off" and scfg["jev_held"] is True
+    assert scfg["mode"] == "assist" and scfg["jev_held"] is True
 
 
 def test_cloud_backlog_route_follows_its_own_approval(home):

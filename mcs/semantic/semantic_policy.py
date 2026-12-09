@@ -120,10 +120,11 @@ def semantic_config(cfg: dict, *, key_present=False, root=None,
     jobs run with the skip reason ``semantic_jev.REVIEW_HELD`` (local
     processing, the cloud backlog route and enforce publication behave as
     with any other unavailable Jev). The local judge sends nothing to
-    TypeSafe and is outside that hold. An omitted external-Jev mode exists
-    only because of the Jev key, so a hold leaves it off. An omitted mode
-    with ``judge=local`` is the explicit local opt-in and resolves to
-    ``assist``. ``transfer_status()`` defaults to the record under ``root``."""
+    TypeSafe and is outside that hold. An omitted mode resolves to
+    ``assist`` whether or not Jev is configured: the semantic pipeline is
+    local-first, while the external judge honestly records its unavailable
+    check as SKIPPED. ``transfer_status()`` defaults to the record under
+    ``root``."""
     errors = []
     out = {"mode": "off", "summary_mode": "off", "loop_mode": "off",
            "extract_qc": "off", "judge": "jev",
@@ -157,16 +158,12 @@ def semantic_config(cfg: dict, *, key_present=False, root=None,
         def transfer_status():
             return external_transfer.status(root)
     held = review_held(block, key_present, transfer_status)
-    if held and "mode" not in block:
-        key_present = False
-    local_requested = block.get("judge") == "local"
-    auto_enabled = key_present is True or local_requested
-    mode = block.get("mode", "assist" if auto_enabled else "off")
+    mode = block.get("mode", "assist")
     if mode not in MODES:
         errors.append("config: semantic_mode_invalid")
         mode = "off"
     out["mode"] = mode
-    if auto_enabled and "mode" not in block and "project_ids" not in block:
+    if "mode" not in block and "project_ids" not in block:
         out["project_ids"] = None
     if "mode" in block and mode != "off" and "project_ids" not in block:
         errors.append("config: semantic_project_scope_required")
@@ -300,23 +297,18 @@ def semantic_config(cfg: dict, *, key_present=False, root=None,
 
 
 def off_cause(cfg: dict, *, key_present, root=None, transfer_status=None) -> str | None:
-    """Why semantic_config resolves semantic to off ("invalid", "explicit", "review_held" or "no_key"), or None while on."""
+    """Why semantic_config resolves semantic to off ("invalid" or "explicit"), or None while on."""
     scfg, errors = semantic_config(cfg, key_present=key_present, root=root, transfer_status=transfer_status)
     if scfg["mode"] != "off":
         return None
-    block = cfg.get("semantic")
     if errors:
         return "invalid"
-    if isinstance(block, dict) and "mode" in block:
-        return "explicit"
-    return "review_held" if scfg["jev_held"] else "no_key"
+    return "explicit"
 
 
 def runtime_key_present(cfg, root) -> bool:
-    """Whether this MCS dotenv's Jev key can switch an omitted mode on."""
-    block = cfg.get("semantic")
-    explicit = isinstance(block, dict) and "mode" in block
-    return not explicit and bool(jev.api_key(root))
+    """Whether this MCS dotenv's Jev key is available to the external judge."""
+    return bool(jev.api_key(root))
 
 
 def local_judge(scfg: dict) -> bool:
@@ -371,7 +363,7 @@ def patient_policy(policy: dict, cfg: dict, project_id) -> dict:
 
 
 def runtime_config(cfg: dict, *, root=None) -> tuple[dict, list]:
-    """Resolve an omitted Jev mode from this MCS dotenv without widening its scope."""
+    """Resolve the semantic mode and this installation's Jev key without widening its scope."""
     return semantic_config(cfg, key_present=runtime_key_present(cfg, root), root=root)
 
 

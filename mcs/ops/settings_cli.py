@@ -233,8 +233,6 @@ def _print_semantic(semantic, root):
         print("  設定の誤り: " + ", ".join(semantic["config_errors"]))
     if semantic["held"]:
         print("  " + external_transfer.hold_message("Jev", external_transfer.status(root)))
-    elif semantic["off_cause"] == "no_key" and semantic.get("judge", {}).get("value") != "local":
-        print("  TYPESAFE_API_KEY（Jev）が登録されていないため off です。")
 
 
 def _print_list(cfg, as_json):

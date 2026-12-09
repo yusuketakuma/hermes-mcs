@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """MCS semantic layer — Jev-shaped meaning evaluation (Phase J).
 
-The external Jev judge is enabled from this MCS dotenv when mode is omitted;
-`semantic.judge=local` is an opt-in local implementation. Explicit modes remain authoritative:
+An omitted mode runs the semantic pipeline locally. The external Jev judge is
+an optional quality check from this MCS dotenv's key, honestly SKIPPED while
+unavailable; `semantic.judge=local` is an opt-in local implementation.
+Explicit modes remain authoritative:
 
 - off:     no job seeding, no drain, no external communication — pending
            state and raw data are preserved untouched (INV-22, AT-053)

@@ -28,7 +28,8 @@ def test_new_installation_waits_for_a_recorded_review(tmp_path):
     assert external_transfer.require(tmp_path) is False
     assert stat.S_IMODE(os.stat(external_transfer.path(tmp_path)).st_mode) == 0o600
     assert cloud_policy.resolve_settings({}, tmp_path)[0]["mode"] == "off"
-    assert semantic_policy.runtime_config({}, root=tmp_path)[0]["mode"] == "off"
+    assert semantic_policy.runtime_config({}, root=tmp_path)[0]["mode"] == "assist"
+    assert semantic_policy.runtime_config({}, root=tmp_path)[0]["jev_held"] is True
     # An explicit mode does not bypass the pending review either.
     explicit = {"cloud_llm": {"mode": "on", "project_ids": [1]}}
     assert cloud_policy.resolve_settings(explicit, tmp_path)[0]["mode"] == "off"
@@ -43,9 +44,10 @@ def test_new_installation_waits_for_a_recorded_review(tmp_path):
                                            confirm_human=True, root=tmp_path, now=1_790_000_000)
     assert record["acknowledged"]["services"] == ["anthropic"]
     assert cloud_policy.resolve_settings({}, tmp_path)[0]["mode"] == "on"
-    assert semantic_policy.runtime_config({}, root=tmp_path)[0]["mode"] == "off"
+    assert semantic_policy.runtime_config({}, root=tmp_path)[0]["mode"] == "assist"
+    assert semantic_policy.runtime_config({}, root=tmp_path)[0]["jev_held"] is True
     # Callers that pass their own key observation share the same gate.
-    assert semantic_policy.semantic_config({}, key_present=True, root=tmp_path)[0]["mode"] == "off"
+    assert semantic_policy.semantic_config({}, key_present=True, root=tmp_path)[0]["jev_held"] is True
     again = external_transfer.acknowledge(by="管理者", reason="Jev契約確認", services=["anthropic", "jev"],
                                           confirm_human=True, root=tmp_path)
     assert again["history"] == [record["acknowledged"]]
@@ -401,7 +403,8 @@ def test_a_lost_record_keeps_the_review_in_force(tmp_path):
     assert external_transfer.status(tmp_path) == external_transfer.UNREADABLE
     assert cloud_policy.resolve_settings({}, tmp_path)[0]["mode"] == "off"
     assert cloud_policy.resolve_settings(explicit, tmp_path)[0]["mode"] == "off"
-    assert semantic_policy.runtime_config({}, root=tmp_path)[0]["mode"] == "off"
+    assert semantic_policy.runtime_config({}, root=tmp_path)[0]["mode"] == "assist"
+    assert semantic_policy.runtime_config({}, root=tmp_path)[0]["jev_held"] is True
     assert "見つからない" in external_transfer.hold_message("Anthropic", external_transfer.status(tmp_path))
     with pytest.raises(ValueError, match="external_transfer_record_invalid"):
         external_transfer.acknowledge(by="管理者", reason="契約確認", services=["anthropic"], confirm_human=True,

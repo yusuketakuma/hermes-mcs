@@ -58,9 +58,9 @@ def test_disabled_features_and_stamp_conditions_are_not_invented(monkeypatch, ca
     monkeypatch.setattr("builtins.input", lambda prompt: "2")
     setup_wizard.confirm_save(cfg, plugin_profile="unused")
     output = capsys.readouterr().out
-    # 意味解析の summary/loop は未設定でも assist が既定（e407e2eac）。Jev の表示は
-    # 無効ではなく、許可条件がそろった場合の条件付き送信として示される
-    for value in ("朝のまとめ通知: 無効", "外部Jev追加解析: 対象プロジェクト 全対象", "機能ごとの許可条件がそろった場合にJev APIへ送ります", "定期的な薬情報更新確認: 無効",
+    # 意味解析の summary/loop は未設定でも assist が既定。Jev のキーがない
+    # 新規導入でもローカル解析は有効で、外部Jevは未導入と正直に示す。
+    for value in ("朝のまとめ通知: 無効", "意味解析: 対象プロジェクト 全対象", "外部Jev追加解析: 未導入", "意味解析はこのMacで継続します", "定期的な薬情報更新確認: 無効",
                   "MCSスタンプ送信: 現在の設定では無効", "独立接続"):
         assert value in output
     assert "Hermesへの接続設定" not in output
@@ -90,7 +90,7 @@ def test_jev_display_includes_qc_only_mode_and_budget(monkeypatch, capsys, budge
     cfg = {"notify_target": "slack:C123", "semantic": {
         "mode": "assist", "extract_qc": "annotate", "daily_request_budget": budget, "project_ids": [101]}}
     monkeypatch.setattr("builtins.input", lambda prompt: "2")
-    setup_wizard.confirm_save(cfg, plugin_profile=None)
+    setup_wizard.confirm_save(cfg, plugin_profile=None, key_presence={"jev": True})
     assert expected in capsys.readouterr().out
 
 

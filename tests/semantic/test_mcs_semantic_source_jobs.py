@@ -52,7 +52,9 @@ def test_fingerprint_covers_revisions(tmp_path):
 
 def test_off_no_seed_no_drain(tmp_path, monkeypatch):
     db = _seeded(tmp_path)
-    assert semantic.seed(db, 1, cfg_path="/nonexistent.json") is None
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"semantic": {"mode": "off"}}))
+    assert semantic.seed(db, 1, cfg_path=str(path)) is None
     res = {"errors": []}
     monkeypatch.setattr(semantic_drain.time, 'perf_counter', lambda: 1.0)
     out = semantic_drain.run_due(db, {"semantic": {"mode": "off"}}, res,

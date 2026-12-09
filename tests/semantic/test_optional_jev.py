@@ -552,9 +552,9 @@ def test_patient_policy_turns_semantic_off_only_outside_the_jev_scope():
 
 
 @pytest.mark.parametrize("semantic, key, held, cause", [
-    (None, False, False, "no_key"),
+    (None, False, False, None),
     (None, True, False, None),
-    (None, True, True, "review_held"),
+    (None, True, True, None),
     ({"mode": "off"}, True, False, "explicit"),
     ({"mode": "bogus"}, True, False, "invalid"),
     ({"mode": "assist", "project_ids": [1]}, False, False, None),
