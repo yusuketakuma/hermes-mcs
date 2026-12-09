@@ -36,10 +36,12 @@ def _prepare_hold_s(ledger, row, reasons):
     """How long a prepare refusal keeps its bounded claim. A positive mismatch of a local-rebuild
     approval (PROOF_CHANGED) waits the long revive interval, but only while the approval it was
     decided against is still the current one; a changed approval, UNVERIFIED and every other
-    refusal keep the short prepare hold. A superseded hold (prepare_context_load_superseded)
-    waits the same long interval, but only while the pending set is still provably all
-    retired-generation; a regenerated pending set, an unreadable scan and every other refusal
-    keep the short hold so the next selection reconsiders the row on the normal path.
+    refusal keep the short prepare hold. A superseded hold (prepare_context_load_superseded:
+    the migration's financial guard held one of its prompts) waits the same long interval,
+    but only while the pending set is still provably retired-generation apart from the
+    migration's own checkpoints; a regenerated pending set, an unreadable scan and every
+    other refusal keep the short hold so the next selection reconsiders the row on the
+    normal path.
     Not terminal: a later re-match is seen after the wait.
     Called by _claim inside its writer transaction, so the approval match and the long claim
     commit together."""

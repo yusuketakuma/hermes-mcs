@@ -14,7 +14,7 @@ from extraction_provenance import (
     EvidenceLeaf as _EvidenceLeaf,
     leaf_evidence as _leaf_evidence,
 )
-from clinical_chunking import PLAN_VERSION, plan_chunks
+from clinical_chunking import PLAN_VERSION
 import inference_dependency_loss
 import mcs_queries
 import mcs_util
@@ -440,29 +440,31 @@ def _pending_context_frame(db, r, *, attempt, enabled):
 def _superseded_local_only(db, row):
     """Read-only: whether preparation turns the selected ``row`` into a current-contract local attempt.
 
-    A single-leaf body whose pending records are all retired-generation
-    (:func:`_pending_superseded_scan`, under the same source binding preparation sets)
-    never runs in the cloud, whatever its ownership; a multi-piece body keeps the
-    superseded hold instead. An unbindable row is left to preparation, which sets it aside.
+    A body whose pending records are retired-generation, apart from its own current
+    local checkpoints (:func:`_pending_superseded_scan`, under the same source binding
+    preparation sets), never runs in the cloud, whatever its ownership or piece count.
+    An unbindable row is left to preparation, which sets it aside.
     An approved local rebuild is not excluded here: preparation decides it first."""
     try:
         binding = inference_dependency_loss.source_binding_from_row(row)
     except inference_dependency_loss.UnbindableSource:
         return False
-    if not isinstance(binding, str) or not binding or len(plan_chunks(row["body_text"], _CHUNK_SIZE)) > 1:
+    if not isinstance(binding, str) or not binding:
         return False
     return _pending_superseded_scan(db, {**dict(row), "_source_binding": binding})
 
 
 def _pending_superseded_scan(db, r):
-    """Read-only: True only when every collectible pending record, across every
-    model scope, binds exactly one retired-generation frame and none binds the
-    current contract. Recognition for the current-local transition; it never
-    resumes, adopts, or mutates old rows."""
+    """Read-only: True only when at least one collectible pending record, across
+    every model scope, binds exactly one retired-generation frame and every other
+    one is the migration's own current local checkpoint (:func:`_own_local_checkpoint`).
+    Recognition for the current-local transition, so an attempt interrupted after
+    some checkpoints resumes on the same path; it never resumes, adopts, or
+    mutates old rows."""
     models = [row[0] for row in db.execute(
         "SELECT DISTINCT model FROM artifacts WHERE kind='extract_llm_chunk' "
         "AND project_id=? AND message_id=?", (r["project_id"], r["message_id"]))]
-    saw_record = False
+    saw_old = False
     for model in models:
         variant = {key: value for key, value in r.items()
                    if key not in ("_provider_contract", "_frame", "_cloud_config",
@@ -477,15 +479,37 @@ def _pending_superseded_scan(db, r):
             frames = _pending_frames(db, variant, model)
             unmatched = []
             for record, witness, content_hash, plain_plan in records:
-                saw_record = True
                 current = _match_pending_record(
                     db, variant, record, witness, content_hash, plain_plan, frames,
                     lambda target, text: _chunk_context(target, text, checkpoint=True))
-                if len(current) != 0:
-                    return False
+                if current:
+                    if not _own_local_checkpoint(variant, current):
+                        return False
+                    continue
                 unmatched.append((record, witness, content_hash, plain_plan))
             if not _pending_records_known_old(db, variant, unmatched, frames):
                 return False
+            saw_old = saw_old or bool(unmatched)
         except ValueError:
             return False
-    return saw_record
+    return saw_old
+
+
+def _own_local_checkpoint(r, matched):
+    """A current-contract record the migration itself wrote: it binds exactly one frame,
+    no provider contract, and the row's own source binding and source."""
+    if len(matched) != 1:
+        return False
+    frame, target = matched[0]
+    return (target.get("_provider_contract") is None
+            and target["_source_binding"] == r["_source_binding"]
+            and frame["source"] == extraction_context._source(r))
+
+
+def _guard_superseded_request(ledger, cfg, r, prompts, input_binding):
+    """Run the migration's financial guard over every prompt of one local request;
+    the first hold raises (cloud_client.CloudError) before any later prompt is checked."""
+    for prompt in prompts:
+        cloud_inference.guard_reextract_local(
+            ledger, cfg, prompt, project_id=r["project_id"], message_id=r["message_id"],
+            unit_key=str(r["message_id"]), owner={}, input_binding=input_binding)
