@@ -1242,7 +1242,11 @@ def _quality_scope(st):
     st.out_of_scope = semantic_policy.jev_scope_excludes(semantic_policy.jev_scope_policy(cfg)[0], pid)
     jev_off = st.scfg["mode"] == "off" or st.out_of_scope or st.scfg["jev_held"]
     st.optional_quality = local_quality
-    if not local_quality and (not st.cloud_key or jev_off):
+    # LP6 keeps local semantic work available without Jev, but the external
+    # judge still cannot be asked. A cloud-produced input must prove its paid
+    # origins before quality is skipped for that reason.
+    jev_unavailable = not st.key and not st.judge_local
+    if not local_quality and (not st.cloud_key or jev_off or jev_unavailable):
         try:
             with cloud_policy._accounting_snapshot(ledger.db):
                 if source is not None:
@@ -1259,7 +1263,7 @@ def _quality_scope(st):
                 OSError, RecursionError, OverflowError):
             _note("origin_unverified")
             return "unknown", None
-    if not st.cloud_key and not st.optional_quality or jev_off and not st.optional_quality:
+    if (not st.cloud_key or jev_off or jev_unavailable) and not st.optional_quality:
         _note("jev_unavailable")
         return "deferred", None
     return None
