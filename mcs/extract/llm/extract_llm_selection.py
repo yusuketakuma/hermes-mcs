@@ -14,6 +14,7 @@ import cloud_profile_contract
 import cloud_inference
 import extract_llm_local_rebuild as local_rebuild
 import inference_dependency_loss
+import fetch_job_kinds
 import mcs_util
 import patient_priority
 import semantic_qc
@@ -391,22 +392,87 @@ def _stale_gc_transaction(db, deadline):
                       file=sys.stderr, flush=True)
 
 
+def _sqlite_is_not(left, right) -> bool:
+    """Python form of SQLite's type-aware IS NOT for the JSON/hash pairs GC compares."""
+    if left is None or right is None:
+        return left is not right
+    numeric = (int, float)
+    if type(left) in numeric and type(right) in numeric:
+        return left != right
+    if type(left) is not type(right):
+        return True
+    return left != right
+
+
+def _stale_gc_scan_candidate(row) -> bool:
+    """Whether a bounded scan row has the current-generation hash mismatch shape."""
+    if row['kind'] != KIND:
+        return False
+    if row['project_id'] is not None and row['project_id'] != row['source_project_id']:
+        return False
+    if type(row['content']) is not str or len(row['content']) > 262144:
+        return False
+    if row['model'] is not None and (type(row['model']) is not str or len(row['model']) > 32768):
+        return False
+    if row['created_at'] is not None and type(row['created_at']) not in (int, float):
+        return False
+    if row['source_hash'] is not None and (type(row['source_hash']) is not str or len(row['source_hash']) > 256):
+        return False
+    raw_meta = row['meta']
+    if type(raw_meta) is not str or len(raw_meta) > 32768 or '\x00' in raw_meta:
+        return False
+    try:
+        meta = strict_json(raw_meta)
+    except (TypeError, ValueError, RecursionError):
+        return False
+    if not isinstance(meta, dict) or not inference.is_current(meta, target=_INFERENCE_VERSION):
+        return False
+    return _sqlite_is_not(meta.get('hash'), row['source_hash'])
+
+
+def _stale_gc_write_cursor(db, state_exists: bool, old_payload, next_payload: str) -> None:
+    """Write the durable scan cursor in the caller's transaction."""
+    now = time.time()
+    if not state_exists:
+        cur = db.execute(
+            "INSERT OR IGNORE INTO fetch_jobs(kind,project_id,message_id,payload,state,next_try,created_at,updated_at) "
+            "VALUES(?,0,0,?,'done',0,?,?)", (_STALE_GC_KIND, next_payload, now, now))
+    else:
+        cur = db.execute('UPDATE fetch_jobs SET payload=?,updated_at=? '
+                         'WHERE kind=? AND project_id=0 AND message_id=0 AND payload=?',
+                         (next_payload, now, _STALE_GC_KIND, old_payload))
+    if cur.rowcount != 1 or db.execute(
+            'SELECT 1 FROM fetch_jobs WHERE kind=? AND project_id=0 AND message_id=0 AND payload=?',
+            (_STALE_GC_KIND, next_payload)).fetchone() is None:
+        raise RuntimeError('extract_gc_cursor_unverified')
+
+
 def _gc_stale_artifacts(ledger, lock, per_write_lock: bool, *, deadline=None) -> None:
-    """Reconcile a bounded stale-artifact page, resuming from durable progress."""
+    """Reconcile one bounded artifact-id span, resuming from durable progress."""
     global _stale_gc_at
     if ledger.db.in_transaction or time.time() - _stale_gc_at < _STALE_GC_S:
         return
-    started = time.monotonic()
-    local_deadline = started + _STALE_GC_BUDGET_S
-    deadline = min(deadline, local_deadline) if deadline is not None else local_deadline
-    if started >= deadline:
-        return
-    work_deadline = deadline - min(_STALE_GC_CURSOR_RESERVE_S, (deadline - started) / 4)
-    completed = False
     try:
+        started = time.monotonic()
+        local_deadline = started + _STALE_GC_BUDGET_S
+        deadline = min(deadline, local_deadline) if deadline is not None else local_deadline
+        if started >= deadline:
+            return
+        work_deadline = deadline - min(_STALE_GC_CURSOR_RESERVE_S, (deadline - started) / 4)
         with lock(per_write_lock, deadline=deadline) as held:
             if not held or not _writer_current() or time.monotonic() >= deadline:
                 return
+
+            # Expired extraction leases are independent of the artifact scan:
+            # commit this bounded delete before scan work that may hit its deadline.
+            with _stale_gc_transaction(ledger.db, deadline):
+                if not _writer_current() or time.monotonic() >= deadline:
+                    raise _StaleGCDeadline()
+                ledger.db.execute(
+                    "DELETE FROM fetch_jobs WHERE job_id IN (SELECT job_id FROM fetch_jobs "
+                    "WHERE kind=? AND state='pending' AND next_try<=? LIMIT ?)",
+                    (fetch_job_kinds.EXTRACT_CLAIM, time.time(), _STALE_GC_CLAIM_PAGE))
+
             with _stale_gc_transaction(ledger.db, deadline):
                 if not _writer_current() or time.monotonic() >= deadline:
                     raise _StaleGCDeadline()
@@ -414,8 +480,9 @@ def _gc_stale_artifacts(ledger, lock, per_write_lock: bool, *, deadline=None) ->
                     "SELECT CASE WHEN typeof(payload)='text' AND length(payload)<=1024 "
                     "AND instr(payload,char(0))=0 THEN payload END FROM fetch_jobs "
                     "WHERE kind=? AND project_id=0 AND message_id=0", (_STALE_GC_KIND,)).fetchone()
-                old_payload = state_row[0] if state_row is not None else None
-                if state_row is None:
+                state_exists = state_row is not None
+                old_payload = state_row[0] if state_exists else None
+                if not state_exists:
                     after, highwater = 0, 0
                 else:
                     try:
@@ -431,28 +498,32 @@ def _gc_stale_artifacts(ledger, lock, per_write_lock: bool, *, deadline=None) ->
                 if highwater == 0:
                     highwater = ledger.db.execute("SELECT COALESCE(MAX(artifact_id),0) FROM artifacts WHERE kind=?",
                                                   (KIND,)).fetchone()[0]
-                import inference_dependency_loss as dependency_loss
+                if highwater == 0 or after >= highwater:
+                    next_payload = json.dumps({'version': 1, 'cursor': 0, 'highwater': 0}, separators=(',', ':'))
+                    _stale_gc_write_cursor(ledger.db, state_exists, old_payload, next_payload)
+                    return
+
+                span_end = min(after + _STALE_GC_PAGE, highwater)
+                # The range is keyed only by artifact_id, so an empty or all-clean
+                # span still advances. Kind, contract shape and hash mismatch are
+                # decided after the bounded read rather than before LIMIT.
                 rows = ledger.db.execute(
-                    "SELECT a.artifact_id,a.project_id,a.message_id,a.content,a.model,a.meta,a.created_at,"
+                    "SELECT a.artifact_id,a.kind,a.project_id,a.message_id,a.content,a.model,a.meta,a.created_at,"
                     "m.project_id AS source_project_id,m.content_hash AS source_hash FROM artifacts a "
-                    "JOIN messages m ON m.message_id=a.message_id WHERE a.kind=? "
-                    "AND a.artifact_id>? AND a.artifact_id<=? "
-                    "AND (a.project_id IS NULL OR a.project_id=m.project_id) "
-                    "AND typeof(a.content)='text' AND length(a.content)<=262144 "
-                    "AND (a.model IS NULL OR (typeof(a.model)='text' AND length(a.model)<=32768)) "
-                    "AND typeof(a.created_at) IN ('integer','real','null') "
-                    "AND (m.content_hash IS NULL OR (typeof(m.content_hash)='text' AND length(m.content_hash)<=256)) "
-                    "AND CASE WHEN typeof(a.meta)='text' AND length(a.meta)<=32768 THEN ("
-                    + inference.current_meta_pred('a.meta', target=_INFERENCE_VERSION)
-                    + " AND CASE WHEN json_valid(a.meta) THEN json_extract(a.meta,'$.hash') IS NOT m.content_hash END) "
-                    "ELSE 0 END ORDER BY a.artifact_id LIMIT ?", (KIND, after, highwater, _STALE_GC_PAGE)).fetchall()
-                exhausted = True
+                    "JOIN messages m ON m.message_id=a.message_id "
+                    "WHERE a.artifact_id>? AND a.artifact_id<=?",
+                    (after, span_end)).fetchall()
+                scan_cursor = after
+                finished_scan = True
+                import inference_dependency_loss as dependency_loss
                 for row in rows:
-                    after = row['artifact_id']
+                    if not _stale_gc_scan_candidate(row):
+                        continue
+                    scan_cursor = row['artifact_id']
                     if time.monotonic() >= work_deadline:
-                        # No mutation for this source: defer it for the next
-                        # fixed pass, while committing the completed prefix.
-                        exhausted = False
+                        # No mutation for this source in the pass that ran out;
+                        # the cursor includes it so following rows are reached first.
+                        finished_scan = False
                         break
                     args = (row['artifact_id'], KIND, row['project_id'], row['message_id'], row['content'],
                             row['model'], row['meta'], row['created_at'], row['source_project_id'], row['source_hash'])
@@ -469,7 +540,7 @@ def _gc_stale_artifacts(ledger, lock, per_write_lock: bool, *, deadline=None) ->
                     except dependency_loss.UnbindableSource:
                         # A source value the occurrence digest cannot encode (a BLOB
                         # body, an infinite timestamp) has no binding to record a loss
-                        # against: keep this result and continue with the page.
+                        # against: keep this result and continue with the span.
                         continue
                     ledger.db.execute('SAVEPOINT stale_gc_candidate')
                     footprint = dependency_loss.capture_tx(ledger.db, pid, row['message_id'],
@@ -486,38 +557,26 @@ def _gc_stale_artifacts(ledger, lock, per_write_lock: bool, *, deadline=None) ->
                             raise RuntimeError('extract_stale_gc_unverified')
                     if time.monotonic() >= work_deadline:
                         # A slow candidate must not block later ids. Restore its
-                        # own changes; the next full pass will revisit it.
+                        # own changes; a later pass will revisit it.
                         ledger.db.execute('ROLLBACK TO stale_gc_candidate')
                         ledger.db.execute('RELEASE stale_gc_candidate')
-                        exhausted = False
+                        finished_scan = False
                         break
                     ledger.db.execute('RELEASE stale_gc_candidate')
-                completed = exhausted and (len(rows) < _STALE_GC_PAGE or after == highwater)
-                next_payload = json.dumps({'version': 1, 'cursor': 0 if completed else after,
+
+                if finished_scan:
+                    scan_cursor = span_end
+                completed = span_end == highwater and scan_cursor >= span_end
+                next_payload = json.dumps({'version': 1, 'cursor': 0 if completed else scan_cursor,
                                            'highwater': 0 if completed else highwater}, separators=(',', ':'))
                 if time.monotonic() >= deadline or not _writer_current():
                     raise _StaleGCDeadline()
-                if state_row is None:
-                    cur = ledger.db.execute(
-                        "INSERT OR IGNORE INTO fetch_jobs(kind,project_id,message_id,payload,state,next_try,created_at,updated_at) "
-                        "VALUES(?,0,0,?,'done',0,?,?)", (_STALE_GC_KIND, next_payload, time.time(), time.time()))
-                else:
-                    cur = ledger.db.execute('UPDATE fetch_jobs SET payload=?,updated_at=? '
-                        'WHERE kind=? AND project_id=0 AND message_id=0 AND payload=?',
-                        (next_payload, time.time(), _STALE_GC_KIND, old_payload))
-                if cur.rowcount != 1 or ledger.db.execute(
-                        'SELECT 1 FROM fetch_jobs WHERE kind=? AND project_id=0 AND message_id=0 AND payload=?',
-                        (_STALE_GC_KIND, next_payload)).fetchone() is None:
-                    raise RuntimeError('extract_gc_cursor_unverified')
-                if completed:
-                    ledger.db.execute("DELETE FROM fetch_jobs WHERE job_id IN (SELECT job_id FROM fetch_jobs "
-                                      "WHERE kind='extract_claim' AND next_try < ? LIMIT ?)",
-                                      (time.time() - 86400, _STALE_GC_CLAIM_PAGE))
+                _stale_gc_write_cursor(ledger.db, state_exists, old_payload, next_payload)
                 if time.monotonic() >= deadline or not _writer_current():
                     raise _StaleGCDeadline()
     except _StaleGCDeadline:
-        return  # the context manager rolls back the whole page and cursor
-    if completed:
+        return  # the scan transaction rolls back; expired-lease cleanup is already committed
+    finally:
         _stale_gc_at = time.time()
 
 

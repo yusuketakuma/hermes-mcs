@@ -15,6 +15,7 @@ from health_policy import (CARD_STALL_S, COVERAGE_COUNT_S, HEALTH_REL, PATIENT_C
                            STATUS_MAX_BYTES, RUN_GRACE_S, WATCH_STATUS_REL, freshness_deadline)
 from stats_math import finite_number
 import safe_io
+import fetch_job_kinds
 from mcs_queries import ELIGIBLE_MESSAGE
 from mcs_util import HOME, ATTACH_DIR
 from llm_availability import disk_floor_mb
@@ -881,6 +882,7 @@ def _attention_items(db, now: float, cards_health: dict, remaining) -> dict:
     # starvation from healthy rotation jobs like reconcile, which
     # progress by payload page with attempts=0), and old unsettled
     # deliveries. Informational only — 'overall' keeps its own rules.
+    lease_marks = ','.join('?' for _ in fetch_job_kinds.LEASE_KINDS)
     try:
         _failed_rows, _unstarted_rows = bounded_health_read(db, lambda _check: (
             db.execute(
@@ -892,11 +894,10 @@ def _attention_items(db, now: float, cards_health: dict, remaining) -> dict:
             db.execute(
                 "SELECT kind,COUNT(*) c,MIN(created_at) o "
                 "FROM fetch_jobs WHERE state='pending' "
-                # extract_claim and patient quality claim rows are leases,
-                # not work — an expired one is a released claim awaiting sweep
-                "AND kind NOT IN ('extract_claim','patient_context_summary_quality_claim') "
+                # Lease rows are not work — an expired one is a released claim awaiting sweep.
+                f"AND kind NOT IN ({lease_marks}) "
                 "AND COALESCE(attempts,0)=0 AND updated_at<=created_at "
-                "AND next_try<=? GROUP BY kind", (now,)).fetchall()),
+                "AND next_try<=? GROUP BY kind", (*fetch_job_kinds.LEASE_KINDS, now)).fetchall()),
             seconds=remaining())
     except Exception as exc:
         return {"status": "unknown", "observed_at": now,
