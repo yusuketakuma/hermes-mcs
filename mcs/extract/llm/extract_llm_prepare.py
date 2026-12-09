@@ -520,7 +520,7 @@ def _plan_units(claimed: list, batch_k: int) -> list:
         # envelope.
         # an approved local rebuild takes the single lane so every dispatch re-proves its permit
         if batch_k >= 2 and r.get("_cloud_mode") != "on" and qc is None and not r["thin_src"] \
-                and r.get("_local_rebuild") is None \
+                and r.get("_local_rebuild") is None and not r.get("_superseded_local") \
                 and ctx is None and not saved \
                 and r["_chunk_size"] == _CHUNK_SIZE \
                 and len(plan_chunks(r["body_text"], _CHUNK_SIZE)) <= 1:
