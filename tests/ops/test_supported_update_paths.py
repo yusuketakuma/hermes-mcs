@@ -266,13 +266,13 @@ def test_manifest_preserves_exact_historical_26_and_supported_sources():
                  for t in (11, 12) for mode in ("hermes", "standalone")}
     expected |= {("v1.0.11", "v1.0.12", mode) for mode in ("hermes", "standalone")}
     assert historical == expected and len(historical) == 26
-    assert MANIFEST["target"]["version"] == "v1.3.5"
-    assert RELEASES[-1]["release"] == "v1.3.4"
-    assert RELEASES[-1]["schema_version"] == 12
-    assert RELEASES[-1]["fixture"] == "shape-19.sql"
+    assert MANIFEST["target"]["version"] == "v1.4.2"
+    assert RELEASES[-1]["release"] == "v1.4.1"
+    assert RELEASES[-1]["schema_version"] == 13
+    assert RELEASES[-1]["fixture"] == "shape-22.sql"
     expected_sources = {f"v1.0.{n}" for n in range(30)} | {
         "v1.1.0", "v1.1.1", "v1.1.2", "v1.2.0", "v1.2.1", "v1.3.0", "v1.3.1",
-        "v1.3.2", "v1.3.3", "v1.3.4"}
+        "v1.3.2", "v1.3.3", "v1.3.4", "v1.3.5", "v1.3.6", "v1.4.0", "v1.4.1"}
     assert {origin["release"] for origin in RELEASES} == expected_sources
     assert set(FEATURES) == set(ORIGINS) == {origin["release"] for origin in RELEASES}
     assert len(FEATURES) == len(MANIFEST["source_features"]) == len(RELEASES)
