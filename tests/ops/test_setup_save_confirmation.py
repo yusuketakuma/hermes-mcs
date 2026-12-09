@@ -103,7 +103,7 @@ def test_jev_display_stays_disabled_when_semantic_mode_is_off(monkeypatch, capsy
 
 
 @pytest.mark.parametrize("block,daily,monthly", [
-    ({}, "80 USD", "350 USD"),
+    ({}, "40 USD", "360 USD"),
     ({"mode": "off", "daily_cost_limit_usd": 0, "monthly_cost_limit_usd": 2}, "0 USD", "2 USD"),
     ({"daily_cost_limit_usd": None, "monthly_cost_limit_usd": None}, "上限なし", "上限なし"),
 ])
@@ -115,7 +115,7 @@ def test_save_confirmation_shows_effective_provider_defaults_without_pinning(mon
                                      key_presence={"jev": True, "anthropic": True}) is False
     output = capsys.readouterr().out
     assert f"外部AI合計費用上限: 1日 {daily} / 1か月 {monthly}" in output
-    assert "Jev設定: mode=assist" in output and "1日の要求上限 10000" in output
+    assert "Jev設定: mode=assist" in output and "1日の外部Jev要求上限 10000" in output
     assert cfg == before
 
 
