@@ -1064,3 +1064,59 @@ def test_unanswered_seal_needs_a_transaction_and_leaves_malformed_requests_unkno
             "patient_summary_request_unknown"
     finally:
         db.close()
+
+
+def test_local_quality_reservation_is_bound_but_not_external_jev_spend(tmp_path):
+    db = _ledger(tmp_path)
+    try:
+        wire = body()
+        wire.update(model="local-jev/synthetic", judge="local", _judge_model="synthetic",
+                    local_judge={"prompt": "local-jev-prompt/1"})
+        fn = runtime.patient_summary_usage_reserver(
+            db, project_id=1, guard=lambda _stage: None,
+            daily_request_budget=0, identity=IDENTITY, purpose="summary")
+        ticket = fn(wire, 10)
+        row = db.db.execute("SELECT model,meta FROM artifacts WHERE artifact_id=?",
+                            (ticket.artifact_id,)).fetchone()
+        meta = json.loads(row[1])
+        assert row[0] == "local-jev/synthetic"
+        assert meta["judge_provider"] == "local"
+        assert meta["judge_model"] == "synthetic"
+        assert meta["judge_prompt"] == "local-jev-prompt/1"
+        assert semantic_usage_receipts._quality_bound(meta) is not None
+        from semantic_store import jev_usage_today
+        assert jev_usage_today(db) == 0
+    finally:
+        db.close()
+
+
+def test_local_quality_reservation_requires_complete_provenance(tmp_path):
+    db = _ledger(tmp_path)
+    try:
+        wire = body()
+        wire.update(model="local-jev/synthetic", judge="local", _judge_model="synthetic")
+        fn = runtime.patient_summary_usage_reserver(
+            db, project_id=1, guard=lambda _stage: None,
+            daily_request_budget=0, identity=IDENTITY, purpose="summary")
+        with pytest.raises(ValueError, match="patient_summary_reservation_invalid"):
+            fn(wire, 10)
+        assert not db.artifacts("semantic_usage")
+    finally:
+        db.close()
+
+
+def test_local_source_quality_request_shape_is_accepted(tmp_path):
+    db = _ledger(tmp_path)
+    try:
+        identity, wire, _fids = source_case()
+        wire.update(model="local-jev/synthetic", judge="local", _judge_model="synthetic",
+                    local_judge={"prompt": "local-jev-prompt/1"})
+        ticket = reserve_source(db, identity, wire)
+        row = db.db.execute("SELECT meta FROM artifacts WHERE artifact_id=?",
+                            (ticket.artifact_id,)).fetchone()
+        meta = json.loads(row[0])
+        request = semantic_usage_receipts._quality_bound(meta)
+        assert request is not None and request["v"] == 2
+        assert meta["judge_provider"] == "local"
+    finally:
+        db.close()

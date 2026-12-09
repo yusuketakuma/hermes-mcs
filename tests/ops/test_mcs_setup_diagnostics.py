@@ -784,3 +784,12 @@ def test_queue_warning_names_oversized_ledger(tmp_path, monkeypatch):
                         lambda value: 1024 ** 3 if value == str(path) else real_getsize(value))
     warnings = setup_check_warnings._queue_warnings({}, home=str(tmp_path))
     assert any("保存台帳が1GBを超えています" in warning for warning in warnings)
+
+
+def test_check_explicit_local_judge_without_private_key_is_not_a_jev_key_warning(monkeypatch):
+    _linux_probe(monkeypatch)
+    monkeypatch.setattr(mcs_util, "private_env_value", lambda *a, **k: None)
+    errors, warnings = mcs_setup.check_environment(
+        {"notify_target": "slack", "semantic": {"mode": "shadow", "project_ids": [1], "judge": "local"}})
+    assert not any("no_api_key" in w for w in warnings)
+    assert not any("no_api_key" in e for e in errors)

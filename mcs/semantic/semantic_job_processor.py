@@ -285,16 +285,37 @@ def _last_stage_artifact(ledger, project_id) -> int:
 
 def _timed_llm(fn):
     """Wrap an injected llm_fn so wall time accumulates without
-    changing its signature contract — ``timeout`` is forwarded only
-    when the inner callable accepts it (``llm_call`` inspects the
+    changing its signature contract — ``timeout`` and ``max_tokens`` are forwarded only
+    when the inner callable accepts them (``llm_call`` inspects the
     signature the same way). ``dispatched`` records, apart from the
     measured time, that a call was made that may have run a model."""
     acc = {"s": 0.0, "dispatched": False}
-    if runtime.accepts_timeout(fn):
+    accepts_max_tokens = runtime.accepts_keyword(fn, "max_tokens")
+    if runtime.accepts_timeout(fn) and accepts_max_tokens:
+        def timed(prompt, timeout=None, max_tokens=None):
+            started = time.perf_counter()
+            try:
+                kwargs = {"timeout": timeout}
+                if max_tokens is not None:
+                    kwargs["max_tokens"] = max_tokens
+                return fn(prompt, **kwargs)
+            finally:
+                acc["s"] += time.perf_counter() - started
+                acc["dispatched"] = True
+    elif runtime.accepts_timeout(fn):
         def timed(prompt, timeout=None):
             started = time.perf_counter()
             try:
                 return fn(prompt, timeout=timeout)
+            finally:
+                acc["s"] += time.perf_counter() - started
+                acc["dispatched"] = True
+    elif accepts_max_tokens:
+        def timed(prompt, max_tokens=None):
+            started = time.perf_counter()
+            try:
+                kwargs = {"max_tokens": max_tokens} if max_tokens is not None else {}
+                return fn(prompt, **kwargs)
             finally:
                 acc["s"] += time.perf_counter() - started
                 acc["dispatched"] = True

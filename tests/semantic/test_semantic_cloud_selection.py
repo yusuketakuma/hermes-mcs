@@ -51,6 +51,14 @@ def test_cloud_selection_orders_reprocess_after_other_semantic_work(cloud):
     assert [row["job_id"] for row in selected] == [arrival["job_id"], reprocess["job_id"]]
 
 
+def test_cloud_selection_leaves_local_judge_jobs_to_the_local_lane(cloud, monkeypatch):
+    led, cfg, _, _ = cloud
+    cfg["semantic"]["judge"] = "local"
+    monkeypatch.setattr(semantic_due_selection, "_cloud_selection_progress", None)
+    with legacy_cloud_routes():
+        assert semantic_drain._select_cloud_due(led, "backlog", ("semantic",), False, 2)[0] == []
+
+
 def test_cloud_selection_reranks_a_reprocess_job_re_seeded_as_an_arrival(cloud, monkeypatch):
     """A re-seed turns a cached reprocess-last job into an arrival in place
     (same job id, updated_at written). The next call ranks it ahead of the

@@ -1,0 +1,23 @@
+{
+  "category": "added",
+  "title": "Jev形式の確認をローカルLLMで行う選択肢を追加",
+  "summary": "semantic.judgeをlocalに設定すると、品質確認・依頼追跡・抽出監査で使うJev形式の設問と回答検証をローカルLLMで行えます。TypeSafe Jevと同じ回答契約で検証し、判定はlocal-jev/モデル名として外部Jevと区別して記録します。実モデルでの同等性は未確認のため、既定はこれまでどおりjevです。",
+  "upgrade": "追加操作は不要です。利用する場合は semantic.judge を local に設定してください。mode を省略すると local 指定そのものが opt-in となり assist として動きます。実モデルでの同等性は未確認なので既定は jev のままです。候補指紋の対象が変わるため、承認済み（fact_source=canonical）の環境では承認を更新するまで意味解析が止まります。shadow では保存済みの結果と品質確認の合格記録を現行として再利用しません。",
+  "details": [
+    "ローカル判定器はJSON以外・回答欠損・確率不正・切断出力を合格にせず、既存のJev回答検証で失敗として扱います。",
+    "外部Jevの日次要求上限・送信レビュー・回路はTypeSafeへの送信にだけ適用し、ローカル判定は既存のローカルLLM実行枠とジョブ期限で制御します。",
+    "患者コンテキスト品質確認では、ローカル判定でも未回答の再問を防ぐ論理予約を残しつつ、外部Jevの消費量とは分けて記録します。",
+    "患者コンテキストの消去では、ローカル判定の品質確認の論理使用記録を外部Jevの当日消費へ引き継がずに消去します。",
+    "完全合成の評価資産を使うoffline比較を追加しましたが、実Jev・実ローカルLLMにはアクセスしていないため、実モデルの精度同等性を示す証拠ではありません。",
+    "世代番号（GENERATION・PINNED・SCAN_GENERATION・SUMMARY_GENERATION・HOLD_EPOCH・RETRY_GENERATION・QA_VERSION）は変更していません。"
+  ],
+  "refs": [
+    "#851",
+    "mcs/semantic/semantic_local_jev.py",
+    "mcs/semantic/eval/local_jev_eval.py",
+    "mcs/semantic/semantic_policy.py",
+    "mcs/patients/patient_context_quality_controller.py",
+    "mcs/semantic/semantic_drain.py",
+    "mcs/patients/patient_context_reset.py"
+  ]
+}

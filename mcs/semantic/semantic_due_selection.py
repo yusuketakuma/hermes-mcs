@@ -20,7 +20,7 @@ from inference_version import (CURRENT_VERSION, is_current,
 import semantic_runtime as runtime
 from semantic_policy import (JOB_KIND, QC_JOB_KIND, KIND_AUDIT, KIND_CANDIDATE,
                              KIND_FACT_PROJ, KIND_FACTS, KIND_FACTS_V2, KIND_REPAIR,
-                             KIND_SUMMARY, primary_verdicts_consumed, runtime_config)
+                             KIND_SUMMARY, primary_verdicts_consumed, runtime_config, local_judge)
 import semantic_notice
 
 from semantic_reprocess import (
@@ -825,6 +825,12 @@ def _select_cloud_due(ledger, lane, kinds, qc_active, max_jobs, long_defers=None
         _cloud_selection_progress = None
         return [], [], [], [], {"turn": None}
     semantic_settings = runtime_config(cfg)[0]
+    if local_judge(semantic_settings):
+        # A local judgment is local-model work. The cloud-only lane must not
+        # substitute another judge or consume the job as unavailable; the
+        # local lane owns it when the local model is admitted there.
+        _cloud_selection_progress = None
+        return [], [], [], [], {"turn": None}
     semantic_scope = semantic_settings["project_ids"]
     # Caller-owned transactions may include uncommitted rows. Never retain a
     # cursor derived from them beyond this invocation.

@@ -7,6 +7,8 @@ rollout stages, the evidence gate, and the operating commands.
 
 ## Jevが利用できない場合
 
+このrollout仕様と昇格証拠は外部Jevを前提とします。`semantic.judge=local` は同じ設問形のローカルopt-inですが、実モデルでの同等性が確認されるまでは既定・昇格証拠の判定器ではありません。外部Jev固有の鍵・予算・回路の記述はTypeSafeへの送信にだけ適用します。
+
 意味解析を有効にしている環境では、Jevが利用可能な間は従来の検証を行います。未設定、日次予算0、日上限・背景留保への到達、または正規のサービス障害では、Jevの検証を省略して処理を続けます。省略は `SKIPPED` と理由を保存し、`PASS` や実施済みの検証件数には加えません。設定不正、利用期限切れ、原文未取得、未確定の要求、既に判明した不一致は省略の対象にしません。
 
 canonicalの省略結果は `semantic_facts_v4_skipped` に保存します。従来の `semantic_facts_v4`・`canonical_projection` に未検証の結果を混ぜません。明示的に対応した読取処理だけが、原文・処理世代・policy・文書のハッシュ・要約と検証記録の対応を確認して利用します。従来のPASS専用の読取処理は、この新しい種別を選びません。

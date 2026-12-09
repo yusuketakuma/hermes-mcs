@@ -9,6 +9,7 @@ import semantic_facts
 import semantic_jev as jev
 import semantic_publication as v4
 import semantic_runtime as runtime
+import semantic_policy
 import semantic_store
 import semantic_transport
 from semantic_loops import update_loops
@@ -29,7 +30,8 @@ def _assessment_meta(scfg, bundle, mid, fp, policy) -> dict:
     """Binding shared by every primary assessment row written for one target."""
     return {VERSION_KEY: CURRENT_VERSION, "fingerprint": fp, "policy_fingerprint": policy,
             "model": jev.model_in_use(scfg), "registry": jev.REGISTRY_VERSION, "schema": SCHEMA_VERSION,
-            "jev_input": semantic_store.assessment_input(bundle, mid, scfg)}
+            "jev_input": semantic_store.assessment_input(bundle, mid, scfg),
+            **semantic_policy.judge_meta(scfg)}
 
 
 def _carry_assessment(ledger, scfg, bundle, pid, mid, fp, policy, rows, guard):

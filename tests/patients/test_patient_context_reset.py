@@ -372,8 +372,10 @@ def test_a_changed_spending_total_rolls_the_whole_reset_back(built, tmp_path, mo
     assert readiness.context_view_input(ledger.db, 1, cfg=cfg) is not None
 
 
-def _quality_usage(ledger, created_at, requests):
+def _quality_usage(ledger, created_at, requests, *, local=False):
     meta = {"operation": "patient_summary_quality", "jev_requests": requests, "quality_result": "pass"}
+    if local:
+        meta["judge_provider"] = "local"
     with ledger.db:
         ledger.db.execute("INSERT INTO artifacts(kind,content,model,meta,created_at) VALUES(?,?,?,?,?)",
                           (semantic_policy.KIND_USAGE, "", "", json.dumps(meta), created_at))
@@ -395,6 +397,21 @@ def test_todays_quality_jev_requests_keep_counting_after_the_reset(built, tmp_pa
     operations = [json.loads(row["meta"]).get("operation") for row in ledger.artifacts(semantic_policy.KIND_USAGE)]
     assert operations.count(reset.CARRIED_JEV_OPERATION) >= 1
     assert not set(operations) & set(reset.QUALITY_OPERATIONS)
+
+
+def test_local_quality_usage_is_erased_without_becoming_external_jev_spend(built, tmp_path):
+    ledger, clock, cfg, _ = built
+    _quality_usage(ledger, clock.wall - 1200, 2, local=True)
+    before = semantic_store.jev_usage_today(ledger)
+    off = _disabled(cfg)
+    cloud_policy.stop(ledger)
+    found = reset.preview(ledger.db, cfg=off, now=clock.wall)
+    assert _apply(ledger, off, _request(found["preview_hash"]), clock.wall, tmp_path)[0] is None
+    vars(ledger).pop("_jev_usage_cache", None)
+    assert semantic_store.jev_usage_today(ledger) == before
+    metas = [json.loads(row["meta"]) for row in ledger.artifacts(semantic_policy.KIND_USAGE)]
+    assert not any(meta.get("judge_provider") == "local" for meta in metas)
+    assert not any(meta.get("operation") in reset.QUALITY_OPERATIONS for meta in metas)
 
 
 def _claim(ledger, now):
