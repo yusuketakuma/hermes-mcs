@@ -153,7 +153,7 @@ def stage_derive(ledger, result, deadline, cfg=None,
 
     The rule pass supplies pattern-based hints before LLM extraction.
     Each phase leaves time for downstream clinical work. Medication
-    mapping uses this tick's latest extraction before rollups and signals.
+    mapping walks the ledger by a resumable cursor before rollups and signals.
     The LLM pass also mints extract_v1 when the rule pass has not."""
     def transaction_pending():
         _require_closed_transaction(ledger, result)

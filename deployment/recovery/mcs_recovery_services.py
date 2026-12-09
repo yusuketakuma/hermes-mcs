@@ -93,7 +93,7 @@ def _agent_pid(label, unknown=None):
 
 
 def _bootstrap_agent(label, plist):
-    """Standalone copy of mcs_util.launchd_bootstrap (this file runs
+    """Standalone copy of service_launchd.launchd_bootstrap (this file runs
     outside the repo under the install-verified recovery_python — keep
     the semantics in sync): retry any failed bootstrap up to 3x (launchd may still be
     tearing down a just-booted-out job, "5: Input/output error"); an

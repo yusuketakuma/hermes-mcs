@@ -295,8 +295,9 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
     """Drain due semantic jobs inside the tick's remaining budget.
     start_by, when given, ends the window for starting jobs earlier than
     ``deadline``, which still bounds each started job's transports and commit.
-    OFF returns immediately — no job creation, no external calls, no
-    auto-drain (AT-053). The caller's shared run lock is held by
+    OFF returns before any job creation, external calls, or auto-drain
+    (AT-053) — the projection-invalidation maintenance can still run
+    first. The caller's shared run lock is held by
     run_check; a standalone CLI takes acquire_run_lock itself.
     cfg_path, when given, re-validates config between jobs so an OFF
     flip mid-run takes effect at the next job boundary (AT-060)."""

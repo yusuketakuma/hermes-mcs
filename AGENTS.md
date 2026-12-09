@@ -54,7 +54,7 @@ python3 ci/mine_gates.py --check
   ```
 
 - 導入先 `~/.mcs`（`MCS_ROOT`）は稼働中の checkout で、原本DB・設定を持つ。開発・検証は上記の worktree で行い、そこの未commit変更を巻き込まない。
-  全体 suite は同じ Mac の稼働処理と I/O を取り合うので、Mac 上では同時に複数走らせない。稼働環境と切り離されたクラウドの実行環境では並列に走らせてよい（所有者 2026-11-16）。
+  稼働中の Mac ではローカルで pytest を回さず、GitHub Actions で確かめる（所有者 2026-12-08）。稼働環境と切り離されたクラウドの実行環境では回してよく、並列にも走らせてよい（所有者 2026-11-16）。
 - macOS の BSD `sed` は `\b` を扱わない。単語境界の置換は `perl -pi` を使う。改名後の呼出元確認は `git grep` の結果を切り詰めずに全件見る。
 - Hermes 実SDKとの統合は CI の pinned Hermes 環境で別に検証される。ローカル pytest の成功と区別する。
 - CI（`ci.yml`）は `scope` job が full/docs/draft を決める。PR は下書きにしない。「全6ジョブ」は6つの必須 lane を指す。
@@ -63,7 +63,7 @@ python3 ci/mine_gates.py --check
 
 ## 構成
 
-- `mcs/`: `core/`（保存基盤）・`llm/`（共通推論）・`ingest/`・`extract/`・`patients/`・`medications/`・`signals/`・`semantic/`・`stamps/`・`notify/`・`views/`・`export/`・`ops/`・`homecare/`（在宅ケアの記録。`core/` が共通機能、`pharmacy/` などが職種別モジュールでコアだけに依存、専用DB）。
+- `mcs/`: `core/`（保存基盤）・`llm/`（共通推論）・`ingest/`・`extract/`・`patients/`・`medications/`・`signals/`・`semantic/`・`stamps/`・`notify/`・`views/`・`export/`・`ops/`・`homecare/`（在宅ケアの記録。現時点では利用を推奨していない。`core/` が共通機能、`pharmacy/` などが職種別モジュールでコアだけに依存、専用DB）。
   flat import を維持する。エントリポイントは `mcs/` を sys.path に追加して `_mcs_path` を import する。直下の import モジュールは
   `_mcs_path.py` だけ。同名モジュールの重複は `_mcs_path` が起動時に検出して止める。直下の旧ファイルはこの検査の対象外なので配備時に残さない。
 - 共通推論: `llm/providers/` はprovider固有の通信、`llm/transport/` は共通通信・再試行・ローカルturn lock、`llm/admission/` は共有枠・接続/回路状態を所有する。

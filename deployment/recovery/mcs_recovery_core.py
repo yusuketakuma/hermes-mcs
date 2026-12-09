@@ -541,7 +541,7 @@ def _drainers_key(state, head):
 
 
 def _awaiting_consent():
-    """Standalone copy of notify_cards.restore_awaiting_consent: the
+    """Standalone copy of notify_spool.restore_awaiting_consent: the
     restore_pending marker in phase awaiting_consent — or unreadable,
     which holds too (fail closed). None otherwise."""
     path = os.path.join(DATA, "restore_pending.json")
