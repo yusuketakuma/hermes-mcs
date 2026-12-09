@@ -271,7 +271,7 @@ def test_later_same_scope_insert_does_not_replace_exact_written_witness(source, 
     assert [tuple(a) for a in led.db.execute('SELECT * FROM artifacts ORDER BY artifact_id')] == before
 
 
-def test_gc_fixed_highwater_resumes_and_preserves_claims_until_pass_completed(source, monkeypatch):
+def test_gc_fixed_highwater_resumes_and_expired_claim_cleanup_is_independent(source, monkeypatch):
     led, row = source
     led.ensure_patient(2)
     monkeypatch.setattr(llm, '_stale_gc_at', 0)
@@ -281,23 +281,25 @@ def test_gc_fixed_highwater_resumes_and_preserves_claims_until_pass_completed(so
     monkeypatch.setattr(llm, '_STALE_GC_BUDGET_S', 60)
     monkeypatch.setattr(extract_llm_selection, '_STALE_GC_BUDGET_S', llm._STALE_GC_BUDGET_S)
     targets = _add_stale_rows(led, row, 5)
-    now = llm.time.time()
+    clock = {'wall': llm.time.time()}
+    monkeypatch.setattr(llm.time, 'time', lambda: clock['wall'])
     with led.db:
         led.db.execute("UPDATE ledger_relation_guards SET mode='shadow' WHERE relation='artifacts'")
         led.db.execute("INSERT INTO fetch_jobs(kind,project_id,message_id,next_try,state) "
-                       "VALUES('extract_claim',1,11,?,'done')", (now - 90000,))
+                       "VALUES('extract_claim',1,11,?,'pending')", (clock['wall'] - 90000,))
         led.db.execute("INSERT INTO fetch_jobs(kind,project_id,message_id,next_try,state) "
-                       "VALUES('extract_claim',1,12,?,'done')", (now + 90000,))
+                       "VALUES('extract_claim',1,12,?,'pending')", (clock['wall'] + 90000,))
     cursors = []
     newly_added = []
     for _ in range(5):
+        clock['wall'] += llm._STALE_GC_S + 1
         _gc_tick(led, monkeypatch)
         state = json.loads(led.db.execute('SELECT payload FROM fetch_jobs WHERE kind=?',
                                           (llm._STALE_GC_KIND,)).fetchone()[0])
+        assert not led.db.execute("SELECT 1 FROM fetch_jobs WHERE kind='extract_claim' AND message_id=11").fetchone()
         if state['highwater'] == 0:
             break
         cursors.append(state['cursor'])
-        assert led.db.execute("SELECT 1 FROM fetch_jobs WHERE kind='extract_claim' AND message_id=11").fetchone()
         noise = add(led, row, version=inference.CURRENT_VERSION, hash='synthetic-stale')
         with led.db:
             led.db.execute('UPDATE artifacts SET project_id=2 WHERE artifact_id=?', (noise,))
@@ -341,6 +343,9 @@ def test_gc_bad_cursor_fails_closed(source, monkeypatch, bad):
 def test_gc_deadline_crossed_after_delete_rolls_back_page_and_cursor(source, monkeypatch):
     led, row = source
     _add_stale_rows(led, row, 1)
+    with led.db:
+        led.db.execute("INSERT INTO fetch_jobs(kind,project_id,message_id,next_try,state) "
+                       "VALUES('extract_claim',1,91,?,'pending')", (llm.time.time() - 1,))
     before = [tuple(a) for a in led.db.execute('SELECT * FROM artifacts ORDER BY artifact_id')]
     monkeypatch.setattr(llm, '_stale_gc_at', 0)
     monkeypatch.setattr(extract_llm_selection, '_stale_gc_at', llm._stale_gc_at)
@@ -357,7 +362,8 @@ def test_gc_deadline_crossed_after_delete_rolls_back_page_and_cursor(source, mon
     _gc_tick(led, monkeypatch, deadline=1.0)
     assert [tuple(a) for a in led.db.execute('SELECT * FROM artifacts ORDER BY artifact_id')] == before
     assert led.db.execute('SELECT 1 FROM fetch_jobs WHERE kind=?', (llm._STALE_GC_KIND,)).fetchone() is None
-    assert extract_llm_selection._stale_gc_at == 0
+    assert led.db.execute("SELECT 1 FROM fetch_jobs WHERE kind='extract_claim' AND message_id=91").fetchone() is None
+    assert extract_llm_selection._stale_gc_at > 0
 
 
 def test_gc_cursor_insert_ignored_rolls_back_deletions(source, monkeypatch):
@@ -394,6 +400,10 @@ def test_gc_writer_busy_preserves_page_and_resumes_after_release(source, monkeyp
             assert led.db.execute('SELECT 1 FROM artifacts WHERE artifact_id=?', (target,)).fetchone()
             assert led.db.execute('SELECT 1 FROM fetch_jobs WHERE kind=?', (llm._STALE_GC_KIND,)).fetchone() is None
             other.rollback()
+            assert extract_llm_selection._stale_gc_at > 0
+            _gc_tick(led, monkeypatch)
+            assert led.db.execute('SELECT 1 FROM artifacts WHERE artifact_id=?', (target,)).fetchone()
+            monkeypatch.setattr(extract_llm_selection, '_stale_gc_at', 0)
             _gc_tick(led, monkeypatch)
             assert not led.db.execute('SELECT 1 FROM artifacts WHERE artifact_id=?', (target,)).fetchone()
         finally:
@@ -450,6 +460,7 @@ def test_gc_reserves_cursor_and_slow_candidate_is_revisited_after_later_rows(sou
     assert not led.db.execute('SELECT 1 FROM artifacts WHERE artifact_id IN (?,?)', targets[:2]).fetchone()
     assert led.db.execute('SELECT 1 FROM artifacts WHERE artifact_id=?', (targets[2],)).fetchone()
     assert led.db.execute('SELECT 1 FROM artifacts WHERE artifact_id=?', (targets[3],)).fetchone()
+    clock['wall'] += llm._STALE_GC_S + 1
     clock['mono'] = 0.0
     _gc_tick(led, monkeypatch)
     assert not led.db.execute('SELECT 1 FROM artifacts WHERE artifact_id=?', (targets[3],)).fetchone()
@@ -463,7 +474,7 @@ def test_gc_reserves_cursor_and_slow_candidate_is_revisited_after_later_rows(sou
     assert len(calls) == 5
 
 
-def test_gc_claim_cleanup_is_limited_per_completed_pass(source, monkeypatch):
+def test_gc_claim_cleanup_is_limited_each_pass(source, monkeypatch):
     led, _ = source
     monkeypatch.setattr(llm, '_stale_gc_at', 0)
     monkeypatch.setattr(extract_llm_selection, '_stale_gc_at', llm._stale_gc_at)
@@ -473,7 +484,7 @@ def test_gc_claim_cleanup_is_limited_per_completed_pass(source, monkeypatch):
     monkeypatch.setattr(llm.time, 'time', lambda: clock['wall'])
     with led.db:
         led.db.executemany("INSERT INTO fetch_jobs(kind,project_id,message_id,next_try,state) "
-                           "VALUES('extract_claim',1,?,?,'done')",
+                           "VALUES('extract_claim',1,?,?,'pending')",
                            [(mid, clock['wall'] - 90000) for mid in range(100, 250)])
         led.db.execute("INSERT INTO fetch_jobs(kind,project_id,message_id,next_try,state) "
                        "VALUES('extract_claim',1,300,?,'done')", (clock['wall'] + 90000,))
@@ -591,12 +602,63 @@ def test_gc_busy_lock_obeys_local_deadline_and_selection_continues(source, monke
         llm.run_pending(led, limit=1, budget_s=budget, per_write_lock=True, write_wait_s=60)
     assert selected_ids == [row['message_id']]
     assert attempts and clock['value'] == pytest.approx(100 + elapsed)
-    assert extract_llm_selection._stale_gc_at == 0 and not led.db.in_transaction
+    assert extract_llm_selection._stale_gc_at > 0 and not led.db.in_transaction
     assert led.db.execute('SELECT 1 FROM artifacts WHERE artifact_id=?', (target,)).fetchone()
     assert led.db.execute('SELECT 1 FROM fetch_jobs WHERE kind=?', (llm._STALE_GC_KIND,)).fetchone() is None
 
+    monkeypatch.setattr(extract_llm_selection, '_stale_gc_at', 0)
     monkeypatch.setattr(llm, '_STALE_GC_BUDGET_S', 60)
     monkeypatch.setattr(extract_llm_selection, '_STALE_GC_BUDGET_S', llm._STALE_GC_BUDGET_S)
     _gc_tick(led, monkeypatch)
     assert not led.db.execute('SELECT 1 FROM artifacts WHERE artifact_id=?', (target,)).fetchone()
     assert extract_llm_selection._stale_gc_at > 0
+
+
+def test_gc_cursor_advances_through_clean_rows_and_claims_do_not_wait_for_completion(source, monkeypatch):
+    led, row = source
+    for _ in range(150):
+        add(led, row, version=inference.CURRENT_VERSION)
+    clock = {'wall': 200000.0}
+    monkeypatch.setattr(llm.time, 'time', lambda: clock['wall'])
+    monkeypatch.setattr(llm, '_stale_gc_at', 0)
+    monkeypatch.setattr(extract_llm_selection, '_stale_gc_at', 0)
+    monkeypatch.setattr(llm, '_STALE_GC_BUDGET_S', 0.05)
+    monkeypatch.setattr(extract_llm_selection, '_STALE_GC_BUDGET_S', 0.05)
+    monkeypatch.setattr(llm, '_STALE_GC_PAGE', 64)
+    monkeypatch.setattr(extract_llm_selection, '_STALE_GC_PAGE', 64)
+    with led.db:
+        led.db.executemany(
+            "INSERT INTO fetch_jobs(kind,project_id,message_id,next_try,state) "
+            "VALUES('extract_claim',1,?,?,'pending')",
+            [(mid, clock['wall'] - 10) for mid in range(100, 170)])
+        led.db.execute(
+            "INSERT INTO fetch_jobs(kind,project_id,message_id,next_try,state) "
+            "VALUES('extract_claim',1,300,?,'pending')", (clock['wall'] + 300,))
+    _gc_tick(led, monkeypatch)
+    state = json.loads(led.db.execute(
+        'SELECT payload FROM fetch_jobs WHERE kind=?', (llm._STALE_GC_KIND,)).fetchone()[0])
+    assert state['cursor'] > 0 and state['highwater'] != 0
+    assert led.db.execute(
+        "SELECT count(*) FROM fetch_jobs WHERE kind='extract_claim' "
+        "AND message_id BETWEEN 100 AND 169").fetchone()[0] == 6
+    assert led.db.execute(
+        "SELECT 1 FROM fetch_jobs WHERE kind='extract_claim' AND message_id=300").fetchone()
+
+
+def test_gc_expired_claim_delete_uses_pending_due_index(source):
+    led, _ = source
+    plan = led.db.execute(
+        "EXPLAIN QUERY PLAN SELECT job_id FROM fetch_jobs "
+        "WHERE kind=? AND state='pending' AND next_try<=? LIMIT ?",
+        ('extract_claim', 1, 1)).fetchall()
+    assert any('idx_fetch_jobs_pending_due' in row['detail'] for row in plan)
+
+
+def test_gc_scan_is_bounded_by_artifact_rowid(source):
+    led, _ = source
+    plan = led.db.execute(
+        "EXPLAIN QUERY PLAN SELECT a.artifact_id FROM artifacts a "
+        "JOIN messages m ON m.message_id=a.message_id "
+        "WHERE a.artifact_id>? AND a.artifact_id<=?", (0, 64)).fetchall()
+    artifact_steps = [row['detail'] for row in plan if row['detail'].startswith('SEARCH a ')]
+    assert artifact_steps and any('INTEGER PRIMARY KEY' in detail for detail in artifact_steps)
