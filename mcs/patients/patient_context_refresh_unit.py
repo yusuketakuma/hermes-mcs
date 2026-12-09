@@ -104,6 +104,7 @@ class _Unit:
         self.takeover = takeover
         self.cloud_requested = cloud_requested
         self.quality_required = quality_required
+        self.summary_input_key = (claim.generation_plan or {}).get('quality_input_key')
         self.cloud_settings = cloud_settings
         self.cloud_selection = cloud_selection
         self.result = None
@@ -751,7 +752,9 @@ def _open_unit(ledger, cfg, claim, *, now, workday_id, deadline, admit, complete
         # cloud off; the snapshot keeps its cloud route, so the unit's cloud work still counts.
         mode, off_reason = "off", "cloud_worker_unavailable"
     cloud_requested = bool(snapshot["route"]["provider"])
-    quality_required = patient_context_quality_receipts._summary_quality_required(ledger.db, pid, snapshot)
+    planned_quality = (claim.generation_plan or {}).get('quality_required') if lane == 'A' else None
+    quality_required = (planned_quality if planned_quality is not None else
+                        patient_context_quality_receipts._summary_quality_required(ledger.db, pid, snapshot))
     cloud_settings = cloud_inference.resolve_cloud_settings(cfg) if mode in ("on", "shadow", "dry_run") else None
     cloud_selection = None
     if cloud_settings is not None:

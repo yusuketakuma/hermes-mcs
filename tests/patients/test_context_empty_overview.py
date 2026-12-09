@@ -140,7 +140,15 @@ def test_empty_source_does_not_bypass_a_prior_quality_failure(runtime, real_clou
     led, clock, _ = runtime
     cfg, _ = real_cloud
     seed(led, body='', proof=False)
-    identity = {'input_key': 'a' * 64, 'candidate_key': 'b' * 64,
+    led.db.execute('BEGIN')
+    try:
+        input_snapshot = sources._snapshot(led.db, 1, cfg, source_keys=[1])
+        _, _, _, all_facts, quality_state = sources._all_facts(
+            led.db, 1, input_snapshot, '2026-10-17', include_all=True, cfg=cfg)
+        input_key = sources._quality_input_key(led.db, 1, input_snapshot, all_facts, quality_state)
+    finally:
+        led.db.rollback()
+    identity = {'input_key': input_key, 'candidate_key': 'b' * 64,
                 'failure_key': 'c' * 64, 'audit_key': 'd' * 64, 'fact_ids': ['e' * 64]}
     claim = quality._quality_claim(led, 1, identity['input_key'], clock.mono + 60, lambda *_: True)
     assert claim is not None

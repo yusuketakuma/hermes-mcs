@@ -556,7 +556,9 @@ def _save_overview(u):
     usable = (not scan_rows or any(patient_context_refresh_sources._scan_usable(scan) for scan in scan_rows)) \
         and all(patient_context_refresh_sources._scan_publishable(scan) for scan in scan_rows)
     intact = patient_context_refresh_state._sources_intact(snapshot["sources"]) and snapshot["attachment_coverage"]["complete"]
-    prior_failure = patient_context_quality_receipts._has_prior_quality_failure(ledger.db, pid)
+    quality_input_key = (u.quality_identity or {}).get("input_key", u.summary_input_key)
+    prior_failure = patient_context_quality_receipts._summary_prior_quality_failure(
+        ledger.db, pid, quality_input_key)
     quality_ok = (not (u.quality_required or prior_failure) or u.quality_identity is not None
                   and (not u.quality_skipped or not prior_failure))
     ready = bool(patient_context_refresh_state.options(cfg)["publication"] and usable and intact
