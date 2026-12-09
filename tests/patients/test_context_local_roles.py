@@ -1056,3 +1056,70 @@ def test_paid_history_wait_expires(monkeypatch):
     monkeypatch.setattr(patient_context_refresh_state.time, 'monotonic',
                         lambda: 100.0 + patient_context_refresh.HISTORY_WAIT_S)
     assert patient_context_refresh._history_waits(ledger) == frozenset()
+
+
+def test_mode_off_rescan_local_check_keeps_replacement_permission(monkeypatch):
+    """A definitive mode-off migration does not force a rescan back into the strict paid-history check."""
+    import patient_context_refresh_unit as refresh_unit
+
+    u = object.__new__(refresh_unit._Unit)
+    u.mode, u.off_reason, u.rescan, u.cloud_requested = 'off', 'mode_off', True, True
+    u.local_admit = lambda: True
+    u.cloud_progress = lambda *_args: False
+    u.cloud_history = lambda *_args: True
+    u.cloud_off = lambda *_args, **_kwargs: ('local', 'mode_off', True)
+    u.local_route = lambda: None
+    u.estimated_unit = False
+    u.shadow_call = None
+    seen = []
+    u.guard_local_input = lambda unit_key, mid, prompt, *, allow: seen.append(allow)
+
+    def fn(provider, reset, local_guard=None):
+        assert provider is None and local_guard is not None
+        local_guard('synthetic prompt')
+        return 'local-result'
+
+    assert u.infer(fn, unit_key='scan:1', mid=1, saved={}) == 'local-result'
+    assert seen == [True]
+
+
+def test_cloud_on_rescan_still_uses_the_strict_paid_history_check(monkeypatch):
+    """While the cloud may return, an unpromoted rescan keeps the active scan's receipts strict."""
+    import patient_context_refresh_unit as refresh_unit
+
+    u = object.__new__(refresh_unit._Unit)
+    u.mode, u.off_reason, u.rescan, u.cloud_requested = 'on', '', True, True
+    u.local_admit = lambda: True
+    u.cloud_progress = lambda *_args: False
+    u.cloud_history = lambda *_args: True
+    u.cloud_for = lambda *_args: None
+    u.local_route = lambda: None
+    u.estimated_unit = False
+    u.shadow_call = None
+    seen = []
+    u.guard_local_input = lambda unit_key, mid, prompt, *, allow: seen.append(allow)
+
+    # The cloud attempt stops with a definitive local verdict, but the active scan may still
+    # cite its paid receipts while the rescan is unpromoted.
+    class Provider:
+        possibly_sent = False
+        possibly_billed = False
+        unresolved = False
+        refusal = ('history', 'repeat_failed')
+    provider = Provider()
+    u.cloud_for = lambda *_args: provider
+
+    def fail_cloud(provider, reset):
+        import cloud_client
+        raise cloud_client.CloudNotSent('budget_exceeded', 'repeat_failed')
+    u.cloud_stop = lambda stop, progress, history: ('local', 'repeat_failed', True)
+    u.local_route = lambda: None
+
+    def fn(provider, reset, local_guard=None):
+        if local_guard is None:
+            return fail_cloud(provider, reset)
+        local_guard('synthetic prompt')
+        return 'local-result'
+
+    assert u.infer(fn, unit_key='scan:1', mid=1, saved={}) == 'local-result'
+    assert seen == [False]

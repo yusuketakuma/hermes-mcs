@@ -617,6 +617,7 @@ class _Unit:
         history = progress or self.cloud_history(unit_key, mid, saved)
         # Whether the local check may replace this unit's paid requests (a definitive stop).
         allow = False
+        verdict = None
 
         def stopped(unit):
             # A send made in this pass is cloud work for a stop before the next send; a
@@ -709,8 +710,9 @@ class _Unit:
             saved.update(local_saved)
             if saved.get("complete"):
                 raise patient_context_refresh_state.Deferred("patient_context_cloud_pending")
-        if self.rescan:
-            # An unpromoted rescan never supersedes the paid receipts the active scan still cites.
+        if self.rescan and not ((pinned or mode == "off") and verdict == "local"):
+            # While the cloud may still serve the active scan, an unpromoted rescan never
+            # supersedes the paid receipts it cites. A definitive local migration may.
             allow = False
         if not self.local_admit():
             raise patient_context_refresh_state.Deferred("patient_context_local_capacity")
