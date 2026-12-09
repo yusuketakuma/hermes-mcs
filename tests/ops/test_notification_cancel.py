@@ -10,11 +10,13 @@ import os
 from pathlib import Path
 import shutil
 import sqlite3
+import time
 from types import SimpleNamespace
 import uuid
 
 import pytest
 
+import local_backup
 import notification_cancel as cancel
 import notify_transport
 import notify_part_receipts
@@ -200,7 +202,7 @@ def test_same_command_is_idempotent_but_changed_payload_conflicts(case):
     with pytest.raises(ValueError, match="command_id_conflict"):
         cancel.apply(case.root, dict(request, reason="別の合成理由"))
     assert _snapshot(case.led.db) == before
-    assert len(list((case.data / "notification_cancellations").glob("*/before-*.db"))) == 1
+    assert len(list((case.data / "backups").glob("op-notification_cancel-*.db"))) == 1
 
 
 @pytest.mark.parametrize("field,value", [
@@ -396,13 +398,61 @@ def test_worker_restarting_before_commit_rolls_back_the_entire_cancellation(case
         cancel.apply(case.root, request)
     assert len(calls) == 2
     assert _snapshot(case.led.db) == before
-    earlier = set((case.data / "notification_cancellations").rglob("before-*.db"))
+    earlier = set((case.data / "backups").glob("op-notification_cancel-*.db"))
     assert len(earlier) == 1
     monkeypatch.setattr(cancel.os, "kill", stopped)
     receipt = cancel.apply(case.root, request)
     assert Path(receipt["backup"]) not in earlier
     assert all(p.exists() for p in earlier)
     _assert_cancelled(case)
+
+
+def test_low_backup_disk_refuses_before_any_copy_or_change(case, monkeypatch, tmp_path, capsys):
+    request = _request(case)
+    monkeypatch.setattr(local_backup.shutil, "disk_usage", lambda _path: SimpleNamespace(free=0))
+    before = _snapshot(case.led.db)
+    with pytest.raises(ValueError, match="^backup_disk_low$"):
+        cancel.apply(case.root, request)
+    assert _snapshot(case.led.db) == before
+    assert list((case.data / "backups").iterdir()) == []
+    assert all((case.data / "slack_render" / f"{delivery}.json").read_bytes() == spec
+               for delivery, _aid, spec in case.notices)
+    plan_path = tmp_path / "plan.json"
+    plan_path.write_text(json.dumps(request["plan"]))
+    assert cancel.main(["--root", str(case.root), "apply", "--plan", str(plan_path),
+                        "--command-id", request["command_id"], "--actor", request["actor"],
+                        "--reason", request["reason"], "--confirm-human"]) == 2
+    assert json.loads(capsys.readouterr().out) == {"outcome": "rejected", "error": "backup_disk_low"}
+    assert _snapshot(case.led.db) == before
+
+
+def test_backup_stays_under_the_given_root_and_is_pruned_only_once_committed_and_old(case, monkeypatch, tmp_path):
+    default = tmp_path / "default-backups"
+    monkeypatch.setattr(local_backup, "BACKUP_DIR", str(default))
+    calls = []
+    stopped = cancel.os.kill
+    def restarting(pid, signal):
+        calls.append(pid)
+        if len(calls) == 1:
+            raise ProcessLookupError("synthetic stopped worker")
+    monkeypatch.setattr(cancel.os, "kill", restarting)
+    request = _request(case)
+    with pytest.raises(ValueError, match="worker_not_stopped"):
+        cancel.apply(case.root, request)
+    [uncommitted] = (case.data / "backups").glob("op-notification_cancel-*.db")
+    monkeypatch.setattr(cancel.os, "kill", stopped)
+    receipt = cancel.apply(case.root, request)
+    committed = Path(receipt["backup"])
+    assert committed.is_absolute() and committed.parent == case.data / "backups"
+    assert committed.name.startswith("op-notification_cancel-") and committed != uncommitted
+    assert not default.exists()
+    old = time.time() - local_backup.OPERATION_BACKUP_KEEP_S - 60
+    for path in (committed, uncommitted):
+        os.utime(path, (old, old))
+    assert local_backup.prune_operation_backups(str(case.data / "ledger.db"),
+                                                backup_dir=str(case.data / "backups")) == 1
+    assert not committed.exists() and uncommitted.exists()
+    assert cancel.apply(case.root, request) == receipt   # the receipt replays without its copy
 
 
 def test_unreleased_restore_hold_refuses_cancellation(case):

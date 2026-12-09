@@ -56,8 +56,10 @@ def valid_receipt(value):
             or value.get('clinical_review') != 'not_proven'
             or value.get('original_file_availability') != 'not_rechecked'
             or type(value.get('backup')) is not str
-            or re.fullmatch(r'ocr_alert_acknowledgements/' + re.escape(value['command_id'])
-                            + r'/before-[A-Za-z0-9_-]+\.db', value['backup']) is None):
+            # the shared data/backups copy, or the per-command copy older receipts name
+            or re.fullmatch(r'(?:backups/op-ocr_ack-\d{8}-\d{6}-[A-Za-z0-9_]+|ocr_alert_acknowledgements/'
+                            + re.escape(value['command_id']) + r'/before-[A-Za-z0-9_-]+)\.db',
+                            value['backup']) is None):
         return False
     request = {key: value[key] for key in ('command_id', 'actor', 'reason', 'human_confirmed', 'plan')}
     try:
