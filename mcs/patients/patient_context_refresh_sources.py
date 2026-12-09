@@ -744,13 +744,10 @@ def _all_facts(db, pid, snapshot, workday_id, *, projected=False, include_all=Fa
     return (selected, total, state) if projected else (selected, total)
 
 
-def _quality_input(db, pid, snapshot, all_facts, state, summary, assessment_contract, display_projection):
-    """Bind inputs built within the caller's same active read or write snapshot."""
+def _quality_input_basis(db, pid, snapshot, all_facts, state):
+    """Bind the candidate-independent quality input key within the caller's active SQLite snapshot."""
     if not db.in_transaction:
         raise RuntimeError("patient_summary_snapshot_required")
-    if (not isinstance(summary, list) or len(summary) > context_selection.MAX_SUMMARY
-            or not isinstance(display_projection, dict)):
-        raise ValueError("patient_summary_quality_invalid")
     sources = snapshot["sources"]
     revisions = dict(db.execute("SELECT m.message_id,MAX(r.seq) FROM messages m "
         "LEFT JOIN message_revisions r ON r.message_id=m.message_id WHERE m.project_id=? "
@@ -798,6 +795,39 @@ def _quality_input(db, pid, snapshot, all_facts, state, summary, assessment_cont
         if source is None or context_plan.validated_source_facts(source, [fact]) != [fact]:
             raise ValueError("patient_summary_quality_fact")
         by_id[fact["id"]] = fact
+    input_key = patient_context_refresh_state._digest([pid, snapshot["source_sig"], bound, patient_context_refresh_state._facts_sig(all_facts), state])
+    return input_key, by_id, raw_occurrences
+
+
+def _quality_input_key(db, pid, snapshot, all_facts, state):
+    """The summary quality input key, without binding one candidate summary or display order."""
+    return _quality_input_basis(db, pid, snapshot, all_facts, state)[0]
+
+
+def _summary_quality_input_facts(db, pid, cfg, snapshot, workday_id, *, read_proof=None):
+    """Read the overview facts and exact quality input key inside one SQLite snapshot."""
+    if not db.in_transaction:
+        raise RuntimeError("patient_summary_snapshot_required")
+    quality_snapshot = _snapshot(
+        db, pid, cfg, route=snapshot['route'], source_keys=snapshot.get('source_scope'),
+        cutoff=snapshot.get('publication_cutoff'))
+    if quality_snapshot['source_sig'] != snapshot['source_sig']:
+        raise ValueError('patient_context_source_changed')
+    facts, total, state, quality_facts, quality_state = _all_facts(
+        db, pid, quality_snapshot, workday_id, include_all=True, cfg=cfg, read_proof=read_proof)
+    try:
+        input_key = _quality_input_key(db, pid, quality_snapshot, quality_facts, quality_state)
+    except ValueError:
+        input_key = None
+    return facts, total, state, input_key
+
+
+def _quality_input(db, pid, snapshot, all_facts, state, summary, assessment_contract, display_projection):
+    """Bind inputs built within the caller's same active read or write snapshot."""
+    if (not isinstance(summary, list) or len(summary) > context_selection.MAX_SUMMARY
+            or not isinstance(display_projection, dict)):
+        raise ValueError("patient_summary_quality_invalid")
+    input_key, by_id, raw_occurrences = _quality_input_basis(db, pid, snapshot, all_facts, state)
     selected = []
     for row in summary:
         ids = row.get("fact_ids") if isinstance(row, dict) else None
@@ -814,7 +844,6 @@ def _quality_input(db, pid, snapshot, all_facts, state, summary, assessment_cont
         actual = [group for group, ids in groups.items() if fact_id in ids]
         if actual != [by_id[fact_id].get("view_bucket")]:
             raise ValueError("patient_summary_quality_projection")
-    input_key = patient_context_refresh_state._digest([pid, snapshot["source_sig"], bound, patient_context_refresh_state._facts_sig(all_facts), state])
     # A pure reorder cannot erase an earlier negative judgement.
     candidate_key = patient_context_refresh_state._digest(sorted(selected))
     return {"input_key": input_key, "candidate_key": candidate_key,

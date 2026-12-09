@@ -39,6 +39,34 @@ pytestmark = pytest.mark.usefixtures('audit_before_overview')
 __all__ = ["runtime", "cloud", "source_repair"]
 
 
+def _complete_first_scan(runtime):
+    led, _, _ = runtime
+    for _ in range(20):
+        outcome = step(runtime)
+        snapshot = patient_context_refresh_sources._snapshot(led.db, 1, CFG, hydrate=False)
+        scans = patient_context_refresh_sources._current_scans(
+            led.db, 1, snapshot['sources'], snapshot['route'], cfg=CFG)
+        if scans.get(1, {}).get('complete'):
+            return
+        assert outcome['status'] == 'progressed', outcome
+    pytest.fail('synthetic source scan did not complete')
+
+
+def _summary_failure_meta(led, clock):
+    from inference_version import CURRENT_VERSION, VERSION_KEY
+    workday_id = patient_context_refresh_state.workday_window(clock.wall)[0]
+    led.db.execute('BEGIN')
+    try:
+        snapshot = patient_context_refresh_sources._snapshot(led.db, 1, CFG, source_keys=[1])
+        _, _, _, all_facts, quality_state = patient_context_refresh_sources._all_facts(
+            led.db, 1, snapshot, workday_id, include_all=True, cfg=CFG)
+        input_key = patient_context_refresh_sources._quality_input_key(led.db, 1, snapshot, all_facts, quality_state)
+    finally:
+        led.db.rollback()
+    return {VERSION_KEY: CURRENT_VERSION, 'input_key': input_key, 'candidate_key': '2' * 64,
+            'failure_key': '3' * 64, 'audit_key': '4' * 64}
+
+
 def test_patient_context_accepts_only_known_current_or_historical_cloud_contracts():
     for model, effort in worker.openai_client.VALID_MODEL_EFFORTS:
         contract = cloud_inference.cloud_provider_contract(selection={"provider": "openai", "model": model, "effort": effort})
@@ -200,11 +228,15 @@ def test_local_mode_requires_new_quality_pass_after_prior_negative(runtime, clou
     seed(led, body="完全合成の居住記録です。")
     kind = (patient_context_refresh_state.QUALITY_FAIL if failure_kind == 'summary' else
             patient_context_refresh_state._quality_kind(patient_context_refresh_state.QUALITY_FAIL, {'purpose': 'source'}))
-    failure_id = led.artifact_add(kind, '{}', project_id=1,
-        meta={VERSION_KEY: CURRENT_VERSION, 'input_key': '1' * 64, 'candidate_key': '2' * 64,
-              'failure_key': '3' * 64, 'audit_key': '4' * 64})
     cloud[1][0] = 'off'
     monkeypatch.setattr(semantic_jev, 'api_key', lambda *_: None)
+    if failure_kind == 'summary':
+        _complete_first_scan(runtime)
+        meta = _summary_failure_meta(led, clock)
+    else:
+        meta = {VERSION_KEY: CURRENT_VERSION, 'input_key': '1' * 64, 'candidate_key': '2' * 64,
+                'failure_key': '3' * 64, 'audit_key': '4' * 64}
+    failure_id = led.artifact_add(kind, '{}', project_id=1, meta=meta)
     for _ in range(20):
         result = step(runtime)
         if result.get('reason') in ('source_quality_deferred', 'summary_quality_deferred'):
@@ -222,8 +254,10 @@ def test_local_mode_requires_new_quality_pass_after_prior_negative(runtime, clou
             break
     assert outcome['status'] == 'complete', trace
     assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
-    assert led.artifacts(patient_context_refresh_state.QUALITY_PASS, project_id=1)
-    if failure_kind == 'source':
+    if failure_kind == 'summary':
+        assert led.artifacts(patient_context_refresh_state.QUALITY_PASS, project_id=1)
+    else:
+        assert not led.artifacts(patient_context_refresh_state.QUALITY_PASS, project_id=1)
         assert led.artifacts(patient_context_refresh_state._quality_kind(patient_context_refresh_state.QUALITY_PASS, {'purpose': 'source'}), project_id=1)
     assert led.db.execute('SELECT 1 FROM artifacts WHERE artifact_id=?', (failure_id,)).fetchone()
     with led.db:
@@ -273,13 +307,17 @@ def test_mid_audit_budget_skip_cannot_override_prior_negative(runtime, cloud, mo
     led, clock, _ = runtime
     seed(led, body='完全合成の居住記録です。')
     kind = patient_context_refresh_state._quality_kind(patient_context_refresh_state.QUALITY_FAIL, {'purpose': purpose})
-    led.artifact_add(kind, '{}', project_id=1,
-        meta={VERSION_KEY: CURRENT_VERSION, 'input_key': '1' * 64, 'candidate_key': '2' * 64,
-              'failure_key': '3' * 64, 'audit_key': '4' * 64})
     cloud[1][0] = mode
     name = 'audit_patient_quality_page' if purpose == 'source' else 'audit_patient_summary_chunk'
     real = getattr(semantic_audit, name)
     monkeypatch.setattr(semantic_audit, name, _budget_exhausted_audit)
+    if purpose == 'summary' and mode == 'off':
+        _complete_first_scan(runtime)
+        meta = _summary_failure_meta(led, clock)
+    else:
+        meta = {VERSION_KEY: CURRENT_VERSION, 'input_key': '1' * 64, 'candidate_key': '2' * 64,
+                'failure_key': '3' * 64, 'audit_key': '4' * 64}
+    led.artifact_add(kind, '{}', project_id=1, meta=meta)
     reason = purpose + '_quality_deferred'
     for _ in range(25):
         result = step(runtime)
