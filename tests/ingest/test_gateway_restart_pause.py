@@ -1,13 +1,19 @@
 """Scheduled jobs yield the single cron slot only while a gateway restart request is pending."""
 import json
+import os
 import sys
+from types import SimpleNamespace
 
 import pytest
 
 import health_watch
 import mcs_ocr
+import mcs_util
+import notify_flush
+import notify_sender
 import run_check
 import writer_lock
+from ledger import Ledger
 from run_check_stage_testkit import _point_run_check_at
 
 NOW = 10_000.0
@@ -53,6 +59,50 @@ def test_scheduled_tick_yields_before_lock_wait_or_fetch(tmp_path, monkeypatch, 
         monkeypatch.setattr(sys, "argv", argv)
         assert run_check.main() == 3
         assert json.loads(capsys.readouterr().out) == {"ok": False, "error": "gateway_restart_pending"}
+
+
+def test_update_notice_waiter_rechecks_restart_and_sends_once_after_verify(
+        tmp_path, monkeypatch, capsys):
+    """Regression: the apply holds run.lock while it requests the gateway restart.
+    A tick that started before that request must not win the lock afterwards and
+    begin the already-enqueued update notice mid-restart."""
+    data = _point_run_check_at(tmp_path, monkeypatch)
+    ledger = Ledger(str(data / "ledger.db"))
+    eid = ledger.outbox_add("update_notice", None, {
+        "text": "[MCS] 更新を適用しました: v9.9.9",
+        "notice_code": "applied", "tag": "v9.9.9"})
+    calls = []
+    monkeypatch.setattr(notify_flush, "_config", lambda: {})
+    monkeypatch.setattr(mcs_util, "hermes_exe", lambda cfg: sys.executable)
+    monkeypatch.setattr(notify_sender, "target", lambda *args: "synthetic")
+    monkeypatch.setattr(notify_sender, "send_argv", lambda *args, kind=None: ["hermes", "send"])
+    monkeypatch.setattr(notify_flush, "_format_event", lambda led, ev: ("synthetic update", []))
+
+    def sent(*args, **kwargs):
+        calls.append((args, kwargs))
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(notify_sender.subprocess, "run", sent)
+    monkeypatch.setattr(run_check, "acquire_run_lock", lambda path: None)
+
+    def publish_restart_then_acquire(*args, **kwargs):
+        _receipt(data, {"status": "requested", "at": run_check.time.time()})
+        return os.open(os.devnull, os.O_RDONLY)
+
+    monkeypatch.setattr(run_check.writer_lock, "wait_run_lock", publish_restart_then_acquire)
+    monkeypatch.setattr(run_check, "_entry_gate", lambda fd: pytest.fail("the run must stop before ingest"))
+    monkeypatch.setattr(sys, "argv", ["run_check", "--json"])
+    assert run_check.main() == 3
+    assert json.loads(capsys.readouterr().out) == {"ok": False, "error": "gateway_restart_pending"}
+    assert not calls
+
+    _receipt(data, {"status": "supervisor_restart_verified", "at": run_check.time.time()})
+    notify_flush.flush(ledger)
+    row = ledger.db.execute("SELECT state,attempts FROM notify_outbox WHERE event_id=?", (eid,)).fetchone()
+    assert row["state"] == "accepted" and len(calls) == 1
+    notify_flush.flush(ledger)
+    assert len(calls) == 1
+    ledger.close()
 
 
 def test_command_worker_is_not_paused(tmp_path, monkeypatch, capsys):
