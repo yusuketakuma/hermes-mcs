@@ -11,7 +11,15 @@ import socket
 import time
 import urllib.parse
 
-from mcs_contract import BootstrapError
+from mcs_contract import BootstrapError, MCSError
+
+
+def _wire_error(detail: str) -> MCSError:
+    """A DevTools exchange that timed out or answered garbage: network_error, retryable.
+
+    Same kind the worker reported for these raw exceptions before, so
+    _heal_hung_pages still reads a silent renderer as a hung tab."""
+    return MCSError("network_error", detail, retryable=True)
 
 
 def profile_chrome_pids(profile_dir: str, chrome_bin: str, *,
@@ -78,8 +86,10 @@ class _WSConn:
 
     def _handshake(self, host: str, port: int, path: str):
         key = base64.b64encode(os.urandom(16)).decode()
+        # RFC 7230: an IPv6 literal in Host is bracketed, as endpoint() below
+        authority = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
         self._sock.sendall(
-            (f"GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\n"
+            (f"GET {path} HTTP/1.1\r\nHost: {authority}\r\n"
              "Upgrade: websocket\r\nConnection: Upgrade\r\n"
              f"Sec-WebSocket-Key: {key}\r\n"
              "Sec-WebSocket-Version: 13\r\n\r\n").encode())
@@ -96,9 +106,15 @@ class _WSConn:
             raise BootstrapError("cdp_ws_handshake")
 
     def _fill(self):
-        if time.monotonic() > self._deadline:
-            raise BootstrapError("cdp_ws_timeout")
-        chunk = self._sock.recv(65536)
+        # Each recv waits only for what is left of the whole exchange's budget.
+        remaining = self._deadline - time.monotonic()
+        if remaining <= 0:   # settimeout(0) would mean non-blocking, not expired
+            raise _wire_error("cdp_ws_timeout")
+        self._sock.settimeout(remaining)
+        try:
+            chunk = self._sock.recv(65536)
+        except TimeoutError:
+            raise _wire_error("cdp_ws_timeout") from None
         if not chunk:
             raise BootstrapError("cdp_ws_closed")
         self._buf += chunk
@@ -191,7 +207,7 @@ def _connected_peer_owned(conn, peer_profile: dict) -> bool:
     def remaining():
         seconds = conn._deadline - time.monotonic()
         if seconds <= 0:
-            raise BootstrapError("cdp_ws_timeout")
+            raise _wire_error("cdp_ws_timeout")
         return min(10, seconds)
 
     pids = profile_chrome_pids(peer_profile["profile_dir"],
@@ -232,9 +248,12 @@ def _connected_peer_owned(conn, peer_profile: dict) -> bool:
 
 def evaluate(ws_url: str, expression: str, timeout: float = 15, *,
              peer_profile: dict | None = None):
-    """Runtime.evaluate over the minimal ws client; returns the
-    result.value, or raises BootstrapError/MCSError — never a bare
-    KeyError on a malformed CDP reply."""
+    """Runtime.evaluate over the minimal ws client; returns the result.value.
+
+    A spent budget or a reply that is not JSON raises MCSError network_error
+    (retryable); a refused URL, handshake, frame or reply shape raises
+    BootstrapError — never a bare TimeoutError, JSON or KeyError. A failed
+    connect stays OSError, which the worker also reports as network_error."""
     conn = _WSConn(ws_url, timeout)
     try:
         if peer_profile is not None and not _connected_peer_owned(conn, peer_profile):
@@ -244,7 +263,11 @@ def evaluate(ws_url: str, expression: str, timeout: float = 15, *,
             "params": {"expression": expression,
                        "returnByValue": True}}))
         while True:
-            m = json.loads(conn.recv_message())
+            raw = conn.recv_message()
+            try:
+                m = json.loads(raw)
+            except (ValueError, RecursionError):   # JSONDecodeError, UnicodeDecodeError
+                raise _wire_error("cdp_ws_malformed") from None
             if isinstance(m, dict) and m.get("id") == 1:
                 result = m.get("result")
                 if not isinstance(result, dict):

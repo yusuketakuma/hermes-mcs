@@ -73,6 +73,7 @@ from notify_card_threads import (
     _source_thread_target as _source_thread_target,
     _thread_binding_creates as _thread_binding_creates,
     _thread_root as _thread_root,
+    cards_showing_message as cards_showing_message,
     reply_thread_matches as reply_thread_matches,
     reply_thread_target as reply_thread_target,
     signal_thread_target as signal_thread_target,
@@ -115,10 +116,13 @@ from extraction_predicates import HOLD_PROGRESS_SET
 from mcs_util import canonical, payload_hash, positive
 from mcs_util import loads_dict, valid_hash
 from notify_render import card_content as card_content, content_fingerprint as content_fingerprint, live_notification_rows
-from notify_card_identity import anchor_keys, reply_layout, reply_source, own_post as own_post
+from notify_card_identity import REPLY_LAYOUTS, anchor_keys, reply_layout, reply_source, own_post as own_post
+
 import notify_parts
 from notify_card_notices import _close_notice as _close_notice, _dispatch_notice, _dispatch_urgent_notice, _notice_renders as _notice_renders, _notice_spec as _notice_spec, _notice_unsent as _notice_unsent, _persist_notice_render as _persist_notice_render
 from notify_card_maintenance import REMINDER_LIMIT as REMINDER_LIMIT, gc as gc, revoke_card as revoke_card, sweep as sweep, task_reminder_stale as task_reminder_stale, task_reminders as task_reminders
+
+_REPLY_LAYOUT_SQL = ",".join(str(layout) for layout in sorted(REPLY_LAYOUTS))
 
 
 # outbox kinds that become interactive cards when notify.interactive is
@@ -144,11 +148,13 @@ DISPATCH_GROUP_LIMIT = 10  # the ordinary flush window, without a new configurat
 # notify_card_identity.reply_layout tells the two families apart.
 # Layouts 8 and 9 retain the faces of 6 and 7 and word each post's summary
 # in tiers (notify_card_identity.TIERED_LAYOUT).
+# Layouts 10 and 11 keep those faces and part the confirmed output from what
+# remains to check in the original (notify_card_identity.SUMMARY_CLARITY_LAYOUT).
 # CARD_LAYOUT is the newest layout this code can write; rollback checks the
 # stored layout on the DB selected by the updater's schema/backup contract.
-CARD_LAYOUT = 9
-REPLY_LAYOUT = 8              # reply-card threads and patient history
-FACE_LAYOUT = 9               # every card that is not a reply-card thread
+CARD_LAYOUT = 11
+REPLY_LAYOUT = 10             # reply-card threads and patient history
+FACE_LAYOUT = 11              # every card that is not a reply-card thread
 
 
 # ---------- cards / renders ----------
@@ -318,7 +324,7 @@ def _resolve_targets(db, ev, payload, *, cfg=None) -> list:
                      WHERE patient.project_id=m.project_id AND patient.is_archived=1)
                  AND c.kind='thread'
                  -- reply-card layouts: notify_card_identity.REPLY_LAYOUTS
-                 AND NOT (c.layout IN (4,5,6,8) AND m.message_id<>c.root_message_id
+                 AND NOT (c.layout IN (@REPLY_LAYOUTS@) AND m.message_id<>c.root_message_id
                           AND (NOT json_valid(c.anchor_key)
                                OR json_extract(c.anchor_key,'$.source') IS NULL))
                  AND c.delivery_state IN ('delivered','update_failed')
@@ -340,7 +346,8 @@ def _resolve_targets(db, ev, payload, *, cfg=None) -> list:
                  AND EXISTS(SELECT 1 FROM json_each(CASE WHEN json_valid(ic.coverage)
                      THEN ic.coverage ELSE '[]' END) x
                      WHERE x.type='integer' AND x.value=m.message_id)
-               ORDER BY c.card_id""", (aid, mid, ev["project_id"])).fetchall()
+               ORDER BY c.card_id""".replace("@REPLY_LAYOUTS@", _REPLY_LAYOUT_SQL),
+            (aid, mid, ev["project_id"])).fetchall()
         return [{"card_id": r["card_id"], "coverage": [mid],
                  "attachment_sha256": r["sha256"],
                  "text_fallback": r["thread_state"] == "failed"} for r in rows
@@ -525,8 +532,10 @@ def _event_routes(db, cfg, row, frozen):
         # A facility batch is shared-route delivery; the duty window still applies,
         # since the on-call staff cover every patient of the office during their shift.
         routes = [default] if default is not None else []
-        for duty_id in notify_assignment.duty_route_ids(cfg):
-            route = notify_scope.route_by_id(cfg, duty_id)
+        for route_id in notify_assignment.shared_batch_audience_route_ids(cfg) or []:
+            if route_id == "default":
+                continue
+            route = notify_scope.route_by_id(cfg, route_id)
             if route is not None and notify_scope.route_scope(route) is not None \
                     and all(notify_scope.route_scope(route) != notify_scope.route_scope(seen)
                             for seen in routes):
@@ -878,9 +887,10 @@ def revert_to_text(ledger, event_id, now=None, *, expected=None) -> bool:
 
 def rerender_message_cards(ledger, cfg, project_id, message_id,
                            now=None) -> list:
-    """Issue the next render of the live thread card holding a message
-    (root or reply) — its footer shows a task/report that just landed.
-    The drain's bounded sweep alone may not reach it among many cards."""
+    """Issue the next render of every live thread card showing a message
+    (root or reply, ordinary or batch) — its footer shows a task/report
+    that just landed. The drain's bounded sweep alone may not reach it
+    among many cards."""
     if not positive(project_id) or not positive(message_id):
         return []
     db = connection(ledger)
@@ -888,18 +898,13 @@ def rerender_message_cards(ledger, cfg, project_id, message_id,
     specs = []
     with db:
         db.execute("BEGIN IMMEDIATE")
-        root = _thread_root(db, message_id, project_id)
         membership = db.execute("SELECT content FROM message_metadata WHERE message_id=? AND source='capture'", (message_id,)).fetchone()
         role = ((loads_dict(membership[0]) or {}).get("_initial_import") or {}) if membership else {}
         if role.get("role") == "history":
             for history in db.execute("SELECT * FROM notification_cards WHERE kind='patient_history' AND project_id=? "
                     "AND delivery_state!='revoked'", (project_id,)).fetchall():
                 notify_history.analysis_changed(db, history, cfg, now)
-        for r in db.execute(
-                "SELECT card_id FROM notification_cards WHERE kind='thread' "
-                "AND project_id=? AND root_message_id=? "
-                "AND delivery_state!='revoked'",
-                (project_id, root)).fetchall():
+        for r in cards_showing_message(db, project_id, message_id):
             issue_render(db, r["card_id"], cfg, now, specs)
         if specs:
             mark_snapshot_dirty(db)

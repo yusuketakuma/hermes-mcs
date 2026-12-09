@@ -6,7 +6,7 @@ import json
 from mcs_util import loads_dict
 from notify_render import presenter
 from notify_signal_text import signal_evidence
-from notify_card_identity import anchor_keys, reply_source
+from notify_card_identity import anchor_keys, batch_message_ids, batch_pairs, own_post, reply_source
 import notify_action_context as action_context
 from notify_card_state import (
     LIVE_RENDER, RESEAT_S, _parts_in_flight, latest_render
@@ -31,6 +31,34 @@ def _thread_root(db, mid, project_id):
             return cur
         child, cur = cur, r["parent_id"]
     return cur or mid
+
+
+def cards_showing_message(db, project_id, mid) -> list:
+    """Live thread cards whose face shows one (project, message) pair: its
+    thread's ordinary cards that cover the whole thread or own this post,
+    and every patient/facility batch card holding the pair."""
+    root = _thread_root(db, mid, project_id)
+    ordinary = db.execute(
+        "SELECT * FROM notification_cards WHERE kind='thread' AND project_id=? "
+        "AND root_message_id=? AND delivery_state!='revoked' ORDER BY card_id",
+        (project_id, root)).fetchall()
+    batches = db.execute(
+        """SELECT * FROM notification_cards WHERE kind='thread'
+             AND delivery_state!='revoked'
+             AND instr(anchor_key,'"batch_message_ids"')>0
+             AND EXISTS(SELECT 1 FROM json_each(CASE WHEN json_valid(anchor_key)
+                 THEN anchor_key ELSE '{}' END,'$.batch_message_ids') x
+                 WHERE x.type='integer' AND x.value=?)
+           ORDER BY card_id""", (mid,)).fetchall()
+    out, seen = [], set()
+    for card in (*ordinary, *batches):
+        ids = batch_message_ids(card)
+        shows = ((project_id, mid) in batch_pairs(card, ids) if ids is not None
+                 else own_post(card) in (None, mid))
+        if shows and card["card_id"] not in seen:
+            seen.add(card["card_id"])
+            out.append(card)
+    return out
 
 
 def urgent_thread_target(ledger, ev, cfg):

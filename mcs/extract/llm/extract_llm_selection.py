@@ -691,6 +691,42 @@ def _select_pending(ledger, limit: int, admitted_ids: set | None,
         return result
 
 
+def _admission_sql(admitted_ids) -> tuple[str, list]:
+    """The selection's admission fragment -> (sql, params); None admits every row."""
+    if admitted_ids is None:
+        return "", []
+    if len(admitted_ids) <= 30000:
+        marks = ",".join("?" * len(admitted_ids)) or "NULL"
+        return f" AND m.message_id IN ({marks})", sorted(admitted_ids)
+    # One JSON parameter keeps the admission gate before LIMIT
+    # even when the manifest exceeds SQLite's variable limit.
+    return " AND m.message_id IN (SELECT value FROM json_each(?))", [json.dumps(sorted(admitted_ids))]
+
+
+def selectable_pending(ledger, *, admitted_ids: set | None = None,
+                       shard: tuple[int, int] | None = None,
+                       notified_since: float | None = None) -> bool:
+    """Whether run_pending's local walk could select a row now.
+
+    Runs the selection's own query (``_selection_sql``: eligibility, admission,
+    shard, live claim leases, retry budget and backoff, pending) with the live
+    upgrade scope, so this answer cannot drift from what a pass selects.
+    ``notified_since`` keeps only arrivals notified since then. Approved local
+    rebuilds, which only their own take selects, are not counted."""
+    adm_sql, adm_params = _admission_sql(admitted_ids)
+    adm_sql += upgrade_scope.selection_sql(upgrade_scope.live(), "llm")
+    if notified_since is not None:
+        adm_sql += " AND m.notified_at >= ?"
+        adm_params = [*adm_params, notified_since]
+    now = time.time()
+    return ledger.db.execute(_selection_sql(ledger.db, "DESC", adm_sql), (
+        *adm_params,
+        shard[1] if shard else None,
+        shard[1] if shard else 1,
+        shard[0] if shard else 0,
+        now, now, 1)).fetchone() is not None
+
+
 def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
                          shard: tuple[int, int] | None,
                          oldest_first: bool, *, archived_first: bool = False,
@@ -715,18 +751,7 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
     # never grant it an exception. Explicit admission sets from callers
     # stay inside the query so a large backlog cannot starve an admitted
     # message behind the LIMIT.
-    ids_sql = ""
-    ids_params: list = []
-    if admitted_ids is not None:
-        if len(admitted_ids) <= 30000:
-            marks = ",".join("?" * len(admitted_ids)) or "NULL"
-            ids_sql = f" AND m.message_id IN ({marks})"
-            ids_params = sorted(admitted_ids)
-        else:
-            # One JSON parameter keeps the admission gate before LIMIT
-            # even when the manifest exceeds SQLite's variable limit.
-            ids_sql = " AND m.message_id IN (SELECT value FROM json_each(?))"
-            ids_params = [json.dumps(sorted(admitted_ids))]
+    ids_sql, ids_params = _admission_sql(admitted_ids)
     adm_sql = ids_sql
     adm_params = list(ids_params)
     # approved_adm_ids is the take's cohort, kept distinct from the walk's

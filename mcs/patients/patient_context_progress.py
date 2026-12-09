@@ -195,8 +195,6 @@ def _read(db, pid, cfg):
             scan = scans.get(plan.source_key(source), {})
             scan_failed |= bool(scan.get('held') or scan.get('failure') or scan.get('_quality_held'))
             held |= scan_failed
-            if snapshot['route']['provider'] and not scan.get('_provider_contract'):
-                continue
             covered += _covered(db, pid, source, snapshot['route'], scan) if scan else 0
             audited += int(sources._scan_ready(scan))
         if covered < total:

@@ -136,8 +136,8 @@ def test_layout_one_card_keeps_legacy_face_and_new_cards_use_layout_two(led):
     _delivered_card(led)
     card = _card(led)
     # Reply cards use layout eight; ordinary faces use the newest layout nine.
-    assert card["layout"] == notify_cards.FACE_LAYOUT == 9
-    assert notify_cards.CARD_LAYOUT == 9 and notify_cards.REPLY_LAYOUT == 8
+    assert card["layout"] == notify_cards.FACE_LAYOUT == 11
+    assert notify_cards.CARD_LAYOUT == 11 and notify_cards.REPLY_LAYOUT == 10
     new = notify_cards.card_content(led.db, card)
     legacy = notify_cards.card_content(led.db, {**card, "layout": 1})
     assert " · 起点 " in legacy["containers"][0]["text"]

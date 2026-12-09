@@ -12,6 +12,7 @@ import notify_parts
 import notify_render
 import notify_card_identity
 import present_slack
+from post_summary_tiers import SUMMARY_RULE
 from adapters.common import spec as spec_module
 from adapters.lineworks.cards import validate as validate_lineworks
 from adapters.lineworks.delivery import chunk_text
@@ -51,6 +52,23 @@ def test_generated_divider_survives_sealed_parts_and_source_delimiter(led, cfg, 
         assert thread_part_blocks(spec, *header[-1])[-1] == {"type": "divider"}
     elif cfg is LINEWORKS:
         assert chunk_text(spec, header[-1][0]["name"], header[-1][1]).endswith(notify_render.SECTION_RULE)
+
+
+def test_summary_rule_inside_a_header_is_not_the_structural_boundary(led, monkeypatch):
+    _seed_thread(led, mids=(100,))
+    header = '🔎 本文で確認が必要 1件: めまい'
+    monkeypatch.setattr(notify_parts, 'card_body_text', lambda *args, **kwargs: (
+        '合成', '要約\n' + SUMMARY_RULE + '\n' + header + '\n' + notify_render.SECTION_RULE + '\n原文'))
+    assert _dispatch(led, _intent(led, payload={'message_ids': [100]}), LINEWORKS)['dispatched']
+    spec = json.loads(_latest_render(led)['spec_json'])
+    assert validate_lineworks(spec) is spec
+    entries = [(p, spec['parts']['thread_body_parts'][int(p['part_id'].split(':')[1]) - 1])
+               for p in spec['parts']['manifest'] if p['kind'] == 'body_part']
+    heads = [(p, text) for p, text in entries if ':header#' in p['name']]
+    body = [(p, text) for p, text in entries if p['name'].startswith('m:100#')]
+    assert SUMMARY_RULE in ''.join(text for _, text in heads)
+    assert ''.join(text for _, text in heads).endswith('\n' + notify_render.SECTION_RULE)
+    assert ''.join(text for _, text in body) == '原文'
 
 
 def test_old_sealed_spec_and_unknown_worker_version(led, monkeypatch):

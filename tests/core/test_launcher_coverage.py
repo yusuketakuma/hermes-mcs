@@ -1,4 +1,5 @@
 """launcher coverage: 全業務入口がruntime_entry bootstrapを通り、迂回経路がないことを固定する。"""
+import ast
 import re
 from pathlib import Path
 
@@ -10,9 +11,12 @@ ROOT = Path(__file__).resolve().parents[2]
 _MANAGED = {
     'mcs_standalone/__main__.py': '_runtime_entry.acquire(',
     'lineworks_adapter/__main__.py': '_runtime_entry.acquire()',
-    'adapters/lineworks/__main__.py': '_runtime_entry.acquire()',
     'hermes_plugin/__init__.py': 'runtime_entry.acquire()',
 }
+
+# 業務入口の本体だけを持つ __main__.py。入口(lineworks_adapter)がQ SH取得後にimportする。
+# 単独では起動しない(起動の分岐を持たない)ので、Qを取らない迂回入口にならない(#858)。
+_LIBRARY_MAIN = frozenset({'adapters/lineworks/__main__.py'})
 
 # mcs/ops/*.py の __main__ は操作者CLI(都度起動・非永続)であり業務入口ではない。
 # ここに無い __main__.py が増えたら、業務入口かどうかを判定してこの表を更新する。
@@ -34,8 +38,20 @@ def _main_files():
 
 def test_every_main_module_is_classified():
     """新しい __main__.py は managed か非業務のどちらかに明示分類される。"""
-    unclassified = _main_files() - set(_MANAGED) - set(_NON_BUSINESS_MAIN)
+    unclassified = (_main_files() - set(_MANAGED) - set(_NON_BUSINESS_MAIN)
+                    - set(_LIBRARY_MAIN))
     assert not unclassified, f'unclassified __main__.py: {sorted(unclassified)}'
+
+
+def test_library_main_modules_never_start_on_their_own():
+    """本体だけの __main__.py は、直接実行や -m でQなしに業務を始める分岐を持たない。"""
+    for rel in _LIBRARY_MAIN:
+        tree = ast.parse((ROOT / rel).read_text())
+        guards = [node.lineno for node in ast.walk(tree)
+                  if isinstance(node, ast.Compare)
+                  and isinstance(node.left, ast.Name) and node.left.id == '__name__']
+        assert not guards, f'{rel}: __name__ guard at lines {guards}'
+        assert '_runtime_entry' not in (ROOT / rel).read_text(), rel
 
 
 def test_main_scan_excludes_only_root_hidden_directories(tmp_path, monkeypatch):

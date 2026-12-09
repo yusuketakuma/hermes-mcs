@@ -24,10 +24,12 @@ import sql_deadline
 
 # Live source text/prefill/navigation is never copied into durable receipts.
 LIVE_RESULT_KEYS = frozenset({"body", "form", "list", "parts", "text",
-                              "tasks", "token_ctx", "navigation"})
+                              "tasks", "tasks_more", "token_ctx", "navigation"})
 
 
-TASK_VIEW_LIMIT = 12          # 12 rows x <=2 buttons fit the 25-button ceiling
+# 12 rows x <=2 transition buttons stay under the 25-button ceiling of a
+# Slack actions list / Discord view; tasks beyond it are counted, not shown.
+TASK_VIEW_LIMIT = 12
 
 
 def _prepare_measurement(db, req, cfg, now):
@@ -160,8 +162,7 @@ def _apply_notification_tx(db, req, cfg, now, specs, replay=None, measurement=No
         return {**base, "outcome": "rejected", "error": "card_missing"}
     base.update(card_id=card["card_id"], card_key=card["card_key"],
                 project_id=card["project_id"],
-                projects=[card["project_id"]] if card["project_id"]
-                else _digest_projects(db, card))
+                projects=_card_projects(db, card))
     if not scope_matches(card, origin):
         return {**base, "outcome": "rejected", "error": "scope_mismatch"}
     action = tok["action"]
@@ -200,8 +201,11 @@ def _apply_notification_tx(db, req, cfg, now, specs, replay=None, measurement=No
         # the channel/project scope checked above, not the followup
         # message that carried the click.
         return {**base, "outcome": "rejected", "error": "origin_mismatch"}
-    if action in tokens.WRITE_ACTIONS and (
-            not notify_scope.interactive_enabled(cfg) or card["transport"] != notify_scope.active_transport(cfg)):
+    if not notify_scope.interactive_enabled(cfg) or card["transport"] != notify_scope.active_transport(cfg):
+        # interactivity withdrawn or the route moved: every button on every
+        # card stops answering — read-only views included, since they hand
+        # back patient content. The card bodies already posted stay visible;
+        # nothing new is revealed through a click.
         return {**base, "outcome": "rejected", "error": "interactive_off"}
     if card["delivery_state"] == "revoked":
         return {**base, "outcome": "rejected", "error": "card_revoked"}
@@ -236,9 +240,9 @@ def _apply_notification_tx(db, req, cfg, now, specs, replay=None, measurement=No
         # live view — requests anchored to the thread's messages, plus a
         # fresh transition token per reachable status minted in the same
         # tx so the plugin can answer with an actionable ephemeral list
-        items, token_ctx = _thread_tasks(db, card, tok, now)
+        items, token_ctx, more = _thread_tasks(db, card, tok, now)
         return {**base, "outcome": "applied", "action": "tasks",
-                "tasks": items, "token_ctx": token_ctx}
+                "tasks": items, "tasks_more": more, "token_ctx": token_ctx}
     if action == "task_status":
         return _act_task_status(db, base, card, tok, tok_params, cfg,
                                 now, specs)
@@ -381,11 +385,21 @@ def _stamp_command_id(click_command_id: str) -> str:
 
 
 def _act_page(db, base, card, tok, tok_params, cfg, now, specs) -> dict:
+    page = tok_params.get("page")
     if tok["need_ui_rev"] is not None \
             and tok["need_ui_rev"] != card["ui_revision"]:
+        try:
+            state = json.loads(card["ui_state"] or "{}")
+        except (TypeError, ValueError):
+            state = {}
+        if type(page) is int and state.get("page") == page:
+            # A double click can arrive after the first click already moved
+            # the card to this token's target page. That replay is the same
+            # view decision, not a request to reuse stale surrounding UI.
+            return {**base, "outcome": "applied", "action": "page",
+                    "page": page, "absorbed": True}
         return {**base, "outcome": "rejected", "error": "stale_ui",
                 "hint": "refresh"}
-    page = tok_params.get("page")
     content = card_content(db, card, cfg=cfg)
     if type(page) is not int or not 0 <= page < content["pages"]:
         return {**base, "outcome": "rejected", "error": "bad_page"}
@@ -512,15 +526,14 @@ def _act_task_status(db, base, card, tok, tok_params, cfg, now,
                     "title": row["title"]}
         return {**base, "outcome": "rejected",
                 "error": "stale_task", "hint": "tasks"}
-    # Refresh the cards that actually display this task, including an older
-    # collecting card. Stay inside the caller's borrowed-DB transaction.
+    # Refresh every card that displays this task — an older collecting card,
+    # and ordinary and batch cards showing the same post — plus the clicked
+    # face itself. Stay inside the caller's borrowed-DB transaction.
     new_render = None
-    for affected in db.execute(
-            "SELECT * FROM notification_cards WHERE kind='thread' "
-            "AND project_id=? AND root_message_id=? AND delivery_state!='revoked'",
-            (card["project_id"], card["root_message_id"])).fetchall():
-        if own_post(affected) not in (None, row["source_message_id"]):
-            continue
+    shown = cards.cards_showing_message(db, row["project_id"], row["source_message_id"])
+    if all(c["card_id"] != card["card_id"] for c in shown):
+        shown.append(card)
+    for affected in shown:
         rendered = cards.issue_render(db, affected["card_id"], cfg, now, specs)
         if affected["card_id"] == card["card_id"]:
             new_render = rendered
@@ -617,11 +630,12 @@ def _act_assign(db, base, card, tok, actor, cfg, now, specs) -> dict:
 def _thread_tasks(db, card, tok, now):
     """The thread card's live task list — requests anchored to the
     thread's own messages — with one transition token per reachable
-    status. Each token pins the request's revision so a stale view
-    cannot overwrite a concurrent update."""
+    status, and how many listed tasks fell past TASK_VIEW_LIMIT. Each
+    token pins the request's revision so a stale view cannot overwrite a
+    concurrent update."""
     if card["kind"] != "thread" or not positive(card["root_message_id"]) \
             or not positive(card["project_id"]):
-        return [], {}
+        return [], {}, 0
     from notify_card_identity import batch_message_ids
     batch_ids = batch_message_ids(card)
     if batch_ids is not None:
@@ -630,7 +644,8 @@ def _thread_tasks(db, card, tok, now):
         marks = ",".join("(?,?)" for _ in pairs)
         args = [v for pair in pairs for v in pair]
         rows = db.execute(
-            """SELECT request_id,title,status,assignee,due_date,revision
+            """SELECT request_id,title,status,assignee,due_date,revision,
+                      COUNT(*) OVER () AS total
                FROM requests WHERE status!='cancelled'
                AND (project_id,source_message_id) IN (VALUES """ + marks + """)
                ORDER BY CASE status WHEN 'open' THEN 0
@@ -640,7 +655,8 @@ def _thread_tasks(db, card, tok, now):
             (*args, TASK_VIEW_LIMIT)).fetchall()
     else:
         rows = db.execute(
-            """SELECT request_id,title,status,assignee,due_date,revision
+            """SELECT request_id,title,status,assignee,due_date,revision,
+                      COUNT(*) OVER () AS total
                FROM requests WHERE project_id=? AND status!='cancelled'
                AND source_message_id IN (
                  SELECT message_id FROM messages
@@ -672,8 +688,20 @@ def _thread_tasks(db, card, tok, now):
                             "card_key": card["card_key"],
                             "kind": card["kind"],
                             "project_id": card["project_id"]}
-        items.append({**dict(r), "transitions": transitions})
-    return items, token_ctx
+        task = dict(r)
+        del task["total"]
+        items.append({**task, "transitions": transitions})
+    return items, token_ctx, (rows[0]["total"] - len(rows) if rows else 0)
+
+
+def _card_projects(db, card) -> list:
+    """Every patient project a card view may return, not only its primary row."""
+    from notify_card_identity import batch_groups
+    groups = batch_groups(card)
+    if groups:
+        return sorted(groups)
+    return ([card["project_id"]] if positive(card["project_id"])
+            else _digest_projects(db, card))
 
 
 def _digest_projects(db, card) -> list:
@@ -764,9 +792,7 @@ def apply_refresh(ledger, req, cfg, now=None) -> dict:
                        "card_id": card["card_id"],
                        "project_id": card["project_id"],
                        "outcome": "applied", "processed_at": now,
-                       "projects": ([card["project_id"]]
-                                    if card["project_id"]
-                                    else _digest_projects(db, card))}
+                       "projects": _card_projects(db, card)}
         db.execute(
             "INSERT INTO command_receipts VALUES(?,?,?,?,?,?,?)",
             (command_id, payload_hash(req), receipt.get("project_id"),

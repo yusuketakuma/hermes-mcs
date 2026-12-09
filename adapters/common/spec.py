@@ -30,6 +30,7 @@ MAX_TOTAL_TEXT = 4000         # summed across all TextDisplay items
 MAX_TEXT = 4000               # single TextDisplay content limit
 MAX_ROWS = 5                  # ActionRow per view
 MAX_BUTTONS = 5               # buttons per ActionRow
+MAX_TASK_BUTTONS = MAX_ROWS * MAX_BUTTONS   # task transitions in one Discord view / Slack actions list
 MAX_LABEL = 80
 MAX_URL = 512
 MAX_THREAD_NAME = 100

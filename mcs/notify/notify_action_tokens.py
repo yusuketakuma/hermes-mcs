@@ -42,7 +42,7 @@ WRITE_ACTIONS = frozenset(
 # Live responses are recomputed after current authorization even on replay.
 LIVE_VIEWS = frozenset({"body", "summary", "request", "dismiss", "handled_outside", "report", "stamp",
                          "mytasks", "unacked", "search", "digest", "tasks",
-                         "meds", "drugsearch"})
+                         "meds", "drugsearch", "prev", "next"})
 
 TOKEN_VIEW_S = 30 * 86400
 

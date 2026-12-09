@@ -193,6 +193,9 @@ hostは同じdata rootに1つだけ起動できます。本文・秘密値を含
   最後に実行した時刻は`data/standalone-schedule.json`に保存します。
 - 再起動待ちは実行中の時刻指定ジョブを最大10分待ち、超えると停止して再起動後に追い付き実行します。
   更新（`update`）とcmd/cmd_intの処理は中断しません。
+  これらの処理が残っている間は、`update`の実行上限（3600秒）に停止猶予の10秒を足した時間まで待ちます。
+  停止開始から640秒（`update`・cmd/cmd_intが残っていれば3640秒）を過ぎても終わらない処理があると、
+  hostは`connector_drain_timeout`を記録して終了し、`standalone.lock`を手放します。
 - 更新markerが残っても、更新処理（`update.lock`の保持者）がなく更新記録も空なら、
   hostは60秒後にmarkerを孤立と判断して消し、処理を再開します（recoveryと同じ判定）。
   更新記録が残る場合は止めたままにし、復旧（macOSはrepo外watchdog、Linuxは

@@ -72,6 +72,25 @@ def test_notice_delivered_accepts_the_outbox_event(led):
         == {"skipped": True}
 
 
+def test_channel_external_hold_parks_notice_without_rearming_it(led):
+    ev = _enqueue(led)
+    notify_cards.dispatch_intent(led, dict(ev), DAILY, now=NOW)
+    [r] = _notices(led, ev)
+    waiting = led.db.execute("SELECT next_try FROM notify_outbox WHERE event_id=?",
+                             (ev["event_id"],)).fetchone()[0]
+    assert _begin(led, r, n=1)["granted"] is True
+    _receipt(led, r, f"{1:016x}", result="not_sent", message_id=None,
+             error_code="channel_external_shared", n=2)
+    row = led.db.execute("SELECT state,next_try FROM notify_outbox WHERE event_id=?",
+                         (ev["event_id"],)).fetchone()
+    assert row["next_try"] == waiting
+    assert led.db.execute("SELECT state FROM notification_renders WHERE delivery_id=?",
+                          (r["delivery_id"],)).fetchone()[0] == "held"
+    # the same parked render is admitted after a safe re-bind instead of
+    # spending the notice's bounded resend budget
+    assert _begin(led, r, n=3)["granted"] is True
+
+
 def test_real_failure_reissues_until_the_budget_then_holds(led):
     ev = _enqueue(led)
     for n in range(notify_cards.MAX_RESEND):
@@ -238,6 +257,22 @@ def test_split_name():
 def test_a_moved_route_reissues_an_unsent_notice(led):
     ev = _enqueue(led)
     notify_cards.dispatch_intent(led, dict(ev), DAILY, now=NOW)
+    moved = {**DAILY, "notify": {**DAILY["notify"], "route_epoch": 2}}
+    notify_cards.dispatch_intent(led, dict(ev), moved, now=NOW)
+    first, second = _notices(led, ev)
+    assert (first["state"], second["state"]) == ("cancelled", "queued")
+    assert second["route_epoch"] == 2
+
+
+def test_a_moved_route_reissues_an_externally_held_notice(led):
+    ev = _enqueue(led)
+    notify_cards.dispatch_intent(led, dict(ev), DAILY, now=NOW)
+    [r] = _notices(led, ev)
+    with led.db:
+        led.db.execute("UPDATE notification_renders SET state='held',parts_state='held' "
+                       "WHERE delivery_id=?", (r["delivery_id"],))
+        led.db.execute("UPDATE notification_render_parts SET state='held',error_code='channel_external_shared' "
+                       "WHERE delivery_id=?", (r["delivery_id"],))
     moved = {**DAILY, "notify": {**DAILY["notify"], "route_epoch": 2}}
     notify_cards.dispatch_intent(led, dict(ev), moved, now=NOW)
     first, second = _notices(led, ev)

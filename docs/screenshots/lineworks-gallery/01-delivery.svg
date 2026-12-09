@@ -21,36 +21,37 @@
 <rect x="44" y="245" width="30" height="30" rx="8" fill="#087f5b"/>
 <text x="51" y="267" font-size="18" fill="#fff" font-weight="bold">M</text>
 <text x="86" y="266" font-size="16" fill="#66716f" font-weight="bold">MCS Bot</text>
-<rect x="66" y="286" width="422" height="207.2" rx="9" fill="#fff" stroke="#d5e1e5"/>
+<rect x="66" y="286" width="422" height="231.20000000000005" rx="9" fill="#fff" stroke="#d5e1e5"/>
 <text x="82" y="316" font-size="19" fill="#202124" font-weight="bold">💬 山田 花子（あおぞら）</text>
 <text x="82" y="346.4" font-size="15" fill="#66716f">10-01〜 · 1投稿 · 📎 1 · @自分宛て</text>
 <path d="M82 360.4 L472 360.4" stroke="#d5e1e5" fill="none"/>
 <text x="82" y="378.4" font-size="13" fill="#66716f">10-01 09:40 佐藤さん（訪問看護・あおぞら）</text>
 <text x="82" y="399.2" font-size="15" fill="#202124">残薬の確認を依頼。服薬カレンダーの写真を共有</text>
 <text x="82" y="423.2" font-size="15" fill="#202124">📌 次回訪問時に残薬を確認(期限:次回訪問時)</text>
-<path d="M82 437.2 L472 437.2" stroke="#d5e1e5" fill="none"/>
-<text x="82" y="455.2" font-size="15" fill="#202124">👤 担当: 田中 · ✅ 確認: 田中</text>
-<text x="82" y="479.2" font-size="15" fill="#202124">📝 タスク 1件</text>
-<rect x="76" y="495.2" width="402" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
-<text x="277" y="516.2" font-size="16" fill="#176cc2" text-anchor="middle">確認する</text>
-<rect x="76" y="528.2" width="402" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
-<text x="277" y="549.2" font-size="16" fill="#176cc2" text-anchor="middle">担当する</text>
-<rect x="76" y="561.2" width="402" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
-<text x="277" y="582.2" font-size="16" fill="#176cc2" text-anchor="middle">操作を選ぶ…</text>
-<rect x="76" y="594.2" width="77" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
-<text x="115" y="615.2" font-size="16" fill="#176cc2" text-anchor="middle">👀</text>
-<rect x="157" y="594.2" width="77" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
-<text x="196" y="615.2" font-size="16" fill="#176cc2" text-anchor="middle">🙆 ✓</text>
-<rect x="238" y="594.2" width="77" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
-<text x="277" y="615.2" font-size="16" fill="#176cc2" text-anchor="middle">🙏</text>
-<rect x="320" y="594.2" width="77" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
-<text x="358" y="615.2" font-size="16" fill="#176cc2" text-anchor="middle">👍</text>
-<rect x="401" y="594.2" width="77" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
-<text x="439" y="615.2" font-size="16" fill="#176cc2" text-anchor="middle">✅</text>
-<rect x="76" y="627.2" width="402" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
-<text x="277" y="648.2" font-size="16" fill="#176cc2" text-anchor="middle">別の投稿</text>
-<rect x="76" y="660.2" width="402" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
-<text x="277" y="681.2" font-size="16" fill="#176cc2" text-anchor="middle">MCSで開く</text>
+<text x="82" y="447.2" font-size="15" fill="#202124">🔎 本文で確認が必要 1件: 受診の記載</text>
+<path d="M82 461.2 L472 461.2" stroke="#d5e1e5" fill="none"/>
+<text x="82" y="479.2" font-size="15" fill="#202124">👤 担当: 田中 · ✅ 確認: 田中</text>
+<text x="82" y="503.2" font-size="15" fill="#202124">📝 タスク 1件</text>
+<rect x="76" y="519.2" width="402" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
+<text x="277" y="540.2" font-size="16" fill="#176cc2" text-anchor="middle">確認する</text>
+<rect x="76" y="552.2" width="402" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
+<text x="277" y="573.2" font-size="16" fill="#176cc2" text-anchor="middle">担当する</text>
+<rect x="76" y="585.2" width="402" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
+<text x="277" y="606.2" font-size="16" fill="#176cc2" text-anchor="middle">操作を選ぶ…</text>
+<rect x="76" y="618.2" width="77" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
+<text x="115" y="639.2" font-size="16" fill="#176cc2" text-anchor="middle">👀</text>
+<rect x="157" y="618.2" width="77" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
+<text x="196" y="639.2" font-size="16" fill="#176cc2" text-anchor="middle">🙆 ✓</text>
+<rect x="238" y="618.2" width="77" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
+<text x="277" y="639.2" font-size="16" fill="#176cc2" text-anchor="middle">🙏</text>
+<rect x="320" y="618.2" width="77" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
+<text x="358" y="639.2" font-size="16" fill="#176cc2" text-anchor="middle">👍</text>
+<rect x="401" y="618.2" width="77" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
+<text x="439" y="639.2" font-size="16" fill="#176cc2" text-anchor="middle">✅</text>
+<rect x="76" y="651.2" width="402" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
+<text x="277" y="672.2" font-size="16" fill="#176cc2" text-anchor="middle">別の投稿</text>
+<rect x="76" y="684.2" width="402" height="29" rx="5" fill="#f3f5f7" stroke="#d5e1e5"/>
+<text x="277" y="705.2" font-size="16" fill="#176cc2" text-anchor="middle">MCSで開く</text>
 <rect x="588" y="245" width="30" height="30" rx="8" fill="#087f5b"/>
 <text x="595" y="267" font-size="18" fill="#fff" font-weight="bold">M</text>
 <text x="630" y="266" font-size="16" fill="#66716f" font-weight="bold">MCS Bot</text>
@@ -62,7 +63,7 @@
 <path d="M626 402.0 L1016 402.0" stroke="#d5e1e5" fill="none"/>
 <rect x="610" y="424.0" width="422" height="68.0" rx="9" fill="#fff" stroke="#d5e1e5"/>
 <text x="626" y="454.0" font-size="15" fill="#202124">次回訪問時に残薬を確認してください。服薬カレンダーの</text>
-<text x="626" y="478.0" font-size="15" fill="#202124">写真を共有します。</text>
+<text x="626" y="478.0" font-size="15" fill="#202124">写真を共有します。受診の話もありました。</text>
 <rect x="610" y="506.0" width="422" height="74" rx="9" fill="#fff" stroke="#d5e1e5"/>
 <text x="626" y="535.0" font-size="17" fill="#202124" font-weight="bold">添付ファイル</text>
 <text x="626" y="562.0" font-size="16" fill="#66716f">服薬カレンダー.jpg</text>

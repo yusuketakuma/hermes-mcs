@@ -13,6 +13,35 @@ from . import envelopes, journal
 from . import spec as spec_mod
 
 
+def _journal_key(row, order):
+    """Causal sort key across per-worker journal files: timestamp, then scan order."""
+    return (row.get("ts", 0), order)
+
+
+def _latest_result_entry(rows):
+    """Latest result entry by journal timestamp; scan order only breaks ties.
+
+    Per-worker journal files sort by worker id, not time, so file order is
+    not causal order once a delivery is resumed by another worker.
+    """
+    results = [(order, row) for order, row in enumerate(rows)
+               if row.get("phase") == "result"]
+    if not results:
+        return None
+    return max(results, key=lambda item: _journal_key(item[1], item[0]))
+
+
+def _latest_result(rows):
+    entry = _latest_result_entry(rows)
+    return entry[1] if entry is not None else None
+
+
+def _has_phase_after(rows, phase, key) -> bool:
+    """Whether ``phase`` appears after the given causal journal position."""
+    return any(row.get("phase") == phase and _journal_key(row, order) > key
+               for order, row in enumerate(rows))
+
+
 class PartsMixin:
     """Dependent-part delivery and restart-resume over the sealed manifest."""
 
@@ -132,6 +161,7 @@ class PartsMixin:
                 if gp.get("kind") == "file_group":
                     grouped.add(gp["part_id"])
                     grouped.update(gp.get("members") or ())
+        thread_failed = self._thread_failed(spec, manifest, records)
         for part in manifest:
             kind = part.get("kind")
             if part["part_id"] in grouped:
@@ -146,21 +176,34 @@ class PartsMixin:
                                             part["part_id"])
             rows = records.get(aid, [])
             phases = {r["phase"] for r in rows if r.get("phase") in journal.PHASES}
-            if "receipt" not in phases and "result" in phases:
+            latest_entry = _latest_result_entry(rows)
+            latest = latest_entry[1] if latest_entry is not None else None
+            latest_key = _journal_key(*reversed(latest_entry)) \
+                if latest_entry is not None else None
+            # A started marker after the latest factual result belongs to a
+            # newer attempt. Its outcome is honestly unknown until reconcile;
+            # an older resumable hold or delivered result must not erase it.
+            later_started = latest_key is not None and _has_phase_after(rows, "started", latest_key)
+            resumable = latest is not None and not later_started \
+                and self._part_result_resumable(spec, part, latest)
+            if resumable and kind != "thread" and thread_failed:
+                resumable = False
+            if resumable:
+                # The refusal was journaled before HTTP, so its started marker is
+                # proof of no send rather than an ambiguous in-flight attempt.
+                phases = phases - {"started", "result", "receipt"}
+            if (not resumable and latest_entry is not None and not later_started
+                    and not _has_phase_after(rows, "receipt", latest_key)):
                 await self._republish_part_receipt(claim, part, rows)
-            if phases & {"result", "receipt", "denied"}:
+            if not resumable and phases & {"result", "receipt", "denied"}:
                 if kind == "attachment_part":
-                    res = next((r for r in reversed(rows)
-                                if r.get("phase") == "result"), None)
-                    if (res and res.get("result") == "delivered"
-                            and isinstance(res.get("remote_id"), str) and res["remote_id"]):
-                        ctx.setdefault("part_remotes", {})[part["part_id"]] = str(res["remote_id"])
+                    if (latest and latest.get("result") == "delivered"
+                            and isinstance(latest.get("remote_id"), str) and latest["remote_id"]):
+                        ctx.setdefault("part_remotes", {})[part["part_id"]] = str(latest["remote_id"])
                 if kind == "thread":
-                    res = next((r for r in reversed(rows)
-                                if r.get("phase") == "result"), None)
-                    ctx["thread_id"] = str(res["remote_id"]) \
-                        if res and res.get("result") == "delivered" \
-                        and res.get("remote_id") else None
+                    ctx["thread_id"] = str(latest["remote_id"]) \
+                        if latest and latest.get("result") == "delivered" \
+                        and latest.get("remote_id") else None
                 continue
             if "started" in phases:
                 continue              # unknown — reconcile reports it
@@ -188,7 +231,24 @@ class PartsMixin:
             await self._attempt_part(claim, part, ctx)
             if blocked_group:
                 return  # The local stage_receipt_missing result is durable; stages remain unknown.
-        self._reg.put_parts_done(spec["delivery_id"])
+        if not self._parts_drive_deferred(spec, ctx):
+            self._reg.put_parts_done(spec["delivery_id"])
+
+    def _parts_drive_deferred(self, spec: dict, ctx: dict) -> bool:
+        """Whether an operator hold must keep this delivery in future resume scans."""
+        return False
+
+    def _thread_failed(self, spec: dict, manifest: list, records: dict) -> bool:
+        """Whether the thread's latest factual result blocks dependent sends."""
+        for part in manifest:
+            if part.get("kind") != "thread":
+                continue
+            rows = records.get(envelopes.part_attempt_id(
+                spec["delivery_id"], part["part_id"]), ())
+            latest = _latest_result(rows)
+            return latest is not None and latest.get("result") != "delivered" \
+                and not self._part_result_deferred(latest)
+        return False
 
     def _settle_blocked_group(self, spec: dict, manifest: list, missing: list,
                               ctx: dict, records: dict) -> None:
@@ -200,12 +260,21 @@ class PartsMixin:
         thread whose own part is final without a thread id."""
         final = {"started", "result", "receipt", "denied"}
 
-        def journaled(part):
-            aid = envelopes.part_attempt_id(spec["delivery_id"], part["part_id"])
-            return bool({r.get("phase") for r in records.get(aid, ())} & final)
+        def result_rows(part):
+            return records.get(envelopes.part_attempt_id(
+                spec["delivery_id"], part["part_id"]), ())
 
-        threadless = not ctx.get("thread_id") and any(
-            p.get("kind") == "thread" and journaled(p) for p in manifest)
+        thread_failed = self._thread_failed(spec, manifest, records)
+
+        def journaled(part):
+            rows = result_rows(part)
+            if not thread_failed and any(r.get("phase") == "result" and self._part_result_deferred(r)
+                                         for r in rows):
+                return False
+            return bool({r.get("phase") for r in rows} & final)
+
+        threadless = thread_failed or (not ctx.get("thread_id") and any(
+            p.get("kind") == "thread" and journaled(p) for p in manifest))
         if threadless or all(journaled(p) for p in missing):
             self._reg.put_parts_done(spec["delivery_id"])
 
@@ -214,8 +283,7 @@ class PartsMixin:
         """A journaled result whose receipt never published gets its
         recorded envelope replayed — the stored truth, never a guess."""
         import uuid
-        res = next((r for r in reversed(rows)
-                    if r.get("phase") == "result"), None)
+        res = _latest_result(rows)
         env = res.get("receipt_envelope") if res else None
         if not isinstance(env, dict):
             return
@@ -308,6 +376,14 @@ class PartsMixin:
             else:
                 ctx["thread"] = None
                 ctx["thread_id"] = None     # dependents hold, not retry
+
+    def _part_result_resumable(self, spec: dict, part: dict, row: dict) -> bool:
+        """Whether a factual pre-send part hold may be attempted again now."""
+        return False
+
+    def _part_result_deferred(self, row: dict) -> bool:
+        """Whether a part result is an operator hold rather than a final state."""
+        return False
 
     async def _perform_part(self, claim: dict, part: dict,
                             ctx: dict) -> dict:

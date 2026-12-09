@@ -105,6 +105,11 @@ def _route_for_staff(hc, stg, staff_ids) -> list[str]:
     return out
 
 
+def _duty_routes_for_minute(hc, stg, minute) -> list[str]:
+    import homecare_duties
+    return _route_for_staff(hc, stg, homecare_duties.duty_staff_ids(hc, minute))
+
+
 def duty_route_ids(cfg, now=None) -> list[str]:
     """Route ids of the staff on duty at ``now`` (epoch), empty outside duty windows.
 
@@ -119,11 +124,9 @@ def duty_route_ids(cfg, now=None) -> list[str]:
     def query(hc):
         import time as time_mod
         from mcs_queries import JST
-        import homecare_duties
         import datetime
         local = datetime.datetime.fromtimestamp(now if now is not None else time_mod.time(), tz=JST)
-        staff_ids = homecare_duties.duty_staff_ids(hc, local.hour * 60 + local.minute)
-        return _route_for_staff(hc, stg, staff_ids)
+        return _duty_routes_for_minute(hc, stg, local.hour * 60 + local.minute)
 
     return notify_homecare.read(query, [])
 
@@ -143,13 +146,35 @@ def audience_route_ids(cfg, project_id, *, now=None) -> list[str] | None:
         import time as time_mod
         import datetime
         from mcs_queries import JST
-        import homecare_duties
         ids = {"default"}
         for route_id in _route_for_staff(hc, stg, assignee_staff_ids(hc, project_id)):
             ids.add(route_id)
         local = datetime.datetime.fromtimestamp(now if now is not None else time_mod.time(), tz=JST)
         minute = local.hour * 60 + local.minute
-        for route_id in _route_for_staff(hc, stg, homecare_duties.duty_staff_ids(hc, minute)):
+        for route_id in _duty_routes_for_minute(hc, stg, minute):
+            ids.add(route_id)
+        return sorted(ids)
+
+    return notify_homecare.read(query, None)
+
+
+def shared_batch_audience_route_ids(cfg, now=None) -> list[str] | None:
+    """Route ids that may currently carry a multi-resident batch card's updates.
+
+    Facility/unit batches are shared-route delivery: the shared route and the
+    current duty routes, never a resident's own assignee route. None means the
+    feature is off or the ledger is unreadable (fail-open, as with one patient).
+    """
+    stg = settings(cfg)
+    if stg is None or not stg["routes"]:
+        return None
+    def query(hc):
+        import time as time_mod
+        import datetime
+        from mcs_queries import JST
+        ids = {"default"}
+        local = datetime.datetime.fromtimestamp(now if now is not None else time_mod.time(), tz=JST)
+        for route_id in _duty_routes_for_minute(hc, stg, local.hour * 60 + local.minute):
             ids.add(route_id)
         return sorted(ids)
 
@@ -172,7 +197,12 @@ def card_may_update(cfg, card) -> bool:
     pid = card["project_id"] if "project_id" in card.keys() else None
     if not isinstance(pid, int) or pid <= 0:
         return True
-    audience = audience_route_ids(cfg, pid)
+    from notify_card_identity import batch_groups
+    groups = batch_groups(card)
+    if groups is not None and len(groups) > 1:
+        audience = shared_batch_audience_route_ids(cfg)
+    else:
+        audience = audience_route_ids(cfg, pid)
     if audience is None:
         return True
     return route_id in audience

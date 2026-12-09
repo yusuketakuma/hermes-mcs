@@ -343,8 +343,8 @@ def _render_needed(db, card, latest, gens, cfg, now, force, waiting=frozenset(),
     queued/held render whose content already went stale, honoring the
     update_failed suspension until a route_epoch bump or fresh drift
     re-opens it, and the revoke special case: a delivered card that is
-    revoked owes Discord a delete (without this, archive-revoke left
-    the message up forever), while an already-delivered revoke render
+    revoked owes the transport a delete (without this, archive-revoke
+    left the message up forever), while an already-delivered revoke render
     must not re-issue. A frozen display binds no intent (_build_spec), so
     its pending intents never call for another frozen render."""
     epoch_changed = latest is not None and latest["route_epoch"] != notify_scope.route_epoch(cfg, card["route_id"])
@@ -380,12 +380,12 @@ def _render_needed(db, card, latest, gens, cfg, now, force, waiting=frozenset(),
 
 
 def _render_op(card) -> str | None:
-    """revoke for a revoked card that still has a Discord-side message;
+    """revoke for a revoked card that still has a transport-side message;
     create when unbound; otherwise update the bound message."""
     if card["delivery_state"] == "revoked":
         if card["message_id"] is None:
             return None      # never delivered — nothing exists on
-                             # Discord to delete
+                             # the transport to delete
         return "revoke"
     if card["message_id"] is None:
         return "create"      # never bound, or unbound after a proven
@@ -526,7 +526,7 @@ def _build_spec(db, card, content, op, rev, cfg, now, waiting=frozenset(), *,
                      "route_epoch": notify_scope.route_epoch(cfg, card["route_id"]),
                      "correlation": correlation},
     }
-    # update/revoke target the bound Discord message — self-contained so
+    # update/revoke target the bound transport message — self-contained so
     # a worker never needs a registry/snapshot lookup to aim
     for k in ("message_id", "thread_id"):
         if card[k]:

@@ -105,9 +105,10 @@ def redeem(db, raw, login, *, registry, name=None, now=None):
     """Redeem a single-use enrollment token for a session, atomically.
 
     Returns ``(session_token, staff_row)``.  A first-admin enrollment creates the
-    first staff member (admin, active, login fixed to the redeeming login) in the
-    same transaction.  Every failure — used, expired, revoked, unknown, or a
-    login that is not the enrollment's target — refuses without side effects."""
+    first staff member (admin, active, login fixed to the redeeming login, no
+    qualifications) in the same transaction.  Every failure — used, expired,
+    revoked, unknown, or a login that is not the enrollment's target — refuses
+    without side effects."""
     now = _now(now)
     login = (login or "").strip().lower()
     if not isinstance(raw, str) or not raw or not login:

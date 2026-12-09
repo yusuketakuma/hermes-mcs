@@ -431,7 +431,7 @@ class View:
             "observations": lambda: pcv.observations(self.db, ev, cfg=cfg),
             "discrepancies": lambda: pcv.discrepancies(ev, posters=pcv.participants(self.db, pid)["items"]),
             "handoff": lambda: pcv.handoff(self.db, ev),
-            "transition_course": lambda: pcv.transition_course(ev),
+            "transition_course": lambda: pcv.transition_course(ev, db=self.db),
         }[view]()
 
     def _loops(self, pid, limit):

@@ -1,0 +1,25 @@
+{
+  "category": "changed",
+  "title": "患者コンテキスト走査の lane 時間を増やす",
+  "summary": "患者コンテキストの走査は、未完了の単位の後も別の単位を続けて試すようになり、夜間は抽出と意味解析に選べる作業がないときに lane 2 も加わります。新たに、新着の抽出と実行時刻の来た意味解析を走査より先に行い、走査は1サイクル最大8回・直近1時間の lane 時間の70%までに制限します。夜に lane 2 が走査している間の新着は、lane 1・lane 3 が走査の前に先に抽出し、lane 2 は単位の終わりに確かめます。",
+  "upgrade": "抽出・意味解析のワーカーを再起動すると適用されます。設定の変更は不要です。`extract_llm_resident.py` と `extract_llm_selection.py` は `semantic_candidate.candidate_fingerprint` の入力なので、`semantic.fact_source` が `shadow` または `canonical` の環境では方針 fingerprint が変わり、保存済みの semantic 結果と品質確認の承認の再確認が必要です。`legacy` の環境ではこの再確認は不要です。",
+  "details": [
+    "lane 3 は常時、lane 1 は夜間、lane 2 は夜間で抽出と意味解析/QCに選べる作業がなく、最初の抽出回を終えたときだけ走査します。昼間の slot 0 は走査しません。",
+    "抽出の作業の有無は、抽出の選択と同じ条件（受付・担当の分割・他の lane の処理中・再試行の上限と待ち・更新範囲 `extract.upgrade_scope`）で判定します。再試行を待つ投稿や他の lane が処理中の投稿は、走査を止める理由になりません。意味解析/QCの job は、ドレインが実行する種類だけを数えます。読む機能がない間に待機している意味解析の job は数えません。",
+    "判定の読取りに失敗した回は、この判定がなかったときのレーンの順番で進めます。lane 1・lane 3 は譲らずに走査し、lane 2 は加わりません。失敗が続く間は、最初の1回だけ `context_probe_error` を標準エラーに記録します。",
+    "失敗・延期・未完了になった走査単位の後は、選択できれば別の患者の単位を同じサイクルで試します。完了した単位は従来どおり最大3回まで続けます。",
+    "新着で未抽出の投稿、または実行時刻の来た意味解析/QC job があるときは走査を続けず、抽出・意味解析を先に行います。run lock で先送りされた後は従来の待ち方を変えません。",
+    "走査の割合の上限に達した回や走査の時間帯でない回は、新着への譲りを記録しません。上限を下回った最初の回に新着や実行時刻の来た job が待っていれば、走査より先に処理します。",
+    "lane 2 は走査の直前に Jev だけで処理する意味解析/QC の回を実行したとき、加わる条件をもう一度確かめます。その回が登録して残した QC job があれば、その回は走査しません。",
+    "夜に lane 2 が走査している間、lane 2 は新着を拾わず、走査単位の終わりに作業の有無を確かめます。その間の新着は、lane 1・lane 3 が次の走査の前に抽出します。走査単位の期限は900秒ですが、Jev だけで処理する意味解析/QC の回が走査の前に入ることもあるため、新着の抽出までの待ちの上限は保証しません。",
+    "走査の連続は1サイクル最大8回で、走査時間が直近1時間の lane 時間の70%に達すると次の走査を始めません。割合は常駐の処理ごとにメモリーで数え、再起動すると0から数え直します。患者コンテキストが無効なときを除き、各走査後の `context_scan_share` 観測行に `scan_s`・`lane_s`・`scan_share`・`cycle_units` を記録します。"
+  ],
+  "refs": [
+    "mcs/extract/llm/extract_llm_resident.py",
+    "mcs/extract/llm/extract_llm_selection.py",
+    "tests/extract/llm/test_resident_lane_fairness.py",
+    "tests/extract/llm/test_selectable_pending.py",
+    "docs/specs/patient-context.md",
+    "docs/guides/USER_GUIDE.md"
+  ]
+}

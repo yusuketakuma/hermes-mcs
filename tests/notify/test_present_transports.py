@@ -22,7 +22,7 @@ PARTS = {"containers": [{"type": "heading", "text": "見出し"},
 
 def test_slack_text_bolds_heading_and_keeps_body_unformatted():
     assert present_slack.parts_text(PARTS).split("\n") == [
-        "*見出し*", "担当: 3", SECTION_RULE, "引用: 引用本文",
+        "見出し", "担当: 3", SECTION_RULE, "引用: 引用本文",
         "本文 メンバー 宛", SECTION_RULE, "注記1", "注記2"]
 
 

@@ -116,3 +116,8 @@ hashを固定して通す方法や、単なる再exportで変更検知から外�
 測定値は観測できた範囲だけを扱います。`probe_runs`は形式検出処理の巡回数で、HTTP要求数ではありません。
 `cache_hit_ratio`は両fieldを観測した呼出しの`Σcache_n / (Σcache_n + Σprompt_n)`で、欠測はnullです。
 非streaming経路のTTFTや、取得していないtoken数を推定値で埋めません。
+
+`local_llm.bounded_request`は、ローカルLLMへの生成要求（`messages`を持つPOST）を受けるたびに、`event=local_llm_call`の1行JSONを`mcs.log`へ記録します。
+項目は`ts`・`route`（呼出し元の固定名）・`seconds`・`status`・`prompt_n`・`cache_n`・`predicted_n`・`prompt_ms`・`predicted_ms`・`finish_reason`と、失敗時の`error`だけで、本文・プロンプト・モデル出力は含みません。
+`error`は`not_sent`（期限切れで送っていない）・`unreachable`（接続の拒否）・`invalid`（送る前の検証で拒否）・`transport`（それ以外の通信の失敗）を区別し、失敗した呼出しのtoken数と`prompt_ms`・`predicted_ms`はnullです。
+`/slots`・`/models`の確認は生成ではないので記録しません。

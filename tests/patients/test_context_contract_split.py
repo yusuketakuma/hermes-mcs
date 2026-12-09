@@ -17,7 +17,7 @@ import patient_context_refresh_state as state
 import patient_context_scan
 import patient_context_schedule
 import patient_context_selection
-from test_patient_context_refresh import CFG, document, finish, runtime as runtime, seed, step
+from test_patient_context_refresh import CFG, document, finish, runtime as runtime, seed
 
 __all__ = ['runtime']
 
@@ -53,7 +53,7 @@ def test_contracts_hold_code_and_versions_but_no_backend_name():
 BOUND = {'scan': (context_plan, patient_context_scan),
          'summary': (patient_context_selection, context_projection, dependency_loss)}
 REVIEWED = {
-    'scan': {1: '64b19b6962781103b3d44455412334d237d842b202de05dd29b1a0bf243d033f'},
+    'scan': {1: 'd1b0bab24a01149b657ab6767036ddfeb72dc933b2444332ee818dd44051602c'},
     'summary': {1: '9eb56a20e3b0125d7897dd481614cc585aad09249de609b570901bd42c26c127'},
 }
 
@@ -159,23 +159,40 @@ def test_every_artifact_stores_its_local_provenance(runtime):
         assert all('route_contract' not in meta and 'model' not in meta['contract'] for meta in metas)
 
 
-def test_local_model_change_rebuilds_local_scans_without_reusing_a_unit_key(runtime, monkeypatch):
-    led, clock, _ = runtime
+def test_local_model_change_reuses_the_completed_scan_but_rebuilds_the_summary(runtime, monkeypatch):
+    led, _, _ = runtime
     seed(led)
     finish(runtime)
     before = sources._snapshot(led.db, 1, CFG)
+    before_scans = sources._current_scans(led.db, 1, before['sources'], before['route'], cfg=CFG)
     monkeypatch.setattr(context_refresh.local_llm, 'resolve', lambda cfg: ('http://invalid.test', 'synthetic-other'))
     changed = sources._snapshot(led.db, 1, CFG)
-    # The local model is not a signed input: only the local rows stop matching.
+    # The scan is input evidence under the same contract: the local model only makes
+    # the stored overview stale, never the completed source scan.
     assert changed['source_sig'] == before['source_sig']
-    assert sources._current_scans(led.db, 1, changed['sources'], changed['route'], cfg=CFG) == {}
+    reused = sources._current_scans(led.db, 1, changed['sources'], changed['route'], cfg=CFG)
+    assert reused == before_scans
+    assert reused[1]['_source_meta']['provenance']['model'] == 'synthetic'
     assert readiness.context_view_input(led.db, 1, cfg=CFG) is None
-    # The old unit is a different producer: rescanning the same span is not a replay.
-    results = [step(runtime) for _ in range(6)]
-    assert all(result.get('reason') != 'patient_context_original_unit_unverified' for result in results)
-    assert any(result.get('lane') == 'B' and result['status'] == 'progressed' for result in results)
-    rescanned = sources._current_scans(led.db, 1, changed['sources'], changed['route'], cfg=CFG)
-    assert rescanned and rescanned[1]['_source_meta']['provenance']['model'] == 'synthetic-other'
+    pending = readiness._pending(led.db, 1, CFG, now=None)[2]
+    assert pending['A'] and not pending['B']
+
+
+def _as_cloud_produced_rows(led, provider):
+    """Rewrite the finished rows as if the cloud provider had produced them."""
+    provenance = {'backend': provider['backend'], 'model': provider['model'], 'profile': None}
+    for kind in (state.SCAN, state.CHUNK):
+        for artifact_id, content, raw in led.db.execute(
+                'SELECT artifact_id,content,meta FROM artifacts WHERE kind=? AND project_id=1', (kind,)).fetchall():
+            meta = {key: value for key, value in json.loads(raw).items()
+                    if key not in ('route_provider', 'local_fallback')}
+            meta.update(provider=provider, model=provider['model'], provenance=provenance)
+            if kind == state.CHUNK:
+                doc = json.loads(content)
+                meta['unit_key'] = state._stored_unit_key(meta, doc['chunk_span'])
+                meta['chunk_key'] = state._digest([meta['unit_key'], doc['part']])
+            led.db.execute('UPDATE artifacts SET meta=? WHERE artifact_id=?', (json.dumps(meta), artifact_id))
+    led.db.commit()
 
 
 def _as_cloud_route_fallback(led, provider):
@@ -192,22 +209,31 @@ def _as_cloud_route_fallback(led, provider):
     led.db.commit()
 
 
-def test_local_route_rescans_a_cloud_route_fallback_without_a_replay_hold(runtime):
+def test_local_route_reuses_a_complete_cloud_route_fallback_scan(runtime):
     led, _, _ = runtime
     seed(led)
     finish(runtime)
     _as_cloud_route_fallback(led, {'backend': 'synthetic-cloud', 'model': 'synthetic-cloud-model'})
     snapshot = sources._snapshot(led.db, 1, CFG)
     assert snapshot['route']['provider'] is None
-    assert sources._current_scans(led.db, 1, snapshot['sources'], snapshot['route'], cfg=CFG) == {}
-    # The fallback unit keeps its cloud provider, so the plain local unit is new.
-    results = [step(runtime) for _ in range(6)]
-    assert all(result.get('reason') != 'patient_context_original_unit_unverified' for result in results)
-    assert any(result.get('lane') == 'B' and result['status'] == 'progressed' for result in results)
-    rescanned = sources._current_scans(led.db, 1, snapshot['sources'], snapshot['route'], cfg=CFG)
-    assert rescanned and 'local_fallback' not in rescanned[1]['_source_meta']
-    assert not any(json.loads(row[0]).get('held') for row in led.db.execute(
-        'SELECT content FROM artifacts WHERE kind=? AND project_id=1', (state.SCAN,)))
+    scans = sources._current_scans(led.db, 1, snapshot['sources'], snapshot['route'], cfg=CFG)
+    assert scans and scans[1]['complete'] and scans[1]['_source_meta']['local_fallback'] is True
+    assert readiness._pending(led.db, 1, CFG, now=None)[2]['B'] is False
+
+
+def test_cloud_produced_complete_scan_is_reused_after_cloud_is_stopped(runtime):
+    led, _, _ = runtime
+    seed(led)
+    finish(runtime)
+    provider = {'backend': 'synthetic-cloud', 'model': 'synthetic-cloud-model'}
+    _as_cloud_produced_rows(led, provider)
+    snapshot = sources._snapshot(led.db, 1, CFG)
+    assert snapshot['route']['provider'] is None
+    scans = sources._current_scans(led.db, 1, snapshot['sources'], snapshot['route'], cfg=CFG)
+    assert scans and scans[1]['complete'] and scans[1]['_provider_contract'] == provider
+    assert readiness._pending(led.db, 1, CFG, now=None)[2]['B'] is False
+    facts = list(sources._scan_facts(led.db, 1, snapshot['sources'][0], snapshot['route'], scans[1]))
+    assert facts
 
 
 def test_live_route_without_a_local_model_value_never_accepts_a_local_row():
@@ -248,3 +274,25 @@ def test_local_fallback_and_pure_local_rows_are_distinct_producers():
                    {**local, 'model': 'synthetic-other'}):
         assert context_artifacts.provenance(broken) is None
         assert not any(context_artifacts.route_accepts(route, broken) for route in (local_route, cloud_route))
+
+
+def test_completed_scan_reuse_is_cross_origin_but_contract_and_invalidation_still_bind(runtime):
+    led, _, _ = runtime
+    seed(led)
+    finish(runtime)
+    snapshot = sources._snapshot(led.db, 1, CFG)
+    provider = {'backend': 'synthetic-cloud', 'model': 'synthetic-cloud-model'}
+    cloud_route = {**snapshot['route'], 'provider': provider}
+    scans = sources._current_scans(led.db, 1, snapshot['sources'], cloud_route, cfg=CFG)
+    assert scans and scans[1]['complete']
+    meta = scans[1]['_source_meta']
+    assert sources._scan_row_accepts(cloud_route, scans[1], meta)
+    assert not sources._scan_row_accepts(cloud_route, {**scans[1], 'complete': False}, {**meta, 'provenance': {'backend':'other','model':'other','profile':None}})
+    wrong_contract = dict(meta, contract={**meta['contract'], 'scan_code': '0' * 64})
+    assert not sources._scan_row_accepts(snapshot['route'], scans[1], wrong_contract)
+    assert context_artifacts.quality_binding({'provider': provider, 'contract': meta['contract']}) != \
+        context_artifacts.quality_binding(snapshot['route'])
+    assert context_artifacts.quality_binding({'provider': provider, 'contract': meta['contract']})['provider'] == provider
+    led.db.execute('UPDATE artifacts SET meta=json_set(meta,\'$.invalidated\',1) WHERE kind=? AND project_id=1', (state.SCAN,))
+    led.db.commit()
+    assert sources._current_scans(led.db, 1, snapshot['sources'], cloud_route, cfg=CFG) == {}

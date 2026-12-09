@@ -9,6 +9,55 @@ from mcs_util import CONF_PATH, HOME, load_config
 from run_stage_budget import _defer_stage, _require_closed_transaction, _run_stage, _stage_timer
 
 REALTIME_CARRY_S = 86400      # notified arrivals stay on the realtime slot this long
+MED_DERIVE_STATE_KIND = "med_ref_derive_state_v1"
+
+
+def _read_med_derive_state(db):
+    """(artifact_id, state) of the medication-mapping schedule row.
+
+    input_fingerprint names the inputs a finished walk mapped completely;
+    cycle_fingerprint is the input fingerprint taken when the current walk
+    started at cursor 0. Either is None when unknown.
+    """
+    import json
+    row = db.execute(
+        "SELECT artifact_id,content FROM artifacts WHERE kind=? "
+        "ORDER BY artifact_id DESC LIMIT 1", (MED_DERIVE_STATE_KIND,)).fetchone()
+    if row is None:
+        return None, None
+    try:
+        state = json.loads(row[1])
+    except Exception:
+        return row[0], None
+    if type(state) is not dict or state.get("v") != 1 or any(
+            state.get(key) is not None and type(state[key]) is not str
+            for key in ("input_fingerprint", "cycle_fingerprint")):
+        return row[0], None
+    generation = state.get("generation")
+    if generation is not None and not (type(generation) is list and len(generation) == 4):
+        return row[0], None
+    return row[0], state
+
+
+def _write_med_derive_state(db, eval_id, generation, *, completed, cycle, now):
+    import json
+    content = json.dumps({"v": 1, "at": now, "generation": generation,
+                          "input_fingerprint": completed,
+                          "cycle_fingerprint": cycle})
+    if eval_id is None:
+        db.execute("INSERT INTO artifacts(kind,content,meta,created_at) VALUES(?,?,?,?)",
+                   (MED_DERIVE_STATE_KIND, content, "{}", now))
+    else:
+        db.execute("UPDATE artifacts SET content=? WHERE artifact_id=?",
+                   (content, eval_id))
+
+
+def _med_derive_generation(dictionary):
+    if dictionary is None or not dictionary.approved:
+        return None
+    import drug_map
+    return [dictionary.dict_id, dictionary.sha256, False, drug_map.RESOLVER_VERSION]
+
 
 
 def _snapshot_work_deadline(ledger, deadline: float) -> float:
@@ -136,17 +185,57 @@ def stage_derive(ledger, result, deadline, cfg=None,
         _derive_realtime_llm(ledger, result, work_deadline, cfg, llm_budget_cap, run_lock_fd)
 
     transaction_pending()
+    import derive_inputs
+    input_fingerprint = derive_inputs.fingerprint(ledger.db)
     try:
         import drug_map
         dictionary, error = drug_map.configured(cfg)
         invalid = error is not None
         if invalid:
             result["errors"].append(f"drug_map: {error}")
+        generation = _med_derive_generation(dictionary)
+        progress = drug_map.read_annotation_progress(ledger.db)
+        state_id, med_state = _read_med_derive_state(ledger.db)
+        progress_complete = progress is None or (
+            not progress.get("invalid") and progress.get("cursor") == 0
+            and progress.get("dictionary") == generation)
+        med_state_valid = (
+            med_state is not None and progress_complete
+            and med_state.get("generation") == generation
+            and med_state.get("input_fingerprint") == input_fingerprint)
+        # A walk resumed mid-cycle has not re-read the messages before its
+        # cursor since the cycle began, so only the fingerprint taken when
+        # that cycle started at cursor 0 may be marked complete.
+        starts_cycle = drug_map.resume_cursor(progress, generation) == 0
+        cycle_fingerprint = (
+            input_fingerprint if starts_cycle else
+            med_state.get("cycle_fingerprint")
+            if med_state is not None and med_state.get("generation") == generation
+            else None)
         map_start = time.monotonic()
         map_budget = max(0, work_deadline - map_start) / 3
+
+        def derive_medications():
+            if med_state_valid:
+                return {"status": ("invalid" if invalid else
+                                   "ok" if generation is not None else "unavailable"),
+                        "done": 0, "pids": [], "skipped": "unchanged"}
+            derived = drug_map.derive(
+                ledger, dictionary, deadline=map_start + map_budget)
+            status = derived.get("status")
+            if generation is not None and (
+                    status == "ok" or (status == "partial" and starts_cycle)):
+                with ledger.db:
+                    _write_med_derive_state(
+                        ledger.db, state_id, generation,
+                        completed=cycle_fingerprint if status == "ok" else None,
+                        cycle=None if status == "ok" else cycle_fingerprint,
+                        now=time.time())
+            return derived
+
         result["drug_map"] = _run_stage(
             result, "derive_medications", work_deadline,
-            lambda: drug_map.derive(ledger, dictionary, deadline=map_start + map_budget), required=True)
+            derive_medications, required=True)
         if invalid:
             result["drug_map"]["status"] = "invalid"
         elif result["drug_map"]["status"] == "partial":
@@ -251,7 +340,8 @@ def stage_derive(ledger, result, deadline, cfg=None,
         import mcs_signals
         with _stage_timer(result, "derive_signals", work_deadline):
             result["signals"] = mcs_signals.evaluate(
-                ledger, cfg or load_config(CONF_PATH), deadline=work_deadline)
+                ledger, cfg or load_config(CONF_PATH), deadline=work_deadline,
+                scheduled=True, input_fingerprint=input_fingerprint)
         result["errors"].extend(
             f"signals: {e}" for e in result["signals"].get("errors") or [])
         if result["signals"].get("detectors_deferred"):

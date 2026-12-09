@@ -1,9 +1,11 @@
 """Shared adapter event logger that writes one allowlisted JSON object per line.
 
 Adapters log fixed event codes, never message bodies, names, user or
-channel IDs, exception strings, paths or credentials. The filter here is
-the backstop: unknown field names are dropped, strings outside a short
-code alphabet become ``"redacted"`` and ``None`` values are omitted.
+exception strings, paths or credentials. Channel IDs appear only in
+operator-actionable routing diagnostics (never with names or content).
+The filter here is the backstop: unknown field names are dropped,
+strings outside a short code alphabet become ``"redacted"`` and ``None``
+values are omitted.
 """
 from __future__ import annotations
 
@@ -23,6 +25,7 @@ METRIC_MAX = 2**31 - 1
 ALLOWED_FIELDS = frozenset({
     "error", "reason", "action", "outcome", "result", "command_id",
     "delivery_id", "rows", "receipt_republished", "not_sent", "unknown",
+    "channel_id", "channel_kind",
     "job", "code", "failures",
     # standalone runtime supervision: fixed codes and counts, no content
     "file", "retry_in", "state", "age_s", "slot", "stopping", "adopted",

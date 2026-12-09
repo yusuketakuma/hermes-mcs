@@ -150,6 +150,9 @@ from semantic_due_selection import (
     _cloud_selection_page as _cloud_selection_page,
     _refill_due as _refill_due,
     _free_hold_scan_bound as _free_hold_scan_bound,
+    _input_hold_digest as _input_hold_digest,
+    _record_input_hold as _record_input_hold,
+    _sweep_input_holds as _sweep_input_holds,
     _ARCHIVED_JOB as _ARCHIVED_JOB,
     _ELIGIBLE_SQL as _ELIGIBLE_SQL,
     _MALFORMED_JOB_SQL as _MALFORMED_JOB_SQL,
@@ -168,6 +171,7 @@ from semantic_drain_accounting import (
     _apply_job_status as _apply_job_status,
     _free_hold as _free_hold,
     _hold_waits_for_input as _hold_waits_for_input,
+    _input_hold_recordable as _input_hold_recordable,
     _observation as _observation,
     _persist_drain_accounting as _persist_drain_accounting,
 )
@@ -539,6 +543,13 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
         return _unlocked("jev", call, *args, **kwargs)
 
     jev_transport = unlocked_jev_request if run_lock_fd is not None else None
+    if lane == "backlog" and not cloud_only:
+        try:
+            input_holds = _sweep_input_holds(ledger, scfg, policy)
+            if input_holds:
+                out["input_holds"] = input_holds
+        except Exception:
+            result["errors"].append("semantic: input_hold_sweep_failed")
     if not cloud_only and scfg["mode"] != "off" and scfg["extract_qc"] == "annotate":
         try:
             qc_cap = scfg["daily_request_budget"]
@@ -1129,11 +1140,22 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                 counts[reason] = counts.get(reason, 0) + 1
             free_hold = _free_hold(job, lane, status, diagnostics,
                                    used, llm_acc["dispatched"], job_progressed)
+            input_wait = free_hold and _hold_waits_for_input(job, diagnostics)
+            if input_wait and _input_hold_recordable(diagnostics):
+                try:
+                    digest = _input_hold_digest(ledger, job, scfg, policy)
+                    if digest is not None:
+                        _record_input_hold(ledger, token, digest)
+                except Exception as error:
+                    note = ("semantic: input_hold_capacity" if type(error) is ValueError
+                            and str(error) == "semantic_input_holds_capacity"
+                            else "semantic: input_hold_state_unsaved")
+                    if note not in result["errors"]:
+                        result["errors"].append(note)
             # Only a hold known to wait on an input change takes the hourly
             # wait; a multi-target one needs every target's own cause.
             if _apply_job_status(ledger, token, limit, status, budget_short, out,
-                                 free_hold=free_hold
-                                 and _hold_waits_for_input(job, diagnostics),
+                                 free_hold=input_wait,
                                  worker_wait=diagnostics.get("unsent_worker_wait") is True,
                                  parked=diagnostics.get("unsent_parked") is True,
                                  arrival=bool(runtime.parse_payload(job).get("eligible")),

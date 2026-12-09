@@ -658,6 +658,15 @@ def _save_progress(db: sqlite3.Connection, progress: dict) -> None:
                    (PROGRESS_KIND, payload, time.time()))
 
 
+def resume_cursor(progress: dict | None, generation) -> int:
+    """Message id after which derive resumes; 0 starts a new cycle over every message."""
+    progress = progress or {}
+    if progress.get("dictionary") != generation:
+        return 0
+    cursor = progress.get("cursor", 0)
+    return cursor if type(cursor) is int and cursor >= 0 else 0
+
+
 def derive(ledger, dictionary: DrugMap | None, *,
            deadline: float | None = None, synthetic: bool = False) -> DeriveResult:
     """Resume a bounded source walk; commit each annotation with its cursor.
@@ -684,10 +693,7 @@ def derive(ledger, dictionary: DrugMap | None, *,
         pids.update(r[0] for r in ledger.db.execute(
             "SELECT DISTINCT project_id FROM artifacts WHERE kind=? "
             "AND project_id IS NOT NULL", (KIND,)))
-        progress = {}
-    cursor = progress.get("cursor", 0)
-    if type(cursor) is not int or cursor < 0:
-        cursor = 0
+    cursor = resume_cursor(progress, generation)
     progress = {"dictionary": generation, "cursor": cursor}
     start = cursor
     with ledger.db:

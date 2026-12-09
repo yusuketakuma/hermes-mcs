@@ -6,6 +6,7 @@ import post_summary
 import post_summary_tiers
 import structured_view
 from inference_version import CURRENT_VERSION, VERSION_KEY
+from semantic_projection import PROJECTION_VERSION
 
 
 def _frame(llm, body, **kwargs):
@@ -69,6 +70,53 @@ _POST = {
         {'category': 'living', 'text': '腰痛で通院中', 'evidence': '長女さん自身も腰痛で通院中',
          'subject': 'family'}],
 }
+
+
+def _axis_lines(tmp_path, version, *, canonical=False):
+    body = '次回の訪問診療予定日：12/10\n体温は36.5℃です。'
+    item = {'category': 'nutrition', 'text': '体温は36.5℃です。',
+            'evidence': '体温は36.5℃です。', 'subject': 'patient'}
+    _axis_lines.count = getattr(_axis_lines, "count", 0) + 1
+    store = ledger.Ledger(str(tmp_path / f"axis-{_axis_lines.count}.db"))
+    try:
+        with store.db:
+            store.db.execute("INSERT INTO messages(message_id,project_id,body_state,content_hash,body_text) "
+                             "VALUES(1,1,'full','synthetic-hash',?)", (body,))
+        meta = {'hash': 'synthetic-hash', VERSION_KEY: CURRENT_VERSION}
+        if version is not None:
+            meta['extract_version'] = version
+        store.artifact_add('extract_llm', json.dumps({'patient_context': [item]}),
+                           project_id=1, message_id=1, meta=meta)
+        if canonical:
+            store.artifact_add('canonical_projection', json.dumps({'patient_context': [item], 'canonical_facts': []}),
+                               project_id=1, message_id=1,
+                               meta={'hash': 'synthetic-hash', VERSION_KEY: CURRENT_VERSION,
+                                     'projection_version': PROJECTION_VERSION})
+        return structured_view.structured_lines(store.db, 1, plain=True, tiered=True)
+    finally:
+        store.close()
+
+
+def test_generation11_cards_are_byte_identical_and_generation12_narrows_the_plan_scope(tmp_path):
+    missing = _axis_lines(tmp_path, None)
+    gen11 = _axis_lines(tmp_path, 11)
+    gen12 = _axis_lines(tmp_path, 12)
+    assert gen11 == missing
+    assert gen12 != gen11
+    assert not any('体温は36.5℃です。(予定)' in line for line in gen12)
+    assert any('体温は36.5℃です。(予定)' in line for line in gen11)
+
+
+def test_canonical_projection_keeps_the_source_extract_generation_axis(tmp_path):
+    gen12 = _axis_lines(tmp_path, 12, canonical=True)
+    plain = _axis_lines(tmp_path, 12)
+    assert gen12 == plain
+    assert not any('体温は36.5℃です。(予定)' in line for line in gen12)
+
+
+def test_noninteger_or_missing_generation_falls_back_to_legacy_axis(tmp_path):
+    assert _axis_lines(tmp_path, '12') == _axis_lines(tmp_path, None)
+    assert _axis_lines(tmp_path, 12.0) == _axis_lines(tmp_path, None)
 
 
 def test_a_post_reads_summary_then_actions_then_changes_then_asides(tmp_path):
@@ -208,6 +256,33 @@ def test_points_stand_in_only_for_a_missing_summary_and_repeat_once(tmp_path):
         '合成の概要', '🌡 測定: 体温 37.1℃']
 
 
+def test_a_summary_that_itself_starts_with_the_points_heading_is_not_dropped(tmp_path):
+    body = '合成です。咳があります。'
+    llm = {'summary': '要点: 咳', 'symptoms': [{'text': '咳', 'evidence': '咳があります'}]}
+    lines = _lines(tmp_path, body, llm, tiered=True, clarity=True)
+    assert lines[0] == '要点: 咳'
+    assert any(line.startswith('🩺 状態') and '咳' in line for line in lines)
+
+
+def test_the_same_post_keeps_layout_9_wording_and_uses_clarity_wording_on_layout_11(tmp_path):
+    body = '合成です。受診かもしれません。'
+    llm = {'event_records': [{'kind': 'exam', 'evidence': '受診かもしれません', 'unverified': True}]}
+    (tmp_path / 'nine').mkdir()
+    (tmp_path / 'eleven').mkdir()
+    assert _lines(tmp_path / 'nine', body, llm, tiered=True) == ['❔ 原文で確かめる 1件: 受診/検査']
+    assert _lines(tmp_path / 'eleven', body, llm, tiered=True, clarity=True) == [
+        '🔎 本文で確認が必要 1件: 受診/検査']
+
+
+def test_clarity_points_drop_only_items_the_zones_already_read(tmp_path):
+    body = '合成です。薬剤師へ残薬を確認してください。'
+    llm = {'points': ['残薬を確認', '食事の確認'],
+           'requests': [{'to': '薬剤師', 'kind': 'request', 'action': '残薬を確認',
+                         'evidence': '残薬を確認してください'}]}
+    assert _lines(tmp_path, body, llm, tiered=True, clarity=True) == [
+        '要点: 食事の確認', '📌 薬剤師へ残薬を確認']
+
+
 def test_a_post_without_rows_or_over_the_line_budget_keeps_its_legacy_lines(tmp_path):
     assert _lines(tmp_path, '合成の本文', {'summary': '合成の概要', 'points': ['合成要点']}, tiered=True) == [
         '合成の概要', '要点: 合成要点']
@@ -244,6 +319,26 @@ def test_screen_zones_point_at_the_source_in_utf16_offsets():
     assert [item['spans'] for item in records[0]['items']][-1] == []      # a carried line quotes nothing
     # a body that no longer holds the quote at that place gets no highlight
     assert local_chat_view._summary_zones(zones, '別の本文')[1]['items'][0]['spans'] == []
+
+
+def test_screen_zones_use_the_filtered_point_headline(tmp_path):
+    store = ledger.Ledger(str(tmp_path / 'ledger.db'))
+    try:
+        body = '合成です。薬剤師へ残薬を確認してください。'
+        llm = {'points': ['残薬を確認', '食事の確認'],
+               'requests': [{'to': '薬剤師', 'kind': 'request', 'action': '残薬を確認',
+                             'evidence': '残薬を確認してください'}]}
+        with store.db:
+            store.db.execute("INSERT INTO messages(message_id,project_id,body_state,content_hash,body_text) "
+                             "VALUES(1,1,'full','synthetic-hash',?)", (body,))
+        store.artifact_add('extract_llm', json.dumps(llm), project_id=1, message_id=1,
+                           meta={'hash': 'synthetic-hash', VERSION_KEY: CURRENT_VERSION})
+        lines, _, zones = structured_view.tiered_summary(store.db, 1, clarity=True)
+        assert lines[0] == '要点: 食事の確認'
+        headline = next(zone for zone in zones if zone.key == 'headline')
+        assert [item.text for item in headline.items] == ['要点: 食事の確認']
+    finally:
+        store.close()
 
 
 def test_dosing_times_are_drawn_only_when_every_written_word_is_a_known_time():

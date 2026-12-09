@@ -58,6 +58,8 @@ def _loop(db, monkeypatch, flags, result=None, *, carry=None, settle=None):
     monkeypatch.setattr(extract_llm.time, "monotonic", lambda: mono[0])
     monkeypatch.setattr(extract_llm.time, "time", lambda: WALL0 + mono[0])
     monkeypatch.setattr(extract_llm.time, "sleep", sleep)
+    import llm_slot_schedule
+    monkeypatch.setattr(llm_slot_schedule, "night", lambda: False)
     monkeypatch.setattr(extract_llm, "load_config", lambda: {})
     monkeypatch.setattr(extract_llm_context, 'load_config', extract_llm.load_config)
     monkeypatch.setattr(extract_llm_prepare, 'load_config', extract_llm.load_config)

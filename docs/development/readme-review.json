@@ -1,50 +1,55 @@
 {
-  "version": "1.4.0",
+  "version": "1.4.1",
   "sections": {
     "features": {
-      "notes": "1.4.0の47件の変更記録（mainへの合流で追加された4件の修正を含む）を照合しました。まとめ配信（時刻ごとの専用チャンネル版と患者・施設ごとの時間窓版）と担当振分は通知を使う全導入先に関係するため「できること」の表へ2行追加しました。在宅ケアの施設・ユニット・巡回・入退院の管理は訪問薬剤管理の拡張ですが、その節は「現時点では利用を推奨していません」の位置付けのままなので、推奨機能としての表への追加は見送りました。患者一覧の並べ替え・未集計の解消・依頼宛て判定の共通化は既存行の説明と矛盾しません。",
+      "notes": "1.4.1の29件の変更記録を照合しました。不具合修正・セキュリティ修正が中心で、追加の2件（ローカルLLMの呼出しの計測をmcs.logへ残す、運用観測へ抽出品質の集計を出す）は運用者向けの観測項目です。いずれも「できること」の表の既存行（処理状況と費用を確認する・処理の失敗を調べる）の説明の範囲に収まり、表へ行を足す変更や既存行と矛盾する変更はありませんでした。LINE WORKSの通知不達と独立実行のDiscordのまとめ配信の不達の修正は、表の通知の説明どおりに動くよう戻す修正です。",
       "sources": [
         "CHANGELOG.md",
         "README.md",
-        "changes/archive/1.4.0/facility-rounds-dispensing-periods.json",
-        "changes/archive/1.4.0/notify-assignment-routing.json",
-        "changes/archive/1.4.0/periodic-summary.json"
+        "changes/archive/1.4.1/850-local-llm-metrics.json",
+        "changes/archive/1.4.1/extract-observe.json",
+        "changes/archive/1.4.1/lineworks-http-worker-20261208.json",
+        "changes/archive/1.4.1/discord-standalone-summary-20261208.json"
       ]
     },
     "demos": {
-      "notes": "投稿要約の並び替えは通知カードの行の順序を変えますが、Slack画面9組は実装の生成コードから作る合成図のため generate_slack_gallery.py --check で9組すべて現行実装と一致することを検証しました（9 fictional Slack illustrations verified）。LINE WORKSの2組も generate_lineworks_gallery.py --check で一致を検証しました（2 synthetic LINE WORKS illustrations verified）。まとめ配信・担当振分のカードは既定オフまたは要設定のため、従来の画面例の表示条件は変わりません。",
+      "notes": "通知カードの要約の見出しと区切り（summary-clarity）とタスク一覧の残り件数の表示が変わるため、Slack画面9組とLINE WORKS画面2組は同じ候補の中で生成コードから作り直されています（docs/screenshots 配下のSVG・PNG・assets.json）。現行実装との一致は、このPRのrelease-notes.ymlが実行する generate_slack_gallery.py --check と generate_lineworks_gallery.py --check で確かめます。画面例はすべて架空の説明用データで、表示条件の変更はありません。",
       "sources": [
         "docs/screenshots/slack-gallery/README.md",
+        "docs/screenshots/lineworks-gallery/README.md",
         "scripts/development/generate_slack_gallery.py",
-        "scripts/development/generate_lineworks_gallery.py",
-        "CHANGELOG.md"
+        "changes/archive/1.4.1/summary-clarity.json",
+        "changes/archive/1.4.1/task-list-more-860.json"
       ]
     },
     "quickstart": {
-      "notes": "初期設定で機能のオン・オフをジャンル別に選ぶ段は既存の設定コマンドの質問の増減で、導入コマンドや事前チェック・postinstallの流れは変わりません。クイックスタートのコマンドと説明を照合し、修正が必要な箇所はありませんでした。更新時は従来どおりの再起動で、台帳のスキーマは最初に開いたとき自動で移行されます。",
+      "notes": "導入コマンド・事前チェック・初期設定の流れに変更はありません。LINE WORKSアダプターの起動入口を python3 -m lineworks_adapter の1つにそろえましたが、LINEWORKS.mdの手順はもともとこの入口を案内しています（READMEには起動コマンドの記載がありません）。更新は従来どおりの再起動で、台帳のスキーマ番号は変わりません。復旧ツールの修正は、更新手順書（UPGRADE_AGENT.md）のとおり復旧ツールを入れ直すまで反映されないことをCHANGELOGの更新時の注意に記載しました。",
       "sources": [
         "docs/guides/INSTALLATION.md",
+        "docs/guides/LINEWORKS.md",
         "docs/guides/UPGRADE_AGENT.md",
-        "changes/archive/1.4.0/setup-feature-toggles.json",
-        "CHANGELOG.md"
+        "changes/archive/1.4.1/858-lineworks-single-entry.json",
+        "changes/archive/1.4.1/868-recovery-drain-launchctl-retry.json"
       ]
     },
     "safety": {
-      "notes": "外部送信・既読化・人承認の条件を変える変更はありません。mainへの合流で追加された4件は既存機能の不具合修正で、不在期間の予定の一括取り消しは確認で示した予定だけを対象にし、画面の再読み直しを求める fail-closed の修正です。まとめ配信は抽出済みの保存だけから組み立て、施設・居室の情報は読取り専用で扱い、notify.preview_privacyがinitialまたはminimalの導入先では患者名などを伏せます。担当振分で対象から外れた経路のカードは更新を止め、担当者限定の患者は施設まとめへ混ぜません。READMEの安全性の説明と矛盾しません。",
+      "notes": "Slack通知では、停止中・経路切替後の閲覧ボタンの応答を止め、操作者だけに見える返答でマークアップを解釈しないようにし、外部・他ワークスペースと共有されたチャンネルへの患者情報の送信を保留します。検査に使うscope（channels:read・groups:read など）はINSTALLATION.mdに記載済みで、scopeが無い場合は未確認として記録し送信を止めません。施設まとめカードの「本文」は全入居者の閲覧範囲を確認し、訪問ルートの設定ファイルはシンボリックリンクを拒み、外部通信を決まった2つのホストのHTTPSに限ります。既読化・人承認・no-redirect/no-proxyの条件は変わらず、READMEの安全性の説明と矛盾しません。",
       "sources": [
         "README.md",
         "SECURITY.md",
-        "changes/archive/1.4.0/periodic-summary-privacy.json",
-        "changes/archive/1.4.0/notify-assignment-routing.json"
+        "docs/guides/INSTALLATION.md",
+        "changes/archive/1.4.1/slack-notify-harden-20261208.json",
+        "changes/archive/1.4.1/facility-batch-display.json",
+        "changes/archive/1.4.1/homecare-route-harden-859.json"
       ]
     },
     "docs": {
-      "notes": "READMEの対象版とCHANGELOG・GitHub Releaseへのリンクを生成器で1.4.0へ更新しました。CHANGELOGに以前・今回・メリットの比較表と説明図（合成図、PNGはリリース添付へ配置予定）を要約直後へ入れ、更新時の注意と技術詳細の配置を確認しました。README本文の記述にほかの修正が必要な箇所はありませんでした。",
+      "notes": "READMEの対象版とCHANGELOG・GitHub Releaseへのリンクを生成器で1.4.1へ更新しました。CHANGELOGに以前・今回・メリットの比較表と説明図（合成図、PNGはリリース添付へ配置予定）を要約の直後へ入れ、更新時の注意と技術詳細の配置を確認しました。README本文の記述にほかの修正が必要な箇所はありませんでした。",
       "sources": [
         "README.md",
         "CHANGELOG.md",
         "docs/development/RELEASE_NOTES.md",
-        "docs/releases/v1.4.0/visual-source.json"
+        "docs/releases/v1.4.1/visual-source.json"
       ]
     }
   }

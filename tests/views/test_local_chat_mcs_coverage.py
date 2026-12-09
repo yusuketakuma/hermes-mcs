@@ -415,7 +415,7 @@ def test_summary_lines_and_urgency_come_from_one_reading(snapshot, monkeypatch):
     monkeypatch.setattr(local_chat_view, "tiered_summary",
                         lambda db, mid, **k: calls.append((mid, k)) or (["合成要約"], details, ()))
     message = _message(snapshot, 30, project=2)
-    assert calls == [(30, {"drug_candidates": False})]
+    assert calls == [(30, {"drug_candidates": False, "clarity": True})]
     assert message["summary_lines"] == ["合成要約"] and message["urgency"] == local_chat_view._urgency(details)
     assert not hasattr(local_chat_view, "message_urgency_details")
     # the chat card's wording, one definition

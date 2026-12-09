@@ -513,13 +513,15 @@ def test_every_hold_source_is_a_loaded_source():
 
 # First-party modules the candidate and comparison code import directly but
 # that were reviewed as not deciding an extraction result: storage, query and
-# entry-point helpers, the provider/accounting plumbing, the proof bookkeeping and
-# the fixed site UTC+09:00 offset (site_time).
+# entry-point helpers, the provider/accounting plumbing, the proof bookkeeping,
+# transport outside the separately PINNED local call bodies, the fixed site
+# UTC+09:00 offset (site_time), and the shared retry ceiling (llm_retry) that
+# bounds which earlier retry counts a stored frame is recognized under.
 _REVIEWED_NOT_DECIDING = frozenset({
     "mcs_util", "mcs_queries", "stats_math", "inference_dependency_loss", "drug_map",
     "cloud_inference", "cloud_policy", "cloud_profile_contract", "extract_llm_call_context", "extract_llm_proofs",
-    "extract_llm_provider", "extract_llm_source_contract", "extraction_provenance",
-    "_mcs_path", "ledger", "writer_lock", "original_source_keys", "upgrade_scope", "site_time"})
+    "extract_llm_provider", "extract_llm_source_contract", "extraction_provenance", "local_llm",
+    "_mcs_path", "ledger", "writer_lock", "original_source_keys", "upgrade_scope", "site_time", "llm_retry"})
 
 
 def test_a_new_import_in_the_deciding_code_must_be_classified():

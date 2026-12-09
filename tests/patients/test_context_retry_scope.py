@@ -16,7 +16,9 @@ def _failed_progress(led, clock, *, source_keys=None):
     snapshot = sources._snapshot(led.db, 1, CFG, hydrate=False, source_keys=source_keys)
     progress = {'source_sig': snapshot['source_sig'], 'attempts': 3,
                 'next_try': clock.wall + 3600, 'failure': 'patient_context_length_stop',
-                'held': True, 'checks': state._checks(), 'quality_state': 'held'}
+                'held': True, 'checks': state._checks(), 'quality_state': 'held',
+                'retry_generation': state.RETRY_GENERATION,
+                'retry_model': readiness.local_llm.resolve(CFG)[1]}
     if source_keys is not None:
         progress['source_scope'] = source_keys
     with led.db:
@@ -51,6 +53,7 @@ def test_legacy_whole_retry_matches_only_the_identical_complete_cohort(runtime):
     led, clock, _ = runtime
     seed(led)
     seed(led, mid=2)
+    _prepare_summary(runtime)
     stored = _failed_progress(led, clock)
     all_sources, same, pending = readiness._pending(led.db, 1, CFG, now=clock.wall, source_keys=[1, 2])
     assert all_sources['source_sig'] != stored['source_sig']
@@ -84,8 +87,9 @@ def test_legacy_retry_compatibility_rechecks_current_bindings(runtime, changed):
 def test_new_source_does_not_rearm_retry_of_the_frozen_old_subset(runtime):
     led, clock, _ = runtime
     seed(led)
-    stored = _failed_progress(led, clock, source_keys=[1])
     seed(led, mid=2)
+    _prepare_summary(runtime)
+    stored = _failed_progress(led, clock, source_keys=[1])
     _, same, pending = readiness._pending(led.db, 1, CFG, now=clock.wall, source_keys=[1])
     assert same == stored and not pending['A']
     _, new, pending = readiness._pending(led.db, 1, CFG, now=clock.wall, source_keys=[1, 2])

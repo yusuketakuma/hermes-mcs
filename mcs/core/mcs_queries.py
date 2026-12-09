@@ -822,6 +822,22 @@ def current_message_artifact_query(*, facts=False, mid="?", field="content"):
 
 
 
+def current_message_extract_meta(db, kind: str, mid: int) -> dict | None:
+    """Read metadata for the same current extraction artifact current_message_extract selects."""
+    row = db.execute(current_message_artifact_query(facts=False, field='artifact_id'),
+                     (kind, mid)).fetchone()
+    if row is None or not selected_artifact_proof_valid(db, row[0]):
+        return None
+    selected = db.execute('SELECT meta FROM artifacts WHERE artifact_id=?', (row[0],)).fetchone()
+    return loads_dict(selected[0]) if selected else None
+
+
+def current_message_extract_version(db, kind: str, mid: int) -> int | None:
+    """The integer extraction generation of the current extraction artifact, when recorded."""
+    meta = current_message_extract_meta(db, kind, mid)
+    return meta.get('extract_version') if isinstance(meta, dict) and type(meta.get('extract_version')) is int else None
+
+
 def current_message_extract(db, kind: str, mid: int) -> dict | None:
     """Read one current message extraction document, distinct from global latest IDs."""
     return _current_message_document(db, (kind, mid), facts=False)

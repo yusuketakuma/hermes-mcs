@@ -554,6 +554,7 @@ def _summary_zones(zones, body):
         return [[len(body[:start].encode("utf-16-le")) // 2, len(body[:end].encode("utf-16-le")) // 2]
                 for start, end in merged]
     return [{"key": zone.key, "label": zone.label, "more": zone.more,
+             "total": zone.total if zone.total is not None else len(zone.items) + zone.more,
              "items": [{"text": item.text, "inline": item.inline, "spans": spans(item)} for item in zone.items]}
             for zone in zones]
 
@@ -569,7 +570,7 @@ def _message(view, row, reads):
                                  for item in row.get("patient_context") or []]
     result["parent_available"] = not row.get("parent_id") or row["parent_id"] in reads.parents
     result["body_text"] = None if deleted else row.get("body_text")
-    summary_lines, urgency, zones = tiered_summary(db, mid, drug_candidates=False)
+    summary_lines, urgency, zones = tiered_summary(db, mid, drug_candidates=False, clarity=True)
     result["summary_lines"] = [part for line in summary_lines for part in line.splitlines()]
     result["summary_zones"] = _summary_zones(zones, result["body_text"] or "")
     sender = reads.senders[mid]

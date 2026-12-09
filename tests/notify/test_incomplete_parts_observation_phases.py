@@ -15,7 +15,6 @@ from pathlib import Path
 import pytest
 
 import health_report
-import notify_scope
 import notify_delivery_health
 import notify_tracking_ack
 from ingest_testkit import _ledger
@@ -241,7 +240,7 @@ def _observe(db, monkeypatch, *, seconds=health_report.NOTIFICATION_OBSERVATION_
                        profiler.wrap(notify_tracking_ack, "receipt_targets",
                                      "receipt_targets"))
         scoped.setattr(notify_delivery_health, "_incomplete_part_rows",
-                       profiler.wrap(notify_scope, "_incomplete_part_rows",
+                       profiler.wrap(notify_delivery_health, "_incomplete_part_rows",
                                      "part_rows", materialize=True))
         scoped.setattr(notify_tracking_ack, "acknowledged",
                        profiler.wrap(notify_tracking_ack, "acknowledged",

@@ -159,7 +159,7 @@ def test_parts_text_dialects():
     parts = _long_parts(1)
     assert notify_render.parts_text(parts, "discord").startswith("## 見出し")
     assert "-# ※ 注記" in notify_render.parts_text(parts, "discord")
-    assert notify_render.parts_text(parts, "slack").startswith("*見出し*")
+    assert notify_render.parts_text(parts, "slack").startswith("見出し")
     plain = notify_render.parts_text(parts, "plain")
     assert plain.startswith("【見出し】") and plain.endswith("※ 注記")
 

@@ -76,8 +76,12 @@ def _defer_note(out: dict, reason: str) -> None:
 _UNSENT_CODES = (*sorted(UNSENT_HOLD_STAGES), semantic_transport.LOCAL_REFUSED_STAGE,
                  'cloud_superseded_local')
 # Empty-summary repair verdicts over the target's own stored marker and
-# candidate rows: a retry alone never changes them; a re-seed, or a policy,
-# summary-mode or local-model change, may (the wait is at most an hour).
+# candidate rows: a retry alone never changes them; a re-seed, a person's
+# retry, or a policy, summary-mode or local-model change may. A re-seed that
+# rewrites the payload or a person's retry is served at the next pass (a re-seed
+# that leaves the payload as it was is the same input and stays held); a setting
+# change is seen at the next hourly check; an unchanged hold may wait up to
+# INPUT_HOLD_MAX_S.
 # Left out: verdicts that also read rows other writers change (the prior
 # summary/audit pair, the producer's provenance evidence, the audit state)
 # and validation_unavailable, which also covers a failed read.
@@ -88,7 +92,8 @@ _EMPTY_REPAIR_HOLD_CODES = (
     'empty_repair_marker_binding', 'empty_repair_marker_currentness',
     'empty_repair_marker_invalid', 'empty_repair_marker_link',
     'empty_repair_marker_missing')
-_FREE_HOLD_CODES = (*_EMPTY_REPAIR_HOLD_CODES, 'audit_empty_unverified', *_UNSENT_CODES)
+_INPUT_HOLD_CODES = (*_EMPTY_REPAIR_HOLD_CODES, 'audit_empty_unverified')
+_FREE_HOLD_CODES = (*_INPUT_HOLD_CODES, *_UNSENT_CODES)
 
 
 # The drain's own pause, mode-off and rollout-scope holds wait this long.
@@ -134,6 +139,25 @@ def _hold_waits_for_input(job, diagnostics: dict) -> bool:
             and all(code in _FREE_HOLD_CODES for code in held.values()))
 
 
+def _input_hold_recordable(diagnostics: dict) -> bool:
+    """True when every cause of a free input hold is an empty-summary verdict
+    over the targets' own stored rows, so only an input, payload or setting
+    change can lift it and the backlog sweep may skip it until one does.
+
+    Any pre-send cloud refusal of the pass (``unsent_settled`` set), a worker
+    wait or a parked hand-over keeps the ordinary hourly re-check: the reason
+    other lanes select by must stay on the row. ``code`` keeps only the first
+    cause, so ``held_target_codes`` is required for a single target too; a
+    member's own refusal, merged into it, rules the hold out."""
+    held = diagnostics.get('held_target_codes')
+    return (diagnostics.get('code') in _INPUT_HOLD_CODES
+            and diagnostics.get('unsent_settled') is None
+            and diagnostics.get('unsent_worker_wait') is not True
+            and diagnostics.get('unsent_parked') is not True
+            and isinstance(held, dict) and bool(held)
+            and all(code in _INPUT_HOLD_CODES for code in held.values()))
+
+
 def _apply_job_status(ledger, token, limit: int, status: str,
                       budget_short: bool, out: dict,
                       free_hold: bool = False, worker_wait: bool = False, *,
@@ -143,9 +167,11 @@ def _apply_job_status(ledger, token, limit: int, status: str,
     pass counters; True when the pass must stop (no further call fits).
 
     ``free_hold`` marks a hold that spent nothing and that no retry alone
-    can change (a re-seed resets next_try; a config or local-model change
-    waits at most this hour), so it waits NOT_SENT_BACKOFF_S instead of
-    being re-selected every minute.
+    can change (a re-seed or a person's retry resets next_try; a config or
+    local-model change is seen at the next check), so it waits
+    NOT_SENT_BACKOFF_S instead of being re-selected every minute. The
+    backlog sweep may re-defer an unchanged input hold up to
+    INPUT_HOLD_MAX_S (``_input_hold_recordable``).
     ``worker_wait`` names the free hold whose unit only the backlog worker
     may send: the wait keeps this process away while the recorded reason
     lets the worker select the job at once. ``parked`` names one whose

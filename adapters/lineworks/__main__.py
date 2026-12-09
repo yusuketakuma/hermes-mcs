@@ -1,4 +1,7 @@
-"""Configure, check, serve and send through the independent LINE WORKS adapter."""
+"""Configure, check, serve and send through the independent LINE WORKS adapter.
+
+Not an entry point: lineworks_adapter imports main() after taking the runtime entry.
+"""
 from __future__ import annotations
 
 import argparse
@@ -15,14 +18,6 @@ import time
 import warnings
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
-
-if __package__ in (None, ""):
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-    __package__ = "adapters.lineworks"
-
-if __name__ == "__main__":
-    import runtime_entry as _runtime_entry  # noqa: E402
-    _RUNTIME_ENTRY = _runtime_entry.acquire()  # noqa: E402  (Q SH; canonical entry lineworks_adapter also holds it)
 
 from adapters.common import eventlog, paths, registry
 from mcs_util import HOME
@@ -412,7 +407,3 @@ def main(argv=None):
         print(getattr(exc, "error_code", "local_configuration_error"), file=sys.stderr)
         # EX_TEMPFAIL: provably nothing was accepted, so the collector may retry.
         return 75 if getattr(exc, "not_sent", False) else 1
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

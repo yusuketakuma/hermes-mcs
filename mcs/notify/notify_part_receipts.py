@@ -110,8 +110,20 @@ def settle_part_receipt(db, req, now) -> dict:
         receipt = {"applied": False, "error": error,
                    "delivery_id": req["delivery_id"],
                    "part_id": req["part_id"]}
+    elif part["state"] == "unknown" and req["result"] == "not_sent" \
+            and req.get("error_code") == "channel_external_shared":
+        # UUID-order receipt draining can deliver an older external-share
+        # refusal after a newer attempt already became honestly unknown.
+        # Never erase that unknown back into an operator hold.
+        receipt = {"applied": False, "error": "part_conflict",
+                   "delivery_id": render["delivery_id"],
+                   "part_id": part["part_id"],
+                   "part_state": part["state"],
+                   "parts_state": notify_parts.rollup_state(
+                       db, render["delivery_id"])}
     elif part["state"] in ("delivered", "not_sent") or (
-            part["state"] == "held" and part["error_code"] not in (None, "card_revoked")):
+            part["state"] == "held" and part["error_code"] not in
+            (None, "card_revoked", "channel_external_shared")):
         # terminal already: same fact is idempotent, a different
         # fact is a conflict — never silently overwrite
         prior = part["state"]
@@ -131,13 +143,27 @@ def settle_part_receipt(db, req, now) -> dict:
                    "parts_state": notify_parts.rollup_state(
                        db, render["delivery_id"])}
     else:
+        part_was_external_hold = part["state"] == "held" \
+            and part["error_code"] == "channel_external_shared"
+        stored_result = "held" if req["result"] == "not_sent" \
+            and req.get("error_code") == "channel_external_shared" else req["result"]
         db.execute(
             "UPDATE notification_render_parts SET state=?,"
             "remote_id=?,error_code=?,attempt_id=?,updated_at=? "
             "WHERE delivery_id=? AND part_id=?",
-            (req["result"], req.get("remote_id"),
+            (stored_result, req.get("remote_id"),
              req.get("error_code"), req.get("attempt_id"), now,
              render["delivery_id"], part["part_id"]))
+        if part_was_external_hold and req.get("error_code") != "channel_external_shared":
+            # Only the group anchor can stay behind after its member retry is
+            # blocked. Broadly clearing body/attachment holds here is racy:
+            # UUID-order draining can apply an older private receipt after a
+            # newer external re-hold and wrongly reopen that part.
+            db.execute(
+                "UPDATE notification_render_parts SET state='pending',error_code=NULL,"
+                "updated_at=? WHERE delivery_id=? AND kind='file_group' AND state='held' "
+                "AND error_code='channel_external_shared'",
+                (now, render["delivery_id"]))
         if '"file_group"' in (render["spec_json"] or ""):
             if render["transport"] == "discord" and part["kind"] == "body_part":
                 # group parts a restore left without this surface's attempt
@@ -170,6 +196,16 @@ def settle_part_receipt(db, req, now) -> dict:
                     db, render, part["part_id"], req["result"],
                     req.get("remote_id"), req.get("attempt_id"),
                     req.get("error_code"), now)
+        if req["result"] == "not_sent" \
+                and req.get("error_code") == "channel_external_shared":
+            # The channel-wide hold applies to every later dependent part,
+            # whether the first refused part was the thread check or a body.
+            db.execute(
+                "UPDATE notification_render_parts SET state='held',"
+                "error_code=?,updated_at=? WHERE delivery_id=? AND idx>? "
+                "AND state='pending' AND kind IN "
+                "('body_part','attachment_part','file_group')",
+                (req["error_code"], now, render["delivery_id"], part["idx"]))
         if part["kind"] == "thread":
             # the durable path carries the card's thread binding —
             # same contract apply_thread_receipt holds for legacy
@@ -183,7 +219,9 @@ def settle_part_receipt(db, req, now) -> dict:
                         if card["thread_state"] == "deleted" \
                         else ("created",
                               card["thread_id"] or str(tid))
-                elif req["result"] == "unknown":
+                elif req["result"] == "unknown" or (
+                        req["result"] == "not_sent"
+                        and req.get("error_code") == "channel_external_shared"):
                     state, thread_id = (card["thread_state"],
                                         card["thread_id"])
                 else:
@@ -198,14 +236,18 @@ def settle_part_receipt(db, req, now) -> dict:
                 # never 'not_sent'
                 db.execute(
                     "UPDATE notification_render_parts SET state='held',"
-                    "updated_at=? WHERE delivery_id=? AND idx>? "
-                    "AND state='pending' AND kind IN "
+                    "error_code=?,updated_at=? WHERE delivery_id=? AND idx>? "
+                    "AND (state='pending' OR (state='held' AND error_code='channel_external_shared')) "
+                    "AND kind IN "
                     "('body_part','attachment_part','file_group')",
-                    (now, render["delivery_id"], part["idx"]))
-            if req["result"] == "not_sent":
+                    (req.get("error_code") if req.get("error_code") == "channel_external_shared" else None,
+                     now, render["delivery_id"], part["idx"]))
+            if req["result"] == "not_sent" \
+                    and req.get("error_code") != "channel_external_shared":
                 # a failed thread never carries these files and the
                 # next render is card-only — hand each held file to
-                # the text followup (deduped per attachment)
+                # the text followup (deduped per attachment). An external-share
+                # hold never attempted the thread, so it is not that failure.
                 from attachment_followups import enqueue_attachment_followup_tx
                 for row in db.execute(
                         "SELECT p.attachment_id,m.project_id,m.message_id "
@@ -224,7 +266,7 @@ def settle_part_receipt(db, req, now) -> dict:
         receipt = {"applied": True,
                    "delivery_id": render["delivery_id"],
                    "part_id": part["part_id"],
-                   "part_state": req["result"],
+                   "part_state": stored_result,
                    "parts_state": notify_parts.update_state(
                        db, render["delivery_id"], now)}
     if receipt.get("applied") and render is not None and part is not None \

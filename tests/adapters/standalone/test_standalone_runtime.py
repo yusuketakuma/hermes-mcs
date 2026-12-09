@@ -109,12 +109,43 @@ def test_system_destination_retains_identity_and_grants(tmp_path, transport, sec
     cfg["notify_system_target"] = secondary
     (tmp_path / "config.json").write_text(json.dumps(cfg))
     base = config.connector_settings(tmp_path, transport, require_interactive=False)
+    assert base["patient_bearing"] is True
     selected = config.connector_settings(tmp_path, transport, require_interactive=False,
                                          target=secondary)
-    assert selected == {**base, "channel_id": secondary.split(":", 1)[1]}
+    assert selected == {**base, "channel_id": secondary.split(":", 1)[1],
+                        "patient_bearing": False}
     with pytest.raises(ValueError, match="destination_not_configured"):
         config.connector_settings(tmp_path, transport, require_interactive=False,
                                   target=secondary + "9")
+
+
+@pytest.mark.parametrize("transport,target", [
+    ("discord", "discord:1000000000000000001"),
+    ("slack", "slack:C0SYNTH00")])
+@pytest.mark.parametrize("shared", ["notify", "summary"])
+def test_system_destination_overlapping_a_patient_destination_stays_patient_bearing(
+        tmp_path, transport, target, shared):
+    cfg = write_root(tmp_path, interactive="off", target=target)
+    if transport == "slack":
+        cfg["notify"]["slack"] = {**cfg["notify"]["slack"], "channel_id": "C0SYNTH00"}
+    if shared == "summary":
+        target = ("discord:1000000000000000007" if transport == "discord"
+                  else "slack:C0SUMMARY")
+        cfg["periodic_summary"] = {"enabled": True, "target": target}
+    cfg["notify_system_target"] = target
+    (tmp_path / "config.json").write_text(json.dumps(cfg))
+    selected = config.connector_settings(tmp_path, transport, require_interactive=False, target=target)
+    assert selected["patient_bearing"] is True
+
+
+def test_system_destination_normalization_prevents_patient_overlap_bypass(tmp_path):
+    cfg = write_root(tmp_path, interactive="off", target="slack:C0PRIMARY99")
+    cfg["notify"]["slack"] = {**cfg["notify"]["slack"], "channel_id": "C0PRIMARY99"}
+    cfg["notify_system_target"] = " slack:C0SYSTEM99 "
+    (tmp_path / "config.json").write_text(json.dumps(cfg))
+    selected = config.connector_settings(
+        tmp_path, "slack", require_interactive=False, target="slack:C0SYSTEM99")
+    assert selected["patient_bearing"] is False
 
 
 def test_summary_destination_is_an_allowed_text_target(tmp_path):

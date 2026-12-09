@@ -11,11 +11,12 @@ import json
 import time
 from collections.abc import Mapping
 
-from adapters.common import envelopes, eventlog, routes
+from adapters.common import envelopes, eventlog, journal, routes
 from adapters.common.spec import post_scoped, reply_card_key, token_map
 from adapters.common.worker import SendNotAdmitted, WorkspaceDeliveryWorker as _BaseWorker
 
 from .cards import render, validate
+from .channel_kind import conversation_kind
 from .delivery_files import SlackFileParts, _file_problem
 from .emoji_text import slack_emoji_pattern
 from .presentation import escape_mrkdwn, mention_ids, thread_part_blocks
@@ -117,6 +118,7 @@ class SlackCardAdapter:
         self._bot_id = ""
         self._bot_user_id = ""
         self._names: OrderedDict = OrderedDict()
+        self._channel_kinds = {}
 
     async def display_name(self, uid):
         """The member's Slack display (or real) name via users.info —
@@ -166,7 +168,34 @@ class SlackCardAdapter:
             self._bot_id = bot if isinstance(bot, str) else ""
             user = identity.get("user_id")
             self._bot_user_id = user if self._bot_id and isinstance(user, str) else ""
+        await self._classify_channels()
         return self._bound
+
+
+    async def _classify_channels(self):
+        """One conversations.info per route channel, cached until re-bind.
+
+        External/cross-workspace shared channels are the only kind that
+        holds sends; public and unverified are recorded for diagnostics
+        but never stop delivery. Failures of any single lookup — including
+        a client without conversations_info — leave that channel
+        unverified and never affect bind or the other channels."""
+        kinds = {}
+        client = self.single_attempt()
+        for channel_id in sorted(routes.channel_ids(self._settings, "slack")):
+            kind = "unverified" if client is None else await conversation_kind(client, channel_id)
+            kinds[channel_id] = kind
+            if kind in ("public", "unverified"):
+                # operator-actionable diagnostic: kind + opaque ID only.
+                # record-only for now — the setup check does not read these
+                # back yet (that surface is a separate work unit)
+                _log("slack_route_channel_" + kind,
+                     channel_id=channel_id, channel_kind=kind)
+        self._channel_kinds = kinds
+
+    def channel_hold(self, channel_id) -> bool:
+        """Whether sends to this channel are held as externally shared."""
+        return getattr(self, "_channel_kinds", {}).get(channel_id) == "external_shared"
 
     def authored(self, message) -> bool:
         """True only for a message this bound bot/app posted — the
@@ -247,6 +276,12 @@ class SlackCardAdapter:
             if data.get("ok") is True or data.get("error") == "message_not_found":
                 return {"result": "delivered", "message_id": message_id}
             return {"result": "unknown", "error_code": "bad_slack_response"}
+        target_channel = delivery.get("channel_id") or self._settings["channel_id"]
+        if isinstance(target_channel, str) and self.channel_hold(target_channel):
+            # externally or cross-workspace shared — RISK_ASSESSMENT R3.
+            # holds until the share is removed and a re-bind reclassifies.
+            # revoke ops pass above: deleting only shrinks the exposure
+            return {"result": "not_sent", "error_code": "channel_external_shared"}
         try:
             uids = sorted(mention_ids(spec))[:16]
         except (AttributeError, TypeError):
@@ -315,6 +350,49 @@ class DeliveryWorker(SlackFileParts, _BaseWorker):
 
     def _validate_spec(self, spec):
         validate(spec)
+
+    def _resumable_result(self, row):
+        return (row.get("phase") == "result"
+                and row.get("error_code") == "channel_external_shared")
+
+    def _terminal_dead(self, claim):
+        outcome = claim.get("outcome") or {}
+        return outcome.get("error_code") != "channel_external_shared"
+
+    async def _pre_send(self, claim):
+        spec = claim["spec"]
+        if spec.get("op") == "revoke":
+            return None              # deleting only shrinks the exposure
+        delivery = spec.get("delivery") or {}
+        channel = delivery.get("channel_id") or self._settings["channel_id"]
+        if isinstance(channel, str) and self._sender.channel_hold(channel):
+            return {"result": "not_sent", "error_code": "channel_external_shared"}
+        return None
+
+    def _scan_specs(self):
+        scanned = super()._scan_specs()
+        # one journal walk per spec scan, not one per held spec
+        self._held_ids = {str(row.get("delivery_id"))
+                          for row in journal.all_rows(self._jview.refresh())
+                          if self._resumable_result(row) and not row.get("part_id")}
+        return scanned
+
+    def _held_before(self, delivery_id) -> bool:
+        """Whether this worker plane already classified the render as held."""
+        return str(delivery_id) in getattr(self, "_held_ids", set())
+
+    async def _fresh_claim(self, path, spec, now):
+        """A channel held at bind time is not even begun while that worker lives.
+
+        The spec stays readable for the next bind; the runner holds its render
+        after the first factual pre-HTTP receipt instead of spending resend budget.
+        """
+        delivery = spec.get("delivery") if isinstance(spec, dict) else None
+        channel = (delivery or {}).get("channel_id") or self._settings["channel_id"]
+        if isinstance(channel, str) and self._sender.channel_hold(channel) \
+                and self._held_before(spec["delivery_id"]):
+            return None
+        return await super()._fresh_claim(path, spec, now)
 
     def _retry_gate(self, spec):
         """RETRY_ALLOWED for one send: the current authority, logged
@@ -418,10 +496,30 @@ class DeliveryWorker(SlackFileParts, _BaseWorker):
             records = await asyncio.to_thread(self._jview.refresh)
             self._pin_active_thread(claim, ctx, records)
 
+    def _parts_drive_deferred(self, spec: dict, ctx: dict) -> bool:
+        delivery = spec.get("delivery") if isinstance(spec, dict) else None
+        channel = (delivery or {}).get("channel_id") or self._settings["channel_id"]
+        return isinstance(channel, str) and self._sender.channel_hold(channel)
+
+    def _part_result_deferred(self, row: dict) -> bool:
+        return row.get("error_code") == "channel_external_shared"
+
+    def _part_result_resumable(self, spec: dict, part: dict, row: dict) -> bool:
+        """A pre-HTTP external-share refusal may retry after a safe re-bind."""
+        if row.get("error_code") != "channel_external_shared":
+            return False
+        delivery = spec.get("delivery") if isinstance(spec, dict) else None
+        channel = (delivery or {}).get("channel_id") or self._settings["channel_id"]
+        return not (isinstance(channel, str) and self._sender.channel_hold(channel))
+
     async def _perform_part(self, claim: dict, part: dict,
                             ctx: dict) -> dict:
         """Use the sealed source root or the delivered card's own root for dependent parts."""
         spec = claim["spec"]
+        delivery = spec.get("delivery") if isinstance(spec, dict) else None
+        channel = (delivery or {}).get("channel_id") or self._settings["channel_id"]
+        if isinstance(channel, str) and self._sender.channel_hold(channel):
+            return {"result": "not_sent", "error_code": "channel_external_shared"}
         if part["kind"] == "thread":
             mid = spec["delivery"].get("thread_id") or ctx.get("card_message_id")
             if not mid:

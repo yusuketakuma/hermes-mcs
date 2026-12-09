@@ -345,7 +345,7 @@ def run_pending(ledger, cfg, *, stage='local', deadline=None, limit=1):
                     routing = local_llm.background_scope(root) if stage == 'local' else nullcontext()
                     # Only the reason this page call leaves behind may explain its own deferral.
                     extract_llm._CALL_NOTES.defer_reason = None
-                    with routing, extract_llm.pin_target(local_llm.resolve(cfg)):
+                    with routing, extract_llm.pin_target(local_llm.resolve(cfg)), local_llm.call_route("ocr"):
                         result = extract_llm.llm_extract(source['body_text'], deadline=deadline, meta_out=meta,
                                                        posted_at=None, provider=unit,
                                                        feedback=attachment_feedback.notes(ledger.db, source), **checkpoints)

@@ -1,6 +1,5 @@
 """Search patient originals in bounded pages and reopen exact source occurrences."""
 from datetime import datetime, timedelta
-from contextlib import contextmanager
 import time
 
 import attachment_ocr
@@ -9,7 +8,7 @@ import original_source_keys
 from mcs_queries import JST, current_message_facts, source_patient_context, attachment_context_items
 from mcs_util import payload_hash, positive, search_fold, valid_hash
 from patient_context import LABELS
-from patient_read_scope import patient_scope_valid
+from patient_read_scope import patient_scope_valid, read_snapshot
 
 PAGE_SIZE = 5
 SCAN_LIMIT = 64
@@ -126,24 +125,9 @@ def _candidates(db, pid, filters, boundary):
         (UNKNOWN_TIME, *args, SCAN_LIMIT + 1))
 
 
-@contextmanager
-def _snapshot(db):
-    before = db.total_changes
-    db.execute('SAVEPOINT patient_search_read')
-    try:
-        yield
-        if db.total_changes != before:
-            raise RuntimeError('patient_search_read_changed')
-    except BaseException:
-        db.execute('ROLLBACK TO patient_search_read')
-        db.execute('RELEASE patient_search_read')
-        raise
-    db.execute('RELEASE patient_search_read')
-
-
 def search(db, pid, query, *, cfg=None, cursor=None, limit=PAGE_SIZE):
     parse_query(query)
-    with _snapshot(db):
+    with read_snapshot(db, 'patient_search_read', 'patient_search_read_changed'):
         return _search(db, pid, query, cfg=cfg, cursor=cursor, limit=limit)
 
 
@@ -247,7 +231,7 @@ def read_source(db, pid, reference, *, cfg=None):
     if (not isinstance(reference, dict) or set(reference) != {'key', 'binding'}
             or not valid_hash(reference['binding']) or not positive(pid)):
         raise ValueError('search_source_invalid')
-    with _snapshot(db):
+    with read_snapshot(db, 'patient_search_read', 'patient_search_read_changed'):
         if not patient_scope_valid(db, pid):
             raise ValueError('patient_scope_unavailable')
         record = _record(db, pid, reference['key'], cfg or {})

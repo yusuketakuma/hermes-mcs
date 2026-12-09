@@ -46,7 +46,7 @@ import structured_view
 from notify_scope import latest_signals, notify_cfg
 from signal_store import _signal_tier
 import clinical_urgency
-from notify_card_identity import ACTION_FIRST_LAYOUT as ACTION_FIRST_LAYOUT, QUIET_STAMP_LAYOUT as QUIET_STAMP_LAYOUT, REPLY_LAYOUTS as REPLY_LAYOUTS, TIERED_LAYOUT as TIERED_LAYOUT, quiet_stamp_layout as quiet_stamp_layout, UNKNOWN_DATE as UNKNOWN_DATE, anchor_keys as anchor_keys, batch_message_ids as batch_message_ids, inline_text as inline_text, mmdd as mmdd, own_post as own_post, patient_label as patient_label, patient_name as patient_name, plain_notice as plain_notice, posted_time_label as posted_time_label, project_display_name as project_display_name, project_identity as project_identity, reply_layout as reply_layout, reply_source as reply_source, room_url as room_url
+from notify_card_identity import ACTION_FIRST_LAYOUT as ACTION_FIRST_LAYOUT, QUIET_STAMP_LAYOUT as QUIET_STAMP_LAYOUT, REPLY_LAYOUTS as REPLY_LAYOUTS, TIERED_LAYOUT as TIERED_LAYOUT, SUMMARY_CLARITY_LAYOUT as SUMMARY_CLARITY_LAYOUT, quiet_stamp_layout as quiet_stamp_layout, UNKNOWN_DATE as UNKNOWN_DATE, anchor_keys as anchor_keys, batch_message_ids as batch_message_ids, inline_text as inline_text, mmdd as mmdd, own_post as own_post, patient_label as patient_label, patient_name as patient_name, plain_notice as plain_notice, posted_time_label as posted_time_label, project_display_name as project_display_name, project_identity as project_identity, reply_layout as reply_layout, reply_source as reply_source, room_url as room_url
 from notify_signal_text import SIGNAL_TYPE_LABEL as SIGNAL_TYPE_LABEL, URGENCY_PLAIN as URGENCY_PLAIN, _signal_compact as _signal_compact, patient_heading as patient_heading, signal_evidence as signal_evidence, signal_label as signal_label, signal_state_suffix
 from notify_preview import _preview_post as _preview_post, extraction_failed as extraction_failed, masked_name as masked_name, notification_preview as notification_preview, preview_header as preview_header, preview_line as preview_line, preview_privacy as preview_privacy, structured_block as structured_block
 from notify_card_footer import UNKNOWN_ACTOR as UNKNOWN_ACTOR, _footer as _footer, actor_label as actor_label, card_reaction_lines as card_reaction_lines, card_reactions as card_reactions, current_ackers as current_ackers, feedback_pending as feedback_pending, lineworks_member_names as lineworks_member_names, open_tasks as open_tasks, today_jst as today_jst
@@ -247,11 +247,11 @@ def summary_empty_state(db, mid, progress) -> str:
 
 def _summary_block(db, mid, *, cfg=None, progress_by_mid=None, label=True,
                    include_progress=True, compact_progress=True, legacy_ocr=False,
-                   request_first=False, tiered=False) -> dict:
+                   request_first=False, tiered=False, clarity=False) -> dict:
     """📋 要約 of one post, or its visible empty state — a post with no
     usable extraction says whether it is still queued or exhausted its
     retries instead of silently showing nothing."""
-    block = structured_block(db, mid, plain=not label, request_first=request_first, grouped=True, tiered=tiered)
+    block = structured_block(db, mid, plain=not label, request_first=request_first, grouped=True, tiered=tiered, clarity=clarity)
     if block and not label:
         # layout 2: the post line above already heads the summary
         block = dict(block, text=block["text"].removeprefix("📋 要約\n"))
@@ -446,7 +446,16 @@ def source_fingerprint(db, card, *, legacy_scope=False) -> str:
     if kind == "thread":
         own = own_post(card, legacy_scope=legacy_scope)
         batch_ids = batch_message_ids(card)
-        if batch_ids is not None:
+        from notify_card_identity import multi_project_batch
+        multi_batch = multi_project_batch(card)
+        if batch_ids is not None and multi_batch:
+            from notify_card_identity import batch_where
+            where, args = batch_where(card, batch_ids)
+            msgs = db.execute(
+                "SELECT project_id,message_id,content_hash,body_state FROM messages "
+                f"WHERE {where} "
+                "ORDER BY posted_at_ts,message_id", args).fetchall()
+        elif batch_ids is not None:
             msgs = db.execute(
                 "SELECT message_id,content_hash,body_state FROM messages "
                 "WHERE project_id=? AND message_id IN (SELECT value FROM json_each(?)) "
@@ -460,15 +469,18 @@ def source_fingerprint(db, card, *, legacy_scope=False) -> str:
                 "ORDER BY posted_at_ts,message_id",
                 (card["root_message_id"], card["root_message_id"],
                  card["project_id"], own, own)).fetchall()
-        msgs = live_notification_rows(db, card["project_id"], msgs)
+        msgs = live_notification_rows(
+            db, None if multi_batch else card["project_id"], msgs)
         # Selected artifact generations invalidate actions after corrections.
         ready = structured_view.fact_generations(
             db, [m["message_id"] for m in msgs])
         ocr = _ocr_generations(db, [m["message_id"] for m in msgs])
-        return payload_hash({**({"attachment_ocr": ocr} if ocr else {}), "k": "t", "msgs": [
+        msg_state = [
+            ((m["project_id"], patient_heading(db, m["project_id"])) if multi_batch else ()) +
             (m["message_id"], m["content_hash"], m["body_state"],
              ready.get(m["message_id"], {}))
-            for m in msgs],
+            for m in msgs]
+        return payload_hash({**({"attachment_ocr": ocr} if ocr else {}), "k": "t", "msgs": msg_state,
             "name": project_display_name(db, card["project_id"]),
             "drug_dictionary": structured_view.generation_signature(db), "drug_view_version": 2,
             "drug_thread_unavailable": card.get("transport") == "slack"
@@ -553,7 +565,7 @@ def _message_post(db, mid, m, sender, head="", stamps=True, *, cfg=None,
         out.append(_summary_block(db, mid, cfg=cfg, label=layout < 2,
                                   include_progress=include_progress,
                                   request_first=layout >= ACTION_FIRST_LAYOUT,
-                                  tiered=layout >= TIERED_LAYOUT)["text"])
+                                  tiered=layout >= TIERED_LAYOUT, clarity=layout >= SUMMARY_CLARITY_LAYOUT)["text"])
     stamp_line = ""
     if stamps:
         stamp_line = thread_stamp_row(
@@ -616,21 +628,31 @@ def card_body_text(db, card, man, max_chars=BODY_MAX_CHARS,
                 and not presenter(card["transport"]).THREAD_HEAD_PATIENT)
         head = ("↳ " if bare
                 else f"↳ {patient_heading(db, card['project_id'])} · ")
-        for mid in shown:
-            if not positive(mid):
+        shown_ids = [mid for mid in shown if positive(mid)]
+        from notify_card_identity import batch_message_ids, batch_pairs, multi_project_batch
+        multi_batch = multi_project_batch(card)
+        if batch_message_ids(card) is not None:
+            pair_by_mid = {mid: pid for pid, mid in batch_pairs(card, shown_ids)}
+        else:
+            pair_by_mid = {mid: card["project_id"] for mid in shown_ids}
+        for mid in shown_ids:
+            pid = pair_by_mid.get(mid)
+            if pid is None:
                 continue
             m = db.execute(
                 "SELECT sender_id,sender_name,profession,organization,"
                 "posted_at,body_text,body_state "
                 "FROM messages WHERE message_id=? AND project_id=?",
-                (mid, card["project_id"])).fetchone()
+                (mid, pid)).fetchone()
             if m is None:
                 continue
-            states = (processing_route.provider_states(db, card["project_id"], mid, cfg=cfg,
+            states = (processing_route.provider_states(db, pid, mid, cfg=cfg,
                                                        bundle_cache=bundle_cache)
                       if m["body_state"] != "deleted" and include_summary else None)
+            row_head = (f"↳ {patient_heading(db, pid)} · " if multi_batch
+                        else head)
             lines.append(_message_post(db, mid, m, _sender_tag(m, db),
-                                       head=head, stamps=stamps, cfg=cfg,
+                                       head=row_head, stamps=stamps, cfg=cfg,
                                        include_summary=include_summary, layout=layout, stamp_time=stamp_time,
                                        provider_states=states, visible_providers=visible_providers,
                                        include_progress=False))
@@ -812,7 +834,7 @@ def _card_content(db, card, *, cfg=None, waiting=frozenset(), visible_providers=
                                              label=layout < 2, include_progress=(layout < 2 if _provider_version == 0 else _provider_version in (1, 2)),
                                              compact_progress=_provider_version >= 4, legacy_ocr=True,
                                              request_first=layout >= ACTION_FIRST_LAYOUT,
-                                             tiered=layout >= TIERED_LAYOUT))
+                                             tiered=layout >= TIERED_LAYOUT, clarity=layout >= SUMMARY_CLARITY_LAYOUT))
             rendered.append(_fit_item(blocks))
         item_shown = [[m["message_id"]] for m in msgs]
         max_count = PAGE_THREAD

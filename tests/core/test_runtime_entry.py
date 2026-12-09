@@ -349,8 +349,6 @@ def test_wired_entries_acquire_before_app_imports():
         'lineworks_adapter/__main__.py': [
             'import _mcs_path', '_runtime_entry.acquire()',
             'from adapters.lineworks.__main__ import main'],
-        'adapters/lineworks/__main__.py': [
-            '_runtime_entry.acquire()', 'from adapters.common import'],
         'hermes_plugin/__init__.py': [
             'runtime_entry.acquire()', 'ctx.register_command'],
     }

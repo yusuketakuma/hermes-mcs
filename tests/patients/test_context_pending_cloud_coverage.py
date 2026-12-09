@@ -17,7 +17,7 @@ from common_testkit import follow_cloud_mode
 __all__ = ['runtime']
 
 
-def test_local_completed_scan_is_pending_cloud_work_but_stays_readable(runtime, monkeypatch):
+def test_local_completed_scan_is_reused_under_cloud_route_and_stays_readable(runtime, monkeypatch):
     led, _, calls = runtime
     seed(led)
     for _ in range(10):
@@ -34,9 +34,9 @@ def test_local_completed_scan_is_pending_cloud_work_but_stays_readable(runtime, 
     monkeypatch.setattr(semantic_jev, 'api_key', lambda *args: None)
     assert readiness.context_view_input(led.db, 1, cfg=cfg)
     estimate = readiness.pending_estimate(led.db, 1, cfg)
-    assert estimate['targets'] == estimate['scan_sources'] == 1
-    assert estimate['scan_chunks_estimate'] >= 1 and estimate['input_chars'] >= 1
-    assert readiness.status(led.db, cfg)['history_pending'] == 1
+    assert estimate['targets'] == 1 and estimate['scan_sources'] == 0
+    assert estimate['scan_chunks_estimate'] == 0 and estimate['input_chars'] >= 1
+    assert readiness.status(led.db, cfg)['history_pending'] == 0
     # The same saved local work is still complete when cloud scanning is disabled.
     local_cfg = {**CFG, 'cloud_llm': {'mode': 'off', 'provider': 'anthropic'}}
     assert not any(readiness.pending_estimate(led.db, 1, local_cfg).values())

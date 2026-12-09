@@ -1,12 +1,14 @@
 """Freeze bounded, source-grounded pharmacy references for one extraction attempt."""
 from datetime import datetime
 import hashlib
+import itertools
 import json
 import re
 
 import extract_quality
 import inference_dependency_loss
 from clinical_values import patient_item_scope
+from llm_retry import CLOUD_MAX_RETRIES
 from mcs_queries import (ELIGIBLE_MESSAGE, FACT_KINDS_SQL, JST, current_fact_pred, current_v4_id,
                          json_or_null)
 from mcs_util import loads_dict
@@ -252,6 +254,12 @@ def _frame_payload(frame):
 
 def matches_attempt(frame, target, *, model, contract, attempt, enabled):
     """Match a frozen frame to its attempt without consulting the active dictionary."""
+    return _matches_any_attempt(frame, target, model=model, contracts=(contract,),
+                                attempts=(attempt,), enabled=enabled)
+
+
+def _matches_any_attempt(frame, target, *, model, contracts, attempts, enabled):
+    # The frame itself is checked once; only its binding varies per candidate.
     if not isinstance(frame, dict) or not isinstance(target, dict) or type(enabled) is not bool:
         return False
     snapshot = frame.get("medication_hints")
@@ -260,7 +268,8 @@ def matches_attempt(frame, target, *, model, contract, attempt, enabled):
     try:
         return (frame.get("source") == _source(target) and frame.get("enabled") is enabled
                 and frame.get("digest") == _digest(_frame_payload(frame))
-                and frame.get("binding") == _binding(target, model, contract, attempt, enabled, snapshot))
+                and any(frame.get("binding") == _binding(target, model, contract, attempt, enabled, snapshot)
+                        for attempt in attempts for contract in contracts))
     except (TypeError, ValueError, RecursionError):
         return False
 
@@ -339,17 +348,34 @@ def _prior_source_attempt(doc, meta, target, *, model, contract, attempt, compat
         if not isinstance(value, dict) or reference_item({**value, "token": token}) is None:
             return False
     old_target = {**target, **doc["source"], "_source_binding": meta["source_binding"]}
-    attempts = [attempt]
-    retry = attempt.get("auto_retry") if isinstance(attempt, dict) else None
-    if type(retry) is int and retry > 0:
-        # A bounded retry is a new attempt, but frames of its earlier retries
-        # remain immutable source history. Recognizing only the current retry
-        # count turned the first failure into a permanent context_snapshot_invalid.
-        attempts.extend({**attempt, "auto_retry": earlier}
-                        for earlier in range(retry - 1, -1, -1))
-    return any(matches_attempt(doc, old_target, model=model, contract=known,
-                              attempt=candidate, enabled=doc["enabled"])
-               for candidate in attempts for known in (contract, *compatible_contracts, *_RETIRED_FRAME_CONTRACTS))
+    return _matches_any_attempt(doc, old_target, model=model,
+                                contracts=(contract, *compatible_contracts, *_RETIRED_FRAME_CONTRACTS),
+                                attempts=_earlier_attempts(attempt), enabled=doc["enabled"])
+
+
+def _earlier_attempts(attempt):
+    """Every attempt shape a frame of an earlier occurrence of this post can carry.
+
+    The current attempt is no witness of the earlier one. A re-extract pin (any
+    non-null value: the QC, thin or completeness source, or a human report) names
+    a result made after the plain attempt, and the retry count is read from the
+    body's newest error row, not from the attempt that wrote the frame.
+    Recognizing only this attempt's pins and lower retry counts turned an edited
+    post that later became a re-extract into a permanent context_snapshot_invalid.
+    Each candidate still has to reproduce the stored binding from the stored
+    source fence: a frame whose binding does not follow from it still raises."""
+    if not isinstance(attempt, dict):
+        return (attempt,)
+    choices = []
+    for key, value in attempt.items():
+        if key == "auto_retry" and type(value) is int and value >= 0:
+            # The revive ceiling (REVIVE_PER_INPUT) bounds every occurrence's count.
+            choices.append(tuple((key, count) for count in range(max(value, CLOUD_MAX_RETRIES), -1, -1)))
+        elif key != "auto_retry" and value is not None:
+            choices.append(((key, value), (key, None)))
+        else:
+            choices.append(((key, value),))
+    return tuple(dict(shape) for shape in itertools.product(*choices))
 
 
 def prepare(ledger, target, *, model, contract, attempt, enabled, base_context, version, medication_hints=None,
