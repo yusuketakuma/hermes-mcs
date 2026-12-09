@@ -459,6 +459,7 @@ def _post_merge(state: dict, *, native_provider_migration: bool = False,
                 update_migrations.migrate_provider_settings(
                     HOME, allow_legacy_retire=allow_retire,
                     before_effect=mark_provider_migration_started)
+            update_migrations.migrate_cloud_budget_defaults(HOME)
     except update_migrations.MigrationError as error:
         raise UpdateError("provider_settings_migration_unverified") from error
     _prepare_run_log(promote=True)
