@@ -154,6 +154,7 @@ def test_missing_key_replaces_settled_reextract_request_and_finishes_locally(rou
 
     monkeypatch.setattr(cloud_inference, 'load_config', lambda: cfg)
     monkeypatch.setattr(cloud_policy, 'api_key', lambda *args: None)
+    monkeypatch.setattr(cloud_policy, 'provider_key', lambda *args: None)
     monkeypatch.setattr(cloud_policy, 'private_env_problem', lambda *args: 'key_missing')
     prompts = []
 

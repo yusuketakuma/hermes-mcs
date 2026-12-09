@@ -68,6 +68,7 @@ def real_cloud(runtime, cloud, monkeypatch):
     monkeypatch.setattr(cloud_inference, 'CloudInferenceUnit', _REAL_PROVIDER)
     monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings', lambda _cfg: settings)
     monkeypatch.setattr(cloud_policy, 'api_key', lambda *_args: 'synthetic-key')
+    monkeypatch.setattr(cloud_policy, 'provider_key', lambda *_args: 'synthetic-key')
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
     monkeypatch.setattr(worker.cloud_backlog, 'request_slot', lambda *_args: nullcontext(True))
     monkeypatch.setattr(worker.cloud_backlog, 'owner_alive', lambda: True)
@@ -252,7 +253,7 @@ def test_install_without_jev_publishes_a_cloud_context_only_on_its_receipts(runt
     assert not ledger.artifacts(state.QUALITY_PASS)
     if receipt == 'kept':
         assert outcomes[-1]['status'] == 'complete', outcomes[-3:]
-        assert [json.loads(row['content'])['reason'] for row in skipped] == ['disabled']
+        assert [json.loads(row['content'])['reason'] for row in skipped] == ['not_configured']
         assert readiness.context_view_input(ledger.db, 1, cfg=cfg)
     else:
         # the source stage verifies the same receipts first and holds there
@@ -321,9 +322,7 @@ def test_a_patient_outside_the_jev_scope_publishes_with_an_out_of_scope_skip(run
         pytest.fail(repr(outcomes[:3] + outcomes[-1:]))
     assert posts and not ledger.synthetic_jev_requests
     assert not any('source_changed' in str(result.get('reason')) for result in outcomes)
-    # without a key semantic is off for everyone, so that reason comes first
-    assert [json.loads(row['content'])['reason'] for row in ledger.artifacts(state.QUALITY_SKIP)] == [
-        'disabled' if jev_key is None else 'out_of_scope']
+    assert [json.loads(row['content'])['reason'] for row in ledger.artifacts(state.QUALITY_SKIP)] == ['out_of_scope']
     assert ledger.artifacts('patient_context_source_quality_skipped_v1')
     assert readiness.context_view_input(ledger.db, 1, cfg=cfg)
     snapshot, _, pending = readiness._pending(ledger.db, 1, cfg)
