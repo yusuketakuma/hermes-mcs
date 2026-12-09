@@ -496,7 +496,14 @@ def _strict_json(raw):
     def constant(_name):
         raise ValueError("provider_json_invalid")
 
-    return json.loads(raw.decode("utf-8"), object_pairs_hook=unique, parse_constant=constant)
+    def finite(value):
+        result = float(value)
+        if not math.isfinite(result):
+            raise ValueError("provider_json_invalid")
+        return result
+
+    return json.loads(raw.decode("utf-8"), object_pairs_hook=unique,
+                      parse_constant=constant, parse_float=finite)
 
 
 def _common_policy_digest(common):

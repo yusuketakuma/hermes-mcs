@@ -1446,7 +1446,7 @@ def _quality_pages(st):
             return "unknown", identity
         retry = patient_context_quality_receipts._quality_retry(ledger.db, pid, identity["audit_key"], page_key, purpose=purpose)
         if retry["held"] or retry["next_try"] > patient_context_refresh_state.time.time():
-            _note("retry_wait")
+            _note("retry_held" if retry["held"] else "retry_wait")
             return "deferred", identity
         candidates = [by_id[fid] for fid in ids] if page is None else None
         sources = ({ (fact["source"], fact["source_key"]): by_source[(fact["source"], fact["source_key"])]

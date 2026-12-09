@@ -352,8 +352,9 @@ def stage_derive(ledger, result, deadline, cfg=None,
     transaction_pending()
     try:
         import followup_items
-        with ledger.db:
-            result["followup_items"] = followup_items.sync(ledger.db, cfg or {})
+        with _stage_timer(result, "derive_followup_items", work_deadline):
+            with ledger.db:
+                result["followup_items"] = followup_items.sync(ledger.db, cfg or {})
     except Exception as e:
         result["errors"].append(f"followup_items: {type(e).__name__}")
     transaction_pending()

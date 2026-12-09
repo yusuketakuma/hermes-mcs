@@ -560,6 +560,32 @@ def test_cloud_stop_defers_quality_step_and_resume_reevaluates(quality_owner, mo
     assert status == 'pending' and len(sends) == 1
 
 
+def test_retry_hold_is_reported_separately_from_a_timed_retry(quality_owner):
+    import semantic_policy
+    led, clock, cfg, doc, sends, _ = quality_owner
+    scfg, errors = semantic_policy.semantic_config(cfg, key_present=True)
+    assert not errors
+    assessment = patient_context_refresh_state._quality_assessment(scfg)
+    led.db.execute('BEGIN')
+    try:
+        captured = patient_context_refresh_sources._quality_capture(
+            led.db, 1, cfg, '2026-10-17', doc['summary'], assessment, doc['temporal_view'])
+    finally:
+        led.db.rollback()
+    identity = captured['identity']
+    page_key = patient_context_refresh_state._digest(identity['fact_ids'])
+    led.artifact_add(patient_context_refresh_state.QUALITY_RETRY,
+        json.dumps({'attempts': 6, 'next_try': 0, 'held': True}, separators=(',', ':')),
+        project_id=1, meta={VERSION_KEY: patient_context_refresh_state.CURRENT_VERSION,
+                            'input_key': identity['input_key'], 'audit_key': identity['audit_key'],
+                            'page_key': page_key})
+    with patient_context_refresh_state.capture_quality_detail() as detail:
+        status, _ = patient_context_quality_controller._quality_step(
+            led, 1, cfg, '2026-10-17', doc, clock.mono + 600, lambda: True,
+            cloud_mode=worker._cloud_mode(led, cfg, 'patient_context', 1))
+    assert status == 'deferred' and detail['code'] == 'retry_held' and not sends
+
+
 # The unit pass and the modules its stages were split into.
 _REFRESH_MODULES = (refresh, patient_context_refresh_selection, patient_context_refresh_unit,
                     patient_context_refresh_work, patient_context_refresh_save)
