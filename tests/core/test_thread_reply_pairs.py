@@ -90,3 +90,18 @@ def test_coverage_gaps_preserves_counts_with_constant_query_count(store, room_co
                       "partial_bodies": int(bool(room_count)), "reply_gaps": expected}
     assert expected == max(0, min(room_count, 19) - 1)
     assert sum(query.lstrip().upper().startswith("SELECT") for query in queries) == 4
+
+
+def test_coverage_gaps_does_not_count_lease_rows(store):
+    with store.db:
+        store.db.execute("INSERT INTO patients(project_id,is_archived) VALUES(1,0)")
+        store.db.execute(
+            "INSERT INTO fetch_jobs(kind,project_id,message_id,state,next_try) "
+            "VALUES('extract_claim',1,10,'pending',0)")
+        store.db.execute(
+            "INSERT INTO fetch_jobs(kind,project_id,message_id,state,next_try) "
+            "VALUES('patient_context_summary_quality_claim',1,0,'pending',0)")
+        store.db.execute(
+            "INSERT INTO fetch_jobs(kind,project_id,message_id,state,next_try) "
+            "VALUES('history',1,0,'pending',0)")
+    assert coverage_gaps(store.db)["jobs"] == {"history": 1}
