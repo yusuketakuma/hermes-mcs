@@ -94,11 +94,32 @@ def plan(db, patient_scan):
     return {'project_id': pid, 'next': state, 'exhausted': False, 'reason': 'candidate'}
 
 
+# The lanes' turns: six overview (A), three scan (B) and one audit (C) of every ten.
+_SEQUENCE = "AAAAAABBBC"
+# An audit (C) checks a completed scan's stored quotations again, without the model; only some
+# also run a quality step, under that step's own caps and breakers. One audit turn therefore goes
+# on while the selected patient still has an audit due, for at most this many units, before the
+# overview's turns come round again. Each unit is still one pass with its own deadline and
+# admission, and a lane yields between passes as before (new extraction work first).
+AUDIT_TURN_UNITS = 8
+
+
 def lane_rotation(best, rotation):
-    """Choose the next available lane with the unchanged six/three/one schedule."""
-    sequence = "AAAAAABBBC"
-    index = rotation.get("cursor", 0) % len(sequence)
+    """Choose the next available lane with the unchanged six/three/one schedule; one audit turn may take
+    several units in a row.
+
+    The stored cursor's remainder by the sequence length is the turn's slot, so an older reader still
+    finds it. A cursor at the audit slot also counts, in its quotient, the units its turn already took:
+    the turn stays on that slot while a selected patient has an audit due and fewer than
+    ``AUDIT_TURN_UNITS`` units were taken; a patient without one moves on to the next due lane."""
+    sequence = _SEQUENCE
+    cursor = rotation.get("cursor", 0)
+    index = cursor % len(sequence)
     selected = next(((index + i) % len(sequence) for i in range(len(sequence))
                      if sequence[(index + i) % len(sequence)] in best), index)
     lane = sequence[selected] if sequence[selected] in best else None
+    if lane == "C":
+        taken = max(0, cursor // len(sequence)) if selected == index else 0
+        if taken + 1 < AUDIT_TURN_UNITS:
+            return lane, selected, selected + len(sequence) * (taken + 1)
     return lane, selected, (selected + 1) % len(sequence)
