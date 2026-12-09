@@ -65,8 +65,23 @@ def _work_overview(u):
     ledger, cfg, pid, snapshot, meta, workday_id, now = u.ledger, u.cfg, u.pid, u.snapshot, u.meta, u.workday_id, u.now
     generation_plan, quality_required = u.generation_plan, u.quality_required
     u.guard_summary_sources()
-    facts, total, projected = patient_context_refresh_sources._all_facts(
-        ledger.db, pid, snapshot, workday_id, projected=True, cfg=cfg)
+    if patient_context_quality_receipts._summary_quality_failure_recorded(ledger.db, pid):
+        borrowed = ledger.db.in_transaction
+        if not borrowed:
+            ledger.db.execute("BEGIN")
+        try:
+            facts, total, projected, u.summary_input_key = patient_context_refresh_sources._summary_quality_input_facts(
+                ledger.db, pid, cfg, snapshot, workday_id)
+        finally:
+            if not borrowed:
+                ledger.db.rollback()
+    else:
+        facts, total, projected = patient_context_refresh_sources._all_facts(
+            ledger.db, pid, snapshot, workday_id, projected=True, cfg=cfg)
+        u.summary_input_key = None
+    u.quality_required = patient_context_quality_receipts._summary_quality_required(
+        ledger.db, pid, snapshot, u.summary_input_key)
+    quality_required = u.quality_required
     u.facts = facts
     old, old_meta = patient_context_refresh_state._latest(ledger.db, patient_context_refresh_state.KIND, pid)
     changed = patient_context_refresh_state._facts_sig(facts)
