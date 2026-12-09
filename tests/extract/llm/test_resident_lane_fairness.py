@@ -101,6 +101,38 @@ def test_run_lock_context_deferral_keeps_extraction_turn(monkeypatch, tmp_path):
     assert events[:3] == ["context", "extract", "semantic"]
 
 
+def test_extraction_patient_priority_does_not_depend_on_cloud_mode(monkeypatch, tmp_path):
+    """The extraction pass keeps patient-activity order with cloud mode off."""
+    seen = []
+
+    def capture(module):
+        def run_pending(*args, **kwargs):
+            seen.append(kwargs.get("prioritize_patients"))
+            return {"done": 0, "failed": 0, "left": 0, "selected": 0, "carry": []}
+        monkeypatch.setattr(module, "run_pending", run_pending)
+
+    _run_context_lane(monkeypatch, tmp_path, "3", BUSY, prepare=capture)
+    assert seen and all(value is True for value in seen)
+
+
+def test_semantic_patient_priority_does_not_depend_on_cloud_mode(monkeypatch, tmp_path):
+    """The shared semantic drain keeps patient-activity order with cloud mode off."""
+    import os
+    import semantic_drain
+    seen = []
+    fd = os.open(tmp_path / "lock", os.O_CREAT | os.O_RDWR, 0o600)
+    monkeypatch.setattr(extract_llm_resident, "acquire_run_lock", lambda: fd)
+    monkeypatch.setattr(extract_llm_resident, "load_config", lambda: {"cloud_llm": {"mode": "off"}})
+
+    def run_due(*args, **kwargs):
+        seen.append(kwargs.get("prioritize_patients"))
+        return {"errors": []}
+
+    monkeypatch.setattr(semantic_drain, "run_due", run_due)
+    assert extract_llm_resident._background_semantic(object(), wait_s=0) == {"errors": []}
+    assert seen == [True]
+
+
 def test_fresh_extraction_goes_before_context_scan(monkeypatch, tmp_path):
     """A recent unextracted arrival takes the lane before patient-context scanning."""
 

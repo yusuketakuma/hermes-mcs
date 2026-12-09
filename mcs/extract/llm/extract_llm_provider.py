@@ -30,6 +30,7 @@ from extract_llm_prompts import (
 from extract_llm_qc import (
     _hold_sql,
     _prior_extract,
+    cloud_attempt_spent_for_row,
 )
 from extract_llm_source_contract import (
     ENDPOINT,
@@ -399,10 +400,13 @@ def _cloud_compare_tx(ledger, *, route, project_id, left, right, rejected, held,
 
 
 def _cloud_reextract(ledger, row, *, background=False):
-    # Only the QC second attempt (qc_cloud, selected by the cloud lane) carries
-    # local-only quality work to the cloud; its audit notes go with the prompt.
+    # Only the QC second attempt (qc_cloud) carries quality work to the cloud;
+    # its audit notes go with the prompt. A body whose one paid extraction was
+    # already spent takes the same second attempt locally instead.
     qc_cloud = row["qc_cloud"] if "qc_cloud" in row.keys() else None
     if ((row["qc_src"] or row["thin_src"]) and not qc_cloud) or row["human_src"] or row["attempts"]:
+        return False
+    if qc_cloud and cloud_attempt_spent_for_row(ledger.db, row, qc_cloud):
         return False
     if ledger.db.execute(f"SELECT 1 FROM messages m WHERE m.message_id=? "
             f"AND EXISTS ({_hold_sql()})", (row["message_id"],)).fetchone():

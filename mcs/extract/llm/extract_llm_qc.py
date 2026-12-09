@@ -393,7 +393,8 @@ def pending_pred(db, *, include_thin: bool = True, version: int | None = None,
              OR ({_has_kind('extract_qc', 'q0')}
                  AND EXISTS ({_qc_flagged_sql(val="1", version=version)}))
              OR {thin})
-        AND NOT EXISTS ({_qc_fixed_sql(version=version)})
+        AND (NOT EXISTS ({_qc_fixed_sql(version=version)})
+             OR EXISTS ({_qc_followup_sql(val="1", version=version)}))
         AND (NOT {_has_kind(UPGRADE_KIND, 'u0', project=True)}
              OR NOT EXISTS ({_hold_sql(version=version, include_protected=include_protected_holds)})))
              OR ({_has_kind(EXTRACT_FEEDBACK_KIND, 'h0')}
@@ -422,7 +423,7 @@ def qc_fix_attempt_sql(meta: str) -> str:
     """Automatic QC re-extractions an extraction's ``meta`` records: 0, 1, 2, or NULL when unreadable.
 
     The first (local) feedback re-extract wrote ``qc_fix`` without an attempt,
-    so a missing attempt reads as 1; the cloud second attempt records 2."""
+    so a missing attempt reads as 1; either lane's second attempt records 2."""
     doc = json_or_null(meta)
     return f"""(CASE WHEN json_extract({doc},'$.qc_fix') IS NULL THEN 0
            WHEN json_type({doc},'$.qc_fix')<>'object' THEN NULL
@@ -574,22 +575,87 @@ def _qc_attempt_superseded(ledger, r) -> bool:
     return current is not None and any(value != current for value in _open_attempt_values(ledger.db, r, "$.notes"))
 
 
-def _qc_cloud_followup_sql(val: str = "qf.artifact_id") -> str:
-    """Scalar subquery: the current extraction its newest audit still flags after one local QC re-extract.
+def qc_second_terminal_sql(msg: str = "m", src: str = "qf.artifact_id") -> str:
+    """Whether the body's QC second cloud attempt already reached its terminal evidence.
 
-    The cloud lane gives such a row its single second attempt: the flagged
-    source (``_qc_flagged_sql``, which pins the newest current extraction and
-    its newest current audit) must carry ``qc_fix`` from the first attempt, no
-    human report may be pending on it, and no cloud re-extraction (plain
-    backlog or an earlier second attempt, whatever its outcome) may have spent
-    the current body (``cloud_attempt_spent_sql``); the open second attempt of
-    this very extraction resumes. A source not yet re-audited is not flagged,
-    and an attempt-2 marker ends the sequence."""
-    return f"""SELECT {val} FROM artifacts qf
-        WHERE qf.artifact_id=({_qc_flagged_sql()})
-          AND {qc_fix_attempt_sql('qf.meta')}=1
+    A closed record is terminal whatever its outcome. An open record is
+    terminal too when it cannot resume this extraction at the current source
+    revision (missing/unreadable binding included); only the matching open
+    attempt is still unfinished. Records without a readable ``purpose`` never
+    decide the free local second attempt."""
+    content = json_or_null("ca.content")
+    return f"""EXISTS (SELECT 1 FROM artifacts ca
+        WHERE ca.kind='{CLOUD_ATTEMPT_KIND}' AND ca.message_id={msg}.message_id
+          AND (ca.project_id IS NULL OR ca.project_id={msg}.project_id)
+          AND json_extract({content},'$.purpose')='qc'
+          AND json_extract({content},'$.hash')={msg}.content_hash
+          AND (json_extract({content},'$.state')='closed'
+               OR NOT COALESCE(json_extract({content},'$.state')='open'
+                       AND json_type({content},'$.source_artifact_id')='integer'
+                       AND json_extract({content},'$.source_artifact_id')={src}
+                       AND json_type({content},'$.revision')='integer'
+                       AND json_extract({content},'$.revision')={source_revision_sql(msg)}, 0)))"""
+
+
+def qc_second_open_sql(msg: str = "m", src: str = "qf.artifact_id") -> str:
+    """Whether the body's QC second cloud attempt is still open for this extraction and revision."""
+    content = json_or_null("ca.content")
+    return f"""EXISTS (SELECT 1 FROM artifacts ca
+        WHERE ca.kind='{CLOUD_ATTEMPT_KIND}' AND ca.message_id={msg}.message_id
+          AND (ca.project_id IS NULL OR ca.project_id={msg}.project_id)
+          AND json_extract({content},'$.purpose')='qc'
+          AND json_extract({content},'$.hash')={msg}.content_hash
+          AND json_extract({content},'$.state')='open'
+          AND json_type({content},'$.source_artifact_id')='integer'
+          AND json_extract({content},'$.source_artifact_id')={src}
+          AND json_type({content},'$.revision')='integer'
+          AND json_extract({content},'$.revision')={source_revision_sql(msg)})"""
+
+
+def _qc_followup_pred(src: str = "qf.artifact_id", *, include_open: bool = True) -> str:
+    """The shared second-attempt predicate over the flagged extraction row ``qf``."""
+    open_clause = "" if include_open else f"\n          AND NOT {qc_second_open_sql(src=src)}"
+    return f"""{qc_fix_attempt_sql('qf.meta')}=1
           AND NOT EXISTS ({_human_flagged_sql(val="1")})
+          AND NOT {qc_second_terminal_sql(src=src)}{open_clause}"""
+
+
+def _qc_followup_sql(val: str = "qf.artifact_id", *, version: int | None = None) -> str:
+    """Scalar subquery: the current extraction its newest audit still flags after the first QC re-extract.
+
+    The second attempt is common work: either processing lane may perform it.
+    It starts while no terminal evidence of the body's QC cloud attempt exists;
+    a plain cloud send of the body does not consume this free local-capable
+    attempt. A source not yet re-audited is not flagged, and an attempt-2
+    marker ends the sequence."""
+    return f"""SELECT {val} FROM artifacts qf
+        WHERE qf.artifact_id=({_qc_flagged_sql(version=version)})
+          AND {_qc_followup_pred(include_open=False)}"""
+
+
+def _qc_cloud_followup_sql(val: str = "qf.artifact_id", *, version: int | None = None) -> str:
+    """Scalar subquery: second-attempt rows the cloud lane may pay for.
+
+    In addition to the shared predicate, no cloud re-extraction of this body
+    may have been spent already (``cloud_attempt_spent_sql``); that per-body
+    paid limit applies only at the point of a cloud send. The open second
+    attempt of this extraction itself remains eligible so the cloud lane can
+    resume it."""
+    return f"""SELECT {val} FROM artifacts qf
+        WHERE qf.artifact_id=({_qc_flagged_sql(version=version)})
+          AND {_qc_followup_pred()}
           AND NOT {cloud_attempt_spent_sql()}"""
+
+
+def cloud_attempt_spent_for_row(db, r, src) -> bool:
+    """Whether a cloud send for row ``r`` would violate the body's paid-attempt cap."""
+    if type(src) is not int:
+        return True
+    row = db.execute(
+        f"SELECT {cloud_attempt_spent_sql('m', str(src))} FROM messages m "
+        "WHERE m.message_id=? AND m.project_id IS ? AND m.content_hash=?",
+        (r["message_id"], r["project_id"], r["content_hash"])).fetchone()
+    return row is None or bool(row[0])
 
 
 def _qc_feedback(ledger, src_artifact_id):

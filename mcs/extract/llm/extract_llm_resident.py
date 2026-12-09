@@ -20,7 +20,6 @@ import cloud_backlog
 import cloud_backlog_codes
 import cloud_backlog_pool
 import cloud_inference
-import cloud_policy
 import extract_validation
 import local_llm
 from ledger import Ledger, LedgerReader
@@ -158,7 +157,7 @@ def _background_semantic(ledger, stop=None, wait_s=_SEMANTIC_LOCK_WAIT_S):
             ledger, cfg, result, deadline, max_jobs=_JEV_DRAIN_MAX_JOBS if jev_only else 1,
             start_by=start_by,
             cfg_path=CONF_PATH, run_lock_fd=lock_fd, lane="backlog",
-            prioritize_patients=cloud_inference.resolve_cloud_settings(cfg)["mode"] == "on")
+            prioritize_patients=True)
         out["errors"] = result["errors"]
         return out
     finally:
@@ -996,21 +995,17 @@ def _main() -> int:
                     if recent_window:
                         recent = _recent_arrivals(led)
                         window = recent if adm is None else adm & recent
-                    cloud_turn = oldest_turn or not args.semantic
                     cloud_cfg = cloud_inference.resolve_cloud_settings(load_config())
-                    extract_limit = (cloud_cfg["max_concurrency"] if cloud_turn
-                                     and cloud_cfg["mode"] == "on"
-                                     and cloud_policy.send_route("reextract") else 1)
                     turn = ("oldest" if oldest_turn else "approved" if approved_turn
                             else "recent_only" if recent_window else "normal")
                     started = time.monotonic()
-                    pass_limit = extract_limit if args.semantic else 8
+                    pass_limit = 1 if args.semantic else 8
                     r = run_pending(led, limit=pass_limit,
                                     budget_s=min(budget, 900),
                                     oldest_first=oldest_turn,
                                     archived_first=oldest_turn and semantic_archive_turn and cloud_cfg["mode"] != "on",
                                     fair_oldest=oldest_turn,
-                                    prioritize_patients=cloud_turn and cloud_cfg["mode"] == "on",
+                                    prioritize_patients=True,
                                     per_write_lock=True,
                                     vital_policy=vpol,
                                     workers=max(1, min(args.workers, 8)),

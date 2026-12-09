@@ -16,8 +16,8 @@ extract_llm artifact (content_hash tracked in meta). run_check calls it
 with a time budget each tick so the backlog drains gradually. A row whose
 current artifact Jev QC flagged re-enters pending once for a feedback
 re-extract (meta.qc_fix settles the flag; a flag that survives it gets
-one cloud re-extraction attempt per post body, only inside the reopened
-stored-post window); vitals are anchored to the
+one shared second attempt, locally or through the reopened stored-post
+cloud lane); vitals are anchored to the
 nearest measurement label in the body at validation time.
 
 Naming: comments here call this engine "the v3 pass" (the generation
@@ -331,7 +331,9 @@ from extract_llm_qc import (
     qc_fix_attempt_sql as qc_fix_attempt_sql,
     _qc_fixed_sql as _qc_fixed_sql,
     _qc_cloud_followup_sql as _qc_cloud_followup_sql,
+    qc_second_terminal_sql as qc_second_terminal_sql,
     cloud_attempt_spent_sql as cloud_attempt_spent_sql,
+    cloud_attempt_spent_for_row as cloud_attempt_spent_for_row,
     source_revision_sql as source_revision_sql,
     _qc_feedback as _qc_feedback,
     _qc_notes as _qc_notes,

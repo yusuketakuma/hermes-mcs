@@ -12,6 +12,7 @@ import cloud_client
 import cloud_inference
 import cloud_policy
 import cloud_profile_contract
+import cloud_request_guard
 import cloud_usage_record
 import cloud_usage_tally
 from ledger import Ledger
@@ -76,7 +77,8 @@ def legacy_cloud_routes():
     Recovery, replay and commit checks must run under the closed-route policy;
     wrap only the sends that create the historical paid data."""
     from unittest.mock import patch
-    with patch.object(cloud_policy, 'send_route', lambda route: True):
+    with patch.object(cloud_policy, 'send_route', lambda route: True), \
+            patch.object(cloud_request_guard, 'owns_unit_request', lambda *args, **kwargs: True):
         yield
 
 

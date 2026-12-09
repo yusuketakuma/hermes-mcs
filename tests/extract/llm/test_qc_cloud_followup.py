@@ -1,10 +1,11 @@
-"""QC second attempt: one cloud re-extraction inside the reopened backlog window.
+"""QC second attempt: shared local/cloud follow-up after the first local fix.
 
-A post whose newest Jev audit still flags the extraction its single local
-feedback re-extract produced gets exactly one cloud re-extraction attempt per
-post body (its chunks resume; nothing is re-sent), only through the existing
-stored-post lane and all of its gates. Synthetic fixtures, temp DB and a
-stubbed cloud transport only.
+A post whose newest Jev audit still flags the extraction its first feedback
+re-extract produced gets one shared second attempt. The local lane can finish
+it without cloud spending; the reopened stored-post lane may instead give it
+one cloud attempt per post body (its chunks resume; nothing is re-sent) under
+all of that lane's gates. Synthetic fixtures, temp DB and a stubbed cloud
+transport only.
 """
 import copy
 import dataclasses
@@ -117,6 +118,25 @@ def test_still_flagged_local_fix_gets_one_cloud_attempt_with_audit_notes(qc_wind
     report = _local_pass(ledger)
     assert report['selected'] == 0 and report['done'] == 0
     assert len(cloud_calls) == 1 and len(local_calls) == 2
+    assert _current(ledger)[0]['artifact_id'] == current['artifact_id']
+
+
+def test_second_attempt_runs_locally_when_cloud_is_off(qc_window, monkeypatch):
+    ledger, cfg, local_calls, cloud_calls, _answers = qc_window
+    _locally_fixed(ledger)
+    _flag_current(ledger)
+    _open_window(cfg)
+    monkeypatch.delenv(cloud_policy.BACKLOG_WORKER_ENV, raising=False)
+    report = worker.run_pending(ledger, limit=1, workers=1, budget_s=180)
+    assert report['done'] == 1
+    assert len(local_calls) == 3 and not cloud_calls and not _financial_rows(ledger)
+    _current_row, meta = _current(ledger)
+    assert meta["qc_fix"]["attempt"] == 2 and meta["qc_fix"]["applied"] is True
+    assert meta['provider_provenance']['providers'] == ['local']
+    # Still flagged after the second attempt: nothing selects it again.
+    current, _meta = _current(ledger)
+    _flag_current(ledger)
+    assert _local_pass(ledger)['selected'] == 0
     assert _current(ledger)[0]['artifact_id'] == current['artifact_id']
 
 
@@ -518,7 +538,9 @@ def test_claim_rereads_the_lane_filter_and_the_second_attempt(qc_window, monkeyp
     rows, _ = worker._select_pending(ledger, 5, None, None, False, cloud_only=True)
     assert [(row["message_id"], row["qc_cloud"], row["qc_src"]) for row in rows] == [
         (1, flagged_source['artifact_id'], flagged_source['artifact_id'])]
-    assert all(row["qc_cloud"] is None for row in worker._select_pending(ledger, 5, None, None, False)[0])
+    assert [(row["message_id"], row["qc_cloud"], row["qc_src"])
+            for row in worker._select_pending(ledger, 5, None, None, False)[0]] == [
+        (1, flagged_source['artifact_id'], flagged_source['artifact_id'])]
     jobs, _skipped, blocked = worker._prepare_jobs(ledger, rows, ("", "synthetic-local"), False,
                                                    background=True, cloud_only=True, load_checkpoints=False)
     assert blocked == 0 and len(jobs) == 1
@@ -653,9 +675,13 @@ def test_a_source_already_reextracted_on_the_cloud_gets_no_qc_second_send(qc_win
     _flag_current(ledger)
     cfg['cloud_llm']['mode'] = 'on'
     assert _attempts(ledger) == [('backlog', 'closed')]
+    assert _local_pass(ledger)['done'] == 1, "the spent plain cloud send does not consume the QC second attempt"
+    assert len(cloud_calls) == 1 and len(local_calls) == 3
+    _current_row, meta = _current(ledger)
+    assert meta["qc_fix"]["attempt"] == 2 and meta['provider_provenance']['providers'] == ['local']
     _prune_accounting(ledger)
     assert _cloud_pass(ledger)['done'] == 0
-    assert len(cloud_calls) == 1 and len(local_calls) == 2
+    assert len(cloud_calls) == 1 and len(local_calls) == 3
 
 
 def test_human_reports_and_generation_upgrades_still_reach_a_settled_qc_row(qc_window):

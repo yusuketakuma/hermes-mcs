@@ -1133,13 +1133,15 @@ class _ExtractPass:
                     # A QC-flagged row that failed its feedback re-
                     # extract keeps the audited artifact — re-mint it
                     # with qc_fix so the flag settles instead of
-                    # burning an LLM call every cycle. The cloud second
-                    # attempt never re-stores (cloud_retry).
+                    # burning an LLM call every cycle. A cloud second
+                    # attempt never re-stores (cloud_retry); a local one
+                    # settles with the same attempt-2 evidence.
                     src = self.ledger.db.execute(
                         "SELECT content FROM artifacts WHERE artifact_id=?",
                         (qc["src"],)).fetchone()
                     prior = _prior_extract(self.ledger.db, r)
-                    if (not r.get("qc_cloud") and src is not None and prior is not None
+                    if (not (r.get("qc_cloud") and r.get("_cloud_mode") == "on")
+                            and src is not None and prior is not None
                             and prior["artifact_id"] == qc["src"]
                             and prior["content"] == src["content"]):
                         # these writes are never carried: a skipped one
@@ -1149,7 +1151,7 @@ class _ExtractPass:
                             if held:
                                 _commit_extraction_atomic(
                                     self.ledger, r, src["content"], ctx, None,
-                                    {"qc": qc["qc"], "applied": False}, _rebuild_meta(r, None), (),
+                                    {**_qc_fix(r, qc), "applied": False}, _rebuild_meta(r, None), (),
                                     check_current=False, mark_context=False,
                                     expected_prior=_prior_identity(prior),
                                     adoption_guard=_rebuild_guard(self.ledger, r))
