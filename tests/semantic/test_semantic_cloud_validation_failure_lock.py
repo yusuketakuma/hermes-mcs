@@ -5,11 +5,14 @@ import time
 from types import SimpleNamespace
 
 import semantic_transport as transport
-from semantic_testkit import _ledger
+from semantic_testkit import _ledger, _message, _patient
 
 
 def test_validation_failure_record_waits_for_an_overlapping_writer(tmp_path):
     led = _ledger(tmp_path)
+    patient = _patient(led)
+    patient.messages = [_message(1)]
+    led.save_patient(patient, notify={"source": "unread"})
     started = threading.Event()
     errors = []
 
