@@ -550,3 +550,37 @@ def test_jev_legacy_read_rechecks_provider_state_before_allowing(tmp_path, monke
     with pytest.raises(jev.JevError) as raised:
         semantic_jev_window._jev_window_check(config_path=root / 'config.json')
     assert raised.value.detail == 'semantic_config_unreadable' and len(calls) == 2
+
+
+def test_jev_preflight_skip_order_and_lane_budget(tmp_path, monkeypatch):
+    """The shared preflight keeps the drain's skip order and lane-specific budget remainder."""
+    from semantic_testkit import _seeded
+
+    db = _seeded(tmp_path)
+    try:
+        scfg = {"jev_held": True, "daily_request_budget": 10}
+        monkeypatch.setattr(semantic_jev_window, "circuit_open", lambda ledger: True)
+        assert semantic_jev_window.jev_preflight_skip(
+            db, scfg, lane="backlog", has_client=False, key_present=False) == "circuit_open"
+        monkeypatch.setattr(semantic_jev_window, "circuit_open", lambda ledger: False)
+        assert semantic_jev_window.jev_preflight_skip(
+            db, scfg, lane="backlog", has_client=False, key_present=False) == jev.REVIEW_HELD
+        scfg = {**scfg, "jev_held": False}
+        assert semantic_jev_window.jev_preflight_skip(
+            db, scfg, lane="backlog", has_client=False, key_present=False) == "disabled"
+        assert semantic_jev_window.jev_preflight_skip(
+            db, scfg, lane="backlog", has_client=True, key_present=False) == "not_configured"
+        assert semantic_jev_window.jev_preflight_skip(
+            db, scfg, lane="backlog", has_client=True, key_present=True) is None
+        assert semantic_jev_window.jev_preflight_skip(
+            db, {**scfg, "daily_request_budget": 0}, lane="backlog", key_present=True) == "disabled"
+        db.artifact_add('semantic_usage', '{}', meta={'jev_requests': 9})
+        assert semantic_jev_window.jev_preflight_skip(
+            db, scfg, lane="backlog", has_client=True, key_present=True) == "backlog_reserved"
+        assert semantic_jev_window.jev_preflight_skip(
+            db, scfg, lane="realtime", has_client=True, key_present=True) is None
+        db.artifact_add('semantic_usage', '{}', meta={'jev_requests': 1})
+        assert semantic_jev_window.jev_preflight_skip(
+            db, scfg, lane="realtime", has_client=True, key_present=True) == "daily_budget"
+    finally:
+        db.close()

@@ -72,6 +72,41 @@ def _jev_window_check(retryable: bool = False, *, config_path=None):
         raise JevError("budget_exceeded", "semantic_until_expired", retryable=retryable)
 
 
+# Skips that clear with the quota day or the Jev circuit rather than settings.
+JEV_WAIT_SKIPS = ("daily_budget", "backlog_reserved", "circuit_open")
+
+
+def jev_preflight_skip(ledger, scfg, *, lane, has_client=None, key_present=None, usage_today=None):
+    """The skip a Jev-backed job receives before it starts, or None while a request fits.
+
+    This is the drain's preflight order: circuit, review hold, client availability,
+    key presence, then the lane's remaining daily budget. ``has_client`` and
+    ``key_present`` let a caller with an injected client reproduce that client's
+    state; without a client they answer what the drain would construct."""
+    from semantic_jev import REVIEW_HELD, api_key
+    from semantic_policy import BACKLOG_BUDGET_RESERVE
+    if usage_today is None:
+        from semantic_store import jev_usage_today as usage_today
+    if circuit_open(ledger):
+        return "circuit_open"
+    if scfg["jev_held"]:
+        return REVIEW_HELD
+    if has_client is None:
+        has_client = scfg["daily_request_budget"] > 0
+    if not has_client:
+        return "disabled"
+    if key_present is None:
+        key_present = bool(api_key())
+    if not key_present:
+        return "not_configured"
+    lane_cap = scfg["daily_request_budget"]
+    if lane == "backlog":
+        lane_cap -= math.ceil(lane_cap * BACKLOG_BUDGET_RESERVE)
+    if lane_cap - usage_today(ledger) <= 0:
+        return "backlog_reserved" if lane == "backlog" else "daily_budget"
+    return None
+
+
 def verify_jev_skip(ledger, skip_reason, scfg, *, lane=None, cfg_path=None) -> None:
     """Confirm a job's recorded Jev skip still holds before it is written.
 

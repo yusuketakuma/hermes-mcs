@@ -372,6 +372,53 @@ def test_context_backlog_probes_read_real_extraction_and_semantic_rows(tmp_path,
         db.close()
 
 
+@pytest.mark.parametrize("skip,expected", [
+    ("backlog_reserved", True), ("daily_budget", True), ("circuit_open", True),
+    ("review_held", False), ("disabled", False), ("not_configured", False), (None, False)])
+def test_lane2_separates_waiting_qc_from_qc_the_drain_can_finish(tmp_path, monkeypatch, skip, expected):
+    """Lane 2 ignores QC only for the preflight skips that make the drain leave it queued."""
+    import mcs_util
+    from extract_testkit import _ledger
+
+    cfg = {"semantic": {"mode": "assist", "project_ids": [1], "extract_qc": "annotate",
+                        "daily_request_budget": 10}}
+    monkeypatch.setattr(mcs_util, "CONF_PATH", str(tmp_path / "config.json"))
+    monkeypatch.setattr(extract_llm_resident, "load_config", lambda: cfg)
+    monkeypatch.setattr(extract_llm_resident.semantic_jev_window, "jev_preflight_skip",
+                        lambda ledger, scfg, *, lane: skip)
+    db = _ledger(tmp_path)
+    try:
+        _job(db, next_try=0, kind="extract_qc")
+        assert extract_llm_resident._lane2_context_eligible(db) is expected
+    finally:
+        db.close()
+
+
+def test_lane2_ignores_only_qc_that_waits_for_the_backlog_budget(tmp_path, monkeypatch):
+    """A pending QC row keeps lane 2 out while Jev has backlog budget, but not after that
+    budget is exhausted; a semantic job with local work still takes priority either way."""
+    import mcs_util
+    import semantic_jev
+    from extract_testkit import _ledger
+
+    cfg = {"semantic": {"mode": "assist", "project_ids": [1], "extract_qc": "annotate",
+                        "daily_request_budget": 10}}
+    monkeypatch.setattr(mcs_util, "CONF_PATH", str(tmp_path / "config.json"))
+    monkeypatch.setattr(extract_llm_resident, "load_config", lambda: cfg)
+    monkeypatch.setattr(semantic_jev, "api_key", lambda root=None: "synthetic")
+    module = extract_llm_resident
+    db = _ledger(tmp_path)
+    try:
+        _job(db, next_try=0, kind="extract_qc")
+        assert module._lane2_context_eligible(db) is False
+        db.artifact_add('semantic_usage', '{}', meta={'jev_requests': 9})
+        assert module._lane2_context_eligible(db) is True
+        _job(db, next_try=0)
+        assert module._lane2_context_eligible(db) is False
+    finally:
+        db.close()
+
+
 def test_extraction_probe_skips_retry_waits_and_other_lanes_claims(tmp_path, monkeypatch):
     """A post waiting out its retry backoff, or claimed by another lane, is not work this
     lane's next extraction turn could select, so a scan does not yield to it."""

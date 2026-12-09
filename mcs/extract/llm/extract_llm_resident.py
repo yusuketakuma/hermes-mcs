@@ -13,6 +13,7 @@ import time
 from collections import deque
 import semantic_runtime
 import semantic_policy
+import semantic_jev_window
 import writer_lock
 import inference_version as inference
 import cloud_backlog
@@ -269,20 +270,38 @@ def _extraction_pending(ledger, *, recent_only: bool, admitted_ids=None, shard=N
         notified_since=time.time() - _ARRIVAL_CARRY_S if recent_only else None)
 
 
-def _semantic_pending(ledger, *, due_only: bool) -> bool:
-    """Whether user-facing semantic work the scan yields to is pending: semantic jobs only,
-    only while the drain runs them under the current config, and only the arrival kind
-    health counts as user-facing; ``due_only`` counts only jobs whose retry time has come."""
+def _semantic_pending(ledger, *, due_only: bool, include_qc: bool = False,
+                      ignore_waiting_qc: bool = False) -> bool:
+    """Whether semantic work the scan yields to is pending. Semantic jobs count only
+    while the drain runs them and only when they are user-facing arrivals; lane 2
+    additionally counts QC it can advance, except while the shared Jev preflight
+    says QC can only wait for the next quota or circuit window. ``due_only``
+    counts only jobs whose retry time has come."""
     from semantic_due_selection import _ARRIVAL_FIRST_SQL
-    kinds = semantic_policy.drain_kinds(semantic_policy.runtime_config(load_config())[0])
-    if semantic_policy.JOB_KIND not in kinds:
+    scfg = semantic_policy.runtime_config(load_config())[0]
+    kinds = semantic_policy.drain_kinds(scfg)
+    semantic_enabled = semantic_policy.JOB_KIND in kinds
+    qc_enabled = include_qc and semantic_policy.QC_JOB_KIND in kinds
+    if qc_enabled and ignore_waiting_qc:
+        skip = semantic_jev_window.jev_preflight_skip(ledger, scfg, lane="backlog")
+        if (skip in semantic_jev_window.JEV_WAIT_SKIPS
+                and semantic_policy.waits_for_jev_quota(
+                    scfg, "backlog", semantic_policy.QC_JOB_KIND)):
+            qc_enabled = False
+    if not semantic_enabled and not qc_enabled:
         return False
-    sql = ("SELECT 1 FROM fetch_jobs WHERE state='pending' AND kind=?"
-           f" AND ({_ARRIVAL_FIRST_SQL})=0")
-    params = (semantic_policy.JOB_KIND,)
+    clauses = []
+    params = []
+    if semantic_enabled:
+        clauses.append(f"(kind=? AND ({_ARRIVAL_FIRST_SQL})=0)")
+        params.append(semantic_policy.JOB_KIND)
+    if qc_enabled:
+        clauses.append("kind=?")
+        params.append(semantic_policy.QC_JOB_KIND)
+    sql = "SELECT 1 FROM fetch_jobs WHERE state='pending' AND (" + " OR ".join(clauses) + ")"
     if due_only:
         sql += " AND next_try <= ?"
-        params = (*params, time.time())
+        params.append(time.time())
     return ledger.db.execute(sql + " LIMIT 1", params).fetchone() is not None
 
 
@@ -314,8 +333,10 @@ def _context_priority_pending(ledger, **selection) -> bool:
 
 
 def _lane2_context_eligible(ledger, **selection) -> bool:
-    """Lane 2 scans only after both semantic jobs and extraction backlog are empty."""
-    return _probe(ledger, lambda: not (_semantic_pending(ledger, due_only=False)
+    """Lane 2 scans only after both semantic jobs it can advance and extraction backlog are empty."""
+    return _probe(ledger, lambda: not (_semantic_pending(ledger, due_only=False,
+                                                         include_qc=True,
+                                                         ignore_waiting_qc=True)
                                        or _extraction_pending(ledger, recent_only=False, **selection)))
 
 

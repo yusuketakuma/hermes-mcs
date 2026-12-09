@@ -192,6 +192,7 @@ from semantic_policy import (BACKLOG_BUDGET_RESERVE, JOB_KIND, KIND_POLICY, KIND
                              waits_for_jev_quota)
 import semantic_notice
 from semantic_store import jev_usage_today
+from semantic_jev_window import JEV_WAIT_SKIPS, jev_preflight_skip
 
 import semantic_qc
 
@@ -247,10 +248,6 @@ _REPROCESS_JOB_MAX_BYTES = semantic_store._REPROCESS_JOB_MAX_BYTES
 _BACKLOG_INVALIDATE_S = 600.0
 # Room a QC job needs to start; its Jev calls have no pre-send cutoff.
 _QC_START_RESERVE_S = 15.0
-# Jev skips that pass with the quota day or the Jev circuit, not settings.
-_JEV_WAIT_SKIPS = ("daily_budget", "backlog_reserved", "circuit_open")
-
-
 class _LateLockRetake(BaseException):
     """A served job's transport ended in time but the run lock came back after its deadline.
 
@@ -892,31 +889,29 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
             lane_cap = scfg["daily_request_budget"]
             if lane == "backlog":
                 lane_cap -= math.ceil(lane_cap * BACKLOG_BUDGET_RESERVE)
-            if scfg["jev_held"]:
-                # re-read per job (cfg_path), so a withdrawn review stops Jev at the next job
-                job_skip = job_skip or jev.REVIEW_HELD
-            elif jev_client is None:
-                job_skip = job_skip or "disabled"
-            elif not getattr(jev_client, "api_key", True):
-                job_skip = job_skip or "not_configured"
-            if jev_client is not None and job_skip is None:
-                # the daily cap binds at REQUEST granularity, not just job
-                # granularity — one job's claim-audit + loop-relation calls
-                # must not overshoot it mid-flight (§13.5)
-                remaining = lane_cap - jev_usage_today(ledger)
-                if remaining <= 0:
+            # scfg is re-read per job (cfg_path), so a withdrawn review stops Jev at the next job.
+            job_skip = job_skip or jev_preflight_skip(
+                ledger, scfg, lane=lane, has_client=jev_client is not None,
+                key_present=(bool(getattr(jev_client, "api_key", True))
+                             if jev_client is not None else False),
+                usage_today=jev_usage_today)
+            if jev_client is not None and job_skip in (None, "daily_budget", "backlog_reserved"):
+                if job_skip is None:
+                    # the daily cap binds at REQUEST granularity, not just job
+                    # granularity — one job's claim-audit + loop-relation calls
+                    # must not overshoot it mid-flight (§13.5)
+                    remaining = lane_cap - jev_usage_today(ledger)
+                    jev_client.request_cap = (jev_client.requests_made
+                                              + remaining)
+                else:
                     # Compatibility field: the Jev quota is unavailable;
                     # the semantic job itself may still continue.
                     out["budget_exhausted"] = True
-                    job_skip = "backlog_reserved" if lane == "backlog" else "daily_budget"
-                else:
-                    jev_client.request_cap = (jev_client.requests_made
-                                              + remaining)
                 if hasattr(jev_client, "attempt_timeout"):
                     jev_client.attempt_timeout = scfg["attempt_timeout_seconds"]
                 if hasattr(jev_client, "job_budget"):
                     jev_client.job_budget = scfg["job_budget_seconds"]
-            if job_skip in _JEV_WAIT_SKIPS and waits_for_jev_quota(scfg, lane, job["kind"]):
+            if job_skip in JEV_WAIT_SKIPS and waits_for_jev_quota(scfg, lane, job["kind"]):
                 # This job would complete with nothing but a skipped
                 # assessment: leave it due for the next quota window. With no
                 # local-model work in the pass nothing else can progress, so
