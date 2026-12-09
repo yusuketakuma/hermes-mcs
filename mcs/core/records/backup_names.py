@@ -11,16 +11,18 @@ from __future__ import annotations
 import os
 import re
 
-BACKUP_CLASSES = ("daily", "daily_ok", "preupdate", "patient_context_reset",
+BACKUP_CLASSES = ("daily", "daily_ok", "preupdate", "patient_context_reset", "operation",
                   "homecare_daily", "homecare_daily_ok", "homecare_preupdate", "staging", "manual")
 # Classes holding a whole copy of the ledger; the home-care records database is a separate file.
-_LEDGER_COPIES = ("daily", "preupdate", "patient_context_reset", "manual")
+_LEDGER_COPIES = ("daily", "preupdate", "patient_context_reset", "operation", "manual")
 
 _BACKUP_CLASS_PATTERNS = (("daily", re.compile(r"ledger-\d{8}\.db")),
                           ("daily_ok", re.compile(r"ledger-\d{8}\.db\.ok")),
                           ("preupdate", re.compile(r"preupdate-.*\.db")),
                           # reset_backup's copies: kept by the owner, never rotated
                           ("patient_context_reset", re.compile(r"patient-context-reset-.*\.db")),
+                          # operation_backup's copies before a human-approved operation writes
+                          ("operation", re.compile(r"op-[a-z][a-z_]*-\d{8}-\d{6}-[0-9A-Za-z_]+\.db")),
                           # copies of the home-care records database (homecare.db)
                           ("homecare_daily", re.compile(r"homecare-\d{8}\.db")),
                           ("homecare_daily_ok", re.compile(r"homecare-\d{8}\.db\.ok")),
