@@ -2,11 +2,11 @@
   "category": "fixed",
   "title": "患者検索などの読取りが中断や I/O エラーで失敗したとき、本当の原因を報告する",
   "summary": "患者検索・添付の報告書の読取り・OCR 文書の読取りが、中断（期限での打切り）やディスク満杯・I/O エラーで失敗したとき、後始末の失敗（no such savepoint）が元の失敗を上書きし、本当の原因が呼び出し元に届かないことがありました。今後は元の失敗をそのまま返すので、期限切れなどの理由ごとの扱いが正しく働きます。読み取る内容と、読取り中に書き込みがあったら失敗させる検査は変わりません。",
-  "upgrade": "追加の操作は不要です。Hermes gateway（standalone では常駐ホスト）の再起動後に適用されます。patient_read_scope.py は意味解析の候補の指紋の対象なので、更新するとこのファイルの変更分だけ指紋が変わります。保存済みの抽出結果はそのまま使い、再抽出はしません。",
+  "upgrade": "追加の操作は不要です。Hermes gateway（standalone では常駐ホスト）と常駐処理の再起動後に適用されます。patient_read_scope.py と patient_context_refresh_sources.py は意味解析の候補指紋の対象（semantic_candidate._MODULES）なので、指紋が変わります。semantic.fact_source を canonical にして評価・承認を済ませた環境では、指紋が変わると承認が合わなくなり、評価と承認をやり直すまで意味解析が止まります。v1.4.1 では既にほかの変更でこの指紋が変わるため（changes/850）、この変更だけで追加の再承認は生じません。保存済みの抽出結果はそのまま使い、再抽出はしません。",
   "details": [
     "読取り専用のスナップショット（SAVEPOINT を借りて読み、書き込みがあれば失敗させて取り消す処理）を patient_read_scope.read_snapshot にまとめました。後始末の sqlite3.Error は握り、元の例外を保ちます。",
-    "移した呼出し元: patient_search（検索・原本の再表示）、attachment_report_reader.read_page、ocr_document_reader.read、patient_context_view.evidence、patient_timeline_view.care_events。後の2つは以前から保護されていたので、挙動は変わりません。",
-    "rollup・rollup_coverage・patient_context_refresh_sources の読取りは、独自の例外の読み替えや data_version の確認を持つため移していません。書込みの savepoint はこの変更の対象外です。"
+    "移した呼出し元: patient_search（検索・原本の再表示）、attachment_report_reader.read_page、ocr_document_reader.read、patient_context_view.evidence、patient_timeline_view.care_events、patient_context_refresh_sources._scan_read_owner。後の3つは以前から保護されていたので、挙動は変わりません。",
+    "rollup の再構築の読取りは失敗を独自の例外へ読み替え、rollup_coverage は data_version で読取りの有効性を確かめて失敗を unverified として返すため、移していません（rollup は後始末を以前から保護しています）。書込みの savepoint はこの変更の対象外です。"
   ],
   "refs": [
     "#869",

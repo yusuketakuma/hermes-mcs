@@ -2,7 +2,7 @@
   "category": "fixed",
   "title": "復旧ツールが launchctl の一時的な失敗1回で常駐処理の停止待ちを打ち切らないようにする",
   "summary": "中断した更新の復旧で常駐処理を止め直すとき、launchctl print が一時的に失敗しただけで停止の待ちを打ち切り、復旧を中断することがありました。今後は本体の更新処理と同じく、一時的な失敗は最大15秒の期限まで待ち続け、停止を確かめた時点で次へ進みます。期限まで停止を確かめられないときは、これまでどおり復旧を中断します（安全側）。",
-  "upgrade": "deployment/ の編集は、リポジトリを更新しただけでは実機の復旧ツールに入りません。実機の復旧ツール（~/.mcs-recovery の mcs_recover.py と付属ファイル）は、install.sh の復旧ツールの段階（6/6）で配置し直したときに新しい版になります。更新の計画ではこの変更が recovery_tool_changed として示されます。配置し直すまでは従来の動作のままです。ほかに追加の操作は不要です。",
+  "upgrade": "deployment/ の編集は、リポジトリを更新しただけでは実機の復旧ツール（~/.mcs-recovery の mcs_recover.py と付属ファイル）に入りません。更新の計画ではこの変更が recovery_tool_changed として示されます。更新手順書（docs/guides/UPGRADE_AGENT.md）のとおり、reinstall 経路では自動で反映され（--no-recovery を付けた場合を除く）、apply 経路では適用後に承認を得て install.sh を --no-services 付きで再実行したときに反映されます。反映するまでは従来の動作のままです。",
   "details": [
     "復旧ツールはリポジトリの外で単体で動くため、本体の update_services._wait_stopped を import せず、同じ判定を mcs_recovery_services._wait_stopped として持ちます。",
     "mcs_recover.py の SUPPORT_FILES に固定した mcs_recovery_services.py の hash を更新しました。"

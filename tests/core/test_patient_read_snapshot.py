@@ -7,6 +7,7 @@ import pytest
 import attachment_report_reader
 import care_event_sources
 import ocr_document_reader
+import patient_context_refresh_sources
 import patient_context_view
 import patient_search
 import patient_timeline_view
@@ -67,3 +68,13 @@ def test_a_clean_read_returns_and_releases(db, monkeypatch, module, inner, call,
     monkeypatch.setattr(module, inner, lambda db, *args, **kwargs: {'read': True})
     assert call(db) == {'read': True}
     assert not db.in_transaction
+
+
+def test_scan_read_owner_keeps_the_original_failure_and_retires_its_proofs(db):
+    with pytest.raises(SyntheticFailure):
+        with patient_context_refresh_sources._scan_read_owner(db, 1) as proof_for:
+            db.execute('ROLLBACK')
+            raise SyntheticFailure('synthetic')
+    assert not db.in_transaction
+    with pytest.raises(RuntimeError, match='patient_context_read_changed'):
+        proof_for({'sources': [], 'route': None}, {})
