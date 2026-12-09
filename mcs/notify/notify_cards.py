@@ -73,6 +73,7 @@ from notify_card_threads import (
     _source_thread_target as _source_thread_target,
     _thread_binding_creates as _thread_binding_creates,
     _thread_root as _thread_root,
+    cards_showing_message as cards_showing_message,
     reply_thread_matches as reply_thread_matches,
     reply_thread_target as reply_thread_target,
     signal_thread_target as signal_thread_target,
@@ -886,9 +887,10 @@ def revert_to_text(ledger, event_id, now=None, *, expected=None) -> bool:
 
 def rerender_message_cards(ledger, cfg, project_id, message_id,
                            now=None) -> list:
-    """Issue the next render of the live thread card holding a message
-    (root or reply) — its footer shows a task/report that just landed.
-    The drain's bounded sweep alone may not reach it among many cards."""
+    """Issue the next render of every live thread card showing a message
+    (root or reply, ordinary or batch) — its footer shows a task/report
+    that just landed. The drain's bounded sweep alone may not reach it
+    among many cards."""
     if not positive(project_id) or not positive(message_id):
         return []
     db = connection(ledger)
@@ -896,18 +898,13 @@ def rerender_message_cards(ledger, cfg, project_id, message_id,
     specs = []
     with db:
         db.execute("BEGIN IMMEDIATE")
-        root = _thread_root(db, message_id, project_id)
         membership = db.execute("SELECT content FROM message_metadata WHERE message_id=? AND source='capture'", (message_id,)).fetchone()
         role = ((loads_dict(membership[0]) or {}).get("_initial_import") or {}) if membership else {}
         if role.get("role") == "history":
             for history in db.execute("SELECT * FROM notification_cards WHERE kind='patient_history' AND project_id=? "
                     "AND delivery_state!='revoked'", (project_id,)).fetchall():
                 notify_history.analysis_changed(db, history, cfg, now)
-        for r in db.execute(
-                "SELECT card_id FROM notification_cards WHERE kind='thread' "
-                "AND project_id=? AND root_message_id=? "
-                "AND delivery_state!='revoked'",
-                (project_id, root)).fetchall():
+        for r in cards_showing_message(db, project_id, message_id):
             issue_render(db, r["card_id"], cfg, now, specs)
         if specs:
             mark_snapshot_dirty(db)

@@ -1055,6 +1055,26 @@ def test_task_blocks_pair_each_task_with_its_own_buttons():
     assert [e["value"] for e in blocks[5]["elements"]] == ["c" * 32]
 
 
+def test_task_blocks_keep_every_built_button_and_count_tasks_past_the_ceiling():
+    tasks = [{"request_id": i, "status": "open", "title": f"合成タスク{i}",
+              "transitions": {"in_progress": {"label": "対応中", "token": f"{i:02d}a" + "0" * 29},
+                              "done": {"label": "完了", "token": f"{i:02d}b" + "0" * 29}}}
+             for i in range(1, 15)]
+    blocks = slack_actions._task_blocks(tasks, 3)
+    rows = [b["elements"] for b in blocks if b["type"] == "actions"]
+    # 12 whole tasks fit 24 of the 25 buttons; the 13th's pair would not
+    assert [len(row) for row in rows] == [2] * 12
+    shown = [e["value"] for row in rows for e in row]
+    assert shown == [t["transitions"][to]["token"] for t in tasks[:12]
+                     for to in ("in_progress", "done")]
+    texts = [b["text"]["text"] for b in blocks if b["type"] == "section"]
+    assert not any("#13 " in t or "#14 " in t for t in texts)
+    # the 2 tasks left out here and the runner's 3 are one count
+    assert texts[-1] == common_text.tasks_more_text(5)
+    assert common_text.tasks_more_text(5) == "ほか5件のタスクは一覧に表示していません。"
+    assert slack_actions._task_blocks(tasks[:12])[-1]["type"] == "actions"
+
+
 def test_ephemeral_chunks_split_by_characters_at_line_boundaries():
     # a Japanese answer of 1900 chars is one message (was 2 by bytes)
     one = "本文（1/2）\n" + "合" * 1890

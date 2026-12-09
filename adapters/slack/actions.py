@@ -13,11 +13,12 @@ import uuid
 
 from adapters.common import projects, routes
 from adapters.common import commands, confirm, envelopes, paths, registry
+from adapters.common.spec import MAX_TASK_BUTTONS
 from adapters.common.forms import (MODAL_ACTIONS, MODAL_TITLES, VIEW_FORMS,
                                    digest_inputs, modal_fields, search_query)
 from adapters.common.text import (ERR_JA, RECEIPT_TEXT, SEARCH_EMPTY, STAMP_FORM_PENDING,
                                  ja, preview_text, followup_waiting, split_body,
-                                 view_answer, view_scope_ok)
+                                 tasks_more, tasks_more_text, view_answer, view_scope_ok)
 from .cards import LINK_ACTION, MENU_ACTION, STAMP_MENU_ACTION, STAMP_PAIR_PREFIX
 from .presentation import BLOCK_MAX, escape_mrkdwn, text_sections, context_list_blocks, render_parts
 from .wire import _TS
@@ -106,22 +107,25 @@ def _task_text(task, today):
     return head + ("\n" + " ・ ".join(meta) if meta else "")
 
 
-def _task_blocks(items):
+def _task_blocks(items, more=0):
     """Block Kit view of a task list — one section per task, each
     immediately followed by its own actions row carrying the
     runner-minted transition tokens in the same mcs:a: namespace as
-    card buttons. Transition buttons cap at 25 like the Discord view."""
+    card buttons. A task whose buttons would pass MAX_TASK_BUTTONS is
+    left out whole and counted with the runner's ``more`` on the last line."""
     # JST day computed here; flat mcs modules are importable only through
     # the plugin bootstrap, so this module keeps the small local formatter
     today = datetime.now(timezone(timedelta(hours=9))).date().isoformat()
     blocks = text_sections("📋 タスク一覧")
     count = 0
-    for task in items:
+    for index, task in enumerate(items):
+        transitions = task.get("transitions") or {}
+        if count + len(transitions) > MAX_TASK_BUTTONS:
+            more += len(items) - index
+            break
         blocks.extend(text_sections(_task_text(task, today)))
         elements = []
-        for to, tr in (task.get("transitions") or {}).items():
-            if count >= 25:
-                return blocks
+        for to, tr in transitions.items():
             button = {"type": "button",
                       "text": {"type": "plain_text",
                                "text": f"{tr['label']} "
@@ -134,6 +138,8 @@ def _task_blocks(items):
             count += 1
         if elements:
             blocks.append({"type": "actions", "elements": elements})
+    if more:
+        blocks.extend(text_sections(tasks_more_text(more)))
     return blocks
 
 
@@ -1008,7 +1014,7 @@ class Actions:
 
                     await self._say(origin["channel_id"], rec["user"],
                                     message, blocks=cards or (
-                                        _task_blocks(tasks) if tasks else None),
+                                        _task_blocks(tasks, tasks_more(result)) if tasks else None),
                                     thread_ts=thread_ts,
                                     navigation=navigation if index == 0 else None,
                                     authorized=measurement_authorized if measurement else followup_authorized)

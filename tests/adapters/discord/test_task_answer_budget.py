@@ -88,3 +88,20 @@ def test_plain_task_transports_keep_their_existing_chunk_ownership():
     result = {"outcome": "applied", "action": "tasks", "tasks": items, "projects": [1]}
     assert text.view_answer(result, lambda pid: True, markdown=False) == [
         (text.task_list_text(items, plain=True), items)]
+
+
+@pytest.mark.parametrize("markdown", [True, False])
+def test_tasks_past_the_runner_limit_are_counted_on_the_last_chunk(markdown):
+    items = [{"request_id": 1, "title": "x" * 1000, "status": "open"},
+             {"request_id": 2, "title": "y" * 1000, "status": "open"}]
+    result = {"outcome": "applied", "action": "tasks", "tasks": items,
+              "tasks_more": 3, "projects": [1]}
+    answer = text.view_answer(result, lambda pid: True, markdown=markdown)
+    note = "ほか3件のタスクは一覧に表示していません。"
+    assert answer[-1][0].endswith("\n" + note)
+    assert sum(message.count(note) for message, _ in answer) == 1
+    assert answer[-1][1] is not None
+    for bad in (0, -1, "3", True, None):
+        quiet = text.view_answer({**result, "tasks_more": bad}, lambda pid: True,
+                                 markdown=markdown)
+        assert all("ほか" not in message for message, _ in quiet)
