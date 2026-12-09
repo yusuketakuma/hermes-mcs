@@ -166,7 +166,7 @@ def record_cloud_validation_failure(error):
     if ledger.db.in_transaction:
         write()
     else:
-        ledger.db.execute('BEGIN')
+        ledger.db.execute('BEGIN IMMEDIATE')
         with ledger.db:
             write()
 
