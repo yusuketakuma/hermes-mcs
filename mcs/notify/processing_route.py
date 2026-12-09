@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 import sqlite3
+from typing import NamedTuple
 
 import mcs_util
 import provider_registry
@@ -42,6 +43,60 @@ def compact_status_labels(display_version=PROCESSING_DISPLAY_VERSION):
 STATE_LABELS = {"done": "実行済み", "partial": "一部実行・一部省略", "skipped": "省略", "unused": "未使用",
                 "pending": "処理待ち", "failed": "失敗", "unknown": "不明", "used": "使用あり",
                 "incomplete": "未完了", "attention": "要確認", "unverified": "状況未確認"}
+
+
+class ProviderDisplay(NamedTuple):
+    """One provider's transport-neutral display facts."""
+    key: str
+    name: str
+    state: str
+    label: str
+    mark: str | None = None
+
+
+class CompactHeaderDisplay(NamedTuple):
+    """The pieces every transport draws from one sealed compact header."""
+    prefix: str
+    ordered: tuple[str, ...]
+    providers: tuple[ProviderDisplay, ...]
+    text: str
+
+
+def validate_visible_providers(value):
+    """Validate the sealed visible-provider order without changing it."""
+    keys = list(PROVIDERS)
+    if (not isinstance(value, list) or value != [key for key in keys if key in value]
+            or "jev" not in value or "local" not in value):
+        raise ValueError("bad_provider_states")
+    return value
+
+
+def validate_provider_sequence(visible, sequence):
+    """Validate the proven two-provider order inside a sealed header."""
+    if sequence is not None and (not isinstance(sequence, list) or len(sequence) != 2
+                                 or not all(isinstance(key, str) and key in visible for key in sequence)
+                                 or len(set(sequence)) != 2 or "jev" not in sequence):
+        raise ValueError("bad_provider_states")
+    return sequence
+
+
+def display_provider_order(visible, sequence=None):
+    """Validated display order: proven providers first, then the given order."""
+    validate_provider_sequence(visible, sequence)
+    return list(sequence or []) + [key for key in visible if key not in (sequence or [])]
+
+
+def provider_key_order(visible=None, sequence=None):
+    """Return the proven and remaining provider keys in the canonical display order."""
+    allowed = PROVIDERS if visible is None else visible if isinstance(visible, (list, tuple)) else ()
+    proven = list(sequence) if sequence else []
+    remaining = [key for key in PROVIDERS if key in allowed and key not in proven]
+    return proven, remaining
+
+
+def provider_display_entry(states, key, *, mark=None):
+    """The shared name, state label and optional compact mark of one provider."""
+    return ProviderDisplay(key, PROVIDER_NAMES[key], states[key], STATE_LABELS[states[key]], mark)
 
 
 def visible_providers(root=None):
@@ -306,15 +361,18 @@ def provider_states(db, project_id, message_id, cfg=None, *, bundle_cache=None, 
 
 def provider_text(states, visible=None, sequence=None):
     """Readable fallback for transports without inline provider images."""
-    allowed = PROVIDERS if visible is None else visible if isinstance(visible, (list, tuple)) else ()
-    names = PROVIDER_NAMES
-    ordered = list(sequence) if sequence else []
-    remaining = [key for key in PROVIDERS if key in allowed and key not in ordered]
-    lines = [f"{names[key]} {STATE_LABELS[states[key]]}" for key in ordered]
-    if ordered and remaining:
+    proven, remaining = provider_key_order(visible, sequence)
+    lines = [f"{PROVIDER_NAMES[key]} {STATE_LABELS[states[key]]}" for key in proven]
+    if proven and remaining:
         lines.append("その他（順序不明）")
-    lines.extend(f"{names[key]} {STATE_LABELS[states[key]]}" for key in remaining)
+    lines.extend(f"{PROVIDER_NAMES[key]} {STATE_LABELS[states[key]]}" for key in remaining)
     return " · ".join(lines)
+
+
+def provider_text_prefix(text, states, visible=None, sequence=None):
+    """The sealed header text before its provider-state fallback."""
+    fallback = provider_text(states, visible, sequence)
+    return text[:-len(fallback)].removesuffix(" · ")
 
 
 def _route(row, meta, content):
@@ -370,14 +428,13 @@ def compact_header_parts(header, quiet=False, display_version=PROCESSING_DISPLAY
     states = header["provider_states"]
     visible = header["visible_providers"]
     sequence = header.get("provider_sequence")
-    fallback = provider_text(states, visible, sequence)
-    text = header["text"][:-len(fallback)].removesuffix(" · ")
+    text = provider_text_prefix(header["text"], states, visible, sequence)
     if 'context_progress' in header:
         # The frozen context value remains text on every transport.
         ordered = [key for key in visible if key in ('jev', 'local')]
     else:
         text = text.partition(" · 採用結果の処理順: ")[0]
-        ordered = list(sequence or []) + [key for key in visible if key not in (sequence or [])]
+        ordered = display_provider_order(visible, sequence)
     for label, short in compact_status_labels(display_version).items():
         base, found, rest = text.rpartition(label)
         if found and (not base or base.endswith(" · ")) and (not rest or rest.startswith(" · ")):
@@ -390,14 +447,21 @@ def compact_header_parts(header, quiet=False, display_version=PROCESSING_DISPLAY
     return " · ".join(part for part in (base.removesuffix(" · "), quiet) if part), []
 
 
-def compact_header(header, quiet=False, display_version=PROCESSING_DISPLAY_VERSION):
-    """Render a validated processing header without claiming live execution."""
+def compact_header_view(header, quiet=False, display_version=PROCESSING_DISPLAY_VERSION):
+    """The shared compact-header display model for text and native logo layouts."""
     states = header["provider_states"]
     prefix, ordered = compact_header_parts(header, quiet, display_version)
     marks = compact_marks(display_version)
-    providers = "  ".join(f"{PROVIDER_NAMES[key]} {marks[states[key]]}"
-                          for key in ordered if states[key] in marks)
-    return prefix + (" · " + providers if providers else "")
+    providers = tuple(provider_display_entry(states, key, mark=marks[states[key]])
+                      for key in ordered if states[key] in marks)
+    suffix = "  ".join(f"{provider.name} {provider.mark}" for provider in providers)
+    return CompactHeaderDisplay(prefix, tuple(ordered), providers,
+                                prefix + (" · " + suffix if suffix else ""))
+
+
+def compact_header(header, quiet=False, display_version=PROCESSING_DISPLAY_VERSION):
+    """Render a validated processing header without claiming live execution."""
+    return compact_header_view(header, quiet, display_version).text
 
 
 def valid_context_progress(value):

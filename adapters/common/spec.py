@@ -446,12 +446,13 @@ def validate(spec) -> dict:
         if (spec.get("kind") != "thread" or type(version) is not int
                 or version not in (1, 2, 3, 4) or not states):
             _err("bad_provider_states")
-        labels = {"done": "実行済み", "partial": "一部実行・一部省略", "skipped": "省略", "unused": "未使用",
-                  "pending": "処理待ち", "failed": "失敗", "unknown": "不明"}
+        from processing_route import (PROVIDERS as DISPLAY_PROVIDERS, PROVIDER_NAMES, STATE_LABELS,
+                                      provider_text, validate_provider_sequence, validate_visible_providers)
+        label_keys = ("done", "partial", "skipped", "unused", "pending", "failed", "unknown")
+        labels = {key: STATE_LABELS[key] for key in label_keys}
         if parts.get("processing_display_version") in (2, 3, 4):
-            labels.update(incomplete="未完了", attention="要確認", unverified="状況未確認")
-        providers = (("anthropic", "Anthropic"), ("openai", "OpenAI"),
-                     ("jev", "Jev"), ("local", "💻"))
+            labels.update((key, STATE_LABELS[key]) for key in ("incomplete", "attention", "unverified"))
+        providers = tuple((key, PROVIDER_NAMES[key]) for key in DISPLAY_PROVIDERS)
 
         def checked_values(container, allowed):
             values = container.get("provider_states")
@@ -467,7 +468,7 @@ def validate(spec) -> dict:
                 values = checked_values(container, labels)
                 if container.get("type") != "text" or container.get("rule") is not True:
                     _err("bad_provider_states")
-                fallback = " · ".join(f"{name} {labels[values[key]]}" for key, name in providers)
+                fallback = provider_text(values)
                 if not isinstance(container.get("text"), str) or not container["text"].endswith("\n" + fallback):
                     _err("bad_provider_states")
         else:
@@ -479,13 +480,9 @@ def validate(spec) -> dict:
                 _err("bad_provider_states")
             if version in (3, 4):
                 selected = header.get("visible_providers")
-                keys = [key for key, _ in providers]
-                if (len(visible) != 1 or visible[0] is not header
-                        or not isinstance(selected, list)
-                        or not all(isinstance(key, str) for key in selected)
-                        or selected != [key for key in keys if key in selected]
-                        or not {"jev", "local"}.issubset(selected)):
+                if len(visible) != 1 or visible[0] is not header:
                     _err("bad_provider_states")
+                validate_visible_providers(selected)
             elif visible:
                 _err("bad_provider_states")
             else:
@@ -499,11 +496,7 @@ def validate(spec) -> dict:
                         or not isinstance(status, str) or status not in status_labels
                         or "provider_sequence" not in header):
                     _err("bad_provider_states")
-                if sequence is not None and (not isinstance(sequence, list) or len(sequence) != 2
-                                             or not all(isinstance(key, str) for key in sequence)
-                                             or len(set(sequence)) != 2 or "jev" not in sequence
-                                             or any(key not in selected for key in sequence)):
-                    _err("bad_provider_states")
+                validate_provider_sequence(selected, sequence)
                 if (parts.get('processing_display_version') == 3
                         or (parts.get('processing_display_version') == 4 and context_progress)):
                     from processing_route import valid_context_progress
@@ -528,7 +521,7 @@ def validate(spec) -> dict:
                         _err("bad_provider_states")
                     posts.append(checked_values(container, labels) if "provider_states" in container
                                  else {key: "unknown" for key, _ in providers})
-            header_labels = {**labels, "used": "使用あり"}
+            header_labels = {**labels, "used": STATE_LABELS["used"]}
             values = checked_values(header, header_labels)
             if len(posts) == 1:
                 aggregate = posts[0]
@@ -540,14 +533,8 @@ def validate(spec) -> dict:
                 aggregate = aggregate_provider_states(posts, followup=True)
             if values != aggregate:
                 _err("bad_provider_states")
-            ordered = list(sequence) if version == 4 and sequence else []
-            remaining = [key for key, _ in providers if key in selected and key not in ordered]
             names = dict(providers)
-            fallback_parts = [f"{names[key]} {header_labels[values[key]]}" for key in ordered]
-            if ordered and remaining:
-                fallback_parts.append("その他（順序不明）")
-            fallback_parts.extend(f"{names[key]} {header_labels[values[key]]}" for key in remaining)
-            fallback = " · ".join(fallback_parts)
+            fallback = provider_text(values, selected, sequence if version == 4 else None)
             provider_fallback = fallback
             fallbacks = [fallback]
             if version == 4:
