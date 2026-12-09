@@ -2,7 +2,9 @@
 
 A published PASS stays shown only while the code that asks the questions and
 accepts the answers is unchanged. Unrelated releases no longer withdraw every
-PASS. Code outside ``QUALITY_FUNCTIONS`` that records or checks a PASS (the
+PASS. The local judge's prompt construction and response acceptance join that
+hash only for a local-judge policy, so external Jev receipts are unchanged.
+Code outside ``QUALITY_FUNCTIONS`` that records or checks a PASS (the
 quality controller and receipts modules, semantic_usage_receipts) needs a
 manual ``QA_VERSION`` bump when its acceptance rule changes.
 
@@ -112,6 +114,31 @@ def patient_quality_code():
     })
 
 
-def patient_quality_assessment_code():
+def local_judge_quality_code():
+    """Hash the local judge's prompt construction and response acceptance path."""
+    import semantic_candidate
+    import semantic_local_jev
+    return payload_hash({
+        "v": 1,
+        "functions": {
+            "semantic_local_jev.build_prompt": _function_identity(semantic_local_jev.build_prompt),
+            "semantic_local_jev.LocalJevClient.evaluate": _function_identity(
+                semantic_local_jev.LocalJevClient.evaluate),
+        },
+        "constants": {
+            "semantic_local_jev.LOCAL_MODEL_PREFIX": semantic_candidate.constant_identity(
+                semantic_local_jev.LOCAL_MODEL_PREFIX),
+            "semantic_local_jev.PROMPT_VERSION": semantic_candidate.constant_identity(
+                semantic_local_jev.PROMPT_VERSION),
+            "semantic_local_jev.MAX_TOKENS": semantic_candidate.constant_identity(
+                semantic_local_jev.MAX_TOKENS),
+        },
+    })
+
+
+def patient_quality_assessment_code(scfg=None):
     """Return the assessment code that every quality identity and PASS receipt carries."""
-    return payload_hash(["patient-context-quality/1", QA_VERSION, patient_quality_code()])
+    parts = ["patient-context-quality/1", QA_VERSION, patient_quality_code()]
+    if isinstance(scfg, dict) and scfg.get("judge") == "local":
+        parts += ["local-judge", local_judge_quality_code()]
+    return payload_hash(parts)

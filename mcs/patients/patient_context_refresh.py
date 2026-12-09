@@ -517,7 +517,7 @@ def _remember_patient(ledger, pid, result):
     else:
         history.pop(pid, None)
     previous = ledger.__dict__.get(_PREFER)
-    if _next_unit_ready(result):
+    if _next_unit_ready(result) and not result.get("rescan"):
         units, since = ((previous[1] + 1, previous[2]) if previous is not None and previous[0] == pid
                         else (1, patient_context_refresh_state.time.monotonic()))
         ledger.__dict__[_PREFER] = (pid, units, since)
@@ -668,6 +668,7 @@ def _unit_result(u):
     failure, deferred_reason = u.failure, u.deferred_reason
     return {"status": "failed" if failure else "deferred" if deferred_reason else "progressed",
             "done": int(not failure and deferred_reason is None), "lane": u.lane,
+            **({"rescan": True} if u.rescan else {}),
             # A repair waiting for a child keeps its quality state above; the pass reports the wait.
             **({"reason": failure or (CHILD_WAIT_REASON if u.repair_waits else deferred_reason)}
                if failure or deferred_reason else {}),

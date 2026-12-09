@@ -10,10 +10,10 @@ from install_sh_testkit import INSTALL as INSTALL, SAVED_FLAGS as SAVED_FLAGS, _
 def _fresh_config(runtime, *, saved=True):
     config = {
         'runtime_mode': runtime,
-        'cloud_llm': {'daily_cost_limit_usd': 80, 'monthly_cost_limit_usd': 350},
+        'cloud_llm': {'daily_cost_limit_usd': 40, 'monthly_cost_limit_usd': 360},
         'provider_settings': {
-            'anthropic': {'budget': {'daily_cost_limit_usd': 40, 'monthly_cost_limit_usd': 175}},
-            'openai': {'budget': {'daily_cost_limit_usd': 40, 'monthly_cost_limit_usd': 175}},
+            'anthropic': {'budget': {'daily_cost_limit_usd': 20, 'monthly_cost_limit_usd': 180}},
+            'openai': {'budget': {'daily_cost_limit_usd': 20, 'monthly_cost_limit_usd': 180}},
             'jev': {},
         },
     }

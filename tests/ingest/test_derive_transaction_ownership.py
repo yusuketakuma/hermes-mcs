@@ -149,6 +149,21 @@ def test_derive_reports_reconcile_failure_without_echoing_its_contents(tmp_path,
         store.close()
 
 
+def test_followup_items_sync_is_timed_in_derive_result(tmp_path, monkeypatch):
+    store = _ledger(tmp_path)
+    try:
+        monkeypatch.setattr(extract, "run_pending", lambda *a, **k: {"done": 0, "pids": []})
+        monkeypatch.setattr(drug_map, "configured", lambda cfg: (None, None))
+        monkeypatch.setattr(drug_map, "derive", lambda *a, **k: {"pids": [], "status": "complete"})
+        monkeypatch.setattr(mcs_signals, "evaluate", lambda *a, **k: {"errors": []})
+        result = {"errors": []}
+        run_derive.stage_derive(store, result, time.monotonic() + 600, {}, llm_budget_cap=0)
+        assert result["followup_items"]["open"] == 0
+        assert isinstance(result["stage_elapsed_s"]["derive_followup_items"], float)
+    finally:
+        store.close()
+
+
 def test_derive_reports_unknown_without_rebuilding_unknown_candidates(tmp_path, monkeypatch):
     store = _ledger(tmp_path)
     try:

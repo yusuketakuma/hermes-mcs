@@ -329,6 +329,36 @@ def test_restore_db_io_error_is_update_error(updater, tmp_path,
     con.close()
 
 
+def test_abort_save_failure_still_restarts_quiesced_agents_once(updater, monkeypatch):
+    state = updater.journal_store.default_state()
+    state['applying'] = {'tag': 'v-synthetic', 'sha': 'b' * 40, 'prev_sha': 'a' * 40}
+    state['stages'] = [{'stage': 'quiesce', 'at': time.time()}]
+    applying = dict(state['applying'])
+    stages = [dict(row) for row in state['stages']]
+    updater.journal_store.save_state(updater.STATE_PATH, state)
+
+    real_save = update_apply.journal_store.save_state
+
+    def fail_save(*_args):
+        raise OSError('synthetic journal write failure')
+    monkeypatch.setattr(update_apply.journal_store, 'save_state', fail_save)
+    restarts = []
+    monkeypatch.setattr(update_apply, 'restart_agents', lambda: restarts.append(1) or [])
+    run = update_apply._ApplyRun('v-synthetic', 'b' * 40, None, 'a' * 40, False, [],
+                                 candidate_sha=None, confirm_human=True, reason='synthetic')
+    run.state = state
+    run.quiesced = True
+    with pytest.raises(OSError, match='synthetic journal write failure'):
+        run.bail('synthetic abort')
+    with pytest.raises(OSError, match='synthetic journal write failure'):
+        run.bail('unexpected:OSError')
+    assert restarts == [1]
+    monkeypatch.setattr(update_apply.journal_store, 'save_state', real_save)
+    after = updater.journal_store.load_state(updater.STATE_PATH)
+    assert after['applying'] == applying
+    assert after['stages'] == stages
+
+
 def test_rollback_restarts_agents_on_unexpected_error(
         updater, tmp_path, monkeypatch):
     """_rollback_tree raising ANY exception (not just UpdateError) must

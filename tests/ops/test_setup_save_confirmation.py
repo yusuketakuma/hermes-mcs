@@ -13,8 +13,8 @@ from test_mcs_setup import _init_env
 @pytest.mark.parametrize("answer,expected", [("", False), ("2", False), ("いいえ", False),
                                            ("1", True), ("はい", True)])
 def test_save_requires_explicit_consent(monkeypatch, capsys, answer, expected):
-    cfg = {"runtime_mode": "hermes", "notify_target": "slack:C123", "notify_system_target": "slack:C456",
-           "notify": {"interactive": "slack", "slack": {"profile": "cards", "channel_id": "C789"}},
+    cfg = {"runtime_mode": "hermes", "notify_target": "slack:C12345678", "notify_system_target": "slack:C87654321",
+           "notify": {"interactive": "slack", "slack": {"profile": "cards", "channel_id": "C11111111"}},
            "daily_digest": {"enabled": True, "include_names": False},
            "semantic": {"mode": "shadow", "project_ids": [101]},
            "unrelated_secret": "synthetic-secret-must-not-print"}
@@ -22,7 +22,7 @@ def test_save_requires_explicit_consent(monkeypatch, capsys, answer, expected):
     monkeypatch.setattr("builtins.input", lambda prompt: answer)
     assert setup_wizard.confirm_save(cfg, plugin_profile="serving-profile") is expected
     output = capsys.readouterr().out
-    for value in ("slack:C123", "slack:C456", "cards", "C789", "serving-profile", "Jev", "101",
+    for value in ("slack:C12345678", "slack:C87654321", "cards", "C11111111", "serving-profile", "Jev", "101",
                   "Keychain", ".env", "患者名", "投稿本文", "添付", "既読", "スタンプ", "空欄"):
         assert value in output
     assert "synthetic-secret-must-not-print" not in output
@@ -36,6 +36,19 @@ def test_profile_unknown_is_distinct_from_explicit_default(monkeypatch, capsys, 
     monkeypatch.setattr("builtins.input", lambda prompt: "2")
     assert setup_wizard.confirm_save(cfg, plugin_profile=profile) is False
     assert "Hermesへの接続設定・認証情報の保存先: " + label in capsys.readouterr().out
+
+
+def test_slack_summary_without_system_target_shows_no_operational_target(monkeypatch, capsys):
+    import environment_diagnostics
+    cfg = {"notify_target": "discord:123456789012345678",
+           "periodic_summary": {"enabled": True, "target": "slack:C12345678"}}
+    monkeypatch.setattr("builtins.input", lambda prompt: "2")
+    setup_wizard.confirm_save(cfg, plugin_profile=None)
+    assert "動作状況・エラー通知先: なし" in capsys.readouterr().out
+    assert any("運用通知は送られません" in warning
+               for warning in environment_diagnostics.system_alert_target_warnings(cfg))
+    assert environment_diagnostics.system_alert_target_warnings(
+        {**cfg, "notify_system_target": "slack:C87654321"}) == []
 
 
 def test_disabled_features_and_stamp_conditions_are_not_invented(monkeypatch, capsys):

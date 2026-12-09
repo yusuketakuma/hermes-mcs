@@ -186,10 +186,7 @@ def _provider_visibility(parts):
     headers = [item for item in parts.get("containers", [])
                if isinstance(item, dict) and item.get("provider_scope") == "header"]
     value = headers[0].get("visible_providers") if len(headers) == 1 else None
-    if (not isinstance(value, list) or value != [key for key in providers if key in value]
-            or "jev" not in value or "local" not in value):
-        raise ValueError("bad_provider_states")
-    return tuple(value)
+    return tuple(processing_route.validate_visible_providers(value))
 
 
 def _slack_pruned_reuse(db, a, *, inherited_attachments, parent_history,

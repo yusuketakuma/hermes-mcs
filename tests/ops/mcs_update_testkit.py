@@ -3,6 +3,7 @@ import update_apply
 import update_cli
 import update_execution
 import update_lifecycle_context
+import update_migrations
 import update_planning
 import update_preflight
 import update_recovery
@@ -63,6 +64,9 @@ def updater(tmp_path, monkeypatch):
     monkeypatch.setattr(update_preflight, 'HOME', mcs_update.HOME)
     monkeypatch.setattr(update_recovery, 'HOME', mcs_update.HOME)
     monkeypatch.setattr(update_runtime_migration, 'HOME', mcs_update.HOME)
+    # Most post-merge contracts use a runtime-shaped fixture without config.json;
+    # the budget migration's own tests use real provider settings instead.
+    monkeypatch.setattr(update_migrations, 'migrate_cloud_budget_defaults', lambda *_args: False)
     monkeypatch.setattr(mcs_util, "CONF_PATH", str(runtime_home / "config.json"))
     monkeypatch.setattr(mcs_setup, "HERMES_PY", str(selected))
     select_updater_service_python(monkeypatch, mcs_update, str(selected))

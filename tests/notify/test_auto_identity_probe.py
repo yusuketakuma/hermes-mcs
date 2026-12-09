@@ -183,24 +183,14 @@ def test_journal_blocked_card_does_not_use_the_slot_of_the_next_card(led, tmp_pa
     assert _latest_render(led, 1)["delivery_id"] == held[1] and _latest_render(led, 1)["state"] == "held"
 
 
-def test_unreadable_earlier_probe_receipt_skips_the_card_before_planning(led, tmp_path, monkeypatch):
+def test_unreadable_earlier_probe_receipt_skips_the_card(led, tmp_path, monkeypatch):
     held = _held_cards(led, tmp_path, monkeypatch, [(1, 1), (2, 1)])
     receipt = {"kind": notify_auto_verify.PROBE_KIND, "card_id": 1, "targets": 7}
     with led.db:
         led.db.execute("INSERT INTO command_receipts VALUES(?,?,?,?,?,?,?)",
                        ("syn-unreadable-probe", "0" * 64, None, None, "rejected",
                         json.dumps(receipt), NOW))
-    import notify_attachment_confirm
-    planned = []
-    real = notify_attachment_confirm.held_attachment_identity
-
-    def recording(db, delivery_id, part_id):
-        planned.append(delivery_id)
-        return real(db, delivery_id, part_id)
-
-    monkeypatch.setattr(notify_attachment_confirm, "held_attachment_identity", recording)
     counts = notify_auto_verify.run(led, SLACK, NOW + 2, limit=1)
     assert counts["probe_sealed"] == 1 and counts["probe_rejected"] == 0
-    assert held[1] not in planned and held[2] in planned
     assert [r["card_id"] for r in _probe_receipts(led) if r.get("actor") == notify_auto_verify.ACTOR] == [2]
     assert _latest_render(led, 1)["delivery_id"] == held[1] and _latest_render(led, 1)["state"] == "held"

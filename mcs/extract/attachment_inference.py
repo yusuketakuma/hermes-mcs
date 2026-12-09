@@ -36,7 +36,6 @@ def current(db, pid, source_key, *, cfg=None):
     return attachment_extraction.current(db, pid, source_key, cfg=load_config() if cfg is None else cfg)
 
 
-_requirement = attachment_extraction.requirement
 _validated = attachment_extraction.validated
 _history_snapshot = attachment_extraction.history_snapshot
 _input_binding = attachment_extraction.input_binding
@@ -314,7 +313,7 @@ def run_pending(ledger, cfg, *, stage='local', deadline=None, limit=1):
                 # A closed send route retires new sends, never the unit a prior
                 # reservation created: owned pages still reach recovery or hold
                 # unless the config itself declares the scope revoked.
-                if stage == 'cloud' and _requirement(cfg, row['project_id'])[0] is not True and not (
+                if stage == 'cloud' and not (
                         cloud_request_guard.owns_unit_request(ledger.db, route='reextract',
                             project_id=row['project_id'], unit_key=key + ':cloud')
                         and not cloud_policy.scope_revoked(cfg, 'reextract', row['project_id'])):

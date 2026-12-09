@@ -347,9 +347,9 @@ _NO_MATCH = {"qc": "done", "items": [{"section": "symptoms", "index": 0, "item":
 def test_qc_view_marks_confirmation_candidates_after_both_automatic_attempts(tmp_path):
     db = _seeded(tmp_path)
     try:
-        _mark_fixed(db, 1, {"qc": 1, "applied": True, "attempt": 2})          # local + cloud, still flagged
-        _mark_fixed(db, 2, {"qc": 1, "applied": True})                        # local only so far
-        _mark_fixed(db, 3, {"qc": 1, "applied": False}, providers=["anthropic"])  # kept a cloud result
+        _mark_fixed(db, 1, {"qc": 1, "applied": True, "attempt": 2})          # both automatic attempts, still flagged
+        _mark_fixed(db, 2, {"qc": 1, "applied": True})                        # first attempt only so far
+        _mark_fixed(db, 3, {"qc": 1, "applied": False}, providers=["anthropic"])  # a plain cloud extraction is not the QC second attempt
         _mark_fixed(db, 4, {"qc": 1, "applied": False, "attempt": 2})         # only undetermined now
         for mid in (1, 2):
             _qc(db, mid, _NO_MATCH)
@@ -377,16 +377,16 @@ def test_qc_view_marks_confirmation_candidates_after_both_automatic_attempts(tmp
             view.close()
         rows = {i["message_id"]: (i["qc_attempts"], i["needs_confirmation"], i["followup_state"])
                 for i in out["items"]}
-        assert rows == {1: (2, True, "needs_confirmation"), 2: (1, False, "cloud_reextract_pending"),
-                        3: (1, True, "needs_confirmation"), 4: (2, False, None),
-                        5: (1, True, "needs_confirmation"), 6: (0, False, "local_reextract_pending")}
-        assert [i["message_id"] for i in only["items"]] == [5, 3, 1]
-        assert out["summary"]["needs_confirmation"] == only["summary"]["needs_confirmation"] == 3
-        assert out["summary"]["followup"] == {"local_reextract_pending": 1, "cloud_reextract_pending": 1,
-                                              "needs_confirmation": 3}
-        assert out["legend"]["followup_state"]["cloud_reextract_pending"].startswith("クラウド再抽出待ち")
+        assert rows == {1: (2, True, "needs_confirmation"), 2: (1, False, "second_reextract_pending"),
+                        3: (1, False, "second_reextract_pending"), 4: (2, False, None),
+                        5: (1, False, "second_reextract_pending"), 6: (0, False, "local_reextract_pending")}
+        assert [i["message_id"] for i in only["items"]] == [1]
+        assert out["summary"]["needs_confirmation"] == only["summary"]["needs_confirmation"] == 1
+        assert out["summary"]["followup"] == {"local_reextract_pending": 1, "second_reextract_pending": 3,
+                                              "needs_confirmation": 1}
+        assert out["legend"]["followup_state"]["second_reextract_pending"].startswith("2回目の再抽出待ち")
         assert out["legend"]["needs_confirmation"] == (
-            "確認候補: 自動の再抽出（ローカル1回・クラウド1回）の後も、本文に裏付けが見つからない項目"
+            "確認候補: 2回の自動再抽出の後も、本文に裏付けが見つからない項目"
             "または緊急度の相違が残る抽出。誤りと確定したものではない")
     finally:
         db.close()
@@ -423,7 +423,7 @@ def test_qc_view_reads_the_durable_cloud_attempt_record_of_the_body(tmp_path):
             view.close()
         rows = {i["message_id"]: (i["qc_attempts"], i["needs_confirmation"], i["followup_state"])
                 for i in out["items"] if i["message_id"] in (7, 8, 9)}
-        assert rows == {7: (1, True, "needs_confirmation"), 8: (1, False, "cloud_reextract_pending"),
+        assert rows == {7: (1, True, "needs_confirmation"), 8: (1, False, "second_reextract_pending"),
                         9: (1, True, "needs_confirmation")}
     finally:
         db.close()

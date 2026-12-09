@@ -17,7 +17,7 @@
 | 推論版と全件再処理 | [inference_version](../../mcs/core/inference_version.py)が推論版を定義し、既存workerが保存済み対象を有限件ずつ列挙 | [semantic_drain](../../mcs/semantic/semantic_drain.py)が既存の予約・進捗で各段階の現行性を確認。原文消失や保留を成功へ変換しない |
 | 時系列と現在状態の投影 | [patient_context_projection](../../mcs/patients/patient_context_projection.py)が根拠付きfactと依存喪失の記録を受け取る | 通信・DB書込みを行わない判断処理。保存と公開はcontext刷新・rollupの各所有者が行う |
 | 根拠が失われた場合の保全 | [inference_dependency_loss](../../mcs/core/inference_dependency_loss.py)が原文・派生物の破棄前に依存を捕捉 | 呼出元の既存transactionで、本文・引用・用量を含まない記録を保存。読取りでは現在状態への誤昇格を防ぎ、削除された原典の代わりに使わない |
-| 任意の意味チェック・抽出監査 | [semantic_jev](../../mcs/semantic/semantic_jev.py)が固定Jevモデルの通信・応答契約を所有 | drainのscope・予算・pause・回路と、各評価/QCの根拠検証を通して結果を保存 |
+| 任意の意味チェック・抽出監査 | [semantic_jev](../../mcs/semantic/semantic_jev.py)が固定Jevモデルの通信・応答契約を所有し、[semantic_local_jev](../../mcs/semantic/semantic_local_jev.py)が同じ設問・応答検証のローカルopt-in実装を持つ | drainのscope・予算・pause・回路と、各評価/QCの根拠検証を通して結果を保存。外部Jev固有の認証・日次予算・回路はTypeSafeへの送信にだけ適用する |
 
 共通のローカル通信は[local_llm](../../mcs/llm/transport/local_llm.py)、
 短命子プロセスによるHTTPの期限・kill/reap・環境隔離・応答上限は
@@ -39,7 +39,7 @@
 共有brokerは `config.json` の `local_llm.admission: true`（または従来の環境変数 `MCS_LLM_ADMISSION`）によるopt-inです。
 受付を再開する`open_epoch`の呼出元が本番コードにまだないため、有効にすると全推論が待機したままになります。
 それまでは`mcs_setup check`が有効化をエラーとして報告します。
-[llm_admission.DEFAULT_ROUTES](../../mcs/llm/admission/llm_admission.py)では、MCSのextract・semantic・QC・benchは
+[llm_admission.DEFAULT_ROUTES](../../mcs/llm/admission/llm_admission.py)では、MCSのextract・semantic・患者コンテキスト・QC・benchは
 `BACKLOG`、Hermes対話等は`RT`へ束縛されます。レーン1という名前からbrokerの`RT`や有効状態を推測しません。
 送信後のtimeoutや`unknown`はbackendの終了証拠と区別し、permitを無条件に再利用しません。
 
@@ -69,12 +69,12 @@ schemaの正本は[extract_schema](../../mcs/extract/llm/extract_schema.py)で�
 
 ## Jevと評価の境界
 
-通常の意味チェック・監査は`semantic.mode`、認証、scope、日次予算等を満たした場合に呼び出します。
-`semantic.extract_qc="annotate"`は抽出結果へ注記し、裏付け不足等の後続再抽出はローカル1回に制限します。
-その結果の再監査でも指摘が残る投稿は、保存済み投稿の再抽出の再開期間中だけ、既存の`reextract`経路と
-その送信条件（費用上限・停止・施設の確認・scope・履歴範囲・`held_prior`・QCの60日範囲）でクラウド1回を加えます。
-上限はAPI要求1回ではなく本文（`content_hash`）1つにつき1回で、分割chunkと修正要求も同じ1回に含まれます。
-2回目は有料の要求（chunk・修正要求）ごとに、その送信予約と同じtransaction（`usage_reserver`の`on_reserved_tx`）で`extract_cloud_attempt_v1`（`state:"open"`、監査された抽出のid・source revision・契約・`reservation_id`を束縛）を記録し、その記録を含めて2回目の条件（`_qc_cloud_followup_sql`: 最新の監査が1回目の結果を指摘し続け、人の誤り報告がなく、本文が送信済みでない）・現在の本文hash・QCの60日範囲・契約の一致を満たさなければ予約ごと取り消します。
+通常の意味チェック・監査は`semantic.mode`とscopeを満たした場合に呼び出します。既定の`semantic.judge=jev`では認証・施設の確認・日次予算等も条件です。`semantic.judge=local`は同じ設問形と応答検証をローカルLLMで行うopt-inで、TypeSafeへは送らず、実モデルでのJev同等性が確認されるまで既定ではありません。
+`semantic.extract_qc="annotate"`は抽出結果へ注記し、裏付け不足等の後続再抽出は1回目をローカル1回行います。
+その結果の再監査でも指摘が残る投稿は、処理先に関係ない共通の段で2回目の自動再抽出を行います。通常の抽出処理はローカルで行い、保存済み投稿の再抽出の再開期間中だけ、既存の`reextract`経路と
+その送信条件（費用上限・停止・施設の確認・scope・履歴範囲・`held_prior`・QCの60日範囲）を満たす場合はクラウドでも行えます。
+クラウドへ送る場合の上限はAPI要求1回ではなく本文（`content_hash`）1つにつき1回で、分割chunkと修正要求も同じ1回に含まれます。通常の再抽出としてその本文をクラウドへ送ったことがある場合は2回目をクラウドへは送らず、共通の段でローカルが行います。
+2回目をクラウドへ送る場合は有料の要求（chunk・修正要求）ごとに、その送信予約と同じtransaction（`usage_reserver`の`on_reserved_tx`）で`extract_cloud_attempt_v1`（`state:"open"`、監査された抽出のid・source revision・契約・`reservation_id`を束縛）を記録し、その記録を含めて2回目の条件（`_qc_cloud_followup_sql`: 最新の監査が1回目の結果を指摘し続け、人の誤り報告がなく、本文のクラウド送信枠が残っている）・現在の本文hash・QCの60日範囲・契約の一致を満たさなければ予約ごと取り消します。
 保留（`held_prior`）・error retry等のレーンの他の条件はselectionとclaimの`cloud_lane_sql`だけが判定し、予約ごとには再判定しません（列は`_selection_sql`の計算列で、予約のtransactionへ持ち込むと選択の問い合わせ全体を繰り返すため）。
 最初の予約の前に上限等で止まった場合は記録が残らず、次の機会にはそのときの選択で始めます。
 採用・保留は抽出の書込みと同じtransactionで、送信後の既知の失敗（`cloud_validation_failed`等）は単独で`state:"closed"`を追記します（開いた記録がない2回目は閉じません）。
@@ -93,9 +93,9 @@ pinしないunitの送信先の選択は従来どおりです。ただし`provid
 本文が同じ記録が1つでもあれば（開いた回は同じ抽出・同じrevisionのときだけ続行）、記録が`reservation_id`で指さない`reextract`送信予約（記録を残さない送信。予約した時点の本文がいまの本文だったもの、つまり本文をA→B→Aと戻した場合の以前のAの期間の予約を含む）とともに送信済みとみなします（`cloud_attempt_spent_sql`、claim時も`cloud_lane_sql`を再適用）。
 投稿者名等だけのsource更新は本文を変えないので再送しません。
 現在の世代で`qc_fix`を持つ投稿は通常の再抽出として送りません。人の報告と世代更新の再抽出は対象外です。
-`meta.qc_fix.attempt`は採用した2回目だけ`2`を記録し、記録のない既存の`qc_fix`は1回目として扱います。
-送信後の失敗はローカルで再実行せず、抽出を書き直さないので現在の監査がその抽出を指したまま残り、`mcs view qc`の確認候補に出します。
-コードの既定モデルは`jev-1.14.0`で、応答モデル不一致を拒否します。使うモデルは`semantic_jev.resolve_model`が`semantic.model`から1か所で決め、Jevへの要求・`policy_fingerprint`（したがって`execution_generation`）・`candidate_fingerprint`・手動の診断（`live_client`の既定）・成果物と利用記録の`model`がその値（`semantic_jev.model_in_use(scfg)`）を使います。`semantic.model`がない、既定と同じ、または以前の版が固定していたID（`JEV_RETIRED_PINS`）なら既定を使い、別の固定版ID（`jev-X.Y.Z`）ならその版を使います。`latest`などの別名や形式の違うIDは設定誤りとして意味解析を止めます。モデルは自動で切り替えません（AT-064）。`mcs_setup.py check`は1日1回までJevのモデル一覧を取得して（日次上限に数えます。`jev_available`の条件を予約後の送信直前にも確かめます）、使用中より新しい固定版を「情報」に表示します。一覧が固定版IDを返すことは未確認の提供元仕様なので、固定版IDがない・取得失敗のときは「確認できませんでした」と表示します。切替は`mcs_setup.py jev-model --to <版> --confirm-human --reason`だけで、合成データの検出確認（`semantic_bench.detection_probe`）に合格したときに、前提（変更前の版）と変更後の版を持つ承認記録`ops.jev_model_set`を先にcommitし、その後で`config_edit.apply`が設定を保存します（`external_transfer`と同じ順）。保存できなかった承認記録は同じ`command_id`の再実行（`replay_tx`）が、最新の切替記録で設定がまだ変更前の版のときだけ保存します。`fact_source=canonical`の間は切り替えません。切り替えると`policy_fingerprint`が変わり、完了済みの意味解析が新しいモデルで再投入されます。患者情報の照合の質問キーはコードの既定の名前で計画し、使うモデルは評価方針（`policy_fingerprint`）が結び付けます。`bundle_fingerprint`は本文と文脈の識別子で、`model`引数は既定のままです（モデルは`policy_fingerprint`が区別します）。抽出監査は旧モデルの結果を抽出が変わるまで有効とし、新しい監査から新モデルを使います。
+`meta.qc_fix.attempt`はローカル・クラウドどちらの2回目でも`2`を記録し、記録のない既存の`qc_fix`は1回目として扱います。ローカルの2回目が失敗した場合も、従来の1回目と同じく監査された抽出へ`attempt:2`・`applied:false`を記録して確定します。
+クラウドの2回目で送信後に失敗した場合はローカルで再実行せず、抽出を書き直さないので現在の監査がその抽出を指したまま残り、終了した`extract_cloud_attempt_v1`を証拠に`mcs view qc`の確認候補に出します。
+コードの既定の外部Jevモデルは`jev-1.14.0`で、応答モデル不一致を拒否します。使う外部モデルは`semantic_jev.resolve_model`が`semantic.model`から1か所で決め、Jevへの要求・`policy_fingerprint`（したがって`execution_generation`）・`candidate_fingerprint`・手動の診断（`live_client`の既定）・成果物と利用記録の`model`がその値（`semantic_jev.model_in_use(scfg)`）を使います。`semantic.judge=local`では`model_in_use`が`local-jev/`にローカルモデル名を連ねた識別値を返し、外部Jevの成果物と混ぜません。`semantic.model`がない、既定と同じ、または以前の版が固定していたID（`JEV_RETIRED_PINS`）なら既定を使い、別の固定版ID（`jev-X.Y.Z`）ならその版を使います。`latest`などの別名や形式の違うIDは設定誤りとして意味解析を止めます。モデルは自動で切り替えません（AT-064）。`mcs_setup.py check`は外部Jevを使う設定では1日1回までJevのモデル一覧を取得して（日次上限に数えます。`jev_available`の条件を予約後の送信直前にも確かめます。`semantic.judge=local`では取得しません）、使用中より新しい固定版を「情報」に表示します。一覧が固定版IDを返すことは未確認の提供元仕様なので、固定版IDがない・取得失敗のときは「確認できませんでした」と表示します。切替は`mcs_setup.py jev-model --to <版> --confirm-human --reason`だけで、合成データの検出確認（`semantic_bench.detection_probe`）に合格したときに、前提（変更前の版）と変更後の版を持つ承認記録`ops.jev_model_set`を先にcommitし、その後で`config_edit.apply`が設定を保存します（`external_transfer`と同じ順）。保存できなかった承認記録は同じ`command_id`の再実行（`replay_tx`）が、最新の切替記録で設定がまだ変更前の版のときだけ保存します。`fact_source=canonical`の間は切り替えません。切り替えると`policy_fingerprint`が変わり、完了済みの意味解析が新しいモデルで再投入されます。患者情報の照合の質問キーはコードの既定の名前で計画し、使うモデルは評価方針（`policy_fingerprint`）が結び付けます。`bundle_fingerprint`は本文と文脈の識別子で、`model`引数は既定のままです（モデルは`policy_fingerprint`が区別します）。抽出監査は旧モデルの結果を抽出が変わるまで有効とし、新しい監査から新モデルを使います。
 429/5xx/transportのretryはjobの残予算内、401/403はretryしません。
 
 評価CLIには、通常のmodeとは別に実LLM/Jevを呼ぶ入口もあります。

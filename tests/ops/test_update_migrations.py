@@ -117,6 +117,109 @@ def test_provider_initial_migration_keeps_raw_values_and_split_noop(tmp_path, mo
     assert not (tmp_path / '.env').exists()
 
 
+def _budget_legacy_root(tmp_path, monkeypatch, total_daily, total_monthly, budgets):
+    _provider_root(tmp_path, monkeypatch)
+    path = tmp_path / 'config.json'
+    config = json.loads(path.read_text())
+    cloud = config['cloud_llm']
+    cloud['daily_cost_limit_usd'] = total_daily
+    cloud['monthly_cost_limit_usd'] = total_monthly
+    cloud['provider_budgets'] = budgets
+    put(path, config)
+    assert update_migrations.migrate_provider_settings(tmp_path) is True
+    return config
+
+
+def _stored_cloud_budgets(tmp_path):
+    config = json.loads((tmp_path / 'config.json').read_text())
+    providers = config['provider_settings']
+    return (config['cloud_llm'], {name: providers[name].get('budget') for name in ('anthropic', 'openai')})
+
+
+def _settings_bytes(tmp_path):
+    paths = [tmp_path / 'config.json', tmp_path / 'data' / '.provider-settings-authority.json']
+    return [(path.read_bytes(), path.stat().st_ino) for path in paths]
+
+
+def _old_budgets():
+    return {name: {'daily_cost_limit_usd': 40, 'monthly_cost_limit_usd': 175}
+            for name in ('anthropic', 'openai')}
+
+
+def test_cloud_budget_migration_moves_exact_old_defaults(tmp_path, monkeypatch):
+    _budget_legacy_root(tmp_path, monkeypatch, 80, 350, _old_budgets())
+    assert update_migrations.migrate_cloud_budget_defaults(tmp_path) is True
+    cloud, budgets = _stored_cloud_budgets(tmp_path)
+    assert (cloud['daily_cost_limit_usd'], cloud['monthly_cost_limit_usd']) == (40, 360)
+    assert budgets == {name: {'daily_cost_limit_usd': 20, 'monthly_cost_limit_usd': 180}
+                       for name in ('anthropic', 'openai')}
+    record = provider_settings.change_records(tmp_path, 5)['records'][0]
+    assert record['origin'] == 'update_migration'
+    assert set(record['changed']) == {
+        'cloud_llm.daily_cost_limit_usd', 'cloud_llm.monthly_cost_limit_usd',
+        *(f'cloud_llm.provider_budgets.{name}.{field}' for name in ('anthropic', 'openai')
+          for field in ('daily_cost_limit_usd', 'monthly_cost_limit_usd'))}
+
+
+def test_cloud_budget_migration_keeps_custom_values(tmp_path, monkeypatch):
+    custom = {'anthropic': {'daily_cost_limit_usd': 30, 'monthly_cost_limit_usd': 170},
+              'openai': {'daily_cost_limit_usd': 30, 'monthly_cost_limit_usd': 180}}
+    _budget_legacy_root(tmp_path, monkeypatch, 70, 400, custom)
+    before = _settings_bytes(tmp_path)
+    assert update_migrations.migrate_cloud_budget_defaults(tmp_path) is False
+    assert _settings_bytes(tmp_path) == before
+    assert _stored_cloud_budgets(tmp_path)[1] == custom
+
+
+def test_cloud_budget_migration_moves_only_matching_values(tmp_path, monkeypatch):
+    mixed = {'anthropic': {'daily_cost_limit_usd': 40, 'monthly_cost_limit_usd': 175},
+             'openai': {'daily_cost_limit_usd': 10, 'monthly_cost_limit_usd': 174}}
+    _budget_legacy_root(tmp_path, monkeypatch, 80, 400, mixed)
+    assert update_migrations.migrate_cloud_budget_defaults(tmp_path) is True
+    cloud, budgets = _stored_cloud_budgets(tmp_path)
+    assert (cloud['daily_cost_limit_usd'], cloud['monthly_cost_limit_usd']) == (40, 400)
+    assert budgets == {'anthropic': {'daily_cost_limit_usd': 20, 'monthly_cost_limit_usd': 180},
+                       'openai': {'daily_cost_limit_usd': 10, 'monthly_cost_limit_usd': 174}}
+
+
+def test_cloud_budget_migration_declines_a_result_rejected_by_validation(tmp_path, monkeypatch):
+    _budget_legacy_root(tmp_path, monkeypatch, 80, 355, _old_budgets())
+    before = _settings_bytes(tmp_path)
+    assert update_migrations.migrate_cloud_budget_defaults(tmp_path) is False
+    assert _settings_bytes(tmp_path) == before
+    cloud, budgets = _stored_cloud_budgets(tmp_path)
+    assert (cloud['daily_cost_limit_usd'], cloud['monthly_cost_limit_usd']) == (80, 355)
+    assert budgets == _old_budgets()
+
+
+def test_cloud_budget_migration_is_idempotent(tmp_path, monkeypatch):
+    _budget_legacy_root(tmp_path, monkeypatch, 80, 350, _old_budgets())
+    assert update_migrations.migrate_cloud_budget_defaults(tmp_path) is True
+    before = _settings_bytes(tmp_path)
+    assert update_migrations.migrate_cloud_budget_defaults(tmp_path) is False
+    assert _settings_bytes(tmp_path) == before
+
+
+def test_cloud_budget_migration_leaves_a_non_single_layout_untouched(tmp_path, monkeypatch):
+    _provider_root(tmp_path, monkeypatch)
+    path = tmp_path / 'config.json'
+    config = json.loads(path.read_text())
+    cloud = config['cloud_llm']
+    cloud['daily_cost_limit_usd'] = 80
+    cloud['monthly_cost_limit_usd'] = 350
+    cloud['provider_budgets'] = _old_budgets()
+    put(path, config)
+    before = path.read_bytes(), path.stat().st_ino
+    assert update_migrations.migrate_cloud_budget_defaults(tmp_path) is False
+    assert (path.read_bytes(), path.stat().st_ino) == before
+    assert not (tmp_path / 'data' / '.provider-settings-authority.json').exists()
+
+
+def test_cloud_budget_migration_refuses_unreadable_settings(tmp_path):
+    with pytest.raises(update_migrations.MigrationError, match='cloud_budget_defaults_unverified'):
+        update_migrations.migrate_cloud_budget_defaults(tmp_path)
+
+
 @pytest.mark.parametrize('damage', ['pending', 'authority_missing', 'config_missing'])
 def test_provider_initial_migration_refuses_unverified_state(tmp_path, monkeypatch, damage):
     _provider_root(tmp_path, monkeypatch)

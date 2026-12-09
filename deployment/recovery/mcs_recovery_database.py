@@ -91,7 +91,7 @@ def _mark_restored(backup_path, phase="restored", report_id=None):
     until its journal-vs-DB reconcile consumes this. Written BEFORE
     the file swap (a crash between replace and write must not leave
     senders running against a rewound DB; a stale marker is harmless).
-    Duplicated from notify_cards.mark_restored because this script
+    Duplicated from notify_spool.mark_restored because this script
     must keep working when the repo's own modules are broken.
     phase='awaiting_consent' holds sends while the schema-bump DB
     replace waits on a bound ops.restore_approve receipt."""

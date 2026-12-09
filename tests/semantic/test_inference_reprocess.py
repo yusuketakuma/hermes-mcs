@@ -2018,6 +2018,65 @@ def test_drain_caps_repair_evaluations_at_one_per_pass(store, monkeypatch):
         assert json.loads(row['payload'])['execution_generation'] == 'f' * 64
 
 
+def test_paused_repair_defers_row_so_remaining_stale_jobs_are_evaluated(store, monkeypatch):
+    """A paused/excluded repair still leaves its row with a timed defer;
+    later passes can then spend the one repair evaluation on the next
+    stale root instead of selecting the same paused root forever."""
+    from semantic_testkit import _FakeJev
+    _patient(store, 2)
+    for mid in (1, 2, 3):
+        _save(store, mid, pid=2)
+    _save(store, 4)
+    _wait_bulk(store)
+    stale_ids = [_stale_contract(store, mid, pid=2) for mid in (1, 2, 3)]
+    store.artifact_add('semantic_control', 'paused', project_id=2)
+    repair_calls = []
+    real_reprocess = drain.reprocess_job
+
+    def spy(*args, **kwargs):
+        repair_calls.append(args[2]['job_id'] if len(args) > 2 else None)
+        return real_reprocess(*args, **kwargs)
+
+    monkeypatch.setattr(drain, 'reprocess_job', spy)
+
+    def fake_process(ledger, scfg, job, *args, **kwargs):
+        assert runtime.transition(
+            ledger, runtime.JobToken.from_row(job), 'done')
+        return 'done'
+
+    monkeypatch.setattr(drain, '_process_job', fake_process)
+
+    def pass_once():
+        result = {'errors': []}
+        drain.run_due(store, _cfg(loop_mode='off'), result,
+                      time.monotonic() + 300, jev_client=_FakeJev(),
+                      llm_fn=lambda *a, **kw: None, max_jobs=8)
+        return result
+
+    first = pass_once()
+    assert len(repair_calls) == 1
+    assert 'semantic: execution_repair_paused' in first['errors']
+    deferred_until = time.time() + 250
+    evaluated = [store.db.execute(
+        'SELECT next_try FROM fetch_jobs WHERE job_id=?',
+        (job_id,)).fetchone()[0] for job_id in stale_ids]
+    assert evaluated[0] > deferred_until
+    assert evaluated[1] < time.time()
+    assert evaluated[2] < time.time()
+
+    second = pass_once()
+    assert len(repair_calls) == 2
+    assert 'semantic: execution_repair_paused' in second['errors']
+    third = pass_once()
+    assert len(repair_calls) == 3
+    assert 'semantic: execution_repair_paused' in third['errors']
+    rows = [store.db.execute(
+        'SELECT state,next_try FROM fetch_jobs WHERE job_id=?',
+        (job_id,)).fetchone() for job_id in stale_ids]
+    assert [row['state'] for row in rows] == ['pending'] * 3
+    assert all(row['next_try'] > deferred_until for row in rows)
+
+
 def test_guard_rejects_malformed_execution_marker(store):
     """The final side-effect guard treats any explicit non-contract
     marker as stale evidence even when its generation matches, while

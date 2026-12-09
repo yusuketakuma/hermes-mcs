@@ -1,11 +1,13 @@
 """Save a worked patient context unit under the run lock after checking again what it relied on."""
 import copy
+import json
 import os
 import semantic_policy
 import cloud_backlog_codes
 import inference_dependency_loss as dependency_loss
 from inference_version import VERSION_KEY
 import patient_context_plan as context_plan
+import patient_context_artifacts as context_artifacts
 import patient_context_quota as context_quota
 import mcs_queries as context_queries
 import patient_context_refresh_state
@@ -19,12 +21,8 @@ from patient_context_refresh_unit import _VALIDATION_FAILURES, _completed_cloud_
 def _quality_save_refusal(db, pid, live_cfg, live_policy, problems, sources, identity, keys, skipped, selected,
                           *, expected=None):
     """The save-time gate that refuses one audited identity, or None while its policy and receipts hold."""
-    import cloud_policy
-    import extract_llm
-    import semantic_jev
     if (problems or not patient_context_quality_receipts._quality_scope_allowed(db, pid, live_cfg, sources)
-            or keys != patient_context_refresh_state._credential_tag(
-                semantic_jev.api_key(), cloud_policy.selected_key(extract_llm.HOME, live_cfg))
+            or keys != patient_context_refresh_state.quality_credential_tag(live_cfg)
             or identity["assessment"] != patient_context_refresh_state._quality_assessment(live_policy)):
         return "save_policy_changed"
     if ((not patient_context_quality_receipts._quality_skip_receipt(db, pid, identity, selected, live_policy["match_threshold"])
@@ -317,6 +315,8 @@ def _recheck_inputs(u):
                  ledger.db, pid, u.generation_claim, now=patient_context_refresh_state.time.time())
              or fresh["source_sig"] != snapshot["source_sig"] or scans_now != u.frozen_scan_sig
              or patient_context_refresh_state._published_version(ledger.db, pid) != u.frozen_ver
+             or (u.rescan and patient_context_refresh_sources._rescan_sig(
+                 ledger.db, pid, context_plan.source_key(u.selected_source)) != u.frozen_rescan_sig)
              or snapshot["contract"].get(VERSION_KEY) != patient_context_refresh_state.CURRENT_VERSION
              or u.selected_source is not None and (selected_now is None
                  or (write_state['occurrence'] if write_state is not None
@@ -356,7 +356,7 @@ def _record_replacements(u):
         ledger.db.rollback()
         return {"status": "deferred", "done": 0, "reason": str(refused),
                 "guard_error": u.guard_error, "cloud_refusal": u.cloud_refusal, **_history_fields(u)}
-    if u.lane == "B" and u.replaced:
+    if u.lane == "B" and u.replaced and not u.rescan:
         # The source's cloud scan cites receipts that are now ended: it can never
         # verify again, and would shadow the local scan once the cloud route returns.
         patient_context_refresh_state._retire_cloud_scan_tx(
@@ -370,7 +370,6 @@ def _save_records(u):
 
     Returns the pass's result after a rollback when the adoption is not proven, else None."""
     import extract_llm
-    import cloud_policy
     ledger, cfg, pid, lane, snapshot, meta, now = u.ledger, u.cfg, u.pid, u.lane, u.snapshot, u.meta, u.now
     failure, deferred_reason, result, saved, source = u.failure, u.deferred_reason, u.result, u.saved, u.source
     adoption_writes = ([0] if lane == "C" and u.source_quality_identity is not None else None)
@@ -424,9 +423,18 @@ def _save_records(u):
         # attempt that started from the original keeps no cursor, and its attempts still count.
         occurrence = ({"source_occurrence_version": 1, "source_occurrence": u.selected_occurrence}
                       if lane == "B" else {})
-        patient_context_refresh_state._replace(ledger, patient_context_refresh_state.SCAN, pid,
-            {**{k: v for k, v in saved.items() if not k.startswith("_")}, **occurrence, **retry},
-            meta, source["message_id"])
+        content = {**{k: v for k, v in saved.items() if not k.startswith("_")}, **occurrence, **retry}
+        if u.rescan:
+            patient_context_refresh_state._invalidate_rescan_tx(
+                ledger, pid, context_plan.source_key(source), keep_signal=u.rescan_signal_key,
+                write_count=adoption_writes)
+            content["rescan_state"] = "held" if retry["held"] or retry["attempts"] >= 5 else "failed"
+            patient_context_refresh_state._write_rescan_scan_tx(
+                ledger, pid, content, meta, source["message_id"], u.rescan_signal_key,
+                write_count=adoption_writes)
+        else:
+            patient_context_refresh_state._replace(ledger, patient_context_refresh_state.SCAN, pid,
+                content, meta, source["message_id"])
     if lane == "C" and chosen and patient_context_refresh_state.quality_state(
             deferred_reason, patient_context_refresh_state.SOURCE_QUALITY) is not None:
         _save_audit_hold(u)
@@ -434,8 +442,8 @@ def _save_records(u):
         if lane == "A":
             proof_changed = _save_overview(u)
         else:
-            proof_changed = True
             checkpoint, adopted_scan = _save_source(u, retry, adoption_writes)
+            proof_changed = not u.rescan or u.rescan_scan[0] == patient_context_refresh_state.SCAN
         if proof_changed:
             ledger.bump_inference_analysis_epoch_tx()
             if adoption_writes is not None:
@@ -443,7 +451,6 @@ def _save_records(u):
     adopted_progress = patient_context_refresh_state._replace(ledger, patient_context_refresh_state.PROGRESS, pid, progress, {},
                                                               write_count=adoption_writes)
     if adoption_writes is not None:
-        import semantic_jev   # the adoption check below reads the key again
         # Candidate QA was completed before the writer lock; allow
         # only the known adoption writes here.
         epoch_row = ledger.db.execute("SELECT job_id,payload FROM fetch_jobs WHERE kind='semantic_sched' "
@@ -452,8 +459,11 @@ def _save_records(u):
             ledger.db, pid, hydrate=False, mid=context_plan.source_key(source), cfg=cfg), None)
         valid_adoption = (
             (tuple(epoch_row) if epoch_row is not None else None) == adoption_epoch
-            and patient_context_refresh_state._adoption_artifact_matches(
-                ledger.db, adopted_scan, patient_context_refresh_state.SCAN, pid, source['message_id'], {**checkpoint, **retry}, meta)
+            and (patient_context_refresh_state._adoption_artifact_matches(
+                    ledger.db, adopted_scan, patient_context_refresh_state.SCAN, pid, source['message_id'], {**checkpoint, **retry}, meta)
+                 if not u.rescan else
+                 patient_context_refresh_state._adoption_artifact_matches(
+                    ledger.db, adopted_scan, u.rescan_scan[0], pid, source['message_id'], u.rescan_scan[1], u.rescan_scan[2]))
             and patient_context_refresh_state._adoption_artifact_matches(
                 ledger.db, adopted_progress, patient_context_refresh_state.PROGRESS, pid, None, progress, {})
             and patient_context_refresh_state._published_version(ledger.db, pid) == adopted_progress
@@ -461,8 +471,7 @@ def _save_records(u):
             and patient_context_refresh_state._digest(patient_context_refresh_sources._source_occurrence(ledger.db, pid, final_source))
                 == patient_context_refresh_state._digest(u.selected_occurrence)
             and patient_context_refresh_state._digest(extract_llm.load_config()) == adoption_cfg
-            and u.source_quality_keys == patient_context_refresh_state._credential_tag(
-                semantic_jev.api_key(), cloud_policy.selected_key(extract_llm.HOME, extract_llm.load_config()))
+            and u.source_quality_keys == patient_context_refresh_state.quality_credential_tag(extract_llm.load_config())
             and patient_context_quality_receipts._quality_scope_allowed(ledger.db, pid, extract_llm.load_config(), [final_source])
             and context_queries.patient_context_scope(ledger.db, pid).get('fetch_reason') not in (
                 'forbidden', 'permission_denied', 'access_revoked')
@@ -527,8 +536,7 @@ def _save_audit_hold(u):
                prior + 1 if saved.get("quality_hold_key") == key and saved.get("quality_state") == quality
                and type(prior) is int and prior >= 0 else 0)
     wait = min(60 * 2 ** min(repeats, 16), patient_context_refresh_state.SUMMARY_QUALITY_WAIT_MAX_S)
-    patient_context_refresh_state._replace(ledger, patient_context_refresh_state.SCAN, pid,
-        {**{k: v for k, v in saved.items() if not k.startswith("_") and k not in _AUDIT_HOLD_DROPPED},
+    content = {**{k: v for k, v in saved.items() if not k.startswith("_") and k not in _AUDIT_HOLD_DROPPED},
          "audited": False, "quality_state": quality,
          "quality_refused_sig": (saved["_chunks_sig"] if refused
                                  or patient_context_refresh_state.quality_refused(quality) else None),
@@ -536,8 +544,14 @@ def _save_audit_hold(u):
          "quality_repeats": repeats,
          "quality_reask_at": (u.source_quality_reask_at
                               if quality == "unknown" and u.source_quality_unknown_held else None),
-         "next_try": u.now + (0 if quality == "pending" else wait)},
-        u.meta, source["message_id"])
+         "next_try": u.now + (0 if quality == "pending" else wait)}
+    if u.rescan:
+        content["rescan_state"] = "held" if patient_context_refresh_state.quality_refused(quality) else "complete"
+        patient_context_refresh_state._write_rescan_scan_tx(
+            ledger, pid, content, u.meta, source["message_id"], u.rescan_signal_key)
+    else:
+        patient_context_refresh_state._replace(ledger, patient_context_refresh_state.SCAN, pid,
+            content, u.meta, source["message_id"])
 
 
 def _save_overview(u):
@@ -582,12 +596,215 @@ def _save_overview(u):
     return proof_changed
 
 
+def _active_scan_row(db, pid, source, route):
+    """The selected live active scan row of one source, including its artifact id."""
+    key = context_plan.source_key(source)
+    rows = []
+    for artifact_id, message_id, raw_doc, raw_meta in db.execute(
+            "SELECT artifact_id,message_id,content,meta FROM artifacts WHERE kind=? AND project_id=? AND "
+            + patient_context_refresh_state.current_meta_pred("meta", target=patient_context_refresh_state.CURRENT_VERSION)
+            + " AND COALESCE(json_extract(CASE WHEN json_valid(meta) THEN meta END,'$.invalidated'),0)=0 "
+            "ORDER BY artifact_id", (patient_context_refresh_state.SCAN, pid)):
+        doc, meta = patient_context_refresh_state.loads_dict(raw_doc) or {}, patient_context_refresh_state.loads_dict(raw_meta) or {}
+        row_key = meta.get("source_key", message_id if message_id is not None else 0)
+        if (row_key == key and meta.get("source_sig") == context_plan.source_signature(source)
+                and patient_context_refresh_sources._scan_row_accepts(route, doc, meta)):
+            rows.append((artifact_id, doc, meta))
+    return patient_context_refresh_sources._select_scan_row(rows)
+
+
+def _rescan_content(result, retry, state):
+    """The hidden scan checkpoint content of one rescan outcome."""
+    checkpoint = {key: value for key, value in result.items() if not key.startswith("_")}
+    checkpoint["facts"] = result.get("facts", [])[:context_plan.MAX_SOURCE_FACTS]
+    return {**checkpoint, **retry, "rescan_state": state}
+
+
+def _hidden_chunk_spans(hidden_chunks):
+    """Complete unit spans of hidden chunk rows, or None when one unit is malformed or partial."""
+    units = {}
+    for _, content, row_meta in hidden_chunks:
+        chunk = json.loads(content)
+        span, part, count = chunk.get("chunk_span"), chunk.get("part"), chunk.get("parts")
+        unit_key = row_meta.get("unit_key")
+        if (not isinstance(span, list) or len(span) != 2 or any(type(n) is not int for n in span)
+                or type(part) is not int or type(count) is not int or not 0 <= part < count
+                or not isinstance(unit_key, str)):
+            return None
+        unit = units.setdefault(unit_key, {"span": span, "count": count, "seen": set(), "valid": True})
+        unit["valid"] &= unit["span"] == span and unit["count"] == count and part not in unit["seen"]
+        unit["seen"].add(part)
+    spans = []
+    for unit in units.values():
+        if not unit["valid"] or len(unit["seen"]) != unit["count"]:
+            return None
+        spans.append(unit["span"])
+    return spans
+
+
+def _promote_rescan_tx(u, checkpoint, adoption_writes):
+    """Promote an audited hidden rescan atomically when it strictly reduces dropped items.
+
+    Returns ``(scan_artifact_id, scan_kind, scan_content, scan_meta, promoted)``."""
+    import inference_dependency_loss as dependency_loss
+    ledger, pid, source, result = u.ledger, u.pid, u.source, u.result
+    key = context_plan.source_key(source)
+    active_row = _active_scan_row(ledger.db, pid, source, u.snapshot["route"])
+    active_doc, active_meta = (active_row[1], active_row[2]) if active_row is not None else ({}, {})
+    active_scan = {**active_doc, "_source_meta": active_meta}
+    active_dropped = patient_context_refresh_sources._scan_dropped(active_scan)
+    new_dropped = patient_context_refresh_sources._scan_dropped(result)
+    base_matches = (active_row is not None
+                    and patient_context_refresh_state._digest(active_doc.get("source_occurrence"))
+                        == patient_context_refresh_state._digest(result.get("source_occurrence")))
+    hidden_meta = patient_context_refresh_state._artifact_meta(
+        patient_context_refresh_state.SCAN_RESCAN,
+        {**u.meta, "rescan_signal_key": u.rescan_signal_key}, source["message_id"])
+    if checkpoint.get("audited") is not True or checkpoint.get("source_quality_state") == "skipped":
+        content = {**checkpoint, "rescan_state": "held"}
+        artifact_id = patient_context_refresh_state._write_rescan_scan_tx(
+            ledger, pid, content, u.meta, source["message_id"], u.rescan_signal_key,
+            write_count=adoption_writes)
+        return artifact_id, patient_context_refresh_state.SCAN_RESCAN, content, hidden_meta, False
+    if not base_matches or not active_dropped or not new_dropped < active_dropped:
+        content = {**checkpoint, "rescan_state": "not_promoted"}
+        artifact_id = patient_context_refresh_state._write_rescan_scan_tx(
+            ledger, pid, content, u.meta, source["message_id"], u.rescan_signal_key,
+            write_count=adoption_writes)
+        return artifact_id, patient_context_refresh_state.SCAN_RESCAN, content, hidden_meta, False
+
+    scan_meta = dict(active_meta)
+    scan_content = dict(active_doc)
+    old_chunks = context_artifacts.original_rows(
+        ledger.db, pid, key, scan_meta, scan_content, body_size=source.get("body_length"), current_only=True)
+    if active_doc.get("accepted_candidate_ref") is not None:
+        active_chunks_sig = active_doc["accepted_candidate_ref"].get("chunks_sig")
+    else:
+        active_chunks_sig = patient_context_refresh_state._digest(sorted(
+            patient_context_refresh_state._digest([
+                (context_artifacts.decode_document(row["meta"], metadata=True) or {}).get("chunk_key"), row["content"]])
+            for row in old_chunks))
+    if result.get("base_chunks_sig") != active_chunks_sig:
+        content = {**checkpoint, "rescan_state": "not_promoted"}
+        artifact_id = patient_context_refresh_state._write_rescan_scan_tx(
+            ledger, pid, content, u.meta, source["message_id"], u.rescan_signal_key,
+            write_count=adoption_writes)
+        return artifact_id, patient_context_refresh_state.SCAN_RESCAN, content, hidden_meta, False
+    old_chunk_ids = [row["artifact_id"] for row in old_chunks]
+    loss_snapshot = dependency_loss.capture_tx(
+        ledger.db, pid, source["message_id"], artifact_ids=old_chunk_ids,
+        **({"source_key": key} if isinstance(key, str) else {})) if old_chunk_ids else None
+    writes_before = ledger.db.total_changes
+    cur = ledger.db.execute(
+        "UPDATE artifacts SET meta=json_set(meta,'$.invalidated',json('true')) WHERE artifact_id=?",
+        (active_row[0],))
+    if cur.rowcount != 1:
+        raise ValueError("patient_context_source_adoption_changed")
+    if old_chunk_ids:
+        cur = ledger.db.execute(
+            "UPDATE artifacts SET meta=json_set(meta,'$.invalidated',json('true')) "
+            "WHERE artifact_id IN (SELECT value FROM json_each(?))", (json.dumps(old_chunk_ids),))
+        if cur.rowcount != len(old_chunk_ids):
+            raise ValueError("patient_context_source_adoption_changed")
+    if adoption_writes is not None:
+        adoption_writes[0] += ledger.db.total_changes - writes_before
+
+    hidden_chunks = patient_context_refresh_sources._rescan_chunk_entries(ledger.db, pid, source, result)
+    spans = _hidden_chunk_spans(hidden_chunks)
+    if not hidden_chunks or spans is None or not context_plan.ranges_complete(spans, source.get("body_length", 0)):
+        raise ValueError("patient_context_chunk_proof_invalid")
+    replacement_ids = []
+    writes_before = ledger.db.total_changes
+    for _, content, raw_meta in hidden_chunks:
+        chunk_meta = {key2: value for key2, value in raw_meta.items() if key2 != "rescan_signal_key"}
+        replacement_ids.append(ledger.artifact_add_tx(
+            patient_context_refresh_state.CHUNK, content, project_id=pid,
+            message_id=None if source["message_id"] == 0 else source["message_id"],
+            model=chunk_meta.get("model", ""), meta=chunk_meta))
+    if loss_snapshot is not None:
+        dependency_loss.record_tx(ledger.db, loss_snapshot, replacement_ids=replacement_ids)
+    if adoption_writes is not None:
+        adoption_writes[0] += ledger.db.total_changes - writes_before
+
+    scan_content_out = {key2: value for key2, value in checkpoint.items()
+                        if key2 not in ("rescan_state", "base_chunks_sig", "base_dropped")}
+    scan_meta_out = patient_context_refresh_state._artifact_meta(
+        patient_context_refresh_state.SCAN, u.meta, source["message_id"])
+    writes_before = ledger.db.total_changes
+    scan_id = ledger.artifact_add_tx(
+        patient_context_refresh_state.SCAN, json.dumps(scan_content_out, ensure_ascii=False),
+        project_id=pid, message_id=None if source["message_id"] == 0 else source["message_id"],
+        model=scan_meta_out.get("model", ""), meta=scan_meta_out)
+    if adoption_writes is not None:
+        adoption_writes[0] += ledger.db.total_changes - writes_before
+
+    writes_before = ledger.db.total_changes
+    hidden_content = {**checkpoint, "rescan_state": "promoted"}
+    patient_context_refresh_state._write_rescan_scan_tx(
+        ledger, pid, hidden_content, u.meta, source["message_id"], u.rescan_signal_key)
+    ledger.db.execute(
+        "UPDATE artifacts SET meta=json_set(meta,'$.invalidated',json('true')) "
+        "WHERE kind=? AND project_id=? AND COALESCE(json_extract(meta,'$.rescan_signal_key'),'')=? "
+        "AND json_extract(meta,'$.invalidated') IS NOT 1",
+        (patient_context_refresh_state.CHUNK_RESCAN, pid, u.rescan_signal_key))
+    if adoption_writes is not None:
+        adoption_writes[0] += ledger.db.total_changes - writes_before
+    u.promoted_chunk_ids = replacement_ids
+    return scan_id, patient_context_refresh_state.SCAN, scan_content_out, scan_meta_out, True
+
+
+def _save_rescan_source(u, retry, adoption_writes):
+    """Write a hidden rescan outcome; only a strictly improved audited scan becomes active."""
+    ledger, pid, lane, meta, result, source, progress = (
+        u.ledger, u.pid, u.lane, u.meta, u.result, u.source, u.progress)
+    if "source_occurrence" in result:
+        meta.update(source_occurrence_version=1, source_occurrence=result["source_occurrence"],
+                    source_binding=result["source_occurrence"]["source_binding"])
+    patient_context_refresh_state._invalidate_rescan_tx(
+        ledger, pid, context_plan.source_key(source),
+        keep_signal=None if u.rescan_restart else u.rescan_signal_key,
+        write_count=adoption_writes)
+    if lane == "B" and result.get("chunk_span") is not None:
+        patient_context_refresh_state._save_rescan_chunk_tx(
+            ledger, pid, source["message_id"], context_plan.source_key(source),
+            result["chunk_span"], result["facts"], meta, u.rescan_signal_key,
+            write_count=adoption_writes)
+    state = ("complete" if result.get("complete") else "scanning") if lane == "B" else "audited"
+    checkpoint = _rescan_content(result, retry, state)
+    for key in ("base_chunks_sig", "base_dropped"):
+        if key in u.saved:
+            checkpoint[key] = u.saved[key]
+    if lane == "B":
+        scan_id = patient_context_refresh_state._write_rescan_scan_tx(
+            ledger, pid, checkpoint, meta, source["message_id"], u.rescan_signal_key,
+            write_count=adoption_writes)
+        scan_kind, scan_content, scan_meta, promoted = (
+            patient_context_refresh_state.SCAN_RESCAN, checkpoint,
+            patient_context_refresh_state._artifact_meta(patient_context_refresh_state.SCAN_RESCAN,
+                {**meta, "rescan_signal_key": u.rescan_signal_key}, source["message_id"]), False)
+    else:
+        scan_id, scan_kind, scan_content, scan_meta, promoted = _promote_rescan_tx(
+            u, checkpoint, adoption_writes)
+    u.rescan_scan = (scan_kind, scan_content, scan_meta)
+    if lane == "C" and promoted:
+        if source["source"] == "attachment_ocr" or source["source"] == "karte_summary" and source.get("historical"):
+            prior_support = dependency_loss.capture_tx(ledger.db, pid, 0,
+                source_key=context_plan.source_key(source), artifact_ids=u.promoted_chunk_ids)
+            written = dependency_loss.record_tx(ledger.db, prior_support, audited_source=True)
+            if adoption_writes is not None:
+                adoption_writes[0] += written
+        progress["summary_pending"] = True
+    return checkpoint, scan_id
+
+
 def _save_source(u, retry, adoption_writes):
     """Lanes B/C: write the source's checkpoint (and a scanned chunk) and mark new material for the overview.
 
     Returns the checkpoint and the written scan row."""
     ledger, pid, lane, meta, result, saved, source, progress = (
         u.ledger, u.pid, u.lane, u.meta, u.result, u.saved, u.source, u.progress)
+    if u.rescan:
+        return _save_rescan_source(u, retry, adoption_writes)
     if "source_occurrence" in result:
         meta.update(source_occurrence_version=1, source_occurrence=result["source_occurrence"],
                     source_binding=result["source_occurrence"]["source_binding"])

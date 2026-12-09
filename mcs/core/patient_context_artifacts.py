@@ -809,7 +809,8 @@ def verify_source_repair_rows(db, pid, source_key, origin, rows):
             raise ValueError('patient_context_source_repair_invalid')
         bindings = {}
         for (raw,) in db.execute("SELECT meta FROM artifacts WHERE kind=? AND project_id=? "
-                                 "AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.source_key') END=?",
+                                 "AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.source_key') END=? "
+                                 "AND COALESCE(json_extract(meta,'$.invalidated'),0)=0",
                                  (CHUNK, pid, source_key)):
             meta = loads_dict(raw)
             if (not isinstance(meta, dict) or meta.get('source_sig') != origin['source_sig']

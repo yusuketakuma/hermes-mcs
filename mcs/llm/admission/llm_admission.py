@@ -76,6 +76,7 @@ DEFAULT_ROUTES = {
     # maps them to mcs.realtime while owning a physical slot.
     "mcs.extract": "BACKLOG",
     "mcs.semantic": "BACKLOG",
+    "mcs.patient_context": "BACKLOG",
     "mcs.qc": "BACKLOG",
     "mcs.bench": "BACKLOG",
     "mcs.realtime": "RT",

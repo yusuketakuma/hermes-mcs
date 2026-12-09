@@ -72,7 +72,9 @@ def in_use(cfg, root) -> dict | None:
     if errors:
         return None
     key = jev.api_key(root)
-    return {"model": scfg["model"], "key": key, "askable": semantic_policy.jev_available(scfg, key)}
+    askable = (not semantic_policy.local_judge(scfg)
+               and semantic_policy.jev_available(scfg, key))
+    return {"model": scfg["model"], "key": key, "askable": askable}
 
 
 def _still_askable(root, load_config):

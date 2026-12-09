@@ -37,6 +37,7 @@ from extract_llm_qc import (
     _human_flagged_sql,
     _qc_cloud_followup_sql,
     _qc_fixed_sql,
+    _qc_followup_sql,
     _qc_flagged_sql,
     _retry_budget_sql,
     _thin_pending_sql,
@@ -280,7 +281,7 @@ def _selection_sql(db, order: str, adm_sql: str, fresh: bool | None = None,
     return f"""
       SELECT m.message_id, m.project_id, {inference_dependency_loss.SOURCE_BINDING_COLUMNS},
              ({_qc_flagged_sql()}) AS qc_src,
-             {f"({_qc_cloud_followup_sql()})" if cloud_followup else "NULL"} AS qc_cloud,
+             ({_qc_cloud_followup_sql() if cloud_followup else _qc_followup_sql()}) AS qc_cloud,
              ({_thin_pending_sql(db)}) AS thin_src,
              ({_human_flagged_sql()}) AS human_src,
              COALESCE((SELECT MAX(COALESCE(json_extract(e.meta,'$.attempts'),0))
@@ -847,11 +848,8 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
     if cloud_only:
         raw_cfg = load_config()
         cfg = cloud_inference.resolve_cloud_settings(raw_cfg)
-        selection, errors = cloud_profile_contract.resolve_profile(
-            raw_cfg, route="reextract", purpose="backlog", root=HOME, ledger=ledger, ordered=True)
-        if selection is None:
-            selection, errors = cloud_profile_contract.resolve_profile(
-                raw_cfg, route="reextract", purpose="backlog", root=HOME)
+        selection, _errors = cloud_profile_contract.resolve_runtime_profile(
+            raw_cfg, route="reextract", purpose="backlog", root=HOME, ledger=ledger)
         if selection is not None:
             required_contract = cloud_inference.cloud_provider_contract(selection=selection)
         if (cfg["mode"] != "on" or "reextract" not in cfg["routes"]
@@ -868,10 +866,10 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
                 adm_sql += " AND m.project_id " + ("NOT " if exclude else "") + "IN (SELECT value FROM json_each(?))"
                 adm_params.append(json.dumps(cfg[key]))
     # QC-flagged rows keep their current artifact but re-enter pending
-    # for exactly one local feedback re-extract — a meta.qc_fix artifact
-    # (applied or declined) ends the local loop; only the cloud lane's
-    # qc_cloud second attempt (cloud_lane_sql) follows it, and its
-    # attempt-2 marker ends the sequence. Thin artifacts re-pend once
+    # for exactly one first feedback re-extract — a meta.qc_fix artifact
+    # (applied or declined) ends that loop; the shared qc_cloud second
+    # attempt follows it in either lane, and its attempt-2 marker ends
+    # the sequence. Thin artifacts re-pend once
     # under the same settle-or-replace contract (meta.thin_retried).
     # next_try (claim lease and error backoff) is written from
     # time.time(), so it is compared against the same Python clock —

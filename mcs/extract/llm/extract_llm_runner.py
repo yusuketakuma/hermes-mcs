@@ -235,7 +235,8 @@ def run_pending(ledger, limit: int = 20, budget_s: float = 180,
                 background: bool = False, cloud_only: bool = False,
                 prioritize_patients: bool = False, run_lock_fd: int | None = None,
                 approved_first: bool = False, approved_fill: bool = False,
-                approved_adm_ids=_INHERIT_ADM) -> dict:
+                approved_adm_ids=_INHERIT_ADM,
+                lock_deadline: float | None = None) -> dict:
     """Extract up to `limit` pending/stale messages with bounded inference.
     Returns the pass report: at least 'done', 'failed', 'left' (None when
     unknown), 'deferred' and 'carry', plus the counters, defer reasons and
@@ -258,6 +259,9 @@ def run_pending(ledger, limit: int = 20, budget_s: float = 180,
     bounds inference and cloud claim admission; cloud-only selection also
     cooperatively interrupts SQL and receipt checks on a separate reader.
 
+    ``lock_deadline`` bounds only reacquiring a borrowed run lock after a
+    transport; omitted, it is the inference deadline as before.
+
     `batch_k` groups context-free single-chunk rows K-to-a-call — the
     fixed per-call cost (queue wait, spec eval, decode ramp) amortizes
     across the backlog. Rows with thread context, saved chunk
@@ -277,6 +281,8 @@ def run_pending(ledger, limit: int = 20, budget_s: float = 180,
         return {"done": 0, "failed": 0, "left": None, "deferred": 0,
                 "pids": [], "updated": True, "carry": carry or []}
     deadline = time.monotonic() + budget_s
+    if lock_deadline is None:
+        lock_deadline = deadline
     if carry:
         return _settle_retained_pass(ledger, carry, per_write_lock=per_write_lock,
                                      write_wait_s=write_wait_s, deadline=deadline)
@@ -288,7 +294,8 @@ def run_pending(ledger, limit: int = 20, budget_s: float = 180,
         fair_oldest=fair_oldest, allow_cloud=allow_cloud, background=background,
         cloud_only=cloud_only, prioritize_patients=prioritize_patients,
         run_lock_fd=run_lock_fd, approved_first=approved_first,
-        approved_fill=approved_fill, approved_adm_ids=approved_adm_ids).run()
+        approved_fill=approved_fill, approved_adm_ids=approved_adm_ids,
+        lock_deadline=lock_deadline).run()
 
 
 def _settle_retained_pass(ledger, carry, *, per_write_lock, write_wait_s, deadline) -> dict:
@@ -330,9 +337,10 @@ class _ExtractPass:
     def __init__(self, ledger, deadline, *, limit, admitted_ids, per_write_lock, workers, shard,
                  oldest_first, batch_k, vital_policy, write_wait_s, carry, archived_first,
                  fair_oldest, allow_cloud, background, cloud_only, prioritize_patients,
-                 run_lock_fd, approved_first, approved_fill, approved_adm_ids):
+                 run_lock_fd, approved_first, approved_fill, approved_adm_ids, lock_deadline):
         self.ledger = ledger
         self.deadline = deadline
+        self.lock_deadline = lock_deadline
         self.limit = limit
         self.admitted_ids = admitted_ids
         self.per_write_lock = per_write_lock
@@ -1125,13 +1133,15 @@ class _ExtractPass:
                     # A QC-flagged row that failed its feedback re-
                     # extract keeps the audited artifact — re-mint it
                     # with qc_fix so the flag settles instead of
-                    # burning an LLM call every cycle. The cloud second
-                    # attempt never re-stores (cloud_retry).
+                    # burning an LLM call every cycle. A cloud second
+                    # attempt never re-stores (cloud_retry); a local one
+                    # settles with the same attempt-2 evidence.
                     src = self.ledger.db.execute(
                         "SELECT content FROM artifacts WHERE artifact_id=?",
                         (qc["src"],)).fetchone()
                     prior = _prior_extract(self.ledger.db, r)
-                    if (not r.get("qc_cloud") and src is not None and prior is not None
+                    if (not (r.get("qc_cloud") and r.get("_cloud_mode") == "on")
+                            and src is not None and prior is not None
                             and prior["artifact_id"] == qc["src"]
                             and prior["content"] == src["content"]):
                         # these writes are never carried: a skipped one
@@ -1141,7 +1151,7 @@ class _ExtractPass:
                             if held:
                                 _commit_extraction_atomic(
                                     self.ledger, r, src["content"], ctx, None,
-                                    {"qc": qc["qc"], "applied": False}, _rebuild_meta(r, None), (),
+                                    {**_qc_fix(r, qc), "applied": False}, _rebuild_meta(r, None), (),
                                     check_current=False, mark_context=False,
                                     expected_prior=_prior_identity(prior),
                                     adoption_guard=_rebuild_guard(self.ledger, r))
@@ -1460,7 +1470,8 @@ class _ExtractPass:
         try:
             if self.run_lock_fd is not None:
                 _CALL_NOTES.transport_context = functools.partial(
-                    writer_lock.unlocked_transport, self.ledger.db, self.run_lock_fd, deadline=self.deadline)
+                    writer_lock.unlocked_transport, self.ledger.db, self.run_lock_fd,
+                    deadline=self.lock_deadline)
             # Work units preserve selection order: context-bearing, multi-
             # chunk, or checkpointed rows run single; context-free single-
             # chunk bodies batch batch_k-to-a-call so queue wait, spec

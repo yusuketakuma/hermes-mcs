@@ -232,7 +232,9 @@ def apply_local_operation(req):
 
 
 def apply_command(ledger, req, *, cfg=None, data_dir=None):
-    """Receipt-first transaction; exceptions leave the queue input retryable."""
+    """Receipt-first transaction; an exception leaves the queue input in
+    place, and the drain quarantines a deterministic data failure
+    (ValueError and the like) as ``.invalid`` instead of retrying it."""
     if not isinstance(req, dict) or not valid_uuid(req.get("command_id")):
         raise ValueError("bad_command_id")
     digest = payload_hash(req)

@@ -10,7 +10,7 @@ from adapters.common.card_controls import (MENU_LABEL, STAMP_PICKER_LABEL,
 from adapters.common.text import notification_preview
 from notify_render import display_text
 from present_lineworks import card_split, face_block_count
-from adapters.common.provider_assets import PROVIDER_ASSETS
+from adapters.common.provider_assets import with_provider_logos
 from notify_parts import split_body_chunks
 
 SCHEMA = "mcs-card-render/v3"
@@ -203,22 +203,18 @@ def summary_flex(text):
         "type": "bubble", "body": {"type": "box", "layout": "vertical", "contents": nodes}}}
 
 
-def _provider_box(item, quiet=False, display_version=None):
+def _provider_box(item, quiet=False, display_version=None, *, header_view=None):
     """Known public logo icons and shared state marks; no clinical inference."""
     import processing_route
-    states = item["provider_states"]
-    ordered = processing_route.compact_header_parts(item, quiet, display_version)[1]
-    assets = {key: url for key, _name, url in PROVIDER_ASSETS}
+    if header_view is None:
+        header_view = processing_route.compact_header_view(item, quiet, display_version)
     children = []
-    for key in ordered:
-        marks = processing_route.compact_marks(display_version)
-        if states[key] not in marks:
-            continue
-        if key in assets:
-            children.append({"type": "icon", "url": assets[key], "size": "sm"})
-            label = marks[states[key]]
+    for provider in with_provider_logos(header_view.providers):
+        if provider.image_url is not None:
+            children.append({"type": "icon", "url": provider.image_url, "size": "sm"})
+            label = provider.mark
         else:
-            label = "💻 " + marks[states[key]]
+            label = provider.name + " " + provider.mark
         children.append(_text_node(label))
     return {"type": "box", "layout": "baseline", "spacing": "sm", "contents": children} if children else None
 
@@ -259,9 +255,9 @@ def _face_nodes(parts, posts):
                 continue
             flush()
             display_version = parts.get("processing_display_version")
-            fallback = processing_route.compact_header(item, quiet, display_version)
-            box = _provider_box(item, quiet, display_version)
-            prefix = fallback.rsplit(" · ", 1)[0] if box and " · " in fallback else fallback
+            view = processing_route.compact_header_view(item, quiet, display_version)
+            box = _provider_box(item, quiet, display_version, header_view=view)
+            prefix = view.prefix
             if prefix:
                 out.append(_text_node(prefix))
             if box:
@@ -281,8 +277,10 @@ def _face_nodes(parts, posts):
         if item.get("rule") and out:
             out.append(SEPARATOR)
         if item.get("provider_scope") == "header" and parts.get("processing_display_version") in (1, 2, 3, 4):
-            box = _provider_box(item, quiet, parts.get("processing_display_version"))
-            prefix = value.rsplit(" · ", 1)[0] if box and " · " in value else value
+            display_version = parts.get("processing_display_version")
+            view = processing_route.compact_header_view(item, quiet, display_version)
+            box = _provider_box(item, quiet, display_version, header_view=view)
+            prefix = view.prefix
             if prefix:
                 out.append(_text_node(prefix))
             if box:

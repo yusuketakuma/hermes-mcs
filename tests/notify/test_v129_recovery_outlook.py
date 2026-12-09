@@ -54,6 +54,8 @@ def test_report_counts_every_fixed_reason_and_reads_only(tmp_path):
     assert notify_recovery.card_part_resolve_plan(db, "d2", "p1").get("error") is None
     assert notify_recovery.card_part_resolve_plan(db, "d2", "p2")["error"] == "part_not_resolvable"
     assert out["specs"] == {"stored_json": 2, "published_files": 2, "kept_for_edit_check": 1}
+    assert db.db.execute("SELECT 1 FROM sqlite_schema WHERE type='index' "
+                         "AND name='idx_nrenders_spec_published'").fetchone()
     assert "synthetic_worker_code" not in json.dumps(out)
     db.close()
 

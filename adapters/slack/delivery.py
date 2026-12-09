@@ -17,6 +17,7 @@ from adapters.common.worker import SendNotAdmitted, WorkspaceDeliveryWorker as _
 
 from .cards import render, validate
 from .channel_kind import conversation_kind
+from .channel_kind_store import write_channel_kinds
 from .delivery_files import SlackFileParts, _file_problem
 from .emoji_text import slack_emoji_pattern
 from .presentation import escape_mrkdwn, mention_ids, thread_part_blocks
@@ -33,6 +34,8 @@ NAME_CACHE_MAX = 1024
 # Body edits pass parse="none": chat.update defaults to "client" (postMessage to
 # "none"), which re-parses the text and can push an in-budget part past the limit.
 BODY_WIRE_MAX = 3500
+_REPLIES_MAX_PAGES = 10
+_REPLIES_DEADLINE_S = 20
 _BLOCK_TYPES = frozenset({"section", "divider", "actions", "context", "image", "header",
                           "input", "file", "video", "rich_text", "table", "markdown", "container"})
 _METRIC_MAX_BYTES = 1024 * 1024
@@ -192,6 +195,10 @@ class SlackCardAdapter:
                 _log("slack_route_channel_" + kind,
                      channel_id=channel_id, channel_kind=kind)
         self._channel_kinds = kinds
+        try:
+            write_channel_kinds(self._root, kinds)
+        except OSError:
+            pass
 
     def channel_hold(self, channel_id) -> bool:
         """Whether sends to this channel are held as externally shared."""
@@ -847,22 +854,44 @@ class DeliveryWorker(SlackFileParts, _BaseWorker):
         return None
 
     async def _replies(self, thread_ts: str, channel_id: str):
-        """One bounded conversations.replies read through the send-safe
-        client. Unverified history must not authorize a fresh post: the
+        """Bounded complete conversations.replies history through the send-safe client.
+
+        Unverified or incomplete history must not authorize a fresh post: the
         journaled part stays unknown instead of duplicating a reply."""
         sender = self._sender.single_attempt()
         if sender is None:
             raise RuntimeError("reply_history_unverified")
-        data = _payload(await sender.conversations_replies(
-            channel=channel_id, ts=thread_ts,
-            limit=200))
-        msgs = data.get("messages")
-        if data.get("ok") is not True or not isinstance(msgs, list) \
-                or not all(isinstance(m, dict) for m in msgs):
-            raise RuntimeError("reply_history_unverified")
-        metadata = data.get("response_metadata", {})
-        if not isinstance(metadata, dict):
-            raise RuntimeError("reply_history_unverified")
-        if data.get("has_more") or metadata.get("next_cursor"):
-            raise RuntimeError("reply_history_incomplete")
-        return msgs
+        deadline = time.monotonic() + _REPLIES_DEADLINE_S
+        cursor, messages, seen = None, [], set()
+        for _page in range(_REPLIES_MAX_PAGES):
+            if time.monotonic() >= deadline:
+                raise RuntimeError("reply_history_incomplete")
+            request = {"channel": channel_id, "ts": thread_ts, "limit": 200}
+            if cursor:
+                request["cursor"] = cursor
+            data = _payload(await sender.conversations_replies(**request))
+            if time.monotonic() >= deadline:
+                raise RuntimeError("reply_history_incomplete")
+            msgs = data.get("messages")
+            if data.get("ok") is not True or not isinstance(msgs, list) \
+                    or not all(isinstance(m, dict) for m in msgs):
+                raise RuntimeError("reply_history_unverified")
+            metadata = data.get("response_metadata", {})
+            if not isinstance(metadata, dict):
+                raise RuntimeError("reply_history_unverified")
+            next_cursor = metadata.get("next_cursor")
+            if next_cursor is not None and not isinstance(next_cursor, str):
+                raise RuntimeError("reply_history_unverified")
+            if data.get("has_more") and not next_cursor:
+                raise RuntimeError("reply_history_incomplete")
+            stamps = [message.get("ts") for message in msgs if isinstance(message.get("ts"), str)]
+            if len(stamps) != len(set(stamps)) or any(stamp in seen for stamp in stamps):
+                raise RuntimeError("reply_history_incomplete")
+            seen.update(stamps)
+            messages.extend(msgs)
+            if not next_cursor:
+                return messages
+            if next_cursor == cursor:
+                raise RuntimeError("reply_history_incomplete")
+            cursor = next_cursor
+        raise RuntimeError("reply_history_incomplete")

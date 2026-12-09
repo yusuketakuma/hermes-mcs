@@ -1,6 +1,7 @@
 """同じ保存先の旧導入記録を版に応じて安全に引き継ぐ。"""
 from __future__ import annotations
 
+from copy import deepcopy
 from pathlib import Path
 
 import install_options
@@ -108,3 +109,64 @@ def migrate_provider_settings(root, *, before_publication=None, allow_legacy_ret
         raise
     except (OSError, ValueError, TypeError, KeyError, RecursionError, ImportError):
         raise MigrationError("provider_settings_unverified") from None
+
+
+_OLD_CLOUD_TOTAL_BUDGETS = {"daily_cost_limit_usd": (80, 40), "monthly_cost_limit_usd": (350, 360)}
+_OLD_CLOUD_PROVIDER_BUDGETS = {"daily_cost_limit_usd": (40, 20), "monthly_cost_limit_usd": (175, 180)}
+
+
+def _exact_budget(value, old):
+    return type(value) in (int, float) and value == old
+
+
+def migrate_cloud_budget_defaults(root):
+    """Move exact pre-v1.4.2 default cloud budgets when the complete result stays valid."""
+    try:
+        import cloud_policy
+        import provider_settings
+        import semantic_jev
+
+        owners = {model: name for name, model in cloud_policy.PROVIDERS.items()}
+        options = {"model_owners": owners, "jev_model": semantic_jev.JEV_MODEL}
+        before = provider_settings.read(root, **options)
+        if before.get("layout") != "single":
+            return False
+        common = deepcopy(before["common"])
+        providers = deepcopy(before["providers"])
+        changed = False
+        cloud = common.get("cloud_llm")
+        if isinstance(cloud, dict):
+            for key, (old, new) in _OLD_CLOUD_TOTAL_BUDGETS.items():
+                if _exact_budget(cloud.get(key), old):
+                    cloud[key] = new
+                    changed = True
+        for name in provider_settings.CLOUD_PROVIDERS:
+            budget = providers[name].get("budget")
+            if not isinstance(budget, dict):
+                continue
+            for key, (old, new) in _OLD_CLOUD_PROVIDER_BUDGETS.items():
+                if _exact_budget(budget.get(key), old):
+                    budget[key] = new
+                    changed = True
+        if not changed:
+            return False
+        settings, _ = cloud_policy.resolve_settings(common, str(root))
+        selected_provider = settings["provider"]
+        view = provider_settings.execution_view(
+            common, providers, selected_provider=selected_provider, **options)
+        validate = (provider_settings._validate_bootstrap if before.get("configuration_state") == "bootstrap"
+                    else provider_settings._validate_standard)
+        if validate(view):
+            return False
+        after = provider_settings._commit(
+            root, before["snapshot"], common, providers, selected_provider=selected_provider,
+            model_owners=owners, jev_model=semantic_jev.JEV_MODEL, lock_fd=None,
+            config_limit=provider_settings.CONFIG_MAX_BYTES, validate=validate,
+            configuration_state=before.get("configuration_state"), origin="update_migration")
+        if after["common"] != common or after["providers"] != providers:
+            raise MigrationError("cloud_budget_defaults_readback_unverified")
+        return True
+    except MigrationError:
+        raise
+    except (OSError, ValueError, TypeError, KeyError, RecursionError, ImportError, OverflowError):
+        raise MigrationError("cloud_budget_defaults_unverified") from None

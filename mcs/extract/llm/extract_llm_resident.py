@@ -20,7 +20,6 @@ import cloud_backlog
 import cloud_backlog_codes
 import cloud_backlog_pool
 import cloud_inference
-import cloud_policy
 import extract_validation
 import local_llm
 from ledger import Ledger, LedgerReader
@@ -158,7 +157,7 @@ def _background_semantic(ledger, stop=None, wait_s=_SEMANTIC_LOCK_WAIT_S):
             ledger, cfg, result, deadline, max_jobs=_JEV_DRAIN_MAX_JOBS if jev_only else 1,
             start_by=start_by,
             cfg_path=CONF_PATH, run_lock_fd=lock_fd, lane="backlog",
-            prioritize_patients=cloud_inference.resolve_cloud_settings(cfg)["mode"] == "on")
+            prioritize_patients=True)
         out["errors"] = result["errors"]
         return out
     finally:
@@ -270,36 +269,38 @@ def _extraction_pending(ledger, *, recent_only: bool, admitted_ids=None, shard=N
         notified_since=time.time() - _ARRIVAL_CARRY_S if recent_only else None)
 
 
-def _semantic_pending(ledger, *, due_only: bool, ignore_waiting_qc: bool = False) -> bool:
-    """Whether semantic work the scan yields to is pending, among the kinds the drain runs.
-
-    Semantic jobs count only when user-facing (the arrival kind health counts), so a
-    reprocess-only backlog does not hold the scan; QC jobs count while QC annotates.
-    ``due_only`` counts only jobs whose retry time has come. Lane 2 also leaves out QC
-    while the drain's shared Jev preflight says it can only wait for the next quota or
-    circuit window."""
+def _semantic_pending(ledger, *, due_only: bool, include_qc: bool = False,
+                      ignore_waiting_qc: bool = False) -> bool:
+    """Whether semantic work the scan yields to is pending. Semantic jobs count only
+    while the drain runs them and only when they are user-facing arrivals; lane 2
+    additionally counts QC it can advance, except while the shared Jev preflight
+    says QC can only wait for the next quota or circuit window. ``due_only``
+    counts only jobs whose retry time has come."""
     from semantic_due_selection import _ARRIVAL_FIRST_SQL
     scfg = semantic_policy.runtime_config(load_config())[0]
     kinds = semantic_policy.drain_kinds(scfg)
-    if ignore_waiting_qc and semantic_policy.QC_JOB_KIND in kinds:
+    semantic_enabled = semantic_policy.JOB_KIND in kinds
+    qc_enabled = include_qc and semantic_policy.QC_JOB_KIND in kinds
+    if qc_enabled and ignore_waiting_qc:
         skip = semantic_jev_window.jev_preflight_skip(ledger, scfg, lane="backlog")
         if (skip in semantic_jev_window.JEV_WAIT_SKIPS
                 and semantic_policy.waits_for_jev_quota(
                     scfg, "backlog", semantic_policy.QC_JOB_KIND)):
-            kinds = tuple(kind for kind in kinds if kind != semantic_policy.QC_JOB_KIND)
-    clauses, params = [], ()
-    if semantic_policy.JOB_KIND in kinds:
-        clauses.append(f"(kind=? AND ({_ARRIVAL_FIRST_SQL})=0)")
-        params = (*params, semantic_policy.JOB_KIND)
-    if semantic_policy.QC_JOB_KIND in kinds:
-        clauses.append("kind=?")
-        params = (*params, semantic_policy.QC_JOB_KIND)
-    if not clauses:
+            qc_enabled = False
+    if not semantic_enabled and not qc_enabled:
         return False
+    clauses = []
+    params = []
+    if semantic_enabled:
+        clauses.append(f"(kind=? AND ({_ARRIVAL_FIRST_SQL})=0)")
+        params.append(semantic_policy.JOB_KIND)
+    if qc_enabled:
+        clauses.append("kind=?")
+        params.append(semantic_policy.QC_JOB_KIND)
     sql = "SELECT 1 FROM fetch_jobs WHERE state='pending' AND (" + " OR ".join(clauses) + ")"
     if due_only:
         sql += " AND next_try <= ?"
-        params = (*params, time.time())
+        params.append(time.time())
     return ledger.db.execute(sql + " LIMIT 1", params).fetchone() is not None
 
 
@@ -332,7 +333,8 @@ def _context_priority_pending(ledger, **selection) -> bool:
 
 def _lane2_context_eligible(ledger, **selection) -> bool:
     """Lane 2 scans only after both semantic jobs it can advance and extraction backlog are empty."""
-    return _probe(ledger, lambda: not (_semantic_pending(ledger, due_only=False,
+    return _probe(ledger, lambda: not (_semantic_pending(ledger, due_only=True,
+                                                         include_qc=True,
                                                          ignore_waiting_qc=True)
                                        or _extraction_pending(ledger, recent_only=False, **selection)))
 
@@ -993,21 +995,17 @@ def _main() -> int:
                     if recent_window:
                         recent = _recent_arrivals(led)
                         window = recent if adm is None else adm & recent
-                    cloud_turn = oldest_turn or not args.semantic
                     cloud_cfg = cloud_inference.resolve_cloud_settings(load_config())
-                    extract_limit = (cloud_cfg["max_concurrency"] if cloud_turn
-                                     and cloud_cfg["mode"] == "on"
-                                     and cloud_policy.send_route("reextract") else 1)
                     turn = ("oldest" if oldest_turn else "approved" if approved_turn
                             else "recent_only" if recent_window else "normal")
                     started = time.monotonic()
-                    pass_limit = extract_limit if args.semantic else 8
+                    pass_limit = 1 if args.semantic else 8
                     r = run_pending(led, limit=pass_limit,
                                     budget_s=min(budget, 900),
                                     oldest_first=oldest_turn,
                                     archived_first=oldest_turn and semantic_archive_turn and cloud_cfg["mode"] != "on",
                                     fair_oldest=oldest_turn,
-                                    prioritize_patients=cloud_turn and cloud_cfg["mode"] == "on",
+                                    prioritize_patients=True,
                                     per_write_lock=True,
                                     vital_policy=vpol,
                                     workers=max(1, min(args.workers, 8)),

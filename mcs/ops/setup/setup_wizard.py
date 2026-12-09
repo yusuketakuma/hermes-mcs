@@ -370,7 +370,7 @@ FEATURES = {
     "attachment_ocr.enabled": ("添付の文字読取り（OCR）",
         "添付された画像やPDFの文字をこのMacの中で読み取り、原資料として保存します。"),
     "extract.patient_context.enabled": ("患者コンテキストの作成",
-        "患者ごとに、これまでの投稿と添付をまとめた「患者コンテキスト」を作ります。外部AIの利用を設定している場合に作成が進みます。"),
+        "患者ごとに、これまでの投稿と添付をまとめた「患者コンテキスト」をこのMacで作ります。外部AIの利用を設定している場合は、外部AIでも作成が進みます。"),
     "extract.patient_context.publication": ("患者コンテキストの表示",
         "作成した患者コンテキストを、その患者を閲覧できる人に表示します。オフでは作成だけ行い、表示しません。"),
     "extract.patient_state_context": ("以前の報告を読取りの参考に",
@@ -994,9 +994,11 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
     cloud_key = key_presence.get(provider) is True
     print("\n【保存前の確認】設定した送り先と、この後に保存する内容を確認してください。"
           "\n  ここで中止すると、今回の設定・認証情報・辞書は保存しません。")
+    import notify_sender
+    system_target = notify_sender.target(cfg, 'run_failed')
     print(f"  実行方法: {shown(mode)}"
           f"\n  通常通知先: {shown(cfg.get('notify_target'))}"
-          f"\n  動作状況・エラー通知先: {shown(cfg.get('notify_system_target') or cfg.get('notify_target'))}")
+          f"\n  動作状況・エラー通知先: {shown(system_target) if system_target else 'なし'}")
     if mode == "hermes":
         print("  通知送信に使うHermes設定名: "
               + shown(cfg.get("notify_bot_profile") or "未指定（実行環境の既定を使用）"))
@@ -1028,18 +1030,25 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
     scope_policy, _ = semantic_policy.jev_scope_policy(cfg)
     project_scope = "全対象" if scope_policy["project_ids"] is None else shown(scope_policy["project_ids"])
     features = ("mode", "summary_mode", "loop_mode", "extract_qc")
-    if jev_held:
+    local_judge = semantic["judge"] == "local"
+    active_features = (semantic["summary_mode"] != "off" or semantic["loop_mode"] != "off"
+                       or semantic["extract_qc"] != "off")
+    active_mode = semantic["mode"] != "off" or "mode" not in (cfg.get("semantic") or {})
+    if local_judge and active_mode and active_features:
+        print(f"  ローカルJev形式追加解析: 対象プロジェクト {project_scope} の投稿本文を、"
+              "機能ごとの許可条件がそろった場合にこのMacのAIで評価します。TypeSafeへは送りません。")
+    elif local_judge:
+        print("  ローカルJev形式追加解析: 無効（有効なmodeと機能が必要です）")
+    elif jev_held:
         print("  外部Jev追加解析: 無効。" + external_transfer.hold_message("Jev", transfer_status()))
-    elif ((semantic["mode"] != "off" or "mode" not in (cfg.get("semantic") or {}))
-          and (semantic["summary_mode"] != "off" or semantic["loop_mode"] != "off"
-               or semantic["extract_qc"] != "off")
-          and semantic["daily_request_budget"] > 0):
+    elif (active_mode and active_features and semantic["daily_request_budget"] > 0):
         print(f"  外部Jev追加解析: 対象プロジェクト {project_scope} の投稿本文を、"
               "機能ごとの許可条件がそろった場合にJev APIへ送ります。患者名を含む本文は匿名化しません。")
     else:
         print("  外部Jev追加解析: 無効（有効な機能と送信予算が必要です）")
-    print("  Jev設定: " + ", ".join(f"{key}={shown(semantic[key])}" for key in features)
-          + f" / 1日の要求上限 {semantic['daily_request_budget']} / 対象 {project_scope}")
+    print("  意味解析判定器: " + shown(semantic["judge"]) + " / Jev設定: "
+          + ", ".join(f"{key}={shown(semantic[key])}" for key in features)
+          + f" / 1日の外部Jev要求上限 {semantic['daily_request_budget']} / 対象 {project_scope}")
     print(f"  AI利用先: {cloud['provider']} / モデル {cloud['model']} / API別上限 {cloud['provider_budgets']}")
     if provider in provider_registry.CLOUD_PROVIDERS:
         for label, route, purpose in (("患者コンテキスト", "patient_context", "patient_context"),

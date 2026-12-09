@@ -11,7 +11,7 @@ import semantic_conversion as cohort
 import semantic_store
 import semantic_transport
 from semantic_policy import (KIND_AUDIT, KIND_BUNDLE, KIND_FACTS, KIND_FACTS_V2, SCHEMA_VERSION,
-                             policy_fingerprint, runtime_config)
+                             policy_fingerprint, runtime_config, local_judge)
 from semantic_store import current_artifact
 from semantic_due_selection import _backlog_commit_reserve
 
@@ -113,9 +113,10 @@ class JobRun:
     def guard(self, stage):
         ledger, scfg, fp = self.ledger, self.scfg, self.fp
         try:
-            if self.jev_skip is not None:
-                # Even a skipped call must not bypass a malformed/expired
-                # authorization window or an unreadable usage ledger.
+            if self.jev_skip is not None and not local_judge(scfg):
+                # Even a skipped external call must not bypass a malformed/expired
+                # authorization window or an unreadable usage ledger. A local
+                # judgment has neither an external window nor external spend to verify.
                 try:
                     semantic_jev_window.verify_jev_skip(ledger, self.jev_skip, scfg, lane=self.lane,
                                                         cfg_path=self.cfg_path)
@@ -161,10 +162,7 @@ class JobRun:
         # A real Jev client additionally gets a hook before each internal
         # retry attempt and a durable reservation immediately before the POST.
         scfg = self.scfg
-        self.jev_client = runtime.bind_jev(
-            self.jev_client, self.guard, self.reserve_fn,
-            cutoff=self.transport_deadline if self.lane == "backlog" else None,
-            transport=self.jev_transport, timing=self.jev_timing, config_path=self.cfg_path)
+        raw_jev_client = self.jev_client
         self.llm_fn = runtime.guarded_llm(
             # a backlog worker owns its slot: one long-output call may use the
             # transport deadline instead of burning 600 s per attempt (2026-10-10)
@@ -175,6 +173,22 @@ class JobRun:
             # instead of overrunning it
             call_reserve=min(runtime.LLM_CALL_RESERVE_S,
                              float(scfg["job_budget_seconds"]) * 2 / 3))
+        local_judge_transport = None
+        if getattr(raw_jev_client, "uses_jev_window", True) is False:
+            # The local judge is another use of this job's guarded local-model
+            # path, never an external transport with a Jev timing/lock lane.
+            # Keep the shared client unmutated: another job binds its own guard.
+            def local_judge_transport(_generate, prompt, timeout):
+                kwargs = {"timeout": timeout}
+                max_tokens = getattr(raw_jev_client, "max_tokens", None)
+                if max_tokens is not None:
+                    kwargs["max_tokens"] = max_tokens
+                return self.llm_fn(prompt, **kwargs)
+        self.jev_client = runtime.bind_jev(
+            raw_jev_client, self.guard, self.reserve_fn,
+            cutoff=self.transport_deadline if self.lane == "backlog" else None,
+            transport=(local_judge_transport if local_judge_transport is not None else self.jev_transport),
+            timing=self.jev_timing, config_path=self.cfg_path)
 
     def record_bundle(self):
         """Record the evaluated bundle once and select the targets with a full body."""

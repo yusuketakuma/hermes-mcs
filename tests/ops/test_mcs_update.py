@@ -78,13 +78,15 @@ def test_post_merge_provider_migration_precedes_services(updater, monkeypatch, n
         return True
     monkeypatch.setattr(updater.update_migrations, 'migrate_provider_settings', migrate)
     _stub_post_merge_stages(updater, monkeypatch, calls)
+    monkeypatch.setattr(updater.update_migrations, 'migrate_cloud_budget_defaults',
+                        lambda root: calls.append('budget-migrate') or False)
     if failed:
         with pytest.raises(updater.UpdateError, match='provider_settings_migration_unverified'):
             updater._post_merge(state, native_provider_migration=True)
         assert calls == ['migrate'] and state['applying'] is not None
     else:
         assert updater._post_merge(state, native_provider_migration=native) == 0
-        assert calls == (['migrate'] if native else []) + ['run_log', 'services', 'restart']
+        assert calls == (['migrate'] if native else []) + ['budget-migrate', 'run_log', 'services', 'restart']
 
 
 def test_post_merge_leaves_an_omitted_cloud_mode_unwritten(updater, monkeypatch):

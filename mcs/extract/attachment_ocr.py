@@ -29,6 +29,7 @@ MAX_OUTPUT = 2 * 1024 * 1024
 MAX_PAGES = 30
 MAX_TABLE_ENTRIES = 10000
 FAILURE_RETRY_S = 86400
+INPUT_LIMITS_VERSION = 1
 _STATES = {"complete", "empty", "failed", "unavailable", "unsupported"}
 # original_pruned: the retained original was pruned before any OCR record existed, or
 # while its latest record was a table-overlap failure that only a re-run could replace
@@ -718,6 +719,9 @@ def _due(doc, source, *, retry_failed_before=None):
             return False
         if recorded_at < retry_failed_before:
             return True
+    if (attempts == 3 and doc.get("reason") == "input_limits"
+            and doc.get("input_limits_version") == INPUT_LIMITS_VERSION):
+        return False
     if attempts == 3:
         recorded_at = doc.get("_recorded_at")
         if (type(recorded_at) not in (int, float) or recorded_at < 0
@@ -918,7 +922,8 @@ def run_pending(ledger, cfg, *, deadline=None, limit=1, retry_failed_before=None
             doc = {"schema": SCHEMA, "attachment_id": source["attachment_id"], "input_sha256": source["sha256"],
                    "input_bytes": source["bytes"], "input_occurrence": occurrence, "engine": "yomitoku", "engine_version": ENGINE_VERSION if pages else None,
                    "method": "mixed" if len(methods) > 1 else next(iter(methods), None),
-                   "runtime_contract": RUNTIME_CONTRACT, "state": state, "pages": pages,
+                   "runtime_contract": RUNTIME_CONTRACT, "input_limits_version": INPUT_LIMITS_VERSION,
+                   "state": state, "pages": pages,
                    "text_hash": _hash(json.dumps(pages, ensure_ascii=False, sort_keys=True)),
                    **({"retry_requested_before": retry_failed_before} if retry_failed_before is not None else {}),
                    "attempts": attempts, "next_try": time.time() + (FAILURE_RETRY_S if attempts == 3 else 3600),

@@ -83,9 +83,9 @@ def _rebuild_meta(r, extra):
 
 
 def _qc_fix(r, qc):
-    """The adopted qc_fix marker; an adopted cloud second attempt records attempt 2 (a missing attempt reads as 1)."""
+    """The adopted qc_fix marker; the shared second attempt records attempt 2 (a missing attempt reads as 1)."""
     marker = {"qc": qc["qc"], "applied": True}
-    if r.get("qc_cloud") and r.get("_cloud_mode") == "on":
+    if r.get("qc_cloud"):
         marker["attempt"] = 2
     return marker
 

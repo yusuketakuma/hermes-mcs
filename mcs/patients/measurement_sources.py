@@ -345,7 +345,9 @@ def _vitals(message, doc, ref, verified):
 
 
 def _canonical_measurements(db, message, projection_row, cfg, patient_name):
-    """Accept audited canonical measurements only under the current source and policy."""
+    """Accept canonical measurements only under the current source and policy;
+    the binding, fingerprint, evidence and artifact currency are reproduced
+    here, but the audit's completion is not re-verified."""
     import inference_version
     import semantic_facts
     import semantic_policy
