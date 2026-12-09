@@ -6,7 +6,6 @@ import extract_llm_resident
 import extract_llm_runner
 import extract_llm_selection
 import extract_llm_source_contract
-import semantic_due_selection
 import semantic_job_processor
 import semantic_job_run
 import semantic_reprocess
@@ -318,7 +317,6 @@ def test_worker_alternates_cloud_only_units_without_local_calls(
     monkeypatch.setattr(extract_llm_admission, 'legacy_admissions', extract_llm.legacy_admissions)
     monkeypatch.setattr(extract_llm_resident, 'legacy_admissions', extract_llm.legacy_admissions)
     monkeypatch.setattr(semantic_drain, "runtime_config", lambda *a: ({"job_budget_seconds": 1200}, []))
-    monkeypatch.setattr(semantic_due_selection, 'runtime_config', semantic_drain.runtime_config)
     for _module in (semantic_job_processor, semantic_job_run):
         monkeypatch.setattr(_module, 'runtime_config', semantic_drain.runtime_config)
     monkeypatch.setattr(semantic_reprocess, 'runtime_config', semantic_drain.runtime_config)
@@ -409,7 +407,6 @@ def test_semantic_recheck_after_lock_wait_skips_stale_work(tmp_path, monkeypatch
     monkeypatch.setattr(extract_llm_admission, 'legacy_admissions', extract_llm.legacy_admissions)
     monkeypatch.setattr(extract_llm_resident, 'legacy_admissions', extract_llm.legacy_admissions)
     monkeypatch.setattr(semantic_drain, "runtime_config", lambda *a: ({"job_budget_seconds": 1200}, []))
-    monkeypatch.setattr(semantic_due_selection, 'runtime_config', semantic_drain.runtime_config)
     for _module in (semantic_job_processor, semantic_job_run):
         monkeypatch.setattr(_module, 'runtime_config', semantic_drain.runtime_config)
     monkeypatch.setattr(semantic_reprocess, 'runtime_config', semantic_drain.runtime_config)
@@ -526,7 +523,6 @@ def carry_worker(tmp_path, monkeypatch):
     monkeypatch.setattr(extract_llm_runner, '_write_lock', extract_llm._write_lock)
     monkeypatch.setattr(semantic_drain, "runtime_config",
                         lambda *a: ({"job_budget_seconds": 1200}, []))
-    monkeypatch.setattr(semantic_due_selection, 'runtime_config', semantic_drain.runtime_config)
     for _module in (semantic_job_processor, semantic_job_run):
         monkeypatch.setattr(_module, 'runtime_config', semantic_drain.runtime_config)
     monkeypatch.setattr(semantic_reprocess, 'runtime_config', semantic_drain.runtime_config)

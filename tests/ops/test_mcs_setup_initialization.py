@@ -210,13 +210,13 @@ def test_wizard_defaults_and_gates(monkeypatch, tmp_path):
     assert cfg["notify"] == {"interactive": "off"}
     # signals.notify off -> digest items gated out
     assert "signals" not in cfg
-    # Auto keeps mode/scope unspecified; without a key the effective mode stays off.
+    # Auto keeps mode/scope unspecified; LP6 makes an unspecified install local-first assist.
     assert "semantic" not in cfg
     from semantic_policy import semantic_config
     effective, errors = semantic_config(cfg)
     assert not errors
-    assert effective["mode"] == "off"
-    assert effective["project_ids"] == []
+    assert effective["mode"] == "assist"
+    assert effective["project_ids"] is None
     assert effective["daily_request_budget"] == 10000
 
 
