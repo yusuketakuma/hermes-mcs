@@ -340,7 +340,7 @@ def _jst_day_start(now: float) -> float:
 
 
 def jev_usage_today(ledger) -> int:
-    """Durable daily Jev request count — shadow traffic spends real API
+    """Durable daily external Jev request count — shadow traffic spends real API
     budget too, so it is never unbounded (§13.5, AT-067). Sums the
     jev_requests of today's semantic_usage rows: real Jev clients reserve
     one row per request before POST (usage_reserver / manual_usage_reserver),
@@ -367,7 +367,8 @@ def jev_usage_today(ledger) -> int:
             # Unknown/corrupt usage cannot replenish a spending budget;
             # the cache stays before this row so every call re-hits it.
             raise ValueError("semantic_usage_invalid")
-        total += count
+        if meta.get("judge_provider") != "local":
+            total += count
         last_id = r["artifact_id"]
     if not ledger.db.in_transaction:
         ledger._jev_usage_cache = [cached_day, last_id, total]

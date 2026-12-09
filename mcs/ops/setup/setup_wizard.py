@@ -1030,18 +1030,25 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
     scope_policy, _ = semantic_policy.jev_scope_policy(cfg)
     project_scope = "全対象" if scope_policy["project_ids"] is None else shown(scope_policy["project_ids"])
     features = ("mode", "summary_mode", "loop_mode", "extract_qc")
-    if jev_held:
+    local_judge = semantic["judge"] == "local"
+    active_features = (semantic["summary_mode"] != "off" or semantic["loop_mode"] != "off"
+                       or semantic["extract_qc"] != "off")
+    active_mode = semantic["mode"] != "off" or "mode" not in (cfg.get("semantic") or {})
+    if local_judge and active_mode and active_features:
+        print(f"  ローカルJev形式追加解析: 対象プロジェクト {project_scope} の投稿本文を、"
+              "機能ごとの許可条件がそろった場合にこのMacのAIで評価します。TypeSafeへは送りません。")
+    elif local_judge:
+        print("  ローカルJev形式追加解析: 無効（有効なmodeと機能が必要です）")
+    elif jev_held:
         print("  外部Jev追加解析: 無効。" + external_transfer.hold_message("Jev", transfer_status()))
-    elif ((semantic["mode"] != "off" or "mode" not in (cfg.get("semantic") or {}))
-          and (semantic["summary_mode"] != "off" or semantic["loop_mode"] != "off"
-               or semantic["extract_qc"] != "off")
-          and semantic["daily_request_budget"] > 0):
+    elif (active_mode and active_features and semantic["daily_request_budget"] > 0):
         print(f"  外部Jev追加解析: 対象プロジェクト {project_scope} の投稿本文を、"
               "機能ごとの許可条件がそろった場合にJev APIへ送ります。患者名を含む本文は匿名化しません。")
     else:
         print("  外部Jev追加解析: 無効（有効な機能と送信予算が必要です）")
-    print("  Jev設定: " + ", ".join(f"{key}={shown(semantic[key])}" for key in features)
-          + f" / 1日の要求上限 {semantic['daily_request_budget']} / 対象 {project_scope}")
+    print("  意味解析判定器: " + shown(semantic["judge"]) + " / Jev設定: "
+          + ", ".join(f"{key}={shown(semantic[key])}" for key in features)
+          + f" / 1日の外部Jev要求上限 {semantic['daily_request_budget']} / 対象 {project_scope}")
     print(f"  AI利用先: {cloud['provider']} / モデル {cloud['model']} / API別上限 {cloud['provider_budgets']}")
     if provider in provider_registry.CLOUD_PROVIDERS:
         for label, route, purpose in (("患者コンテキスト", "patient_context", "patient_context"),

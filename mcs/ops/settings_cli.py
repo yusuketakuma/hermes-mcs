@@ -92,6 +92,7 @@ def _semantic_state(cfg, root):
     settings, errors = semantic_policy.runtime_config(cfg, root=root)
     cause = semantic_policy.off_cause(cfg, key_present=semantic_policy.runtime_key_present(cfg, root), root=root)
     return {"mode": _sourced(settings["mode"], _config_source(block, "mode")), "held": settings["jev_held"],
+            "judge": _sourced(settings["judge"], _config_source(block, "judge")),
             "off_cause": cause, "config_errors": sorted(set(errors))}
 
 
@@ -225,13 +226,14 @@ def _print_cloud(cloud, runtime, root):
 
 def _print_semantic(semantic, root):
     import external_transfer
-    print("Jev（意味チェック）:")
+    print("意味チェック:")
     print(f"  mode: {_shown(semantic['mode'])}")
+    print(f"  judge: {_shown(semantic.get('judge'))}")
     if semantic["config_errors"]:
         print("  設定の誤り: " + ", ".join(semantic["config_errors"]))
     if semantic["held"]:
         print("  " + external_transfer.hold_message("Jev", external_transfer.status(root)))
-    elif semantic["off_cause"] == "no_key":
+    elif semantic["off_cause"] == "no_key" and semantic.get("judge", {}).get("value") != "local":
         print("  TYPESAFE_API_KEY（Jev）が登録されていないため off です。")
 
 

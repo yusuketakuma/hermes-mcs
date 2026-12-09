@@ -21,12 +21,8 @@ from patient_context_refresh_unit import _VALIDATION_FAILURES, _completed_cloud_
 def _quality_save_refusal(db, pid, live_cfg, live_policy, problems, sources, identity, keys, skipped, selected,
                           *, expected=None):
     """The save-time gate that refuses one audited identity, or None while its policy and receipts hold."""
-    import cloud_policy
-    import extract_llm
-    import semantic_jev
     if (problems or not patient_context_quality_receipts._quality_scope_allowed(db, pid, live_cfg, sources)
-            or keys != patient_context_refresh_state._credential_tag(
-                semantic_jev.api_key(), cloud_policy.selected_key(extract_llm.HOME, live_cfg))
+            or keys != patient_context_refresh_state.quality_credential_tag(live_cfg)
             or identity["assessment"] != patient_context_refresh_state._quality_assessment(live_policy)):
         return "save_policy_changed"
     if ((not patient_context_quality_receipts._quality_skip_receipt(db, pid, identity, selected, live_policy["match_threshold"])
@@ -374,7 +370,6 @@ def _save_records(u):
 
     Returns the pass's result after a rollback when the adoption is not proven, else None."""
     import extract_llm
-    import cloud_policy
     ledger, cfg, pid, lane, snapshot, meta, now = u.ledger, u.cfg, u.pid, u.lane, u.snapshot, u.meta, u.now
     failure, deferred_reason, result, saved, source = u.failure, u.deferred_reason, u.result, u.saved, u.source
     adoption_writes = ([0] if lane == "C" and u.source_quality_identity is not None else None)
@@ -456,7 +451,6 @@ def _save_records(u):
     adopted_progress = patient_context_refresh_state._replace(ledger, patient_context_refresh_state.PROGRESS, pid, progress, {},
                                                               write_count=adoption_writes)
     if adoption_writes is not None:
-        import semantic_jev   # the adoption check below reads the key again
         # Candidate QA was completed before the writer lock; allow
         # only the known adoption writes here.
         epoch_row = ledger.db.execute("SELECT job_id,payload FROM fetch_jobs WHERE kind='semantic_sched' "
@@ -477,8 +471,7 @@ def _save_records(u):
             and patient_context_refresh_state._digest(patient_context_refresh_sources._source_occurrence(ledger.db, pid, final_source))
                 == patient_context_refresh_state._digest(u.selected_occurrence)
             and patient_context_refresh_state._digest(extract_llm.load_config()) == adoption_cfg
-            and u.source_quality_keys == patient_context_refresh_state._credential_tag(
-                semantic_jev.api_key(), cloud_policy.selected_key(extract_llm.HOME, extract_llm.load_config()))
+            and u.source_quality_keys == patient_context_refresh_state.quality_credential_tag(extract_llm.load_config())
             and patient_context_quality_receipts._quality_scope_allowed(ledger.db, pid, extract_llm.load_config(), [final_source])
             and context_queries.patient_context_scope(ledger.db, pid).get('fetch_reason') not in (
                 'forbidden', 'permission_denied', 'access_revoked')

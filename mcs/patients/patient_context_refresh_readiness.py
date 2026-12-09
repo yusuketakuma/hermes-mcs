@@ -706,17 +706,20 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
             from semantic_store import jev_usage_today
             key = semantic_jev.api_key()
             scfg, errs = semantic_policy.semantic_config(cfg, key_present=bool(key))
-            semantic_runtime._jev_window_check()
+            local = semantic_policy.local_judge(scfg)
+            if not local:
+                semantic_runtime._jev_window_check()
             view = SimpleNamespace(db=db)
-            # Outside Jev's patient scope a SKIPPED check stays final (OUT_OF_SCOPE).
-            available = bool(not errs and semantic_policy.jev_available(scfg, key)
+            # Outside the judge's patient scope a SKIPPED check stays final (OUT_OF_SCOPE).
+            available = bool(not errs and semantic_policy.judge_available(scfg, key)
                              and not semantic_policy.jev_scope_excludes(
                                  semantic_policy.jev_scope_policy(cfg)[0], pid)
-                             and not semantic_runtime.circuit_open(view))
-            used = jev_usage_today(view) if available else None
-            # Each check is retried against its own share of the day: an overview's check may use more.
-            recheck = {purpose: bool(available and semantic_policy.patient_context_jev_cap(
-                scfg["daily_request_budget"], purpose) > used) for purpose in recheck}
+                             and (local or not semantic_runtime.circuit_open(view)))
+            used = jev_usage_today(view) if available and not local else None
+            # Each external check is retried against its own share of the day; the local
+            # judge has no external-request budget to compare.
+            recheck = {purpose: bool(available and (local or semantic_policy.patient_context_jev_cap(
+                scfg["daily_request_budget"], purpose) > used)) for purpose in recheck}
         except (ValueError, TypeError, sqlite3.Error, semantic_jev.JevError):
             recheck = {"summary": False, "source": False}
     snapshot["source_failures"] = sum(bool(scan.get("failure")) for scan in scans)
@@ -724,7 +727,8 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
     if quality_required and meta.get("quality_audit_key"):
         # Planning may conservatively recheck an unchanged PASS after config edits;
         # execution still validates policy and reuses receipts before any request.
-        quality_changed = meta.get("quality_schedule_key") != patient_context_refresh_state._digest([cfg, patient_context_refresh_state._quality_assessment_code()])
+        quality_changed = meta.get("quality_schedule_key") != patient_context_refresh_state._digest(
+            [cfg, patient_context_refresh_state._quality_assessment_code_for_config(cfg)])
     summary_needed = (not old or not overview_bound
                     # Same route test as the display (`current` above): A->B->A must rebuild, not stay hidden.
                     or not patient_context_refresh_state.route_accepts(snapshot["route"], meta)
@@ -1329,7 +1333,7 @@ def _readiness_environment(cfg, pid, *, dictionary=False, db=None):
              extract_llm.resolved_model(cfg), _required_cloud_extraction_contract(cfg, pid),
              patient_context_refresh_state._route(cfg, pid), patient_context_refresh_state._summary_contract(),
              patient_context_refresh_state.CURRENT_VERSION]
-    if policy['mode'] != 'off':
+    if policy['mode'] != 'off' and not semantic_policy.local_judge(policy):
         state.append(bool(semantic_jev.api_key()))
     if dictionary:
         import drug_map

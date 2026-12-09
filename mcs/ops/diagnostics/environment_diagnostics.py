@@ -188,7 +188,8 @@ def cloud_setting_warnings(cfg: dict, root) -> list[str]:
         out.append(cloud_stop_message(window, provider, root))
     block = cfg.get("semantic") if isinstance(cfg, dict) else None
     if isinstance(block, dict):
-        if block.get("mode", "off") != "off" and "daily_request_budget" not in block:
+        if (block.get("mode", "off") != "off" and block.get("judge", "jev") != "local"
+                and "daily_request_budget" not in block):
             out.append("semantic.modeを指定していますが、semantic.daily_request_budgetが未設定のため"
                        "Jevの1日の要求上限が0になり、外部解析は行われません。"
                        "semantic.daily_request_budgetに上限の件数を設定してください。エラーコード: jev_budget_zero")
@@ -208,8 +209,14 @@ def _extract_qc_requested(cfg: dict) -> bool:
     return isinstance(block, dict) and block.get("extract_qc") == "annotate"
 
 
-def _qc_remedy(cause: str, key_present: bool) -> str:
+def _qc_remedy(cause: str, key_present: bool, *, local=False) -> str:
     """The step that turns semantic on for the cause semantic_policy.off_cause names."""
+    if local:
+        if cause == "invalid":
+            return "semantic の設定の問題（このチェックの問題・注意を参照）を直してください"
+        if cause == "explicit":
+            return "semantic.mode を off 以外に変更し、semantic.project_ids を設定してください"
+        return "semantic.mode を off 以外に設定し、semantic.project_ids を設定してください"
     key = "" if key_present else "TYPESAFE_API_KEYを登録し、"
     if cause == "invalid":
         return "semantic の設定の問題（このチェックの問題・注意を参照）を直してください"
@@ -226,6 +233,8 @@ def _qc_remedy(cause: str, key_present: bool) -> str:
 def jev_notice(cfg: dict, root) -> str | None:
     """Name an install that never set up Jev as information, since local-only use is supported."""
     block = cfg.get("semantic")
+    if isinstance(block, dict) and block.get("judge") == "local":
+        return None   # local judgment needs no TypeSafe key
     if block is not None and (not isinstance(block, dict) or "mode" in block) or _extract_qc_requested(cfg):
         return None   # an explicit mode or a requested QC is checked by check_environment
     if mcs_util.private_env_value("TYPESAFE_API_KEY", root):
@@ -378,14 +387,14 @@ def check_environment(cfg: dict, *, paths: service_management.ServicePaths,
     from semantic_policy import off_cause
     jev_key_present = bool(mcs_util.private_env_value("TYPESAFE_API_KEY", paths.root))
     cause = off_cause(cfg, key_present=jev_key_present, root=paths.root)
-    if cause is None and not jev_key_present:
+    if cause is None and not jev_key_present and (cfg.get("semantic") or {}).get("judge") != "local":
         # newly diagnosed private-dotenv rule: a warning, so an older updater baseline never sees a new error
         warnings.append("意味解析は有効ですが、TYPESAFE_API_KEYを"
                         "取得できません。外部解析の認証情報を設定してください。エラーコード: "
                         "no_api_key")
     elif cause is not None and _extract_qc_requested(cfg):
         warnings.append("抽出の監査注記（semantic.extract_qc=annotate）は、意味解析が無効のため作成されません。"
-                        f"使う場合は{_qc_remedy(cause, jev_key_present)}。エラーコード: extract_qc_inactive")
+                        f"使う場合は{_qc_remedy(cause, jev_key_present, local=(cfg.get('semantic') or {}).get('judge') == 'local')}。エラーコード: extract_qc_inactive")
     warnings.extend(cloud_setting_warnings(cfg, paths.root))
     labels = launch_agents_to_check(cfg) if paths.platform == "darwin" else []
     if labels:
