@@ -315,6 +315,8 @@ LINE WORKSアダプターは起動中ずっと送信ロックを持つため、�
 
 計画ファイルは0600で保存します。適用は停止証跡・更新/実行ロック・計画と現在状態の一致を確認し、
 変更前のDBを検証付きで退避してから、対象通知を取消状態（`suppressed`）へ変更します。
+退避先は`data/backups/op-notification_cancel-*.db`です。台帳2つ分と空き容量の下限を合わせた空きがないときは、何も変えずに`backup_disk_low`で止まります。
+取消を記録した実行の退避は、作成から7日を過ぎると日次の保守が自動で消します。取消を記録する前に止まった実行の退避は自動では消えません。
 配送済み・未送信という事実の認定は行いません。集計の終端specは削除せず退避し、
 DBと`data/notification_cancellations/COMMAND_UUID/receipt.json`に理由・結果を残します。
 同じ計画とcommand IDでの再実行は同じreceiptを返し、途中で止まったspec退避だけを再開します。
@@ -379,6 +381,9 @@ DBと`data/notification_cancellations/COMMAND_UUID/receipt.json`に理由・結�
 4. receiptの `ocr_outcome=failed` と `source_coverage=unrecovered` を確認します。
    `receipt_state=pending` はDB保存済み・receiptファイル出力待ちです。
    同じUUIDと同じ計画・理由で再実行し、新しい受付として実行しないでください。
+
+適用は変更前のDBを検証付きで`data/backups/op-ocr_ack-*.db`へ退避します。台帳2つ分と空き容量の下限を合わせた空きがないときは、何も変えずに`backup_disk_low`で止まります。
+受付を記録した実行の退避は、作成から7日を過ぎると日次の保守が自動で消します。受付を記録できなかった実行の退避は、その場で消します。
 
 原資料や失敗記録が変わると、古い受付記録を新しい失敗へ流用しません。
 受付済みOCR以外の異常・照合不能・未観測部分は警報対象のままです。

@@ -713,10 +713,11 @@ def _snapshot_deadline() -> float | None:
 
 
 def _housekeeping(result):
-    """Daily backups (ledger, then home-care records), attachment pruning and the daily
-    database upkeep — each failure lands in errors without failing the
-    run. Backup and upkeep start only when the watchdog leaves them time
-    (M7); a skipped backup is recorded, not silently dropped."""
+    """Daily backups (ledger, then home-care records), attachment and
+    pre-operation copy pruning and the daily database upkeep — each
+    failure lands in errors without failing the run. Backup and upkeep
+    start only when the watchdog leaves them time (M7); a skipped backup
+    is recorded, not silently dropped."""
     hard = _hard_deadline()
     try:
         skipped = (local_backup.daily_backup(DB) if hard is None
@@ -751,6 +752,14 @@ def _housekeeping(result):
             result["attachments_pruned"] = pruned
     except Exception as e:
         result["errors"].append(f"prune: {type(e).__name__}")
+    try:
+        # every housekeeping pass, not only after a published daily copy:
+        # a low disk skips that copy, and these old copies are what fills it
+        pruned = local_backup.prune_operation_backups(DB, deadline=hard)
+        if pruned:
+            result["operation_backups_pruned"] = pruned
+    except Exception as e:
+        result["errors"].append(f"operation_backup_prune: {type(e).__name__}")
     try:
         maintenance.prune_leftovers()
     except Exception as e:

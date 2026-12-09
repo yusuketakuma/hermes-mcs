@@ -26,7 +26,7 @@ from homecare_store import FOUNDATION as HOMECARE_FOUNDATION, default_path as ho
 from ledger import valid_mcs_db
 from llm_availability import disk_floor_mb
 from maintenance_errors import MaintenanceError
-from mcs_util import HOME, has_sqlite_sidecars
+from mcs_util import HOME, has_sqlite_sidecars, strict_json
 from safe_io import atomic_write, publish_tmp, read_regular_nofollow
 import sql_deadline
 
@@ -45,6 +45,12 @@ BACKUP_RATE_BPS = 32 * 1024 * 1024
 BACKUP_MARGIN_S = 5.0
 BACKUP_STEP_PAGES = 256    # copy granularity the deadline is checked at
 BACKUP_CHECK_SLACK_S = 5.0  # overrun of the same-day check before a replacement
+# Copies of the whole ledger a human-approved operation takes before it
+# writes. Its applied receipt names the copy; prune_operation_backups
+# deletes it this long after it was taken, never while no receipt names it.
+OPERATION_BACKUP_KINDS = ("ocr_ack", "notification_cancel")
+OPERATION_BACKUP_KEEP_S = 7 * 86400
+OPERATION_RECEIPT_READ_S = 30.0   # bound of the receipt read when no deadline is given
 
 
 def _stat_sig(path: str, st: os.stat_result | None = None) -> str | None:
@@ -347,7 +353,7 @@ def local_backup_status(*, now: float) -> dict:
 def backup_bytes_by_class() -> dict | None:
     """Bytes of regular files in data/backups by the owner that keeps them
     (daily rotation, its .ok markers, pre-update copies, patient-context
-    reset copies, in-flight staging, hand-made copies). Names and stat only — no DB open. A number for
+    reset copies, pre-operation copies, in-flight staging, hand-made copies). Names and stat only — no DB open. A number for
     health only: nothing here deletes. None when the scan is unbounded or
     unreadable; all zero when the directory is missing."""
     totals = dict.fromkeys(BACKUP_CLASSES, 0)
@@ -427,21 +433,106 @@ def reset_backup(db_path: str) -> str:
     return _stamped_copy(db_path, "patient-context-reset", _valid, None)
 
 
-def _stamped_copy(db_path: str, prefix: str, valid, deadline: float | None) -> str:
-    """Publish one verified ``<prefix>-<time>-<random>.db``; the room and
-    deadline are checked before anything is written."""
+def operation_backup(db_path: str, kind: str, *, backup_dir: str | None = None) -> str:
+    """Verified ``op-<kind>-<time>-<random>.db`` of the ledger before a
+    human-approved operation writes, in ``backup_dir`` (the operation's own
+    data/backups; BACKUP_DIR when None). Returns the published path. Raises
+    ValueError with the operation commands' reason tokens (backup_disk_low,
+    backup_verification_failed) so their rejection contract is unchanged."""
+    if kind not in OPERATION_BACKUP_KINDS:
+        raise ValueError("operation_backup_kind_invalid")
+    try:
+        return _stamped_copy(db_path, f"op-{kind}", _valid, None, backup_dir=backup_dir)
+    except MaintenanceError as error:
+        reason = str(error)
+        raise ValueError("backup_verification_failed" if reason == "backup_verify_failed"
+                         else reason) from None
+
+
+def _applied_operation_backups(db_path: str, deadline: float) -> set[str] | None:
+    """Real paths the applied command receipts name as their ``backup`` (a
+    path relative to the ledger's data directory or an absolute one); None
+    when the ledger cannot be read within ``deadline``."""
+    data_dir = os.path.dirname(os.path.abspath(db_path))
+    if monotonic() >= deadline:
+        return None
+    try:
+        with closing(sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True,
+                                     timeout=max(0.0, min(5.0, deadline - monotonic())))) as db:
+            sql_deadline.stop_at(db, deadline, steps=1000, clock=monotonic)
+            rows = db.execute("SELECT receipt_json FROM command_receipts WHERE outcome='applied' "
+                              "AND typeof(receipt_json)='text' AND instr(receipt_json,'op-')>0").fetchall()
+    except (OSError, sqlite3.Error):
+        return None
+    if monotonic() >= deadline:   # a short read can finish between progress checks
+        return None
+    named = set()
+    for (raw,) in rows:
+        try:
+            backup = strict_json(raw).get("backup")
+            if isinstance(backup, str) and backup:
+                named.add(os.path.realpath(os.path.join(data_dir, backup)))
+        except (ValueError, TypeError, AttributeError, RecursionError):
+            continue   # an unreadable receipt names nothing: its copy stays
+    return named
+
+
+def prune_operation_backups(db_path: str, *, backup_dir: str | None = None,
+                            now: float | None = None, deadline: float | None = None) -> int:
+    """Delete operation copies (``op-*``) in ``backup_dir`` older than
+    OPERATION_BACKUP_KEEP_S that an applied command receipt in the ledger
+    names — an allowlist: a copy no applied receipt names (an uncommitted,
+    failed, interrupted or running operation) is never deleted, and nothing
+    is when the ledger cannot be read. The ledger is opened only when such
+    an old copy exists. Returns how many were deleted."""
+    backup_dir = BACKUP_DIR if backup_dir is None else backup_dir
+    now = time.time() if now is None else now
+    expired = {}
+    try:
+        with os.scandir(backup_dir) as entries:
+            for entry in entries:
+                if backup_class(entry.name) != "operation":
+                    continue
+                with suppress(FileNotFoundError):
+                    st = entry.stat(follow_symlinks=False)
+                    if stat.S_ISREG(st.st_mode) and now - st.st_mtime > OPERATION_BACKUP_KEEP_S:
+                        expired[os.path.realpath(entry.path)] = entry.path
+    except FileNotFoundError:
+        return 0
+    if not expired:
+        return 0
+    stop = monotonic() + OPERATION_RECEIPT_READ_S
+    named = _applied_operation_backups(db_path, stop if deadline is None else min(stop, deadline))
+    if named is None:
+        return 0
+    removed = 0
+    for real, path in expired.items():
+        if real not in named or has_sqlite_sidecars(path):
+            continue
+        with suppress(FileNotFoundError):
+            os.unlink(path)
+            removed += 1
+    return removed
+
+
+def _stamped_copy(db_path: str, prefix: str, valid, deadline: float | None, *,
+                  backup_dir: str | None = None) -> str:
+    """Publish one verified ``<prefix>-<time>-<random>.db`` in ``backup_dir``
+    (BACKUP_DIR when None); the room and deadline are checked before
+    anything is written."""
+    backup_dir = BACKUP_DIR if backup_dir is None else backup_dir
     if deadline is not None:
         if type(deadline) not in (int, float) or not math.isfinite(deadline):
             raise MaintenanceError("backup_deadline_invalid")
         if deadline - monotonic() < backup_time_needed_s(db_path):
             raise MaintenanceError("backup_deadline_exceeded")
-    os.makedirs(BACKUP_DIR, mode=0o700, exist_ok=True)
-    os.chmod(BACKUP_DIR, 0o700)
+    os.makedirs(backup_dir, mode=0o700, exist_ok=True)
+    os.chmod(backup_dir, 0o700)
     # same room check as daily_backup: apply bails on this before quiesce
-    if shutil.disk_usage(BACKUP_DIR).free / (1024 * 1024) < backup_need_mb(db_path):
+    if shutil.disk_usage(backup_dir).free / (1024 * 1024) < backup_need_mb(db_path):
         raise MaintenanceError("backup_disk_low")
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    fd, tmp = tempfile.mkstemp(prefix=f"{prefix}-{stamp}-", suffix=".db.tmp", dir=BACKUP_DIR)
+    fd, tmp = tempfile.mkstemp(prefix=f"{prefix}-{stamp}-", suffix=".db.tmp", dir=backup_dir)
     os.close(fd)
     dest = tmp[:-4]
     publish_backup(db_path, tmp, dest, deadline=deadline, valid=valid)
@@ -502,11 +593,12 @@ def staging_patterns() -> list[str]:
             for suffix in ("", "-journal", "-wal", "-shm")]
 
 
-_GENERATION_ORDER = ("daily", "preupdate", "patient_context_reset", "homecare_daily", "homecare_preupdate")
+_GENERATION_ORDER = ("daily", "preupdate", "patient_context_reset", "operation",
+                     "homecare_daily", "homecare_preupdate")
 
 
 def generations() -> list[tuple[str, str, os.stat_result]]:
-    """(name, kind, lstat) of the ledger's daily, pre-update and pre-reset backups and the home-care copies,
+    """(name, kind, lstat) of the ledger's daily, pre-update, pre-reset and pre-operation backups and the home-care copies,
     in that kind order and newest name first within each. Names and stat only — no DB open."""
     found = []
     try:
