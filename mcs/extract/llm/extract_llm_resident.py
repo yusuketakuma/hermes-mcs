@@ -270,15 +270,16 @@ def _extraction_pending(ledger, *, recent_only: bool, admitted_ids=None, shard=N
 
 
 def _semantic_pending(ledger, *, due_only: bool) -> bool:
-    """Whether the drain would run semantic/QC work: only the kinds it drains under the
-    current config (``semantic_policy.drain_kinds``); ``due_only`` counts only jobs whose
-    retry time has come."""
+    """Whether user-facing semantic work the scan yields to is pending: semantic jobs only,
+    only while the drain runs them under the current config, and only the arrival kind
+    health counts as user-facing; ``due_only`` counts only jobs whose retry time has come."""
+    from semantic_due_selection import _ARRIVAL_FIRST_SQL
     kinds = semantic_policy.drain_kinds(semantic_policy.runtime_config(load_config())[0])
-    if not kinds:
+    if semantic_policy.JOB_KIND not in kinds:
         return False
-    sql = ("SELECT 1 FROM fetch_jobs WHERE state='pending' AND kind IN ("
-           + ",".join("?" * len(kinds)) + ")")
-    params = kinds
+    sql = ("SELECT 1 FROM fetch_jobs WHERE state='pending' AND kind=?"
+           f" AND ({_ARRIVAL_FIRST_SQL})=0")
+    params = (semantic_policy.JOB_KIND,)
     if due_only:
         sql += " AND next_try <= ?"
         params = (*params, time.time())
