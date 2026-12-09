@@ -791,13 +791,16 @@ def _main() -> int:
                     context_lane = scan_lane and (not lane2_context or (
                         lane2_scan_ready and _lane2_context_eligible(led, **selection)))
                     scan_now = context_lane
-                    if scan_now and not lane2_context and not scan_priority_yielded:
+                    if not scan_now or not scan_share.allow_scan(time.monotonic()):
+                        # A turn that could not scan anyway records no yield, so the first
+                        # turn that can scan still yields to work waiting by then.
+                        scan_now = False
+                        scan_priority_yielded = False
+                        context_scan_cycle = 0
+                    elif not lane2_context and not scan_priority_yielded:
                         if _context_priority_pending(led, **selection):
                             scan_now = False
                             scan_priority_yielded = True
-                    if scan_now and not scan_share.allow_scan(time.monotonic()):
-                        scan_now = False
-                        context_scan_cycle = 0
                     if context_lane and local_role[0] is None:
                         local_role[0] = cloud_backlog.hold_role(HOME, cloud_backlog.ROLE_LOCAL)
                     elif not context_lane and local_role[0] is not None:
@@ -870,6 +873,12 @@ def _main() -> int:
                                                   **cloud_backlog_codes._exception_observation(error),
                                                   "pid": os.getpid(), "ts": time.time()}),
                                       file=sys.stderr, flush=True)
+                    if scan_now and lane2_context and sem is not None:
+                        # The Jev pass above may have seeded QC jobs it left pending, or
+                        # outlasted new arrivals: lane 2 joins only while both stay empty.
+                        if not _lane2_context_eligible(led, **selection):
+                            scan_now = False
+                            context_scan_cycle = 0
                     if scan_now:
                         # A context scan keeps going after an incomplete unit so the next pass can
                         # try a different patient, but yields when fresh extraction or due semantic

@@ -201,6 +201,58 @@ def test_lane2_resumes_a_carried_result_before_its_night_scan(monkeypatch, tmp_p
     assert events[:3] == ["extract", "extract", "context"]
 
 
+def test_a_turn_the_share_cap_blocks_does_not_use_up_the_yield(monkeypatch, tmp_path):
+    """The yield to fresh extraction is recorded only on a turn that could scan: a post
+    extracted while the share cap blocked the scan does not let the first turn under the cap
+    scan ahead of a post that is waiting by then."""
+    fresh = [2]   # two arrivals; each extraction turn takes one
+
+    def prepare(module):
+        class CapUntilOne(module._ContextScanShare):
+            def allow_scan(self, now):
+                return now >= 1.0
+
+        extract = module.run_pending
+
+        def run_pending(*a, **k):
+            fresh[0] = max(0, fresh[0] - 1)
+            return extract(*a, **k)
+
+        monkeypatch.setattr(module, "_ContextScanShare", CapUntilOne)
+        monkeypatch.setattr(module, "run_pending", run_pending)
+        monkeypatch.setattr(module, "_extraction_pending",
+                            lambda led, *, recent_only, **kw: recent_only and fresh[0] > 0)
+
+    events = [name for name, _, _ in _run_context_lane(
+        monkeypatch, tmp_path, "3", BUSY, prepare=prepare)]
+    assert events[:5] == ["extract", "semantic", "extract", "semantic", "context"]
+
+
+def test_lane2_does_not_scan_when_its_jev_pass_leaves_qc_pending(monkeypatch, tmp_path):
+    """Lane 2's Jev pass runs between its join check and the scan; QC jobs the pass seeded
+    and left pending keep lane 2 out of the scan, as they would at the next join check."""
+    seeded = [False]
+
+    def prepare(module):
+        jev_pass = module._background_semantic
+        calls = []
+
+        def semantic(*a, **k):
+            calls.append(1)
+            if len(calls) == 2:   # the pass of the first turn lane 2 may scan
+                seeded[0] = True
+            return jev_pass(*a, **k)
+
+        monkeypatch.setattr(module, "_jev_only_semantic", lambda cfg: True)
+        monkeypatch.setattr(module, "_background_semantic", semantic)
+        monkeypatch.setattr(module, "_lane2_context_eligible", lambda led, **kw: not seeded[0])
+
+    events = [name for name, _, _ in _run_context_lane(
+        monkeypatch, tmp_path, "2", BUSY, prepare=prepare)]
+    assert events[:4] == ["semantic", "extract", "semantic", "extract"]
+    assert "context" not in events
+
+
 def _semantic_reader(monkeypatch, on=True):
     """Point the resident at a config whose semantic jobs a feature reads (or not)."""
     cfg = {"semantic": {"mode": "assist" if on else "off", "project_ids": [1]}}
