@@ -271,10 +271,14 @@ def _extraction_pending(ledger, *, recent_only: bool, admitted_ids=None, shard=N
 
 
 def _semantic_pending(ledger, *, due_only: bool, ignore_waiting_qc: bool = False) -> bool:
-    """Whether the drain would run semantic/QC work: only the kinds it drains under the
-    current config (``semantic_policy.drain_kinds``); ``due_only`` counts only jobs whose
-    retry time has come. Lane 2 also leaves out QC while the drain's shared Jev
-    preflight says it can only wait for the next quota or circuit window."""
+    """Whether semantic work the scan yields to is pending, among the kinds the drain runs.
+
+    Semantic jobs count only when user-facing (the arrival kind health counts), so a
+    reprocess-only backlog does not hold the scan; QC jobs count while QC annotates.
+    ``due_only`` counts only jobs whose retry time has come. Lane 2 also leaves out QC
+    while the drain's shared Jev preflight says it can only wait for the next quota or
+    circuit window."""
+    from semantic_due_selection import _ARRIVAL_FIRST_SQL
     scfg = semantic_policy.runtime_config(load_config())[0]
     kinds = semantic_policy.drain_kinds(scfg)
     if ignore_waiting_qc and semantic_policy.QC_JOB_KIND in kinds:
@@ -283,11 +287,16 @@ def _semantic_pending(ledger, *, due_only: bool, ignore_waiting_qc: bool = False
                 and semantic_policy.waits_for_jev_quota(
                     scfg, "backlog", semantic_policy.QC_JOB_KIND)):
             kinds = tuple(kind for kind in kinds if kind != semantic_policy.QC_JOB_KIND)
-    if not kinds:
+    clauses, params = [], ()
+    if semantic_policy.JOB_KIND in kinds:
+        clauses.append(f"(kind=? AND ({_ARRIVAL_FIRST_SQL})=0)")
+        params = (*params, semantic_policy.JOB_KIND)
+    if semantic_policy.QC_JOB_KIND in kinds:
+        clauses.append("kind=?")
+        params = (*params, semantic_policy.QC_JOB_KIND)
+    if not clauses:
         return False
-    sql = ("SELECT 1 FROM fetch_jobs WHERE state='pending' AND kind IN ("
-           + ",".join("?" * len(kinds)) + ")")
-    params = kinds
+    sql = "SELECT 1 FROM fetch_jobs WHERE state='pending' AND (" + " OR ".join(clauses) + ")"
     if due_only:
         sql += " AND next_try <= ?"
         params = (*params, time.time())
