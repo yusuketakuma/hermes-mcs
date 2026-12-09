@@ -1,5 +1,7 @@
 """Run a claimed patient context unit's lane work: the overview, a source scan or a source audit."""
+from contextlib import contextmanager
 import json
+import os
 import semantic_policy
 import patient_context_artifacts as context_artifacts
 from mcs_util import safe_error_code
@@ -204,42 +206,92 @@ def _work_sources(u):
             u.selected_source = u.source
             u.selected_occurrence = patient_context_refresh_sources._source_occurrence(ledger.db, pid, u.source)
             if lane == "B":
-                _work_scan(u)
-            else:
-                _work_audit(u)
+                return _work_scan(u)
+            _work_audit(u)
             break
     return None
 
 
-def _work_scan(u):
-    """Lane B: scan the chosen source's next chunk, through the cloud or locally."""
-    ledger, cfg, pid, snapshot, meta, workday_id = u.ledger, u.cfg, u.pid, u.snapshot, u.meta, u.workday_id
-    source, saved = u.source, u.saved
-    # A legacy partial checkpoint starts the new storage
-    # occurrence at zero; retained legacy chunks are not lost.
+def _bind_occurrence(saved, occurrence):
+    """The scan checkpoint ``saved`` bound to the source occurrence it continues.
+
+    A legacy partial checkpoint starts the new storage occurrence at zero; retained legacy
+    chunks are not lost."""
     if saved.get("source_occurrence_version") != 1:
-        saved = u.saved = {key:value for key,value in saved.items()
-                           if key.startswith("_") or key in ("checks", "retry_generation", "retry_model")}
-    saved.update(source_occurrence_version=1, source_occurrence=u.selected_occurrence)
+        saved = {key:value for key,value in saved.items()
+                 if key.startswith("_") or key in ("checks", "retry_generation", "retry_model")}
+    saved.update(source_occurrence_version=1, source_occurrence=occurrence)
+    return saved
+
+
+def _next_unit(u, source, saved, occurrence):
+    """The key of the unit a scan of ``source`` from checkpoint ``saved`` writes next.
+
+    That is the route's fresh unit, or the local unit of a source that already continues
+    locally under a cloud route (its replaced cloud units keep their own keys)."""
+    route = u.snapshot["route"]
+    planned, planned_cursor, _, _ = context_plan.scan_plan(source, saved)
+    planned_span = [sum(map(len, planned[:planned_cursor])), sum(map(len, planned[:planned_cursor + 1]))]
+    local_unit = not route["provider"] or saved.get("_source_meta", {}).get("local_fallback") is True
+    return patient_context_refresh_state._unit_key(u.meta["source_sig"], planned_span, u.meta["contract"],
+        route["provider"], route["local_model"] if local_unit else None, occurrence)
+
+
+def _retire_stray_local_unit(u, unit_key):
+    """Take the local unit ``unit_key``, stored though its checkpoint stops before it, out of every selection.
+
+    Only under a local route: that unit is free to run again, while a cloud unit's stored rows
+    are never a new right to send it. The run lock and one transaction cover the check that the
+    source's checkpoint still stops at that unit and the retirement. Returns the pass's result:
+    the next pass scans the unit again from the checkpoint."""
+    ledger, cfg, pid, route = u.ledger, u.cfg, u.pid, u.snapshot["route"]
+    if ledger.db.in_transaction:
+        return {"status": "deferred", "done": 0, "reason": "transaction_active"}
+    fd = patient_context_refresh_state.acquire_run_lock()
+    if fd is None:
+        return {"status": "deferred", "done": 0, "reason": "run_lock"}
+    try:
+        ledger.db.execute("BEGIN IMMEDIATE")
+        try:
+            source = next(context_queries.patient_context_sources(
+                ledger.db, pid, mid=context_plan.source_key(u.source), cfg=cfg), None)
+            if source is None or context_plan.source_signature(source) != context_plan.source_signature(u.source):
+                ledger.db.rollback()
+                return {"status": "source_changed", "done": 0}
+            stored = patient_context_refresh_sources._current_scans(ledger.db, pid, [source], route, cfg=cfg).get(
+                context_plan.source_key(source), {})
+            occurrence = patient_context_refresh_sources._source_occurrence(ledger.db, pid, source)
+            saved = _bind_occurrence(dict(patient_context_refresh_readiness._reopened(stored, cfg)), occurrence)
+            if _next_unit(u, source, saved, occurrence) == unit_key:
+                patient_context_refresh_state._retire_local_unit_tx(ledger, pid, unit_key)
+            ledger.db.commit()
+        except BaseException:
+            ledger.db.rollback()
+            raise
+    finally:
+        os.close(fd)
+    return {"status": "source_changed", "done": 0}
+
+
+def _work_scan(u):
+    """Lane B: scan the chosen source's next chunk, through the cloud or locally.
+
+    Returns the pass's result when the pass ends before the scan, else None."""
+    ledger, cfg, pid, snapshot, meta, workday_id = u.ledger, u.cfg, u.pid, u.snapshot, u.meta, u.workday_id
+    source = u.source
+    saved = u.saved = _bind_occurrence(u.saved, u.selected_occurrence)
     meta.update(source_occurrence_version=1, source_occurrence=u.selected_occurrence,
                 source_binding=u.selected_occurrence["source_binding"])
     u.scan_input = patient_context_refresh_state._cloud_scan_binding(
         meta["source_sig"], meta["contract"], None, u.selected_occurrence)
-    planned, planned_cursor, _, _ = context_plan.scan_plan(source, saved)
-    planned_span = [sum(map(len, planned[:planned_cursor])), sum(map(len, planned[:planned_cursor + 1]))]
-    route = snapshot["route"]
-    # The unit this pass would write: the route's fresh unit, or the local
-    # unit of a source that already continues locally under a cloud route
-    # (its replaced cloud units keep their own keys).
-    local_unit = not route["provider"] or saved.get("_source_meta", {}).get("local_fallback") is True
-    prior_unit = patient_context_refresh_state._unit_key(meta["source_sig"], planned_span, meta["contract"],
-        route["provider"], route["local_model"] if local_unit else None, u.selected_occurrence)
-    del planned
+    prior_unit = _next_unit(u, source, saved, u.selected_occurrence)
     if ledger.db.execute("SELECT 1 FROM artifacts WHERE kind=? AND project_id=? AND "
             + current_meta_pred("meta", target=patient_context_refresh_state.CURRENT_VERSION)
             + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.unit_key')=? "
             "AND COALESCE(json_extract(meta,'$.invalidated'),0)=0 END LIMIT 1",
             (patient_context_refresh_state.CHUNK, pid, prior_unit)).fetchone():
+        if not snapshot["route"]["provider"]:
+            return _retire_stray_local_unit(u, prior_unit)
         # A past equal input is not a new dispatch right. A
         # lost checkpoint cannot infer a completed cursor.
         raise ValueError("patient_context_original_unit_unverified")
@@ -250,6 +302,19 @@ def _work_scan(u):
         **({"metrics": metrics} if metrics is not None else {})),
         unit_key="scan:" + str(context_plan.source_key(source)), mid=source["message_id"] or None, saved=saved)
     u.result.update(source_occurrence_version=1, source_occurrence=u.selected_occurrence)
+    return None
+
+
+@contextmanager
+def _audit_read(u):
+    """A stored row that changes while the audit reads it defers the audit; any other refusal stays its failure."""
+    try:
+        yield
+    except ValueError as exc:
+        if str(exc) != "patient_context_artifact_changed":
+            raise
+        u.result = None
+        raise patient_context_refresh_state.Deferred("patient_context_source_changed") from None
 
 
 def _work_audit(u):
@@ -269,10 +334,11 @@ def _work_audit(u):
     # Reconstruct all quotations, refusing stored polarity or
     # subject rewrites; confidence scores are not evidence.
     audited_ids = []
-    for part in patient_context_refresh_sources._source_chunks(ledger.db, pid, source, snapshot["route"], saved):
-        if len(context_plan.validated_source_facts(source, part.get("facts"))) != len(part.get("facts", [])):
-            raise ValueError("patient_context_audit_mismatch")
-        audited_ids.append(part["_artifact_id"])
+    with _audit_read(u):
+        for part in patient_context_refresh_sources._source_chunks(ledger.db, pid, source, snapshot["route"], saved):
+            if len(context_plan.validated_source_facts(source, part.get("facts"))) != len(part.get("facts", [])):
+                raise ValueError("patient_context_audit_mismatch")
+            audited_ids.append(part["_artifact_id"])
     result["_audited_chunk_ids"] = audited_ids
     if not (u.cloud_requested or patient_context_quality_receipts._has_prior_quality_failure(ledger.db, pid, purpose='source')):
         return
@@ -312,8 +378,10 @@ def _work_audit(u):
         result["accepted_candidate_ref"] = accepted
         result["source_occurrence_version"] = 1
         result["source_occurrence"] = patient_context_refresh_sources._source_occurrence(ledger.db, pid, source)
-        staged = patient_context_refresh_sources._source_repair_chunks(
-            ledger.db, pid, source, context_artifacts.quality_binding(saved.get("_source_meta") or snapshot["route"]), accepted)
+        with _audit_read(u):
+            staged = patient_context_refresh_sources._source_repair_chunks(
+                ledger.db, pid, source, context_artifacts.quality_binding(saved.get("_source_meta") or snapshot["route"]),
+                accepted)
         result["_audited_chunk_ids"] = [part["_artifact_id"] for part in staged]
         result["facts"] = [fact for part in staged for fact in part["facts"]][:context_plan.MAX_SOURCE_FACTS]
         result["_chunks_sig"] = accepted["chunks_sig"]

@@ -115,8 +115,6 @@ def _quality_repair_candidate(ledger, pid, cfg, workday_id, doc, identity, claim
                          "AND (meta IS NULL OR NOT json_valid(meta)) LIMIT 1",
                          (patient_context_refresh_state.QUALITY_REPAIR, pid)).fetchone():
         return "held", None
-    if patient_context_quality_receipts._other_summary_repair_spent(ledger.db, pid, identity):
-        return "held", None
     spent = patient_context_quality_receipts._quality_repair_spent(ledger.db, pid, identity["input_key"])
     if spent:
         rows = ledger.db.execute("SELECT artifact_id,content,meta FROM artifacts WHERE kind=? AND project_id=? AND "
@@ -190,6 +188,11 @@ def _quality_repair_candidate(ledger, pid, cfg, workday_id, doc, identity, claim
             return "candidate", {"fact_ids": ids, "identity": next_identity}
         _note("cloud_off")
         return "cloud_off", None
+    # Another input's spent repair refuses only a new paid one: reusing this input's candidate
+    # and repairing locally above spend nothing.
+    if patient_context_quality_receipts._other_summary_repair_spent(ledger.db, pid, identity):
+        _note("repair_other_spent")
+        return "held", None
     if len(prompt) > context_plan.MAX_PROMPT_CHARS:
         _note("repair_prompt_capacity")
         return "deferred", None
@@ -366,8 +369,9 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
             source_sig=context_plan.source_signature(source), source_occurrence=occurrence,
             body_size=source['body_length'])
     def read_repair(reader):
+        # A stop names its gate in place of the evidence; it is noted once the read is sealed.
         if other_spent(reader.db):
-            return 'held', None
+            return 'held', 'repair_other_spent'
         header = patient_context_refresh_sources._source_repair_header(reader.db, pid, repair_key)
         saved_origin = header['meta'] if header is not None else {}
         try:
@@ -398,7 +402,7 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
             if str(exc) not in ('patient_context_source_repair_unresolved',
                                 'nightly_source_repair_unresolved'):
                 raise
-            return 'held', None
+            return 'held', 'repair_evidence_unresolved'
         existing_units = patient_context_refresh_sources._source_repair_units(reader.db, pid, repair_key)
         reserved_units = [row for row in existing_units if row['phase'] == 'reserved']
         if len(reserved_units) > 1:
@@ -409,11 +413,14 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
 
     (status, evidence), repair_fence = patient_context_quality_receipts._quality_read(ledger, deadline, read_repair)
     if status is not None:
+        if evidence is not None:
+            _note(evidence)
         return status, None
     if not repair_fence():
         return 'deferred', None
     protected, codes, receipt_sig, header, local, reserved_units, repair_identity, legacy = evidence
     if header is None and _headerless_repair_work(ledger.db, pid, repair_key):
+        _note('repair_headerless_work')
         return 'held', None
     if header is None and cloud_mode != 'on':
         if local_repair == 'wait':

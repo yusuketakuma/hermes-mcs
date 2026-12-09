@@ -13,11 +13,12 @@ CODE = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 
 
 def _raised_codes(tree):
-    """Code-shaped literals that are the sole message of ``raise ValueError(...)`` or ``_err(...)``."""
+    """Code-shaped literals that are the sole message of ``raise ValueError(...)``, ``_err(...)``
+    or ``return ValueError(...)`` (a helper whose result its callers raise)."""
     for node in ast.walk(tree):
-        if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call) \
-                and isinstance(node.exc.func, ast.Name) and node.exc.func.id == "ValueError":
-            call = node.exc
+        value = node.exc if isinstance(node, ast.Raise) else node.value if isinstance(node, ast.Return) else None
+        if isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id == "ValueError":
+            call = value
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "_err":
             call = node
         else:
@@ -42,5 +43,7 @@ def test_every_raised_code_literal_is_registered():
 
 def test_scan_reads_the_shapes_the_registry_describes():
     tree = ast.parse("raise ValueError('synthetic_code')\nraise ValueError('a ' + x)\n"
-                     "raise ValueError(f'{x}')\n_err('other_code')\nraise ValueError('日本語の文')\n")
-    assert [code for code, _ in _raised_codes(tree)] == ["synthetic_code", "other_code"]
+                     "raise ValueError(f'{x}')\n_err('other_code')\nraise ValueError('日本語の文')\n"
+                     "def _invalid():\n    return ValueError('returned_code')\n"
+                     "def _other():\n    return RuntimeError('not_a_value_error')\n")
+    assert [code for code, _ in _raised_codes(tree)] == ["synthetic_code", "other_code", "returned_code"]
