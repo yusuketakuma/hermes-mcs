@@ -112,8 +112,10 @@ def _input_hold_digest(ledger, job, scfg, policy) -> str | None:
 def _record_input_hold(ledger, token, digest) -> None:
     """Remember one deterministic input hold; entries are an optimization, not ownership.
 
-    ``p`` is the whole payload digest, so a re-seed, a person's retry or an
-    attempt-limit change all release the entry like an input change."""
+    ``p`` is the whole payload digest, so a re-seed that rewrites the payload, a
+    person's retry or an attempt-limit change release the entry like an input
+    change. A re-seed that leaves the payload as it was only moves next_try: the
+    sweep holds the row again, since the same input gives the same verdict."""
     key = str(token.job_id)
     with _sched_update(ledger) as sched:
         entries = dict(sched.get('input_holds') or {})

@@ -77,9 +77,11 @@ _UNSENT_CODES = (*sorted(UNSENT_HOLD_STAGES), semantic_transport.LOCAL_REFUSED_S
                  'cloud_superseded_local')
 # Empty-summary repair verdicts over the target's own stored marker and
 # candidate rows: a retry alone never changes them; a re-seed, a person's
-# retry, or a policy, summary-mode or local-model change may. A re-seed or a
-# person's retry is served at the next pass; a setting change is seen at the
-# next hourly check; an unchanged hold may wait up to INPUT_HOLD_MAX_S.
+# retry, or a policy, summary-mode or local-model change may. A re-seed that
+# rewrites the payload or a person's retry is served at the next pass (a re-seed
+# that leaves the payload as it was is the same input and stays held); a setting
+# change is seen at the next hourly check; an unchanged hold may wait up to
+# INPUT_HOLD_MAX_S.
 # Left out: verdicts that also read rows other writers change (the prior
 # summary/audit pair, the producer's provenance evidence, the audit state)
 # and validation_unavailable, which also covers a failed read.
