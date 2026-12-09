@@ -1,0 +1,17 @@
+{
+  "type": "fix",
+  "scope": "extract-llm",
+  "risk": "medium",
+  "fact_source": "code",
+  "summary": "response_format の probe 結果を endpoint/model ごとに保持し、対象切替時の誤用と他対象への降格波及を防ぐ。",
+  "evidence": [
+    "mcs/extract/llm/extract_llm_provider.py: response_format verdict は (endpoint, model) キーの _FMT_CACHE に保存し、probe 命中・TTL・降格を対象ごとに解決する。",
+    "mcs/semantic/semantic_candidate.py: mutable な _FMT_CACHE/_FMT_TARGET を runtime state として candidate fingerprint から外す。",
+    "tests/extract/llm/test_extract_llm_transport.py: target ごとの probe cache と、一方の降格が他方へ波及しないことを固定する。",
+    "tests/extract/test_attachment_contract_generation.py: 保存結果が変わらない transport-only 修正として _probe_format/_llm_call の PINNED digest を更新する。"
+  ],
+  "notes": [
+    "schema は従来どおり期限なく再利用し、object/plain は target ごとの 600 秒 cooldown で upward re-probe する。",
+    "_FMT_MODE/_FMT_TS は既存テスト・呼出し側との互換 mirror であり、実際の判定には target-keyed cache を使う。"
+  ]
+}

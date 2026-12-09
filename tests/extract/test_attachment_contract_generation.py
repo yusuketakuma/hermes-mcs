@@ -130,8 +130,8 @@ REVIEWED = {
 PINNED = {
     ('local_llm', 'chat'): 'b9091da6506a2566dc6adb7a78632c592fbde7fe5ed31d595905f31847924b27',
     ('local_llm', 'probe_format'): 'b7906fa2f594974f1e930a2e289da7d0ed4041d55927d846d9d6fc2ca2925419',
-    ('extract_llm_provider', '_llm_call'): 'e31f6756c3eecde4ef05b184d966c7f8bb8dd86e732318d4876c383c64468681',
-    ('extract_llm_provider', '_probe_format'): '56cf8e0502bbdc4b7ca16ec648d80209937ae5f101f5865ffa482f9a2efe394e',
+    ('extract_llm_provider', '_llm_call'): 'b204c03d33e78fbde5f3d5c5022de463482b3f993fc587b30a2c0345e984b78f',
+    ('extract_llm_provider', '_probe_format'): 'bed1c7a4510db18026fe67e55570795a506c19b683ca1ec1c453c5269f4a9fc6',
     ('mcs_util', 'json_object'): '47c9893fcfc1df06d2d1c77b5a4ca166f1eaf0b6d753b9de5417a3ccfcc379c6',
     ('extract_llm_source_contract', '_rule_hints'): 'b54446d3f1d322a060e236f42c4918b83c58469a53b054ca5bfed82cd3ac3354',
 }
