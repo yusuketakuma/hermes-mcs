@@ -117,6 +117,61 @@ def test_incomplete_slack_history_never_authorizes_resend(
 
 
 @pytest.mark.thread_bodies
+def test_reply_history_reads_all_bounded_pages(led, monkeypatch):
+    w, _spec, _ = _rewrite_world(led)
+    calls = []
+
+    async def paged_replies(self, **kwargs):
+        calls.append(kwargs)
+        if "cursor" not in kwargs:
+            messages = [{"ts": ROOT_TS, "text": "root"}] + [
+                {"ts": f"1790000000.{number:06d}", "text": "synthetic"}
+                for number in range(2, 201)]
+            return {"ok": True, "messages": messages,
+                    "response_metadata": {"next_cursor": "synthetic-page-2"}}
+        assert kwargs["cursor"] == "synthetic-page-2"
+        return {"ok": True, "messages": [{"ts": "1790000000.000201", "text": "synthetic"}],
+                "response_metadata": {"next_cursor": ""}}
+
+    monkeypatch.setattr(FakeClient, "conversations_replies", paged_replies)
+    messages = asyncio.run(w.worker._replies(ROOT_TS, "C12345678"))
+    assert len(messages) == 201
+    assert [call.get("cursor") for call in calls] == [None, "synthetic-page-2"]
+    assert all(call["limit"] == 200 for call in calls)
+
+
+@pytest.mark.thread_bodies
+def test_reply_history_fails_as_a_whole_when_a_later_page_fails(led, monkeypatch):
+    w, _spec, _ = _rewrite_world(led)
+
+    async def failing_second_page(self, **kwargs):
+        if "cursor" not in kwargs:
+            return {"ok": True, "messages": [{"ts": ROOT_TS}],
+                    "response_metadata": {"next_cursor": "synthetic-page-2"}}
+        raise TimeoutError("synthetic")
+
+    monkeypatch.setattr(FakeClient, "conversations_replies", failing_second_page)
+    with pytest.raises(TimeoutError):
+        asyncio.run(w.worker._replies(ROOT_TS, "C12345678"))
+
+
+@pytest.mark.thread_bodies
+def test_reply_history_rejects_a_duplicate_ts_across_pages(led, monkeypatch):
+    w, _spec, _ = _rewrite_world(led)
+
+    async def duplicate_pages(self, **kwargs):
+        if "cursor" not in kwargs:
+            return {"ok": True, "messages": [{"ts": ROOT_TS}],
+                    "response_metadata": {"next_cursor": "synthetic-page-2"}}
+        return {"ok": True, "messages": [{"ts": ROOT_TS}],
+                "response_metadata": {"next_cursor": ""}}
+
+    monkeypatch.setattr(FakeClient, "conversations_replies", duplicate_pages)
+    with pytest.raises(RuntimeError, match="reply_history_incomplete"):
+        asyncio.run(w.worker._replies(ROOT_TS, "C12345678"))
+
+
+@pytest.mark.thread_bodies
 def test_slack_update_rewrites_the_earlier_reply_of_a_changed_chunk(led):
     """The chunk's text changed after its first post (the extraction
     arrived): the update rewrites that reply — one reply per chunk, the

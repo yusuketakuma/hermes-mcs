@@ -233,6 +233,22 @@ def jev_notice(cfg: dict, root) -> str | None:
     return "Jev: 未導入（Jev への送信は行いません）"
 
 
+def system_alert_target_warnings(cfg: dict) -> list[str]:
+    """Warn when the current routing rule leaves operational alerts without a destination."""
+    import notify_sender
+    import summary_schedule
+    configured = cfg.get("notify_system_target")
+    if isinstance(configured, str) and configured.strip():
+        return []
+    summary = summary_schedule.target(cfg)
+    if not (isinstance(summary, str) and summary.startswith("slack:")) \
+            or notify_sender.target(cfg, "run_failed") is not None:
+        return []
+    return ["まとめ配信の送り先がSlackで、運用通知の送り先（notify_system_target）が未設定です。"
+            "現在の送信規則ではrun_failedを含む運用通知は送られません。"
+            "運用通知が必要なら送り先を設定してください"]
+
+
 def launch_agents_to_check(cfg: dict) -> list[str]:
     """LaunchAgents this check expects: standalone checks its own host elsewhere, and the resident patient
     workspace is checked here in either mode."""
@@ -319,6 +335,7 @@ def check_environment(cfg: dict, *, paths: service_management.ServicePaths,
     exe = mcs_util.hermes_exe(cfg) if cfg.get("runtime_mode") != "standalone" else ""
     lineworks = isinstance(ntf, dict) and ntf.get("interactive") == "lineworks"
     targets = (cfg.get("notify_target"), cfg.get("notify_system_target"))
+    warnings.extend(system_alert_target_warnings(cfg))
     if mcs_runtime.standalone(cfg):
         # Slack/Discord run on MCS's own connector — Hermes is not used.
         r = run([mcs_runtime.python_executable(cfg),

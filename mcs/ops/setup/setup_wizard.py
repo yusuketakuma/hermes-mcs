@@ -994,9 +994,11 @@ def confirm_save(cfg: dict, *, plugin_profile, key_presence=None, new_installati
     cloud_key = key_presence.get(provider) is True
     print("\n【保存前の確認】設定した送り先と、この後に保存する内容を確認してください。"
           "\n  ここで中止すると、今回の設定・認証情報・辞書は保存しません。")
+    import notify_sender
+    system_target = notify_sender.target(cfg, 'run_failed')
     print(f"  実行方法: {shown(mode)}"
           f"\n  通常通知先: {shown(cfg.get('notify_target'))}"
-          f"\n  動作状況・エラー通知先: {shown(cfg.get('notify_system_target') or cfg.get('notify_target'))}")
+          f"\n  動作状況・エラー通知先: {shown(system_target) if system_target else 'なし'}")
     if mode == "hermes":
         print("  通知送信に使うHermes設定名: "
               + shown(cfg.get("notify_bot_profile") or "未指定（実行環境の既定を使用）"))

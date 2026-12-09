@@ -246,8 +246,10 @@ def _print_list(cfg, as_json):
     ntf = current["notification"]
     print("通知:")
     print(f"  カード通知: {ntf['card']}")
+    import notify_sender
+    system_target = notify_sender.target(cfg, 'run_failed')
     print(f"  患者通知の送信先: {ntf['patient_target'] or 'なし'}")
-    print(f"  運用通知の送信先: {ntf['system_target'] or '患者通知と同じ'}")
+    print(f"  運用通知の送信先: {system_target or 'なし'}")
     print(f"  通知プレビュー: {ntf['preview_privacy']}")
     print("  接続設定: " + ", ".join(f"{k}={v}" for k, v in ntf["scopes"].items()))
     local = current["local_screen"]

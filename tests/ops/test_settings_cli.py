@@ -687,6 +687,15 @@ def test_a_config_error_that_leaves_the_resolved_mode_on_is_shown_off(conf, caps
     assert "実際の動作: off" in out and "cloud_llm_model_invalid" in out
 
 
+def test_list_shows_no_operational_target_for_a_slack_summary_without_one(conf, capsys):
+    cfg = {**json.loads(conf.read_text()), "notify_target": "discord:123456789012345678",
+           "periodic_summary": {"enabled": True, "target": "slack:C12345678"}}
+    cfg.pop("notify_system_target", None)
+    conf.write_text(json.dumps(cfg))
+    assert settings_cli.main(["list"]) == 0
+    assert "運用通知の送信先: なし" in capsys.readouterr().out
+
+
 def test_list_prints_the_jev_config_errors(conf, capsys):
     import semantic_policy
     cfg = {**json.loads(conf.read_text()), "semantic": {"mode": 5}}

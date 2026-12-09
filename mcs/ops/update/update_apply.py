@@ -337,6 +337,7 @@ class _ApplyRun:
         # journal keeps its update marker for recover_interrupted instead of the finally's cleanup.
         self.interrupted = False
         self.terminal = False   # the journal's terminal save happened (bail or success)
+        self.abort_error = None
         # This attempt's home-care copy. It becomes a real generation once the
         # tree may change; an attempt that stops before that discards it.
         self.homecare_copy = None
@@ -730,6 +731,8 @@ class _ApplyRun:
 
     # -- failure ------------------------------------------------------------
     def bail(self, reason: str) -> int:
+        if self.abort_error is not None:
+            raise self.abort_error
         try:
             return self._bail(reason)
         except BaseException as error:
@@ -967,6 +970,7 @@ class _ApplyRun:
             # keep remnants when the rollback itself failed — recovery
             # must still be able to see and escalate the wedged state
             state["applying"] = None
+        save_error = None
         if self.quiesced and not self.rollback_failed:
             # The update is unfinished until the drainers are restarted: save the journal with
             # its stages first, so an interrupt during the restart keeps the marker and
@@ -976,8 +980,14 @@ class _ApplyRun:
             state["stages"] = [row for row in stages_before_abort if row.get("stage") != "done"]
             if self.command_id and not transient:
                 _record_executed(state, self.command_id, "failed", abort.reason)
-            journal_store.save_state(STATE_PATH, state)
+            try:
+                journal_store.save_state(STATE_PATH, state)
+            except Exception as error:
+                save_error = error
+                self.abort_error = error
         problems = restart_agents() if self.quiesced and not self.rollback_failed else []
+        if save_error is not None:
+            raise save_error
         if problems:
             abort.reason += " restart:" + ",".join(problems)
         if not self.rollback_failed:
