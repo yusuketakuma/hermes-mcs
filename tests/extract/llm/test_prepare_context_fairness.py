@@ -105,6 +105,71 @@ def test_earlier_auto_retry_frame_remains_ignorable_source_history(frame_store):
     assert after['artifact_id'] != first['artifact_id']
 
 
+PLAIN_ATTEMPT = {'qc_src': None, 'human_src': None, 'thin_src': None, 'auto_retry': 0}
+
+
+def _edited_post_after_plain_frame(ledger, row, hints, *, earlier_retry=0):
+    from test_drug_context_frame import OPTIONS
+    first = frames.prepare(ledger, row, **{**OPTIONS, 'attempt': {**PLAIN_ATTEMPT, 'auto_retry': earlier_retry}},
+                           base_context=None, version=11, medication_hints=hints)
+    ledger.save_messages([replace(_message(body=row['body_text']), sender_name='合成の別の投稿者')])
+    current = dict(ledger.db.execute('SELECT * FROM messages WHERE message_id=1').fetchone())
+    current['_source_binding'] = source_binding(ledger.db, 1, 1)
+    assert current['content_hash'] == row['content_hash'] and current['_source_binding'] != row['_source_binding']
+    return first, current
+
+
+@pytest.mark.parametrize('pin', ['qc_src', 'thin_src', 'human_src'])
+@pytest.mark.parametrize('earlier_retry', [0, 2])
+def test_plain_frame_of_an_edited_post_is_history_for_a_later_re_extract(frame_store, pin, earlier_retry):
+    """EXT-3: the plain attempt framed the post, its sender then changed, and a
+    re-extract (QC, thin/completeness or human report) pinned the newer result.
+    The old frame was refused as unproven on every pass (context_snapshot_invalid)
+    because only the re-extract's own pin and lower retry counts were tried."""
+    from test_drug_context_frame import OPTIONS
+    ledger, row, hints = frame_store
+    first, current = _edited_post_after_plain_frame(ledger, row, hints, earlier_retry=earlier_retry)
+    saved = dict(ledger.db.execute('SELECT * FROM artifacts WHERE artifact_id=?', (first['artifact_id'],)).fetchone())
+    re_extract = {**PLAIN_ATTEMPT, pin: 7}
+    after = frames.prepare(ledger, current, **{**OPTIONS, 'attempt': re_extract},
+                           base_context=None, version=11, medication_hints=hints)
+    assert after['artifact_id'] != first['artifact_id']
+    assert frames.matches_attempt(after, current, **{**OPTIONS, 'attempt': re_extract})
+    assert frames.load(ledger.db, first['artifact_id'], current) is None
+    assert frames.load(ledger.db, after['artifact_id'], current) == after
+    assert dict(ledger.db.execute('SELECT * FROM artifacts WHERE artifact_id=?', (first['artifact_id'],)).fetchone()) == saved
+    # The same re-extract resumes its own frame byte for byte.
+    assert frames.prepare(ledger, current, **{**OPTIONS, 'attempt': re_extract},
+                          base_context=None, version=11, medication_hints=hints) == after
+
+
+@pytest.mark.parametrize('damage', ['source_meta', 'digest', 'contract'])
+def test_a_re_extract_still_refuses_an_unproven_plain_frame(frame_store, damage):
+    from test_drug_context_frame import OPTIONS
+    ledger, row, hints = frame_store
+    options = {**OPTIONS, 'contract': 'unknown-contract'} if damage == 'contract' else OPTIONS
+    first = frames.prepare(ledger, row, **{**options, 'attempt': PLAIN_ATTEMPT},
+                           base_context=None, version=11, medication_hints=hints)
+    record = dict(ledger.db.execute('SELECT * FROM artifacts WHERE artifact_id=?', (first['artifact_id'],)).fetchone())
+    doc, meta = json.loads(record['content']), json.loads(record['meta'])
+    if damage == 'source_meta':
+        meta['source_binding'] = '0' * 64
+    elif damage == 'digest':
+        doc['text'] = '合成の改変'
+    with ledger.db:
+        ledger.db.execute('UPDATE artifacts SET content=?,meta=? WHERE artifact_id=?',
+                          (json.dumps(doc), json.dumps(meta), first['artifact_id']))
+    ledger.save_messages([replace(_message(body=row['body_text']), sender_name='合成の別の投稿者')])
+    current = dict(ledger.db.execute('SELECT * FROM messages WHERE message_id=1').fetchone())
+    current['_source_binding'] = source_binding(ledger.db, 1, 1)
+    frozen = dict(ledger.db.execute('SELECT * FROM artifacts WHERE artifact_id=?', (first['artifact_id'],)).fetchone())
+    with pytest.raises(ValueError, match='context_snapshot_invalid'):
+        frames.prepare(ledger, current, **{**OPTIONS, 'attempt': {**PLAIN_ATTEMPT, 'thin_src': 7}},
+                       base_context=None, version=11, medication_hints=hints)
+    assert dict(ledger.db.execute('SELECT * FROM artifacts WHERE artifact_id=?', (first['artifact_id'],)).fetchone()) == frozen
+    assert len(ledger.artifacts(frames.KIND)) == 1
+
+
 @pytest.mark.parametrize('new_source', [False, True])
 @pytest.mark.parametrize('damage', ['digest', 'source_meta', 'source_shape', 'model', 'hints', 'refs', 'refs_rehashed'])
 def test_unproven_or_tampered_frame_never_becomes_ignorable_history(frame_store, new_source, damage):
