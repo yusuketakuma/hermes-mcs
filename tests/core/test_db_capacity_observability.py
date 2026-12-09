@@ -34,7 +34,7 @@ def test_backup_bytes_are_classified_by_their_owner(backups, tmp_path):
     outside.write_bytes(b"x" * 100)
     (backups / "linked.db").symlink_to(outside)
     assert local_backup.backup_bytes_by_class() == {
-        "daily": 10, "daily_ok": 2, "preupdate": 5, "patient_context_reset": 4,
+        "daily": 10, "daily_ok": 2, "preupdate": 5, "patient_context_reset": 4, "operation": 0,
         "homecare_daily": 6, "homecare_daily_ok": 1, "homecare_preupdate": 8, "staging": 3, "manual": 7}
     assert local_backup.manual_backup_bytes() == 7
     assert sorted(os.listdir(backups)) == sorted([      # observation never deletes
