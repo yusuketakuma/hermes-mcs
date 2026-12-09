@@ -646,6 +646,11 @@ def recover_interrupted(if_stale: bool = False, *, _resume_provider_migration: b
                             raise ValueError("provider_migration_incomplete")
                     except (update_migrations.MigrationError, UpdateError, OSError, ValueError, TypeError, KeyError, RecursionError, ImportError):
                         return _provider_migration_recovery_hold()
+                if not applying.get("rollback"):
+                    try:
+                        update_migrations.migrate_cloud_budget_defaults(HOME)
+                    except update_migrations.MigrationError as error:
+                        return escalate("resume cloud budget migration: " + str(error))
                 _services_reconcile()
                 if not _provider_recovery_ready():
                     return 1

@@ -375,3 +375,22 @@ def test_target_database_hold_only_clears_after_successful_restore(updater, monk
     else:
         assert trace == [*prefix, "restore_runtime", "membership", "services",
                          "drainers", "postcheck", "finish_resumed"]
+
+
+def test_target_forward_reapplies_budget_migration_before_services(updater, monkeypatch):
+    trace, _ = _trace_world(updater, monkeypatch,
+        applying={"sha": "t", "prev_sha": "p"}, heads=("t",))
+    monkeypatch.setattr(updater.update_migrations, "migrate_cloud_budget_defaults",
+                        lambda root: trace.append("budget-migrate") or False)
+    assert updater.recover_interrupted() == 0
+    assert trace == ["runtime_gate", "cleanup", "marker", "head", "clean", "budget-migrate",
+                     "services", "drainers", "postcheck", "finish_resumed"]
+
+
+def test_target_rollback_does_not_reapply_budget_migration(updater, monkeypatch):
+    trace, _ = _trace_world(updater, monkeypatch,
+        applying={"sha": "t", "prev_sha": "p", "rollback": True}, heads=("t",))
+    monkeypatch.setattr(updater.update_migrations, "migrate_cloud_budget_defaults",
+                        lambda root: trace.append("budget-migrate") or False)
+    assert updater.recover_interrupted() == 0
+    assert "budget-migrate" not in trace
