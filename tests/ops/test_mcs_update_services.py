@@ -127,6 +127,11 @@ def test_restart_agents_survives_hung_launchctl(
     monkeypatch.setattr(mcs_update.subprocess, "run", fake)
     monkeypatch.setattr(service_launchd, "time",
                         SimpleNamespace(time=time.time, sleep=lambda s: None))
+    # The stop waits run on a stub clock: no real 15 s sleep per hung label.
+    clock = [0.0]
+    monkeypatch.setattr(update_services, "time", SimpleNamespace(
+        time=lambda: clock[0], monotonic=lambda: clock[0],
+        sleep=lambda s: clock.__setitem__(0, clock[0] + s)))
     monkeypatch.setattr(mcs_update, "AGENTS_DIR", str(tmp_path))
     monkeypatch.setattr(update_lifecycle_context, 'AGENTS_DIR', mcs_update.AGENTS_DIR)
     monkeypatch.setattr(update_preflight, 'AGENTS_DIR', mcs_update.AGENTS_DIR)
@@ -143,6 +148,35 @@ def test_restart_agents_survives_hung_launchctl(
         assert ("bootstrap", "ai.mcs.b") in fake.calls
         assert fake.calls[-1][1] == "local.mcs-w"
         assert not os.path.exists(mcs_update.MARKER_PATH)
+
+
+def test_restart_agents_waits_out_a_transient_print_failure(updater, tmp_path, monkeypatch):
+    """124 from launchctl print is unknown, never stopped: the stop wait keeps
+    its budget until 113 proves absence, then restart proceeds normally."""
+    from types import SimpleNamespace
+    clock = [0.0]
+    fake_time = SimpleNamespace(time=lambda: clock[0], monotonic=lambda: clock[0],
+                                sleep=lambda s: clock.__setitem__(0, clock[0] + s))
+    monkeypatch.setattr(update_services, "time", fake_time)
+    monkeypatch.setattr(service_contract, "RESIDENT_LABELS", ("ai.mcs.a",))
+    monkeypatch.setattr(service_contract, "LEGACY_LABELS", ())
+    monkeypatch.setattr(service_contract, "WATCHER_LABELS", ())
+    monkeypatch.setattr(update_services, "_bootstrap_agent", lambda label, plist: True)
+    print_results = iter([124, 0, 113, 113, 0])
+    print_calls = []
+
+    def run(argv, *args, **kwargs):
+        if argv[1] == "print":
+            print_calls.append(argv[-1])
+            rc = next(print_results)
+            out = "\tpid = 4242\n" if rc == 0 else ""
+            return subprocess.CompletedProcess(argv, rc, out, "")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(update_services, "_run", run)
+    assert updater.restart_agents() == []
+    assert len(print_calls) == 5
+    assert clock[0] > 0
 
 
 def test_launchd_waits_ignore_wall_clock_jump(updater, monkeypatch):

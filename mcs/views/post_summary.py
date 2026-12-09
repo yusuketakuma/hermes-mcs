@@ -8,7 +8,7 @@ import re
 import clinical_dates
 import clinical_labs
 from clinical_display import item_scope, medication_display_name, room_subject, scoped_vitals
-from clinical_scope import source_axes, source_polarity
+from clinical_scope import axis_version_for_extraction, source_axes, source_polarity
 from patient_context import noncurrent_detail
 from medication_queries import item_unverified
 from mcs_util import locate_quote_span
@@ -374,7 +374,7 @@ def _event_rows(llm, v1, context, selected_facts=False):
     return rows
 
 
-def _patient_context_rows(llm, context):
+def _patient_context_rows(llm, context, axis_version=11):
     body = context[0]
     rows = []
     for index, item in enumerate(_items(llm, 'patient_context')):
@@ -397,7 +397,7 @@ def _patient_context_rows(llm, context):
                                if item.get('subject') in ('patient', 'family', 'other') else 'patient')
         status, negated = 'unknown', False
         if span is not None:
-            source_subject, source_status = source_axes(body, span[0], span[1], default='unknown')
+            source_subject, source_status = source_axes(body, span[0], span[1], default='unknown', axis_version=axis_version)
             if subject != source_subject and source_subject in ('patient', 'family', 'other') \
                     and item.get('category') not in ('medication_management', 'care_team'):
                 item = {**item, 'unverified': True}
@@ -476,15 +476,17 @@ def hearsay_source(row):
 
 
 def post_summary_from_documents(v1=None, llm=None, *, body='', patient_name=None, default_subject='patient',
-                                legacy_lines=(), selected_facts=None, sender=None):
+                                legacy_lines=(), selected_facts=None, sender=None, extract_version=None):
     """Build the grouped summary IR from already selected synthetic or current artifacts."""
     v1, llm = v1 or {}, llm or {}
     if selected_facts is None:
         selected_facts = bool(llm)
     context = (body or '', patient_name, default_subject)
+    axis_version = axis_version_for_extraction(extract_version)
     rows = [*_request_rows(llm, v1, body), *_vital_rows(llm, v1, context, selected_facts), *_lab_rows(llm, context),
             *_symptom_rows(llm, v1, context), *_med_rows(llm, v1, context), *_event_rows(llm, v1, context, selected_facts),
-            *_plan_rows(v1, context), *_canonical_rows(llm, context), *_patient_context_rows(llm, context)]
+            *_plan_rows(v1, context), *_canonical_rows(llm, context),
+            *_patient_context_rows(llm, context, axis_version)]
     if isinstance(sender, str) and sender.strip():
         sender = sender.strip()
         attributed = []

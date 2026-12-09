@@ -304,3 +304,37 @@ def test_session_recovered_renders_as_resolved_notice(tmp_path):
             "slack:#ops"
     finally:
         db.close()
+
+
+def test_channel_external_shared_retries_then_holds_only_after_elapsed_budget(tmp_path):
+    """External-share refusal is pre-delivery, retryable for a day, then held."""
+    db = Ledger(str(tmp_path / "ledger.db"))
+    try:
+        eid = db.outbox_add("run_failed", None, {})
+
+        def row():
+            return db.db.execute(
+                "SELECT * FROM notify_outbox WHERE event_id=?", (eid,)).fetchone()
+
+        def fail_with(attempts):
+            db.db.execute("UPDATE notify_outbox SET state='failed',attempts=?,next_try=? WHERE event_id=?",
+                          (attempts, 1.0, eid))
+            db.db.commit()
+            exc = notify_sender.SendFailed("channel external shared")
+            exc.code = "channel_external_shared"
+            res = {"failed": 0}
+            notify_flush._fail_event(db, dict(row()), {}, res, exc)
+            return row(), res
+
+        for attempts in (0, 6, 28):
+            current, res = fail_with(attempts)
+            assert current["state"] == "failed"
+            assert current["next_try"] is not None
+            assert res["failed"] == 1
+
+        current, res = fail_with(29)
+        assert current["state"] == "failed"
+        assert current["next_try"] is None
+        assert res["failed"] == 1
+    finally:
+        db.close()

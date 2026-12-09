@@ -40,6 +40,7 @@ def test_signature_reads_only_the_fields_the_scan_reads():
     # Extra model fields, ids or confidences never move the signature.
     assert mcs_queries.context_items_signature([[_item(id='x', confidence=0.5)]]) == base
     assert mcs_queries.context_items_signature([[_item(origin='llm')]]) == base
+    assert mcs_queries.context_items_signature([[_item(source={'extract_version': 12})]]) == base
     assert mcs_queries.context_items_signature([[_item(text='合成の居住記録')]]) != base
     assert mcs_queries.context_items_signature([[_item(origin='explicit_heading')]]) != base
     details = [{'key': 'medication_manager', 'value': 'a', 'evidence': 'a'},

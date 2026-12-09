@@ -143,6 +143,37 @@ def test_system_notification_uses_its_explicit_channel(tmp_path, monkeypatch):
     assert post["channel"] == "C0SYSTEM99"
 
 
+def test_standalone_external_share_holds_patient_targets_but_not_ops_only(tmp_path, monkeypatch):
+    cfg = {"runtime_mode": "standalone", "notify_target": "slack:C0PRIMARY9",
+           "notify_system_target": "slack:C0SYSTEM99",
+           "notify": {"interactive": "slack", "slack": {
+               **SCOPE, "channel_id": "C0PRIMARY9", "allowed_user_ids": ["U_SYNTHETIC"],
+               "project_ids": [1]}}}
+    (tmp_path / "config.json").write_text(json.dumps(cfg))
+    data = tmp_path / "data"
+    data.mkdir()
+    credentials = data / "slack-credentials.json"
+    credentials.write_text(json.dumps({"bot_token": "xox" + "b-synthetic",
+                                       "app_token": "xapp-synthetic"}))
+    credentials.chmod(0o600)
+    client = Client()
+
+    async def conversations_info(channel):
+        return {"ok": True, "channel": {"id": channel, "is_private": True,
+                                        "is_ext_shared": True}}
+    client.conversations_info = conversations_info
+    wire_client(monkeypatch, client)
+
+    held = asyncio.run(standalone.send(tmp_path, cfg["notify_target"], {"text": "患者情報を含む合成通知"}))
+    assert held == {"result": "not_sent", "error_code": "channel_external_shared"}
+    assert not any(op == "create" for op, _ in client.calls)
+
+    ops = asyncio.run(standalone.send(tmp_path, cfg["notify_system_target"], {"text": "患者情報を含まない合成通知"}))
+    assert ops["result"] == "delivered"
+    post = next(kwargs for op, kwargs in client.calls if op == "create")
+    assert post["channel"] == "C0SYSTEM99"
+
+
 def test_ambiguous_post_and_upload_are_not_retried(config, tmp_path, monkeypatch):
     client = Client()
     client.failure = TimeoutError("fictional")

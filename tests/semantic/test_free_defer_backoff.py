@@ -17,10 +17,12 @@ import anthropic_client
 import cloud_policy
 import cloud_request_guard
 import semantic_drain
+import semantic_due_selection
 import semantic_job_processor
 import semantic_job_summary
 import semantic_llm
 import semantic_runtime as runtime
+from semantic_policy import policy_fingerprint, runtime_config
 import semantic_transport
 from inference_version import CURRENT_VERSION, VERSION_KEY
 from semantic_cloud_testkit import cloud as cloud, rows as rows, snapshot as snapshot
@@ -78,8 +80,9 @@ def _processor(monkeypatch, *, code='audit_empty_unverified', not_sent=None, mod
     return served
 
 
-def _run(db, **kw):
-    return semantic_drain.run_due(db, _cfg("shadow"), {"errors": []},
+def _run(db, cfg=None, result=None, **kw):
+    return semantic_drain.run_due(db, cfg or _cfg("shadow"),
+                                  {"errors": []} if result is None else result,
                                   time.monotonic() + 300, jev_client=_FakeJev(),
                                   llm_fn=lambda prompt: '{}', lane='backlog',
                                   max_jobs=1, **kw)
@@ -138,6 +141,197 @@ def test_paid_or_llm_unavailable_defer_keeps_minute_and_slot(jobs_db, monkeypatc
     row = _row(jobs_db, held)
     assert row['attempts'] == 0
     assert row['next_try'] == row['updated_at'] + 60
+
+
+def _make_due(db, job_id):
+    with db.db:
+        db.db.execute("UPDATE fetch_jobs SET next_try=0 WHERE job_id=?", (job_id,))
+
+
+_BINDING = 'empty_repair_candidate_binding'
+
+
+def _input_hold(db, job_id):
+    return semantic_due_selection._input_holds(db).get(str(job_id))
+
+
+def _hold_once(db, monkeypatch, code=_BINDING):
+    """One backlog pass that records the deterministic input hold of job 100."""
+    held = _job(db, 100)
+    served = _processor(monkeypatch, code=code, held_codes=code)
+    _run(db)
+    assert served == [100] and _input_hold(db, held) is not None
+    served.clear()
+    return held, served
+
+
+def _sweep(db, cfg=None):
+    scfg, _ = runtime_config(cfg or _cfg("shadow"))
+    return semantic_due_selection._sweep_input_holds(db, scfg, policy_fingerprint(scfg))
+
+
+def test_same_input_hold_is_not_served_until_the_digest_changes(jobs_db, monkeypatch):
+    held = _job(jobs_db, 100)
+    _job(jobs_db, 999)
+    served = _processor(monkeypatch, code=_BINDING, held_codes=_BINDING)
+    first = _run(jobs_db)
+    assert served == [100, 999] and first['deferred'] == 1
+    before = _row(jobs_db, held)
+    served.clear()
+    _make_due(jobs_db, held)
+    out = _run(jobs_db)
+    assert served == []
+    assert out['input_holds'] == {'suppressed': 1, 'released': 0}
+    row = _row(jobs_db, held)
+    assert row['state'] == 'pending' and row['attempts'] == before['attempts'] == 0
+    assert row['next_try'] > time.time() + 3000
+    jobs_db.save_messages([_message(100)], project_id=1)
+    jobs_db.artifact_add('semantic_candidate', '{}', project_id=1, message_id=100,
+                         meta={'stage': 'empty_repair'})
+    _make_due(jobs_db, held)
+    out = _run(jobs_db)
+    assert served == [100]
+    assert out['input_holds'] == {'suppressed': 0, 'released': 1}
+    assert _row(jobs_db, held)['attempts'] == 0
+
+
+def test_input_hold_outer_bound_selects_the_unchanged_job_again(jobs_db, monkeypatch):
+    held, served = _hold_once(jobs_db, monkeypatch, code='audit_empty_unverified')
+    # ten minutes before the bound the re-defer is cut to the time left
+    with semantic_due_selection._sched_update(jobs_db) as sched:
+        sched['input_holds'][str(held)]['t'] = (
+            time.time() - semantic_due_selection.INPUT_HOLD_MAX_S + 600)
+    _make_due(jobs_db, held)
+    out = _run(jobs_db)
+    assert served == [] and out['input_holds'] == {'suppressed': 1, 'released': 0}
+    row = _row(jobs_db, held)
+    assert row['updated_at'] < row['next_try'] <= row['updated_at'] + 600
+    # at the bound the unchanged job is served again
+    with semantic_due_selection._sched_update(jobs_db) as sched:
+        sched['input_holds'][str(held)]['t'] = time.time() - semantic_due_selection.INPUT_HOLD_MAX_S
+    _make_due(jobs_db, held)
+    out = _run(jobs_db)
+    assert served == [100]
+    assert out['input_holds'] == {'suppressed': 0, 'released': 1}
+    assert _row(jobs_db, held)['attempts'] == 0
+
+
+def test_person_retry_of_an_input_hold_is_served_at_the_next_pass(jobs_db, monkeypatch):
+    """A person's confirmed retry adds retry_command_id and sets next_try=0
+    but keeps the generation. While the hold compared the generation only,
+    the next pass re-deferred it for up to six hours with the receipt applied."""
+    held, served = _hold_once(jobs_db, monkeypatch)
+    payload = json.loads(_row(jobs_db, held)['payload'])
+    payload['retry_command_id'] = 'synthetic-command'
+    with jobs_db.db:
+        jobs_db.db.execute("UPDATE fetch_jobs SET payload=?,next_try=0 WHERE job_id=?",
+                           (json.dumps(payload, sort_keys=True), held))
+    out = _run(jobs_db)
+    assert served == [100]
+    assert out['input_holds'] == {'suppressed': 0, 'released': 1}
+    assert runtime.parse_payload(_row(jobs_db, held))['generation'] == 'g100'
+
+
+def test_summary_mode_change_releases_an_input_hold(jobs_db, monkeypatch):
+    """The empty-repair verdicts compare the publication mode with
+    summary_mode, which neither the policy nor the execution generation names."""
+    held, served = _hold_once(jobs_db, monkeypatch)
+    _make_due(jobs_db, held)
+    out = _run(jobs_db, cfg=_cfg("shadow", summary_mode="assist"))
+    assert served == [100]
+    assert out['input_holds'] == {'suppressed': 0, 'released': 1}
+
+
+@pytest.mark.parametrize('case', ['worker_wait', 'parked', 'member_hold'])
+def test_input_hold_mixed_with_another_cause_is_not_recorded(jobs_db, monkeypatch, case):
+    """``code`` keeps only the first cause. A pass whose other target waits on
+    the cloud worker or a parked hand-over, or whose only target met a member
+    refusal after the empty verdict, keeps the hourly check with its reason."""
+    if case == 'member_hold':
+        held = _job(jobs_db, 100)
+        extra = {'held_target_codes': {100: 'cloud_target_unverified'}}
+        code, reason = 'audit_empty_unverified', None
+    else:
+        held = _job(jobs_db, 100, targets=[100, 101], eligible=False)
+        member = 'cloud_unit_unresolved' if case == 'worker_wait' else 'cloud_superseded_local'
+        extra = {'held_target_codes': {100: _BINDING, 101: member}, 'unsent_settled': True,
+                 f'unsent_{case}': True}
+        code = _BINDING
+        reason = (semantic_transport.WORKER_WAIT_REASON if case == 'worker_wait'
+                  else semantic_transport.HANDOVER_REFUSED_REASON)
+    _processor(monkeypatch, code=code, extra=extra)
+    _run(jobs_db)
+    row = _row(jobs_db, held)
+    assert row['next_try'] == row['updated_at'] + semantic_drain.NOT_SENT_BACKOFF_S
+    assert row['reason_code'] == reason
+    assert _input_hold(jobs_db, held) is None
+
+
+@pytest.mark.parametrize('reason', [semantic_transport.WORKER_WAIT_REASON,
+                                    semantic_transport.HANDOVER_REFUSED_REASON])
+def test_sweep_keeps_the_reason_other_lanes_select_by(jobs_db, monkeypatch, reason):
+    """A recorded hold whose row later took a reason (another pass ended it
+    waiting on the cloud worker) is left as it is: a re-defer would erase the
+    reason the cloud-only worker selects by, for up to six hours."""
+    held, _ = _hold_once(jobs_db, monkeypatch)
+    token = runtime.JobToken.from_row(_row(jobs_db, held))
+    assert runtime.transition(jobs_db, token, 'defer', retry_in=0, reason_code=reason)
+    before = tuple(_row(jobs_db, held))
+    time.sleep(0.01)
+    assert _sweep(jobs_db) == {}
+    assert tuple(_row(jobs_db, held)) == before
+    assert _row(jobs_db, held)['reason_code'] == reason
+    assert _input_hold(jobs_db, held) is None
+
+
+@pytest.mark.parametrize('failure', ['digest', 'capacity'])
+def test_input_hold_record_failure_writes_no_state_and_keeps_the_hour(
+        jobs_db, monkeypatch, failure):
+    holds = [_job(jobs_db, 100), _job(jobs_db, 101)]
+    served = _processor(monkeypatch, code=_BINDING, held_codes=_BINDING)
+    if failure == 'digest':
+        def broken(*args, **kwargs):
+            raise RuntimeError('synthetic')
+        monkeypatch.setattr(semantic_drain, '_input_hold_digest', broken)
+        note = 'semantic: input_hold_state_unsaved'
+    else:
+        monkeypatch.setattr(semantic_due_selection, '_INPUT_HOLD_MAX', 0)
+        note = 'semantic: input_hold_capacity'
+    result = {"errors": []}
+    _run(jobs_db, result=result)
+    assert served == [100, 101]
+    assert result['errors'].count(note) == 1
+    assert 'input_holds' not in semantic_due_selection._sched_state(jobs_db)
+    for job_id in holds:
+        row = _row(jobs_db, job_id)
+        assert row['attempts'] == 0
+        assert row['next_try'] == row['updated_at'] + semantic_drain.NOT_SENT_BACKOFF_S
+
+
+def test_input_hold_sweep_failure_rolls_back_every_redefer(jobs_db, monkeypatch):
+    holds = [_job(jobs_db, 100), _job(jobs_db, 101)]
+    served = _processor(monkeypatch, code=_BINDING, held_codes=_BINDING)
+    _run(jobs_db)
+    assert served == [100, 101]
+    for job_id in holds:
+        _make_due(jobs_db, job_id)
+    before = [tuple(_row(jobs_db, job_id)) for job_id in holds]
+    recorded = semantic_due_selection._input_holds(jobs_db)
+    assert set(recorded) == {str(job_id) for job_id in holds}
+    real, calls = runtime.transition_tx, []
+
+    def flaky(*args, **kwargs):
+        calls.append(args[1].job_id)
+        if len(calls) == 2:
+            raise sqlite3.OperationalError('synthetic')
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(runtime, 'transition_tx', flaky)
+    with pytest.raises(sqlite3.OperationalError):
+        _sweep(jobs_db)
+    assert sorted(calls) == sorted(holds)
+    assert [tuple(_row(jobs_db, job_id)) for job_id in holds] == before
+    assert semantic_due_selection._input_holds(jobs_db) == recorded
 
 
 def test_multi_target_free_hold_hands_slot_on_but_keeps_minute(jobs_db, monkeypatch):
@@ -295,6 +489,10 @@ def test_real_processor_reports_every_target_hold(tmp_path, monkeypatch, second_
         wait = (semantic_drain.NOT_SENT_BACKOFF_S
                 if second_code != 'empty_repair_prior_unverified' else 60)
         assert row['next_try'] == row['updated_at'] + wait
+        # only the hold whose every target is an empty-repair verdict is
+        # recorded for the input-change sweep
+        recorded = str(row['job_id']) in semantic_due_selection._input_holds(db)
+        assert recorded == (wait == semantic_drain.NOT_SENT_BACKOFF_S)
     finally:
         db.close()
 

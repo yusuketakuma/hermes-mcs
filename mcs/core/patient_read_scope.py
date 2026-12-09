@@ -1,4 +1,31 @@
-"""Share patient availability checks for original-source reads and clinical processing."""
+"""Share patient availability checks and borrowed read-only snapshots for patient reads."""
+from contextlib import contextmanager
+import sqlite3
+
+
+@contextmanager
+def read_snapshot(db, name, changed):
+    """Hold one SAVEPOINT for reads only, failing with ``changed`` if anything was written.
+
+    ``name`` is a fixed identifier of the calling read, never data.
+
+    On failure the snapshot is undone; when SQLite has already unwound it (interrupt, I/O
+    error) the cleanup error is dropped so the caller still sees the original failure."""
+    before = db.total_changes
+    db.execute(f"SAVEPOINT {name}")
+    try:
+        yield
+        if db.total_changes != before:
+            raise RuntimeError(changed)
+    except BaseException:
+        try:
+            db.execute(f"ROLLBACK TO {name}")
+            db.execute(f"RELEASE {name}")
+        except sqlite3.Error:
+            pass  # Preserve the original failure after an automatic rollback.
+        raise
+    db.execute(f"RELEASE {name}")
+
 
 def patient_scope_valid(db, project_id):
     """Check patient availability without materializing unbounded source fields."""

@@ -1,6 +1,7 @@
 """Select due semantic work with cohort fairness and bounded cloud observation."""
 from __future__ import annotations
 import os
+import hashlib
 import mcs_util
 import semantic_store
 import semantic_transport
@@ -17,7 +18,9 @@ from mcs_util import load_config, strict_json
 from inference_version import (CURRENT_VERSION, is_current,
                                current_meta_pred, read_version, LEGACY_VERSION)
 import semantic_runtime as runtime
-from semantic_policy import (JOB_KIND, QC_JOB_KIND, primary_verdicts_consumed, runtime_config)
+from semantic_policy import (JOB_KIND, QC_JOB_KIND, KIND_AUDIT, KIND_CANDIDATE,
+                             KIND_FACT_PROJ, KIND_FACTS, KIND_FACTS_V2, KIND_REPAIR,
+                             KIND_SUMMARY, primary_verdicts_consumed, runtime_config)
 import semantic_notice
 
 from semantic_reprocess import (
@@ -44,6 +47,147 @@ def _long_defers(ledger) -> dict:
     return {k: v for k, v in raw.items()
             if isinstance(k, str) and k.isdigit() and isinstance(v, dict)
             and isinstance(v.get("g"), str) and type(v.get("n")) is int}
+
+
+INPUT_HOLD_MAX_S = 6 * 3600
+_INPUT_HOLD_MAX = _LONG_DEFERS_MAX
+_INPUT_HOLD_KINDS = (KIND_FACTS, KIND_FACTS_V2, KIND_FACT_PROJ, "semantic_facts_v4",
+                     KIND_SUMMARY, KIND_CANDIDATE, KIND_AUDIT, KIND_REPAIR)
+
+
+def _input_holds(ledger) -> dict:
+    raw = _sched_state(ledger).get('input_holds')
+    if not isinstance(raw, dict):
+        return {}
+    return {k: v for k, v in raw.items()
+            if isinstance(k, str) and k.isdigit() and isinstance(v, dict)
+            and isinstance(v.get('p'), str) and isinstance(v.get('d'), str)
+            and type(v.get('t')) in (int, float) and type(v.get('n')) is int}
+
+
+def _input_hold_digest(ledger, job, scfg, policy) -> str | None:
+    """Digest the input state a deterministic semantic input hold re-reads.
+
+    The header names what the empty-summary verdicts compare besides stored
+    rows: the execution generation (local model, policy, registry), the
+    summary mode and, through an empty bundle fingerprint, the prompt,
+    schema, policy, chunk-plan and Jev-model constants of the source
+    fingerprint. The job payload is compared on its own (``p``).
+    Artifacts are insert-mostly and every candidate/audit gate reads rows of
+    these kinds for the job targets. Hashing their ids, metas and models is a
+    conservative input identity: an inserted row or an in-place invalidation
+    changes it, while the raw patient text never enters scheduler state."""
+    payload = runtime.parse_payload(job)
+    targets = payload.get('targets', [job['message_id']])
+    if (not isinstance(targets, list) or not targets
+            or any(type(mid) is not int or not 0 < mid < 2**63 for mid in targets)):
+        return None
+    h = hashlib.sha256()
+
+    def feed(value):
+        raw = json.dumps(value, ensure_ascii=False, sort_keys=True,
+                         separators=(',', ':')).encode('utf-8')
+        h.update(len(raw).to_bytes(4, 'big'))
+        h.update(raw)
+
+    feed(['semantic-input-hold-v2', job['project_id'], job['message_id'],
+          runtime.execution_generation(scfg), policy, scfg.get('summary_mode'),
+          semantic_store.bundle_fingerprint([])])
+    kind_ph = ','.join('?' * len(_INPUT_HOLD_KINDS))
+    try:
+        for mid in sorted(set(targets)):
+            feed(['target', mid])
+            rows = ledger.db.execute(
+                'SELECT artifact_id,kind,meta,model FROM artifacts '
+                f'WHERE project_id=? AND message_id=? AND kind IN ({kind_ph}) '
+                'ORDER BY artifact_id',
+                (job['project_id'], mid, *_INPUT_HOLD_KINDS))
+            for row in rows:
+                feed([row['artifact_id'], row['kind'], row['meta'], row['model']])
+    except (sqlite3.Error, ValueError, TypeError, RecursionError):
+        return None
+    return h.hexdigest()
+
+
+def _record_input_hold(ledger, token, digest) -> None:
+    """Remember one deterministic input hold; entries are an optimization, not ownership.
+
+    ``p`` is the whole payload digest, so a re-seed that rewrites the payload, a
+    person's retry or an attempt-limit change release the entry like an input
+    change. A re-seed that leaves the payload as it was only moves next_try: the
+    sweep holds the row again, since the same input gives the same verdict."""
+    key = str(token.job_id)
+    with _sched_update(ledger) as sched:
+        entries = dict(sched.get('input_holds') or {})
+        prior = entries.get(key)
+        if prior is None and len(entries) >= _INPUT_HOLD_MAX:
+            raise ValueError('semantic_input_holds_capacity')
+        now = time.time()
+        if prior is not None and prior['p'] == token.payload_digest and prior['d'] == digest:
+            first, count = prior['t'], prior['n'] + 1
+        else:
+            first, count = now, 1
+        entries[key] = {'p': token.payload_digest, 'd': digest, 't': first, 'n': count}
+        sched['input_holds'] = entries
+
+
+def _sweep_input_holds(ledger, scfg, policy) -> dict:
+    """Re-defer unchanged deterministic input holds before due selection.
+
+    The row remains on the ordinary hourly check cadence, but the actual job
+    pipeline is not started again until the payload or the input digest
+    changes or the six-hour outer bound is reached. Suppression uses the
+    complete job token CAS, so a concurrent reseed invalidates the entry
+    instead. A row that carries a ``reason_code`` (a cloud worker wait, a
+    parked hand-over, a charged retry) is never re-deferred here: the defer
+    would erase the reason other lanes select by, so its entry is dropped."""
+    entries = _input_holds(ledger)
+    if not entries:
+        return {}
+    ids = sorted(int(key) for key in entries)
+    rows = ledger.db.execute(
+        'SELECT * FROM fetch_jobs WHERE job_id IN ('
+        + ','.join('?' * len(ids)) + ') ORDER BY job_id', ids).fetchall()
+    by_id = {row['job_id']: row for row in rows}
+    now = time.time()
+    planned = []
+    for key in entries:
+        row = by_id.get(int(key))
+        if row is None or row['state'] != 'pending' or row['reason_code'] is not None:
+            planned.append((key, 'drop', None))
+            continue
+        if row['next_try'] > now:
+            continue
+        token = runtime.JobToken.from_row(row)
+        planned.append((key, 'check', (token, _input_hold_digest(ledger, row, scfg, policy))))
+    suppressed = released = 0
+    with _sched_update(ledger) as sched:
+        current = dict(sched.get('input_holds') or {})
+        for key, action, evidence in planned:
+            entry = current.get(key)
+            if entry is None:
+                continue
+            if action == 'drop':
+                current.pop(key, None)
+                continue
+            token, digest = evidence
+            if (entry['p'] != token.payload_digest or digest != entry['d']
+                    or now >= entry['t'] + INPUT_HOLD_MAX_S):
+                current.pop(key, None)
+                released += 1
+                continue
+            retry_in = min(3600.0, max(0.0, entry['t'] + INPUT_HOLD_MAX_S - now))
+            if retry_in and runtime.transition_tx(ledger, token, 'defer', retry_in=retry_in):
+                entry['n'] += 1
+                suppressed += 1
+            else:
+                current.pop(key, None)
+                released += 1
+        if current:
+            sched['input_holds'] = current
+        else:
+            sched.pop('input_holds', None)
+    return {'suppressed': suppressed, 'released': released} if suppressed or released else {}
 
 
 def _known_long_defer_generation(raw):

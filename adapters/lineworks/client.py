@@ -19,7 +19,6 @@ import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from adapters.common import ratelimit
 
 AUTH_URL = "https://auth.worksmobile.com/oauth2/v2.0/token"
 API_BASE = "https://www.worksapis.com/v1.0"
@@ -389,6 +388,7 @@ class LineWorksClient:
                                       if key.casefold() == "ratelimit-reset")
                     except (StopIteration, AttributeError, TypeError, ValueError):
                         header = None
+                    from adapters.common import ratelimit
                     reset = ratelimit.wait_seconds(header, missing=60, cap=60, nonpositive=60)
                     self._not_before = self.monotonic() + reset
         except ClientError:

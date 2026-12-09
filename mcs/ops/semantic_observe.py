@@ -117,12 +117,18 @@ def observe(db_path: str = DB, cfg: dict | None = None, days: int = 14, *,
                 **{key: quality.get(key) for key in
                    ("denominator", "complete", "incomplete", "audit_statuses")},
             }
-        limited = quality.get("reason") in _LIMIT_REASONS
-        snapshot["observation"] = {"status": "partial" if limited else "complete",
+        extract_quality = _bounded_extract_quality(c, days, started, budget.checkpoint, deadline)
+        snapshot["extract_quality_observation"] = extract_quality
+        unavailable = []
+        if quality.get("reason") in _LIMIT_REASONS:
+            unavailable.append("current_quality")
+        if extract_quality.get("status") == "unavailable":
+            unavailable.append("extract_quality_observation")
+        snapshot["observation"] = {"status": "partial" if unavailable else "complete",
                                    "at": started,
                                    "consistency": "single_read_transaction"}
-        if limited:
-            snapshot["observation"]["unavailable_components"] = ["current_quality"]
+        if unavailable:
+            snapshot["observation"]["unavailable_components"] = unavailable
         return snapshot
     except _ObservationLimit as exc:
         return {"status": "unavailable", "reason": str(exc), "ts": int(started)}
@@ -159,6 +165,19 @@ def _bounded_quality(c, cfg, checkpoint, deadline):
         if reason is None:
             raise
         return {"available": False, "reason": reason}
+
+
+def _bounded_extract_quality(c, days, now, checkpoint, deadline):
+    """Isolate the extraction-quality scan so its budget failure cannot hide other diagnostics."""
+    try:
+        result = _extract_quality_observation(c, days, now=now, checkpoint=checkpoint)
+        checkpoint()
+        return result
+    except _ObservationLimit as exc:
+        return {"status": "unavailable", "reason": str(exc)}
+    except sqlite3.Error as exc:
+        return {"status": "unavailable",
+                "reason": _limit_reason(exc, deadline) or "observation_database_unavailable"}
 
 
 def _observe(c, cfg, days: int = 14, *, now: float | None = None,
@@ -227,6 +246,7 @@ def _observe(c, cfg, days: int = 14, *, now: float | None = None,
         "scheduler": scheduler,
         "recent_drain": recent,
         "extract_recent": extract_recent,
+        "extract_quality_observation": None,  # observe() fills it under its own budget
         "jev_effect": jev_effect,
         "last_interrupt": interrupted_runs(c, now=now),
         "pipeline_progress": pipeline_progress(c, cfg, now=now, checkpoint=checkpoint,
@@ -381,6 +401,249 @@ def _extract_recent(c, *, checkpoint=lambda: None) -> dict:
     return recent
 
 
+
+_QUALITY_ARRAY_FIELDS = ("meds", "symptoms", "labs", "requests", "event_records",
+                         "patient_context", "allergies", "vital_readings")
+_UNVERIFIED_FIELDS = ("meds", "symptoms", "labs", "requests", "event_records", "allergies")
+
+
+def _extract_quality_sql():
+    """Production window scan: one top-level JSON pass, with counted arrays/objects expanded once."""
+    select = []
+    names = []
+    for field in _QUALITY_ARRAY_FIELDS:
+        names.extend((field + "_total", field + "_unverified"))
+        select.extend((
+            f"COUNT(CASE WHEN top.key='{field}' AND item.key IS NOT NULL THEN 1 END)",
+            f"COUNT(CASE WHEN top.key='{field}' AND item.type='object' THEN CASE WHEN "
+            "COALESCE(json_type(item.value,'$.unverified'),'false')!='false' THEN 1 END END)",
+        ))
+    names.append("vitals_total")
+    select.append("COUNT(CASE WHEN top.key='vitals' AND item.type IN ('integer','real') THEN 1 END)")
+    meta_names = (
+        "extract_version", "items_dropped", "evidence_dropped", "calls",
+        "prompt_ms", "predicted_ms", "input_tokens", "output_tokens", "total_tokens",
+        "prompt_tokens", "completion_tokens", "cache_creation_input_tokens",
+        "cache_read_input_tokens", "batch", "batch_kind", "prefilter", "providers")
+    meta_select = (
+        _meta_json('$.extract_version', numeric=True),
+        _meta_json('$.integrity.validation.items_dropped', numeric=True),
+        _meta_json('$.integrity.validation.evidence_dropped', numeric=True),
+        _meta_json('$.integrity.calls', numeric=True),
+        _meta_json('$.integrity.timings.prompt_ms', numeric=True),
+        _meta_json('$.integrity.timings.predicted_ms', numeric=True),
+        _meta_json('$.integrity.usage.input_tokens', numeric=True),
+        _meta_json('$.integrity.usage.output_tokens', numeric=True),
+        _meta_json('$.integrity.usage.total_tokens', numeric=True),
+        _meta_json('$.integrity.usage.prompt_tokens', numeric=True),
+        _meta_json('$.integrity.usage.completion_tokens', numeric=True),
+        _meta_json('$.integrity.usage.cache_creation_input_tokens', numeric=True),
+        _meta_json('$.integrity.usage.cache_read_input_tokens', numeric=True),
+        _meta_json('$.integrity.batch', numeric=True),
+        _meta_type('$.integrity.batch'),
+        _meta_json('$.prefilter'),
+        _meta_json('$.provider_provenance.providers'),
+    )
+    sql = """
+      SELECT a.artifact_id,a.message_id,a.model,a.created_at,
+             COALESCE(MAX(CASE WHEN top.key='_chunks_total' AND top.type='integer'
+                          THEN CAST(top.value AS INTEGER) END),0),
+      """ + ",".join(select) + "," + ",".join(meta_select) + """
+      FROM artifacts a INDEXED BY idx_artifacts_kind_created
+      LEFT JOIN json_each(CASE WHEN json_valid(a.content) THEN a.content ELSE '{}' END) top
+      LEFT JOIN json_each(CASE WHEN top.type IN ('array','object')
+                          THEN top.value ELSE '{}' END) item
+      WHERE a.kind='extract_llm' AND a.created_at>=?
+        AND json_valid(a.content) AND substr(ltrim(a.content,char(9)||char(10)||char(13)||' '),1,1)='{'
+        AND json_valid(a.meta) AND substr(ltrim(a.meta,char(9)||char(10)||char(13)||' '),1,1)='{'
+        AND json_extract(CASE WHEN json_valid(a.meta) THEN a.meta END,'$.error') IS NULL
+      GROUP BY a.artifact_id,a.message_id,a.model,a.created_at
+      ORDER BY a.created_at,a.artifact_id
+    """
+    return sql, names, meta_names
+
+
+def _nonnegative_int(value):
+    return type(value) is int and 0 <= value < 2**63
+
+
+def _finite_nonnegative(value):
+    return type(value) in (int, float) and math.isfinite(value) and value >= 0
+
+
+def _meta_type(path):
+    source = "CASE WHEN json_valid(a.meta) THEN a.meta END"
+    return f"json_type({source},'{path}')"
+
+
+def _meta_json(path, *, numeric=False):
+    source = "CASE WHEN json_valid(a.meta) THEN a.meta END"
+    value = f"json_extract({source},'{path}')"
+    if numeric:
+        return (f"CASE WHEN json_type({source},'{path}') IN ('integer','real') "
+                f"THEN {value} END")
+    return value
+
+
+def _extract_quality_rows(c, since, checkpoint):
+    sql, names, meta_names = _extract_quality_sql()
+    for row in c.execute(sql, (since,)):
+        checkpoint()
+        yield dict(zip(("artifact_id", "message_id", "model", "created_at",
+                        "chunks_total", *names, *meta_names), row))
+
+
+def _input_token_total(row):
+    """Input tokens in the provider's own definition; Anthropic cache input is input too."""
+    anthropic = _nonnegative_int(row.get("input_tokens"))
+    primary = row.get("input_tokens") if anthropic else row.get("prompt_tokens")
+    if not _nonnegative_int(primary):
+        return None
+    total = primary
+    if anthropic:
+        for key in ("cache_creation_input_tokens", "cache_read_input_tokens"):
+            value = row.get(key)
+            if value is None:
+                continue
+            if not _nonnegative_int(value):
+                return None
+            total += value
+    return total if _nonnegative_int(total) else None
+
+
+def _extract_quality_observation(c, days, *, now=None, checkpoint=lambda: None) -> dict:
+    """Period x extraction-generation x model quality and timing counts.
+
+    The SQL evaluates clinical JSON in place and returns counts only; message
+    bodies, evidence text, patient names and sender names never leave SQLite."""
+    from stats_math import finite_number, percentile
+    now = time.time() if now is None else now
+    since = now - days * 86400
+    latest = {}
+    for row in _extract_quality_rows(c, since, checkpoint):
+        version = row.get("extract_version")
+        version = version if type(version) is int and version > 0 else None
+        model = row["model"] if isinstance(row["model"], str) and row["model"] else "unknown"
+        key = (version, model, row["message_id"])
+        old = latest.get(key)
+        if old is None or (row["created_at"], row["artifact_id"]) >= (old["created_at"], old["artifact_id"]):
+            latest[key] = {**row, "extract_version": version, "axis_model": model}
+    groups = {}
+    for row in latest.values():
+        checkpoint()
+        key = (row["extract_version"], row["axis_model"])
+        group = groups.setdefault(key, {
+            "posts": 0,
+            "categories": {field: {"total": 0, "unverified": 0}
+                           for field in (*_QUALITY_ARRAY_FIELDS, "vitals")},
+            "dropped": {"items": 0, "evidence": 0, "not_recorded": 0},
+            "chunked_posts": 0,
+            "timing_ms": [], "calls": [], "input_tokens": [], "output_tokens": [],
+            "total_tokens": [], "timing_missing": {"cloud": 0, "reuse": 0, "unknown": 0},
+            "shared_batch_measurement_excluded": 0, "prefiltered_posts": 0,
+        })
+        group["posts"] += 1
+        batch_kind = row.get("batch_kind")
+        independent_measurement = (batch_kind is None or
+                                   (batch_kind == "integer" and row.get("batch") == 1))
+        if not independent_measurement:
+            group["shared_batch_measurement_excluded"] += 1
+        prefiltered = row.get("prefilter") == "no_signal"
+        if prefiltered:
+            group["prefiltered_posts"] += 1
+        for field in _QUALITY_ARRAY_FIELDS:
+            total = row.get(field + "_total")
+            unverified = row.get(field + "_unverified")
+            if _nonnegative_int(total) and _nonnegative_int(unverified):
+                group["categories"][field]["total"] += total
+                group["categories"][field]["unverified"] += unverified
+        vitals = row.get("vitals_total")
+        if _nonnegative_int(vitals):
+            group["categories"]["vitals"]["total"] += vitals
+        valid_drop = True
+        for target, key in (("items", "items_dropped"), ("evidence", "evidence_dropped")):
+            value = row.get(key)
+            if _nonnegative_int(value):
+                group["dropped"][target] += value
+            else:
+                valid_drop = False
+        if not valid_drop:
+            group["dropped"]["not_recorded"] += 1
+        chunks = row.get("chunks_total")
+        if _nonnegative_int(chunks) and chunks >= 2:
+            group["chunked_posts"] += 1
+        if independent_measurement and not prefiltered:
+            calls = row.get("calls")
+            prompt, predicted = row.get("prompt_ms"), row.get("predicted_ms")
+            timing = (prompt + predicted
+                      if finite_number(prompt) and finite_number(predicted)
+                      and prompt >= 0 and predicted >= 0 else None)
+            if finite_number(timing):
+                group["timing_ms"].append(timing)
+            else:
+                try:
+                    providers = json.loads(row.get("providers") or "[]")
+                except (ValueError, TypeError, RecursionError):
+                    providers = []
+                if not isinstance(providers, list):
+                    providers = []
+                if calls == 0:
+                    group["timing_missing"]["reuse"] += 1
+                elif any(isinstance(p, str) and p != "local" for p in providers):
+                    group["timing_missing"]["cloud"] += 1
+                else:
+                    group["timing_missing"]["unknown"] += 1
+            if _nonnegative_int(calls):
+                group["calls"].append(calls)
+            input_tokens = _input_token_total(row)
+            token_values = (
+                ("input_tokens", input_tokens),
+                ("output_tokens", row.get("output_tokens") if _nonnegative_int(row.get("output_tokens"))
+                 else row.get("completion_tokens")),
+                ("total_tokens", row.get("total_tokens")),
+            )
+            for target, value in token_values:
+                if _nonnegative_int(value):
+                    group[target].append(value)
+    out_groups = []
+    for (version, model), group in sorted(groups.items(), key=lambda item: (
+            item[0][0] is None, item[0][0] or 0, item[0][1])):
+        categories = {}
+        for field, values in group["categories"].items():
+            total, unverified = values["total"], values["unverified"]
+            if field in _UNVERIFIED_FIELDS:
+                categories[field] = {**values,
+                                     "unverified_share": (unverified / total if total else None)}
+            else:
+                categories[field] = {"total": total, "unverified": None,
+                                     "unverified_share": None}
+        out_groups.append({
+            "extract_version": version,
+            "model": model,
+            "posts": group["posts"],
+            "categories": categories,
+            "dropped": group["dropped"],
+            "chunked_posts": group["chunked_posts"],
+            "chunked_denominator": group["posts"] - group["prefiltered_posts"],
+            "chunked_share": (group["chunked_posts"] / (group["posts"] - group["prefiltered_posts"])
+                              if group["posts"] - group["prefiltered_posts"] else None),
+            "prefiltered_posts": group["prefiltered_posts"],
+            "shared_batch_measurement_excluded": group["shared_batch_measurement_excluded"],
+            "llm_timing_ms": {"count": len(group["timing_ms"]),
+                              "median": percentile(group["timing_ms"], 0.5),
+                              "p90": percentile(group["timing_ms"], 0.90)},
+            "timing_missing": group["timing_missing"],
+            "calls": {"count": len(group["calls"]), "median": percentile(group["calls"], 0.5)},
+            "usage_tokens": {
+                "input": {"count": len(group["input_tokens"]), "median": percentile(group["input_tokens"], 0.5)},
+                "output": {"count": len(group["output_tokens"]), "median": percentile(group["output_tokens"], 0.5)},
+                "total": {"count": len(group["total_tokens"]), "median": percentile(group["total_tokens"], 0.5)},
+            },
+        })
+    return {"status": "complete", "window_days": days, "since": since, "groups": out_groups,
+            "privacy": "aggregate_counts_only_no_body_evidence_or_names"}
+
+
 def _jev_effect(c, days: int = 14, *, now=None) -> dict:
     """Count what Jev was asked and answered over the last `days` days.
 
@@ -445,6 +708,18 @@ def _daily_budget(cfg) -> int:
     return runtime_config(cfg if isinstance(cfg, dict) else {})[0]["daily_request_budget"]
 
 
+def _percent_text(value):
+    return "不明" if value is None else f"{value * 100:.0f}%"
+
+
+def _ms_text(value):
+    return "不明" if value is None else f"{value:.0f}ms"
+
+
+def _token_text(value):
+    return "不明" if value is None else f"{value:.0f}"
+
+
 def main() -> int:
     from mcs_util import load_config
     days = 14
@@ -486,6 +761,46 @@ def main() -> int:
           f"{snap['jev_daily_budget']} | "
           f"legacy extraction predicate pending: {snap['extract_llm_left']} "
           "(admission/lease/retry not evaluated)")
+    extract_quality = snap.get("extract_quality_observation") or {}
+    if extract_quality.get("status") == "unavailable":
+        print(f"抽出品質: 未確認（{extract_quality.get('reason')}）")
+    else:
+        for group in extract_quality.get("groups", []):
+            version = group.get("extract_version")
+            version_text = f"v{version}" if version is not None else "世代不明"
+            parts = []
+            for field in _QUALITY_ARRAY_FIELDS:
+                cat = group["categories"].get(field) or {}
+                total = cat.get("total") or 0
+                if total == 0:
+                    continue
+                if cat.get("unverified") is None:
+                    parts.append(f"{field}{total}")
+                else:
+                    share = cat.get("unverified_share")
+                    percent = "未確認率不明" if share is None else f"未確認{share * 100:.0f}%"
+                    parts.append(f"{field}{total}({percent})")
+            vitals = (group["categories"].get("vitals") or {}).get("total") or 0
+            if vitals:
+                parts.append(f"vitals{vitals}")
+            timing = group.get("llm_timing_ms") or {}
+            missing = group.get("timing_missing") or {}
+            dropped = group.get("dropped") or {}
+            usage = group.get("usage_tokens") or {}
+            print(f"抽出品質 {version_text} {group.get('model')}: 投稿{group.get('posts')}件 | "
+                  f"{' / '.join(parts) if parts else '項目なし'} | "
+                  f"落ちた項目 items={dropped.get('items', 0)} evidence={dropped.get('evidence', 0)} "
+                  f"記録なし={dropped.get('not_recorded', 0)} | "
+                  f"分割{group.get('chunked_posts')}件/{group.get('chunked_denominator')}件"
+                  f"（{_percent_text(group.get('chunked_share'))}・事前除外{group.get('prefiltered_posts')}件） | "
+                  f"共有バッチ計測除外{group.get('shared_batch_measurement_excluded')}件 | "
+                  f"LLM処理時間 中央値{_ms_text(timing.get('median'))} p90={_ms_text(timing.get('p90'))} "
+                  f"記録なし cloud={missing.get('cloud', 0)} reuse={missing.get('reuse', 0)} "
+                  f"unknown={missing.get('unknown', 0)} | "
+                  f"tokens in/out/total中央値="
+                  f"{_token_text((usage.get('input') or {}).get('median'))}/"
+                  f"{_token_text((usage.get('output') or {}).get('median'))}/"
+                  f"{_token_text((usage.get('total') or {}).get('median'))}")
     effect = snap["jev_effect"]
     print(f"jev last {effect['window_days']}d (requests: last {effect['requests_window_days']}d): "
           f"requests={effect['requests_by_operation'] or 'none'} | "

@@ -1,10 +1,12 @@
 """Patient-level batching coalesces routine posts without delaying urgent ones."""
 import json
 
+import pytest
+
 import mcs_config
 import notify_batch
 import notify_homecare
-from notify_testkit import CFG, NOW, _dispatch, _intent, _seed_thread, _llm_extract, led
+from notify_testkit import CFG, NOW, _click, _deliver, _dispatch, _intent, _seed_thread, _llm_extract, _spec, led
 
 __all__ = ["led"]
 
@@ -214,7 +216,7 @@ def test_batch_body_plan_and_tasks_span_the_batch_not_one_thread(led):
     card = led.db.execute("SELECT * FROM notification_cards").fetchone()
     plan = notify_parts._thread_plan_ids(led.db, card, [100], waiting=frozenset())
     assert plan == [100, 200]
-    items, _tokens = notify_actions._thread_tasks(led.db, card,
+    items, _tokens, _more = notify_actions._thread_tasks(led.db, card,
         {"need_source_gen": 0, "need_manifest_id": 0, "need_ui_rev": 0}, NOW)
     assert [item["title"] for item in items] == ["別スレッドの依頼"]
 
@@ -323,6 +325,170 @@ def test_facility_batch_dispatches_one_card_across_projects(led, tmp_path, monke
     lines = [c.get("text", "") for c in content["containers"] if c["type"] == "text"]
     assert any(t.startswith("患者A · ") for t in lines), lines
     assert any(t.startswith("患者B · ") for t in lines), lines
+    hc.close()
+
+
+def test_facility_batch_fingerprint_follows_every_resident_project(led, tmp_path, monkeypatch):
+    """#801: a non-primary resident's edit or deletion bumps the batch card fingerprint."""
+    import notify_render
+    from notify_testkit import _msg, _patient
+    hc = facility_homecare(tmp_path, monkeypatch)
+    _seed_thread(led)
+    _patient(led, 2, name="患者B")
+    _msg(led, 200, pid=2, body="別の入居者")
+    _llm_extract(led, 100, {"urgency": "routine", "requests": []})
+    _llm_extract(led, 200, {"urgency": "routine", "requests": []}, pid=2)
+    ev = _intent(led, payload={"message_ids": [100, 200], "_patient_batch": True,
+                               "group": ["facility", 1], "groups": {"1": [100], "2": [200]}})
+    assert _dispatch(led, ev, cfg=batch_cfg("facility"), now=NOW)["dispatched"] is True
+    card = dict(led.db.execute("SELECT * FROM notification_cards").fetchone())
+    before = notify_render.source_fingerprint(led.db, card)
+    led.db.execute("UPDATE messages SET body_text=?,content_hash=? WHERE message_id=200",
+                   ("別の入居者の訂正", "0" * 63 + "1"))
+    led.db.commit()
+    after_other = notify_render.source_fingerprint(led.db, card)
+    assert after_other != before
+    led.db.execute("UPDATE messages SET body_state='deleted' WHERE message_id=200")
+    led.db.commit()
+    after_delete = notify_render.source_fingerprint(led.db, card)
+    assert after_delete != after_other
+    led.db.execute("UPDATE messages SET body_text=?,content_hash=? WHERE message_id=100",
+                   ("先頭の入居者の訂正", "0" * 63 + "2"))
+    led.db.commit()
+    assert notify_render.source_fingerprint(led.db, card) != after_delete
+    hc.close()
+
+
+def test_facility_batch_fingerprint_includes_every_resident_heading(led, tmp_path, monkeypatch):
+    """A non-primary resident's name correction invalidates the planned batch body."""
+    import notify_render
+    from notify_testkit import _msg, _patient
+    hc = facility_homecare(tmp_path, monkeypatch)
+    _seed_thread(led)
+    _patient(led, 2, name="患者B")
+    _msg(led, 200, pid=2, body="別の入居者")
+    _llm_extract(led, 100, {"urgency": "routine", "requests": []})
+    _llm_extract(led, 200, {"urgency": "routine", "requests": []}, pid=2)
+    ev = _intent(led, payload={"message_ids": [100, 200], "_patient_batch": True,
+                               "group": ["facility", 1], "groups": {"1": [100], "2": [200]}})
+    assert _dispatch(led, ev, cfg=batch_cfg("facility"), now=NOW)["dispatched"] is True
+    card = dict(led.db.execute("SELECT * FROM notification_cards").fetchone())
+    before = notify_render.source_fingerprint(led.db, card)
+    led.db.execute("UPDATE patients SET patient_name='患者B訂正' WHERE project_id=2")
+    led.db.commit()
+    assert notify_render.source_fingerprint(led.db, card) != before
+    hc.close()
+
+
+def test_facility_batch_body_text_includes_every_resident_post(led, tmp_path, monkeypatch):
+    """#802: the body action serves the whole multi-project batch, not only the first resident."""
+    import notify_render
+    from notify_testkit import _msg, _patient
+    hc = facility_homecare(tmp_path, monkeypatch)
+    _seed_thread(led)
+    led.db.execute("UPDATE messages SET body_text=? WHERE message_id=100", ("先頭の入居者",))
+    led.db.commit()
+    _patient(led, 2, name="患者B")
+    _msg(led, 200, pid=2, body="別の入居者")
+    _llm_extract(led, 100, {"urgency": "routine", "requests": []})
+    _llm_extract(led, 200, {"urgency": "routine", "requests": []}, pid=2)
+    ev = _intent(led, payload={"message_ids": [100, 200], "_patient_batch": True,
+                               "group": ["facility", 1], "groups": {"1": [100], "2": [200]}})
+    assert _dispatch(led, ev, cfg=batch_cfg("facility"), now=NOW)["dispatched"] is True
+    card = dict(led.db.execute("SELECT * FROM notification_cards").fetchone())
+    _title, text = notify_render.card_body_text(led.db, card, {"shown": json.dumps([100, 200])},
+                                                cfg=batch_cfg("facility"))
+    assert "先頭の入居者" in text and "別の入居者" in text
+    assert "患者A" in text and "患者B" in text
+    hc.close()
+
+
+def test_facility_batch_body_scope_covers_every_resident(led, tmp_path, monkeypatch):
+    """A clicker allowed only for the first resident receives no multi-resident body rows."""
+    from adapters.common import text
+    from notify_testkit import _msg, _patient
+    hc = facility_homecare(tmp_path, monkeypatch)
+    _seed_thread(led)
+    led.db.execute("UPDATE messages SET body_text=? WHERE message_id=100", ("先頭の入居者",))
+    led.db.commit()
+    _patient(led, 2, name="患者B")
+    _msg(led, 200, pid=2, body="別の入居者")
+    _llm_extract(led, 100, {"urgency": "routine", "requests": []})
+    _llm_extract(led, 200, {"urgency": "routine", "requests": []}, pid=2)
+    ev = _intent(led, payload={"message_ids": [100, 200], "_patient_batch": True,
+                               "group": ["facility", 1], "groups": {"1": [100], "2": [200]}})
+    assert _dispatch(led, ev, cfg=batch_cfg("facility"), now=NOW)["dispatched"] is True
+    _deliver(led)
+    result = _click(led, _spec(led), "body")
+    assert result["outcome"] == "applied" and result["projects"] == [1, 2]
+    answer = text.view_answer(result, lambda pid: pid == 1)
+    assert answer == [(text.SCOPE_CHANGED_TEXT, None)]
+    hc.close()
+
+
+def test_single_resident_and_legacy_batch_fingerprints_keep_their_deployed_shape(led):
+    """Compatibility pins the pre-#801 project-scoped fingerprint for one-resident batches."""
+    import notify_render
+    from notify_testkit import _msg, _patient
+    _seed_thread(led)
+    _patient(led, 2, name="患者B")
+    _msg(led, 300, pid=2, body="別プロジェクト")
+    base = {"kind": "thread", "project_id": 1, "root_message_id": 100}
+    legacy = {**base, "anchor_key": json.dumps({"batch_message_ids": [100, 101]})}
+    single = {**base, "anchor_key": json.dumps({
+        "batch_message_ids": [100, 101], "batch_groups": {"1": [100, 101]}})}
+    legacy_fp = notify_render.source_fingerprint(led.db, legacy)
+    single_fp = notify_render.source_fingerprint(led.db, single)
+    assert single_fp == legacy_fp
+    led.db.execute("UPDATE messages SET body_text=?,content_hash=? WHERE message_id=300",
+                   ("別プロジェクトの訂正", "0" * 63 + "4"))
+    led.db.commit()
+    assert notify_render.source_fingerprint(led.db, legacy) == legacy_fp
+    assert notify_render.source_fingerprint(led.db, single) == single_fp
+
+
+def test_multi_resident_batch_scope_change_bumps_once_and_then_is_stable(led, tmp_path, monkeypatch):
+    """A stale pre-#801 fingerprint causes one generation bump and render;
+    the next sweep is clean, while a later non-primary edit is a real change."""
+    import notify_card_maintenance
+    import notify_render
+    from notify_testkit import _deliver, _msg, _patient
+    hc = facility_homecare(tmp_path, monkeypatch)
+    _seed_thread(led)
+    _patient(led, 2, name="患者B")
+    _msg(led, 200, pid=2, body="別の入居者")
+    _llm_extract(led, 100, {"urgency": "routine", "requests": []})
+    _llm_extract(led, 200, {"urgency": "routine", "requests": []}, pid=2)
+    ev = _intent(led, payload={"message_ids": [100, 200], "_patient_batch": True,
+                               "group": ["facility", 1], "groups": {"1": [100], "2": [200]}})
+    assert _dispatch(led, ev, cfg=batch_cfg("facility"), now=NOW)["dispatched"] is True
+    _deliver(led)
+    card = dict(led.db.execute("SELECT * FROM notification_cards").fetchone())
+    current_fp = notify_render.source_fingerprint(led.db, card)
+    stale_fp = "f" * 64
+    assert current_fp != stale_fp
+    first = dict(led.db.execute("SELECT * FROM notification_renders").fetchone())
+    with led.db:
+        led.db.execute("UPDATE notification_cards SET source_fp=? WHERE card_id=?",
+                       (stale_fp, card["card_id"]))
+    assert notify_card_maintenance.sweep(led, batch_cfg("facility"), now=NOW + 1)["updated"] == 1
+    migrated = dict(led.db.execute("SELECT * FROM notification_cards").fetchone())
+    assert migrated["source_fp"] == current_fp
+    assert migrated["source_generation"] == card["source_generation"] + 1
+    assert led.db.execute("SELECT COUNT(*) FROM notification_renders").fetchone()[0] == 2
+    assert dict(led.db.execute(
+        "SELECT * FROM notification_renders ORDER BY render_rev DESC LIMIT 1").fetchone()
+        )["delivery_id"] != first["delivery_id"]
+    assert notify_card_maintenance.sweep(led, batch_cfg("facility"), now=NOW + 2)["updated"] == 0
+    assert led.db.execute("SELECT COUNT(*) FROM notification_renders").fetchone()[0] == 2
+
+    led.db.execute("UPDATE messages SET body_text=?,content_hash=? WHERE message_id=200",
+                   ("別の入居者の訂正", "0" * 63 + "3"))
+    led.db.commit()
+    assert notify_card_maintenance.sweep(led, batch_cfg("facility"), now=NOW + 3)["updated"] == 1
+    updated = dict(led.db.execute("SELECT * FROM notification_cards").fetchone())
+    assert updated["source_generation"] == card["source_generation"] + 2
+    assert led.db.execute("SELECT COUNT(*) FROM notification_renders").fetchone()[0] == 3
     hc.close()
 
 
@@ -495,3 +661,91 @@ def test_turning_batching_off_releases_pending_batches_at_once(led):
     assert [json.loads(row["payload"])["message_ids"] for row in released] == [[100, 101]]
     assert released[0]["next_try"] == NOW + 30
     assert notify_batch.release_immediate(led, off, NOW + 60) == 0
+
+
+# Discord cards covering a whole thread (no per-post reply cards), as in #862
+WHOLE_THREAD = {**batch_cfg("facility"),
+                "notify": {**batch_cfg("facility")["notify"], "reply_cards": False}}
+
+
+def _cards_sharing_one_task(led, tmp_path, monkeypatch):
+    """Resident B's thread root 200 on an ordinary card, its reply 201 (with a
+    task) and resident A's post 100 on one facility batch card."""
+    from notify_testkit import _add_request, _msg, _patient
+    facility_homecare(tmp_path, monkeypatch)
+    _seed_thread(led)
+    _patient(led, 2, name="患者B")
+    _msg(led, 200, pid=2, body="入居者Bの起点")
+    _msg(led, 201, pid=2, parent=200, body="入居者Bの返信")
+    _llm_extract(led, 100, {"urgency": "routine", "requests": []})
+    for mid in (200, 201):
+        _llm_extract(led, mid, {"urgency": "routine", "requests": []}, pid=2)
+    # B's root is due now (no digest level), so it gets its ordinary card
+    assert _dispatch(led, _intent(led, pid=2, payload={"message_ids": [200]}),
+                     cfg=WHOLE_THREAD, now=NOW)["dispatched"] is True
+    ev = _intent(led, payload={"message_ids": [100, 201], "_patient_batch": True,
+                               "group": ["facility", 1], "groups": {"1": [100], "2": [201]}})
+    assert _dispatch(led, ev, cfg=WHOLE_THREAD, now=NOW)["dispatched"] is True
+    ordinary = dict(led.db.execute("SELECT * FROM notification_cards WHERE card_key=?",
+                                   ("v1|thread|2|200",)).fetchone())
+    batch = dict(led.db.execute("SELECT * FROM notification_cards "
+                                "WHERE card_key LIKE 'v1|facility-batch|%'").fetchone())
+    from notify_card_identity import batch_groups, own_post
+    from notify_render import source_fingerprint
+    assert batch_groups(batch) == {1: [100], 2: [201]}
+    # the ordinary card shows its whole thread, reply 201 included
+    assert own_post(ordinary) is None
+    for card in (ordinary, batch):
+        assert card["source_fp"] in (None, source_fingerprint(led.db, card)), card["card_key"]
+    rid = _add_request(led, title="合成の依頼", pid=2, src_mid=201)
+    return ordinary, batch, rid
+
+
+def _record_renders(monkeypatch):
+    import notify_card_maintenance
+    import notify_cards
+    refreshed = []
+
+    def issue(db, card_id, cfg, now, specs):
+        refreshed.append(card_id)
+        return f"synthetic-render-{card_id}"
+
+    for module in (notify_cards, notify_card_maintenance):
+        monkeypatch.setattr(module, "issue_render", issue)
+    return refreshed
+
+
+@pytest.mark.parametrize("clicked", ["batch", "ordinary"])
+def test_a_task_done_on_one_card_refreshes_every_card_showing_it(led, tmp_path, monkeypatch, clicked):
+    """#862: the transition redraws the other card in the same pass, not at a sweep."""
+    import notify_action_tokens
+    import notify_actions
+    from notify_testkit import ORIGIN
+    ordinary, batch, rid = _cards_sharing_one_task(led, tmp_path, monkeypatch)
+    face = batch if clicked == "batch" else ordinary
+    token = notify_action_tokens.mint(
+        led.db, face["card_id"], "task_status",
+        {"request_id": rid, "status": "done", "ephemeral": True},
+        {"source_gen": face["source_generation"], "request_rev": 1}, NOW)
+    led.db.commit()
+    refreshed = _record_renders(monkeypatch)
+    result = notify_actions.apply_notification(led, {
+        "version": 1, "op": "notification", "command_id": f"{token}:{'ab' * 8}",
+        "actor": "discord:1001", "token": token, "origin": ORIGIN,
+    }, WHOLE_THREAD, now=NOW + 1)
+    assert (result["outcome"], result.get("error")) == ("applied", None)
+    assert result["status"] == "done"
+    assert result["delivery_id"] == f"synthetic-render-{face['card_id']}"
+    assert sorted(set(refreshed)) == sorted({ordinary["card_id"], batch["card_id"]})
+
+
+def test_a_landed_task_refreshes_the_batch_card_holding_its_post(led, tmp_path, monkeypatch):
+    import notify_cards
+    ordinary, batch, _rid = _cards_sharing_one_task(led, tmp_path, monkeypatch)
+    refreshed = _record_renders(monkeypatch)
+    notify_cards.rerender_message_cards(led, WHOLE_THREAD, 2, 201, now=NOW + 1)
+    assert sorted(set(refreshed)) == sorted({ordinary["card_id"], batch["card_id"]})
+    refreshed.clear()
+    # resident A's post is on the batch card only
+    notify_cards.rerender_message_cards(led, WHOLE_THREAD, 1, 100, now=NOW + 1)
+    assert refreshed == [batch["card_id"]]

@@ -165,7 +165,7 @@ def _cancel_open_renders(db, card_id, now):
 # update_failed for good.
 _REAL_FAILURE = ("(a.error_code IS NULL OR (a.error_code NOT LIKE 'denied_%'"
                  " AND a.error_code NOT IN"
-                 " ('ratelimited','rate_limited','http_429','sender_busy')))")
+                 " ('ratelimited','rate_limited','http_429','sender_busy','channel_external_shared')))")
 
 
 def resend_exhausted(db, card_id: int) -> bool:

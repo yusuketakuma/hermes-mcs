@@ -14,8 +14,10 @@ import math
 import re
 import sqlite3
 
-from clinical_scope import source_axes, source_polarity
+from clinical_scope import axis_version_for_extraction, source_axes, source_polarity
+import mcs_queries
 from patient_context import LABELS, extract_context
+from patient_read_scope import read_snapshot
 from mcs_util import locate_quote_span, valid_hash
 from read_model import _records_coverage
 from snapshot_access import snapshot_meta
@@ -176,22 +178,8 @@ def _historical_karte_items(db, project_id, context):
 
 def evidence(db, project_id, *, cfg=None) -> dict:
     """Read source evidence, published context and coverage in one borrowed snapshot."""
-    db.execute("SAVEPOINT patient_context_evidence_read")
-    changes = db.total_changes
-    try:
-        result = _evidence(db, project_id, cfg=cfg)
-        if db.total_changes != changes:
-            raise RuntimeError("patient_context_read_changed")
-    except BaseException:
-        try:
-            db.execute("ROLLBACK TO patient_context_evidence_read")
-            db.execute("RELEASE patient_context_evidence_read")
-        except sqlite3.Error:
-            pass
-        raise
-    else:
-        db.execute("RELEASE patient_context_evidence_read")
-        return result
+    with read_snapshot(db, "patient_context_evidence_read", "patient_context_read_changed"):
+        return _evidence(db, project_id, cfg=cfg)
 
 
 def _evidence(db, project_id, *, cfg=None) -> dict:
@@ -588,18 +576,26 @@ def search(db, project_id, query, *, cfg=None, cursor=None) -> dict:
     return {"view": "search", **patient_search_view(db, project_id, query, cfg=cfg, cursor=cursor)}
 
 
-def transition_course(ev) -> dict:
+def transition_course(ev, *, db=None) -> dict:
     """退院・移行時の経過: retain every transition report; only explicitly affirmed,
     current patient transitions open a posting-time window, never family/plans/unknowns."""
     by_post = {}
+    extract_versions = {}
     for i in ev["items"]:
+        extract_version = None
+        mid = i.get("message_id")
         quote = i.get("quote") or i.get("text") or ""
         scopes = []
         for match in _TRANSITION.finditer(quote):
+            if db is not None and type(mid) is int:
+                if mid not in extract_versions:
+                    extract_versions[mid] = mcs_queries.current_message_extract_version(db, "extract_llm", mid)
+                extract_version = extract_versions[mid]
             left = max(quote.rfind(mark, 0, match.start()) for mark in "。！？!?;；\n") + 1
             stop = re.search(r"[。！？!?;；\n]", quote[match.end():])
             right = match.end() + stop.start() if stop else len(quote)
-            subject, period = source_axes(quote, match.start(), match.end())
+            subject, period = source_axes(quote, match.start(), match.end(),
+                                          axis_version=axis_version_for_extraction(extract_version))
             scopes.append({"subject": subject, "period": period,
                            "negated": source_polarity(quote, left, right, target_end=match.end()),
                            "span": [match.start(), match.end()]})

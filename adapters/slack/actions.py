@@ -13,11 +13,12 @@ import uuid
 
 from adapters.common import projects, routes
 from adapters.common import commands, confirm, envelopes, paths, registry
+from adapters.common.spec import MAX_TASK_BUTTONS
 from adapters.common.forms import (MODAL_ACTIONS, MODAL_TITLES, VIEW_FORMS,
                                    digest_inputs, modal_fields, search_query)
 from adapters.common.text import (ERR_JA, RECEIPT_TEXT, SEARCH_EMPTY, STAMP_FORM_PENDING,
                                  ja, preview_text, followup_waiting, split_body,
-                                 view_answer, view_scope_ok)
+                                 tasks_more, tasks_more_text, view_answer, view_scope_ok)
 from .cards import LINK_ACTION, MENU_ACTION, STAMP_MENU_ACTION, STAMP_PAIR_PREFIX
 from .presentation import BLOCK_MAX, escape_mrkdwn, text_sections, context_list_blocks, render_parts
 from .wire import _TS
@@ -106,22 +107,25 @@ def _task_text(task, today):
     return head + ("\n" + " ・ ".join(meta) if meta else "")
 
 
-def _task_blocks(items):
+def _task_blocks(items, more=0):
     """Block Kit view of a task list — one section per task, each
     immediately followed by its own actions row carrying the
     runner-minted transition tokens in the same mcs:a: namespace as
-    card buttons. Transition buttons cap at 25 like the Discord view."""
-    # JST day computed here: the Hermes card worker never imports
-    # _mcs_path, so flat mcs modules (notify_render) are not importable
+    card buttons. A task whose buttons would pass MAX_TASK_BUTTONS is
+    left out whole and counted with the runner's ``more`` on the last line."""
+    # JST day computed here; flat mcs modules are importable only through
+    # the plugin bootstrap, so this module keeps the small local formatter
     today = datetime.now(timezone(timedelta(hours=9))).date().isoformat()
     blocks = text_sections("📋 タスク一覧")
     count = 0
-    for task in items:
+    for index, task in enumerate(items):
+        transitions = task.get("transitions") or {}
+        if count + len(transitions) > MAX_TASK_BUTTONS:
+            more += len(items) - index
+            break
         blocks.extend(text_sections(_task_text(task, today)))
         elements = []
-        for to, tr in (task.get("transitions") or {}).items():
-            if count >= 25:
-                return blocks
+        for to, tr in transitions.items():
             button = {"type": "button",
                       "text": {"type": "plain_text",
                                "text": f"{tr['label']} "
@@ -134,6 +138,8 @@ def _task_blocks(items):
             count += 1
         if elements:
             blocks.append({"type": "actions", "elements": elements})
+    if more:
+        blocks.extend(text_sections(tasks_more_text(more)))
     return blocks
 
 
@@ -387,8 +393,11 @@ class Actions:
 
     async def _interactive(self, *, require_epoch=False, channel_id=None):
         """The effective flags still route interactive cards to Slack."""
+        flag_dir = self._dirs.get("flags")
+        if not isinstance(flag_dir, str):
+            return False
         flags = await self._offload(
-            paths.read_flags, os.path.dirname(self._dirs["flags"]))
+            paths.read_flags, os.path.dirname(flag_dir))
         scope = self._settings
         epoch = self._settings.get("route_epoch")
         if channel_id in routes.channel_ids(self._settings, "slack"):
@@ -450,14 +459,20 @@ class Actions:
             for index, chunk in enumerate(_ephemeral_chunks(text)):
                 if not await still_active():
                     return False
+                # chat.postEphemeral has no mrkdwn switch. The visible body
+                # therefore rides verbatim plain_text blocks; text is only the
+                # notification fallback.
                 kwargs = {"channel": channel, "user": user,
                           "text": chunk, "link_names": False}
                 if thread_ts:
                     kwargs["thread_ts"] = thread_ts
+                sections = text_sections(unescape(chunk))
                 if blocks and index == 0:
                     kwargs["blocks"] = blocks + controls
-                elif navigation and index == 0:
-                    kwargs["blocks"] = text_sections(unescape(chunk)) + controls
+                elif index == 0:
+                    kwargs["blocks"] = sections + controls
+                else:
+                    kwargs["blocks"] = sections
                 await call_native(client.chat_postEphemeral, retry_allowed=still_active, **kwargs)
                 if blocks:
                     break  # the blocks carry the content; later chunks would repeat it
@@ -537,6 +552,12 @@ class Actions:
                           or action.get("action_id") == STAMP_MENU_ACTION)
             if kind not in _KINDS or (stamp_only and kind not in ("stamp", "stamp_press")):
                 await self._say(origin["channel_id"], user, "操作できません。")
+                return
+            if not await self._interactive(channel_id=origin["channel_id"]):
+                # the runner refuses every click the same way — answering here
+                # first keeps the refusal definite even for views the runner
+                # would only reject after a publish round-trip
+                await self._say(origin["channel_id"], user, ERR_JA["interactive_off"])
                 return
             clicker = await self._clicker_name(body["user"]) \
                 if kind in ("mytasks", "request", "digest") else ""
@@ -633,6 +654,11 @@ class Actions:
                                 {**origin, "actor": actor}, actor):
                 await self._say(origin["channel_id"], user, "権限がありません。")
                 return
+            if not await self._interactive(channel_id=origin["channel_id"]):
+                # a form minted while the route was live must not complete
+                # after it moved — the runner would refuse the command too
+                await self._say(origin["channel_id"], user, ERR_JA["interactive_off"])
+                return
             values = view.get("state", {}).get("values", {})
             fields = {}
             for name in pending.get("field_ids") \
@@ -677,7 +703,7 @@ class Actions:
         except commands.NativeAdmissionClosed:
             await self._native_refused(body)
 
-    async def _preview(self, pending, result):
+    async def _preview(self, pending, result, *, authorized=None):
         origin = pending["origin"]
         payload = envelopes.human_payload(
             pending["action"], pending["actor"], pending["context"],
@@ -686,7 +712,7 @@ class Actions:
         if isinstance(payload, str) or not self._allowed_pid(payload["project_id"]):
             await self._say(origin["channel_id"], pending["user"],
                             payload if isinstance(payload, str)
-                            else "対象が無効です。")
+                            else "対象が無効です。", authorized=authorized)
             return
         confirm_id = confirm.open_confirm(
             self._reg, token=pending["token"], actor=pending["actor"],
@@ -706,7 +732,8 @@ class Actions:
             blocks = text_sections(chunk)
             if index == len(chunks) - 1:
                 blocks.append(buttons)
-            if not await self._say(origin["channel_id"], pending["user"], chunk, blocks=blocks):
+            if not await self._say(origin["channel_id"], pending["user"], chunk, blocks=blocks,
+                                   authorized=authorized):
                 break  # never offer confirmation after an unreadable preview part
 
     # Reply rule (confirm and modal, as Discord's _on_confirm/_on_modal):
@@ -747,7 +774,7 @@ class Actions:
             payload = pending["payload"]
             # project scope (card and payload) and the interactive route gate
             # only 確定 — a 取消 drops the actor's own preview and queues nothing
-            if not cancel and not await self._interactive():
+            if not cancel and not await self._interactive(channel_id=origin["channel_id"]):
                 await self._say(origin["channel_id"], user, ERR_JA["interactive_off"])
                 return
             allowed = bool(cancel) or (bool(self._pinned(
@@ -801,7 +828,6 @@ class Actions:
             return
         self._followup_cursor, window = confirm.followup_window(
             self._reg, self._followup_cursor)
-        interactive = None  # flags read at most once per sweep
         for cid, rec in window:
             if self._reg.followup(cid) is None:
                 continue
@@ -815,22 +841,30 @@ class Actions:
                     f"slack:{self._settings['team_id']}:{rec['user']}"):
                 self._reg.drop_followup(cid)
                 continue
+            channel = origin.get("channel_id")
+            interactive = await self._interactive(
+                channel_id=channel if isinstance(channel, str) else None)
             if rec["kind"] == "human" and "project_id" in rec:
                 # the applied mutation re-renders (and prunes) its card
                 # before the receipt is swept — pin current authority
                 # instead of the retired button token
-                channel = origin.get("channel_id")
                 epoch = routes.epoch_for_channel(self._settings, channel) if isinstance(channel, str) else None
-                interactive = await self._interactive(channel_id=channel)
                 allowed = (interactive
                            and rec.get("route_epoch") == epoch
                            and self._allowed_pid(rec["project_id"]))
             else:
                 # followups saved before route_epoch/project_id were
-                # recorded keep the token pin
-                allowed = bool(self._pinned(
+                # recorded keep the token pin — but a route that went dead
+                # since the click delivers nothing, whatever it computed.
+                # measurement views are the one exception: they must reach
+                # their stricter delivery-time re-check below so a dead route
+                # still gets the fixed unconfirmed refusal
+                pinned = self._pinned(
                     rec["token"], {**origin, "actor": rec["actor"]},
-                    rec["actor"]))
+                    rec["actor"])
+                allowed = bool(pinned)
+                if not (pinned and pinned.get("measurement_view") is True):
+                    allowed = interactive and allowed
             if not allowed:
                 self._reg.drop_followup(cid)
                 continue
@@ -848,27 +882,42 @@ class Actions:
                 continue
             if not self._reg.drop_followup(cid):
                 continue    # a concurrent sweep took it during the read
+
+            async def followup_authorized():
+                # read_result may wait while the route is closed. Re-check the
+                # same authority immediately before every ephemeral send.
+                if not isinstance(channel, str) or not await self._interactive(channel_id=channel):
+                    return False
+                if rec["kind"] == "human" and "project_id" in rec:
+                    epoch = routes.epoch_for_channel(self._settings, channel)
+                    return (rec.get("route_epoch") == epoch
+                            and self._allowed_pid(rec["project_id"]))
+                return bool(self._pinned(rec["token"], {**origin, "actor": rec["actor"]}, rec["actor"]))
+
             if rec["kind"] == "modal":
                 pending = self._reg.modal(rec["modal_id"])
                 if pending is None or pending["actor"] != rec["actor"]:
                     continue
                 self._reg.drop_modal(rec["modal_id"])
                 if result.get("outcome") == "applied" and result.get("modal"):
-                    await self._preview(pending, result)
+                    await self._preview(pending, result, authorized=followup_authorized)
                 else:
                     await self._say(origin["channel_id"], rec["user"],
-                                    ja(result))
+                                    ja(result), authorized=followup_authorized)
                 continue
             pin = self._pinned(rec["token"], {**origin, "actor": rec["actor"]}, rec["actor"])
             measurement = bool(pin and pin.get("measurement_view") is True)
             if measurement or result.get("measurement_view") is True or rec["kind"] == "measurement_guard":
                 digest = _measurement_digest(result)
+                measurement_interactive = await self._interactive(require_epoch=True, channel_id=channel)
+                if not measurement_interactive:
+                    await self._say(origin["channel_id"], rec["user"], MEASUREMENT_UNCONFIRMED)
+                    continue
                 if rec["kind"] != "measurement_guard" and result.get("outcome") != "applied":
-                    # a rejected click is answered like every other view
+                    # a rejected click is answered like every other view while the route is live
                     await self._say(origin["channel_id"], rec["user"], ja(result))
                     continue
-                if not measurement or digest is None or not self._native_command_current() \
-                        or not await self._interactive(require_epoch=True):
+                if not measurement or digest is None or not self._native_command_current():
                     await self._say(origin["channel_id"], rec["user"], MEASUREMENT_UNCONFIRMED)
                     continue
                 if rec["kind"] != "measurement_guard":
@@ -912,7 +961,8 @@ class Actions:
                                                            or not _TS.fullmatch(thread_ts)))):
                         await self._say(origin["channel_id"], rec["user"],
                                         "詳細を表示するスレッドの本文配信が確認できません。"
-                                        "配信完了を待つか、管理者にスレッド配信の状態確認を依頼してください。")
+                                        "配信完了を待つか、管理者にスレッド配信の状態確認を依頼してください。",
+                                        authorized=followup_authorized)
                         continue
                 # 📋 transition tokens must land before their buttons
                 token_ctx = result.get("token_ctx") or {}
@@ -956,22 +1006,23 @@ class Actions:
                 for index, (message, tasks) in enumerate(answer):
                     async def measurement_authorized():
                         return (self._native_command_current()
-                                and self._measurement_fresh(rec, processed_at)
                                 and rec["user"] in self._settings["allowed_user_ids"]
                                 and bool(self._pinned(rec["token"],
                                           {**origin, "actor": rec["actor"]}, rec["actor"]))
-                                and await self._interactive(require_epoch=True))
+                                and await self._interactive(require_epoch=True, channel_id=channel)
+                                and self._measurement_fresh(rec, processed_at))
 
                     await self._say(origin["channel_id"], rec["user"],
                                     message, blocks=cards or (
-                                        _task_blocks(tasks) if tasks else None),
+                                        _task_blocks(tasks, tasks_more(result)) if tasks else None),
                                     thread_ts=thread_ts,
                                     navigation=navigation if index == 0 else None,
-                                    authorized=measurement_authorized if measurement else None)
+                                    authorized=measurement_authorized if measurement else followup_authorized)
                 if thread_ts:
                     # a threaded ephemeral shows only inside the thread: a
                     # click on the card face would otherwise look ignored
                     await self._say(origin["channel_id"], rec["user"],
                                     "💊 結果をこのカードのスレッドに表示しました。")
             elif rec["kind"] == "human" or result.get("outcome") != "applied":
-                await self._say(origin["channel_id"], rec["user"], ja(result))
+                await self._say(origin["channel_id"], rec["user"], ja(result),
+                                authorized=followup_authorized)

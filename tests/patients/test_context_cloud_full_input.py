@@ -36,7 +36,10 @@ def test_cloud_reads_full_original_after_local_checkpoint(runtime, cloud, monkey
     assert originals
     drain(runtime)
     chunks = [prompt["source"] for prompt in cloud[0] if "source" in prompt]
-    assert "".join(chunks) == body, "local cursor is not cloud input coverage"
+    if finish_local:
+        assert chunks == [], "a complete local scan is reused under the cloud route"
+    else:
+        assert "".join(chunks) == body, "an incomplete local cursor is not cloud input coverage"
     for old in originals:
         assert tuple(ledger.db.execute("SELECT * FROM artifacts WHERE artifact_id=?", (old[0],)).fetchone()) == old
     count = len(cloud[0])
@@ -88,8 +91,10 @@ def test_supplemental_summary_cannot_supply_an_original_quote(runtime):
     def answer(payload):
         return {"patient_context": [{"category": "living", "text": derived,
             "evidence": derived, "subject": "unspecified", "details": []}]}
-    with pytest.raises(ValueError, match="patient_context_unsupported_items"):
-        scan.scan_source(source, {}, "synthetic", answer_for=answer, clock=lambda: clock.wall)
+    result = scan.scan_source(source, {}, "synthetic", answer_for=answer, clock=lambda: clock.wall)
+    assert result["complete"] and result["facts"] == []
+    assert result["dropped"] == {"unsupported": 1, "invalid": 0}
+    assert derived not in str(result["facts"])
 
 
 def test_no_signal_scan_skips_model_call(runtime, monkeypatch):

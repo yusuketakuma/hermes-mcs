@@ -478,9 +478,10 @@ function postSummary(row, body, open) {
   const legend = el("span", null, "zone-legend");
   let picked = null;
   for (const zone of zones) {
+    if (zone.key === "unverified" && box.children.length > 1) box.append(el("hr", null, "summary-rule"));
     const tone = ZONE_TONE[zone.key] || "change", line = el("div", null, `zone zone-${tone}`), items = el("span", null, "zone-items");
     if (zone.label) {
-      legend.append(el("span", `${Array.from(zone.label)[0]} ${zone.items.length + zone.more}`, `zone-count zone-${tone}`));
+      legend.append(el("span", `${Array.from(zone.label)[0]} ${zone.total ?? zone.items.length + zone.more}`, `zone-count zone-${tone}`));
       line.append(el("span", ZONE_NAME[zone.key] ? `${zone.label} ${ZONE_NAME[zone.key]}` : zone.label, "zone-label"));
     }
     for (const item of zone.items) {

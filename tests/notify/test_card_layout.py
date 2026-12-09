@@ -365,7 +365,7 @@ def test_layout7_lineworks_stamp_only_change_waits_for_the_next_repost(led, chan
     repost then carries the current stamp rows."""
     _seed_thread(led, mids=(100, 101))
     _dispatch(led, _intent(led), LINEWORKS)
-    assert _card(led)["layout"] == notify_cards.FACE_LAYOUT == 9
+    assert _card(led)["layout"] == notify_cards.FACE_LAYOUT == 11
     _lw_deliver(led, _latest_render(led))
     observed = {"reactions": {"value": [{"type": "viewed", "count": 2,
                                          "self_reacted": False}], "observed_at": NOW}}

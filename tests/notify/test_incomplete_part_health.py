@@ -62,6 +62,15 @@ def _render(db, states, *, transport='slack', card=None, revision=1, render_stat
     return card, delivery
 
 
+def test_operator_holds_exclude_cancelled_and_retired_transport_renders(stored):
+    _render(stored, [('body_part', 'held', 'channel_external_shared')])
+    _render(stored, [('body_part', 'held', 'channel_external_shared')], render_state='cancelled')
+    _render(stored, [('body_part', 'held', 'channel_external_shared')], transport='discord')
+    stored.commit()
+    report = notify_delivery_health.health_cards(stored, SLACK)
+    assert report['operator_holds']['channel_external_shared'] == 1
+
+
 @pytest.mark.parametrize('state', ['unknown', 'pending', 'not_sent', 'held'])
 def test_accepted_outbox_does_not_hide_incomplete_delivered_card(stored, tmp_path, state):
     _render(stored, [('attachment_part', state, 'synthetic_failure')])

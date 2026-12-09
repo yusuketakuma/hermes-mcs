@@ -24,6 +24,9 @@ class _FakeSock:
     def sendall(self, data):
         self.sent += data
 
+    def settimeout(self, value):
+        self.timeouts = [*getattr(self, "timeouts", []), value]
+
     def close(self):
         self.closed = True
 
@@ -77,6 +80,104 @@ def test_ws_handshake_verifies_accept_key():
     sent = conn._sock.sent.decode()
     assert sent.startswith("GET /devtools/page/x HTTP/1.1")
     assert "Upgrade: websocket" in sent
+
+
+class _AcceptingSock(_FakeSock):
+    """Answers the upgrade request with the matching Sec-WebSocket-Accept."""
+    def sendall(self, data):
+        import base64 as b64
+        import hashlib as hl
+        super().sendall(data)
+        key = next(line.split(": ", 1)[1] for line in data.decode().split("\r\n")
+                   if line.startswith("Sec-WebSocket-Key:"))
+        accept = b64.b64encode(hl.sha1(
+            (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+        self.incoming += (f"HTTP/1.1 101 Switching Protocols\r\n"
+                          f"Sec-WebSocket-Accept: {accept}\r\n\r\n").encode()
+
+
+@pytest.mark.parametrize("url,host_line", [
+    ("ws://[::1]:9333/devtools/page/x", "Host: [::1]:9333\r\n"),
+    ("ws://127.0.0.1:9333/devtools/page/x", "Host: 127.0.0.1:9333\r\n"),
+])
+def test_ws_handshake_brackets_an_ipv6_host(monkeypatch, url, host_line):
+    sock = _AcceptingSock()
+    monkeypatch.setattr(mcs_cdp.socket, "create_connection", lambda *a, **k: sock)
+    mcs_cdp._WSConn(url, 5)
+    assert host_line in sock.sent.decode()
+
+
+def _fake_clock(monkeypatch, start=100.0):
+    clock = [start]
+    monkeypatch.setattr(mcs_cdp, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    return clock
+
+
+def _is_wire_timeout(error):
+    return (error.kind == "network_error" and error.retryable is True
+            and error.detail == "cdp_ws_timeout")
+
+
+def test_ws_trickle_past_the_deadline_is_a_structured_timeout(monkeypatch):
+    """A peer feeding one byte at a time cannot stretch the exchange's budget:
+    every recv waits only for what is left, and the end is network_error —
+    the kind _heal_hung_pages reads as a hung renderer."""
+    clock = _fake_clock(monkeypatch)
+
+    class Trickle(_FakeSock):
+        def recv(self, n):
+            clock[0] += 1
+            return b"x"
+
+    conn = _ws_conn()
+    conn._sock = Trickle()
+    conn._deadline = clock[0] + 3
+    with pytest.raises(mcs_contract.MCSError) as failure:
+        conn._read_exact(10)
+    assert _is_wire_timeout(failure.value)
+    assert conn._sock.timeouts == [3, 2, 1]
+    assert clock[0] == 103
+
+
+def test_ws_recv_timeout_is_a_structured_timeout(monkeypatch):
+    clock = _fake_clock(monkeypatch)
+
+    class Silent(_FakeSock):
+        def recv(self, n):
+            raise TimeoutError("timed out")
+
+    conn = _ws_conn()
+    conn._sock = Silent()
+    conn._deadline = clock[0] + 2.5
+    with pytest.raises(mcs_contract.MCSError) as failure:
+        conn.recv_message()
+    assert _is_wire_timeout(failure.value)
+    assert conn._sock.timeouts == [2.5]
+
+
+@pytest.mark.parametrize("payload", [b"\xff", b"{"])
+def test_ws_eval_non_json_reply_is_a_structured_error(monkeypatch, payload):
+    conn = _ws_conn(_ws_frame(payload))
+    monkeypatch.setattr(mcs_cdp, "_WSConn", lambda *a, **k: conn)
+    with pytest.raises(mcs_contract.MCSError) as failure:
+        mcs_cdp.evaluate("ws://127.0.0.1:9/x", "1", 5)
+    error = failure.value
+    assert (error.kind, error.detail, error.retryable) == ("network_error", "cdp_ws_malformed", True)
+    assert conn._sock.closed
+
+
+def test_ws_eval_too_deep_reply_is_a_structured_error(monkeypatch):
+    conn = _ws_conn(_ws_frame(b"[]"))
+    monkeypatch.setattr(mcs_cdp, "_WSConn", lambda *a, **k: conn)
+
+    def too_deep(raw):
+        raise RecursionError("synthetic nesting")
+
+    monkeypatch.setattr(mcs_cdp, "json", SimpleNamespace(dumps=json.dumps, loads=too_deep))
+    with pytest.raises(mcs_contract.MCSError) as failure:
+        mcs_cdp.evaluate("ws://127.0.0.1:9/x", "1", 5)
+    assert failure.value.kind == "network_error"
+    assert failure.value.detail == "cdp_ws_malformed"
 
 
 def test_ws_handshake_rejects_wrong_accept():

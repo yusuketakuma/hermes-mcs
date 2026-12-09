@@ -26,6 +26,6 @@ def test_dialects_render_through_their_presenter():
                             {"type": "text", "text": "本文"}],
              "footer": [{"type": "text", "text": "注記"}]}
     assert notify_render.parts_text(parts, "discord").startswith("## 見出し＊")
-    assert notify_render.parts_text(parts, "slack").startswith("*見出し**")
+    assert notify_render.parts_text(parts, "slack").startswith("見出し*")
     assert notify_render.parts_text(parts, "lineworks") \
         == notify_render.parts_text(parts, "plain")

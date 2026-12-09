@@ -22,7 +22,7 @@ import time
 from typing import Any
 
 from adapters.common import projects
-from adapters.common.spec import MAX_BUTTONS
+from adapters.common.spec import MAX_BUTTONS, MAX_TASK_BUTTONS
 from adapters.common import commands, confirm, envelopes, paths, registry, forms, routes, text
 from .cards import ACTION_PREFIX, MENU_ID, _button_items, no_pings, thread_drug_view
 from . import views
@@ -46,7 +46,7 @@ def _task_view(items: list):
     count = 0
     for t in items:
         for to, tr in (t.get("transitions") or {}).items():
-            if count >= 25:
+            if count >= MAX_TASK_BUTTONS:
                 return view
             style = (discord.ButtonStyle.success if to == "done"
                      else discord.ButtonStyle.primary)

@@ -182,14 +182,112 @@ def _scope_puncts(body):
     """Positions of the single-character _SCOPE_BREAK marks, cached per body."""
     return tuple(m.start() for m in re.finditer(rf"[。！？!?;；、,\n]|{_PERIOD_BREAK}", body))
 
+def _axis12_invalid_colon_label(label, after):
+    """Numeric time/ratio and URL colons are not conservative field labels."""
+    return bool(re.search(r"(?:^|[\s　])[0-9０-９]+(?:[./-][0-9０-９]+)*$", label.strip())
+                or label.strip().casefold() in ("http", "https") or after.lstrip().startswith("//"))
+
+
+def _axis12_colon_heading(body, match):
+    """(valid, has_inline_value) for a gen12 colon heading candidate."""
+    if match[2] is None:
+        return True, False
+    colon = re.search(r"[:：]", body[match.start():match.end()])
+    if colon is None:
+        return True, False
+    label = match[2].strip()
+    colon_end = match.start() + colon.end()
+    line_end = body.find("\n", colon_end)
+    if line_end < 0:
+        line_end = len(body)
+    value = body[colon_end:line_end]
+    if _axis12_invalid_colon_label(label, value):
+        return False, bool(value.strip())
+    return True, bool(value.strip())
+
+
+
+_AXIS12_FIELD_LABEL = re.compile(r"([^\n、,。:：]{1,24})[:：]")
+_AXIS12_MEASUREMENT_START = re.compile(rf"(?:{_VITAL_OWNER})\s*(?:は|が|[0-9０-９])", re.I)
+_AXIS12_LIST_START = re.compile(r"(?:[・●◦◆◇*-]|[①-⑳]|\(?\d{1,2}\)|\d{1,2}[.)])")
+
+
+def _axis12_field_label_at(body, pos):
+    """Whether pos starts a conservative field label followed by a colon."""
+    match = _AXIS12_FIELD_LABEL.match(body, pos)
+    if match is None:
+        return False
+    label = match[1]
+    after = body[pos + match.end():]
+    return not _axis12_invalid_colon_label(label, after)
+
+
+def _axis12_measurement_at(body, pos):
+    return _AXIS12_MEASUREMENT_START.match(body, pos) is not None
+
+
+def _axis12_continuation_line(line):
+    stripped = line.lstrip(" \t　")
+    return bool(stripped) and (len(stripped) != len(line)
+                               or _AXIS12_LIST_START.match(stripped) is not None)
+
+
+def _axis12_planned_field_end(body, match):
+    """End of a gen12 planned field with an inline value; commas enumerate inside the field."""
+    colon = re.search(r"[:：]", body[match.start():match.end()])
+    if colon is None:
+        return match.end()
+    content = match.start() + colon.end()
+    line_end = body.find("\n", content)
+    if line_end < 0:
+        line_end = len(body)
+    for delimiter in re.finditer(r"[、,]", body[content:line_end]):
+        pos = content + delimiter.end()
+        while pos < line_end and body[pos] in " \t　":
+            pos += 1
+        if _axis12_field_label_at(body, pos) or _axis12_measurement_at(body, pos):
+            return pos
+    pos = line_end
+    while pos < len(body):
+        next_start = pos + 1
+        next_end = body.find("\n", next_start)
+        if next_end < 0:
+            next_end = len(body)
+        if not _axis12_continuation_line(body[next_start:next_end]):
+            return next_start
+        pos = next_end
+    return len(body)
+
+
 @functools.lru_cache(maxsize=32)
-def _scope_events(body, patient_name, provider_fields):
+def _axis12_planned_ranges(body):
+    """(start, end) spans covered by gen12 planned fields with inline values."""
+    ranges = []
+    for match in _SCOPE_HEADING.finditer(body):
+        label = (match[1] or match[2] or match[3] or "").strip()
+        valid, inline_value = _axis12_colon_heading(body, match)
+        if valid and inline_value and re.search(r"予定|目標|参考|基準", label):
+            ranges.append((match.start(), _axis12_planned_field_end(body, match)))
+    return tuple(ranges)
+
+
+def _axis12_planned_time_applies(body, mark_start, target_start):
+    """Whether a planned word in a gen12 value-carrying field still covers target_start."""
+    containing = next((span for span in _axis12_planned_ranges(body) if span[0] <= mark_start < span[1]), None)
+    return containing is None or containing[0] <= target_start < containing[1]
+
+
+@functools.lru_cache(maxsize=32)
+def _scope_events(body, patient_name, provider_fields, axis_version=11):
     """Collect span-independent person/period events once per body, sorted by position, for patient_source_scope."""
     events, assignments = [], []
     # _REPORTING/_CLINICAL_ACTOR are matched in place (pos), never on a copied tail.
     stops = [m.start() for m in re.finditer(rf"[。！？!?;；\n]|{_PERIOD_BREAK}", body)]
     for match in _SCOPE_HEADING.finditer(body):
         label = (match[1] or match[2] or match[3] or "").strip()
+        valid_heading, inline_value = _axis12_colon_heading(body, match) if axis_version >= 12 else (True, False)
+        if not valid_heading:
+            continue
         if (provider_fields and (
                 re.fullmatch(r"(?:.*(?:担当(?:医師|看護師|薬剤師|ケアマネ|スタッフ|職員)|主治医|診療医)(?:名|氏名|名前)?"
                              r"|(?:医師|看護師|薬剤師|ケアマネ)(?:名|氏名|名前))", label)
@@ -214,7 +312,8 @@ def _scope_events(body, patient_name, provider_fields):
         if re.search(r"過去|既往|以前", label):
             events.append((match.start(), None, "past"))
         elif re.search(r"予定|目標|参考|基準", label):
-            events.append((match.start(), None, "planned"))
+            if not (axis_version >= 12 and match[2] is not None and inline_value):
+                events.append((match.start(), None, "planned"))
         elif re.search(r"現在|現状|本日|本人|患者", label):
             events.append((match.start(), None, "current"))
     for match in _PERSON.finditer(body):
@@ -244,13 +343,13 @@ def _scope_events(body, patient_name, provider_fields):
     return tuple(sorted(events, key=lambda event: event[0]))
 
 def _source_scope_axes(body, start, end, *, patient_name=None, default="patient", provider_fields=False,
-                         measurement=False):
+                         measurement=False, axis_version=11):
     """Parse the existing person and period axes without collapsing either one."""
     if not isinstance(body, str) or not 0 <= start < end <= len(body):
         return "unknown", "unknown"
     # Non-str names never match (_person_scope), so None keeps the cache key hashable.
     events = list(_scope_events(body, patient_name if isinstance(patient_name, str) else None,
-                                bool(provider_fields)))  # already sorted by position
+                                bool(provider_fields), axis_version))  # already sorted by position
     # Owner phrases and break words never span these marks, so only the span's own clause is scanned.
     puncts = _scope_puncts(body)
     marks = bisect.bisect_left(puncts, start - 1)  # `$` may sit before a trailing newline at start-1
@@ -264,6 +363,8 @@ def _source_scope_axes(body, start, end, *, patient_name=None, default="patient"
             scope = subject
         if phase is not None:
             period = phase
+    if axis_version >= 12 and any(left <= start < right for left, right in _axis12_planned_ranges(body)):
+        period = "planned"
     # Qualifiers are evaluated in the span's own source clause, not from an
     # unrelated patient's/history sentence elsewhere in the same message.
     marks = bisect.bisect_left(puncts, start)
@@ -344,9 +445,14 @@ def source_current(body, start, end, limit):
     return bool(match and (match["now"] or match["cont"]))
 
 
-def source_axes(body, start, end, *, default="patient"):
+def axis_version_for_extraction(extract_version):
+    """Map a stored extraction generation to the source-axis rules used when it was made."""
+    return extract_version if type(extract_version) is int and extract_version >= 12 else 11
+
+
+def source_axes(body, start, end, *, default="patient", axis_version=11):
     """Return independent reported person and period axes for a grounded assertion."""
-    subject, period = _source_scope_axes(body, start, end, default=default)
+    subject, period = _source_scope_axes(body, start, end, default=default, axis_version=axis_version)
     if period in ("conditional", "unknown"):
         return subject, period
     left = assertion_start(body, start)
@@ -356,7 +462,8 @@ def source_axes(body, start, end, *, default="patient"):
     times = [(m.end(), "current") for m in CURRENT_MARK.finditer(before)]
     times += [(m.end(), "past") for rx in (_NONCURRENT_MARK, _MEASURED_PAST_MARK)
               for m in rx.finditer(before)]
-    times += [(m.end(), "planned") for m in re.finditer(r"明日|翌日|来週|来月|予定|計画", before)]
+    times += [(m.end(), "planned") for m in re.finditer(r"明日|翌日|来週|来月|予定|計画", before)
+              if axis_version < 12 or _axis12_planned_time_applies(body, m.start(), start)]
     if times:
         period = max(times)[1]
     stop = _SCOPE_BREAK.search(body, end)

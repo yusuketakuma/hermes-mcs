@@ -5,6 +5,7 @@ import attachment_extraction
 import attachment_ocr
 from measurement_reader import patient_scope_valid
 from mcs_util import load_config, payload_hash, positive
+from patient_read_scope import read_snapshot
 from snapshot_access import table_exists
 
 MAX_ATTACHMENTS = 50
@@ -97,15 +98,5 @@ def read(db, project_id, *, cfg=None, limit=MAX_ATTACHMENTS):
     if not positive(project_id) or type(limit) is not int or not 1 <= limit <= MAX_ATTACHMENTS:
         raise ValueError('ocr_document_scope_invalid')
     cfg = load_config() if cfg is None else cfg
-    changes = db.total_changes
-    db.execute('SAVEPOINT ocr_document_read')
-    try:
-        result = _read(db, project_id, cfg, limit)
-        if db.total_changes != changes:
-            raise RuntimeError('ocr_document_read_changed')
-    except BaseException:
-        db.execute('ROLLBACK TO ocr_document_read')
-        db.execute('RELEASE ocr_document_read')
-        raise
-    db.execute('RELEASE ocr_document_read')
-    return result
+    with read_snapshot(db, 'ocr_document_read', 'ocr_document_read_changed'):
+        return _read(db, project_id, cfg, limit)

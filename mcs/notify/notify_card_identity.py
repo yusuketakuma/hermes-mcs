@@ -14,7 +14,7 @@ from mcs_contract import project_url, valid_group_name, valid_id
 ACTION_FIRST_LAYOUT = 6
 
 
-REPLY_LAYOUTS = frozenset({4, 5, 6, 8})
+REPLY_LAYOUTS = frozenset({4, 5, 6, 8, 10})
 
 
 # Layout 7 is the face-card counterpart of 6 (LINE WORKS, Discord without
@@ -28,6 +28,12 @@ QUIET_STAMP_LAYOUT = 7
 # do, what changed, then what is not a confirmed statement about the patient
 # (post_summary_tiers). Earlier cards keep their wording, so none is re-posted.
 TIERED_LAYOUT = 8
+
+
+# Layouts 10 and 11 keep the tiered faces and part the original-check rows from
+# the confirmed output with a rule line; their section label, counted bare-event rows,
+# and duplicate 要点 wording are render-time wording only. Earlier cards keep their wording.
+SUMMARY_CLARITY_LAYOUT = 10
 
 
 def reply_layout(layout) -> bool:
@@ -179,6 +185,12 @@ def batch_groups(card):
         if pid > 0 and isinstance(ids, list) and all(type(x) is int and x > 0 for x in ids):
             out[pid] = sorted(set(ids))
     return out or None
+
+
+def multi_project_batch(card):
+    """True when a batch card spans more than one resident project."""
+    groups = batch_groups(card)
+    return groups is not None and len(groups) > 1
 
 
 def batch_pairs(card, message_ids):

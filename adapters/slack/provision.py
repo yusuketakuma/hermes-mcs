@@ -7,6 +7,7 @@ import time
 import config_edit
 import slack_channel_setup as setup
 import slack_summary_channel as summary_channel
+from .channel_kind import channel_ext_shared
 from .wire import single_attempt
 
 
@@ -25,12 +26,13 @@ async def _call(client, method, **kwargs):
     return response
 
 
+
 def _channel(value, channel_id, user, *, private=True):
     return (isinstance(value, dict) and value.get('id') == channel_id
             and (not private or value.get('is_private') is True)
             and value.get('is_archived') is False
             and value.get('is_member') is True
-            and value.get('is_shared') is not True and value.get('is_ext_shared') is not True
+            and not channel_ext_shared(value)
             and bool(user))
 
 

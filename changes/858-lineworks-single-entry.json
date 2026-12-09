@@ -1,0 +1,16 @@
+{
+  "category": "changed",
+  "title": "LINE WORKS アダプターの起動入口を lineworks_adapter の1つにそろえた",
+  "summary": "LINE WORKS アダプターは python3 -m lineworks_adapter（または lineworks_adapter/__main__.py）からだけ起動します。常駐サービス・セットアップ・診断・独立実行はもともとこの入口を使うため、通常の利用者の動きは変わりません。adapters/lineworks/__main__.py をファイルとして直接実行すると起動できなかった問題は、この直接起動の経路そのものをなくして解消しました。",
+  "upgrade": "通常の構成では操作は不要です。独自のスクリプトや手作業で python3 adapters/lineworks/__main__.py または python3 -m adapters.lineworks を呼んでいる場合は、python3 -m lineworks_adapter（続けて init・check・run・send などのコマンド）に置き換えてください。python3 -m adapters.lineworks は更新後は何もせずに終了し、送信も確認もしません。",
+  "details": [
+    "adapters/lineworks/__main__.py から、直接実行のための検索経路の追加、実行枠（runtime entry）の取得、main() の呼出しを削除しました。lineworks_adapter が実行枠を取ってから main() を呼びます。",
+    "入口の管理表から外し、単独では起動しない本体として分類しました。本体に起動の分岐が戻ると検出する回帰試験を追加しました。"
+  ],
+  "refs": [
+    "adapters/lineworks/__main__.py",
+    "tests/core/test_launcher_coverage.py",
+    "tests/core/test_runtime_entry.py",
+    "#858"
+  ]
+}

@@ -4,6 +4,7 @@ import functools
 import time
 import cloud_profile_contract
 import cloud_inference
+import local_llm
 import extract_validation
 import extract_quality
 from extraction_provenance import (
@@ -187,7 +188,9 @@ def llm_extract(body: str, *, context: str | None = None,
         _CALL_NOTES.medication_guard = (medication_guard if provider is None and provider_override is None
             and medication_hints is not None else None)
         try:
-            result = active_call(*args, **kwargs)
+            route = "extract.repair" if kwargs.get("kind") == "repair" else "extract"
+            with local_llm.call_route(route, inherit=True):
+                result = active_call(*args, **kwargs)
         finally:
             _CALL_NOTES.medication_guard = previous
             _CALL_NOTES.medication_source_changed = previous_changed

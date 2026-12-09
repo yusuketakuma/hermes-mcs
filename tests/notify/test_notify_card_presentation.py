@@ -173,7 +173,10 @@ def test_fit_item_field_shrinks_as_last_resort(led):
 
 def test_card_thread_shows_structured_lines(led, tmp_path):
     """A message renders its structured block under a header, not its body."""
-    _seed_thread(led)
+    body_marker = "合成の投稿本文XQ7"
+    _patient(led, 1)
+    _msg(led, 100, 1, body=body_marker)
+    _msg(led, 101, 1, parent=100, body=body_marker + "の返信")
     _extract(led, 100, {"v": 1, "symptoms": ["疼痛", "悪寒"],
                         "rx_actions": [{"action": "start",
                                         "ctx": "オキシコドン"}]})
@@ -192,7 +195,7 @@ def test_card_thread_shows_structured_lines(led, tmp_path):
     # the header line remains alongside the structured block; the raw
     # body itself stays off the card (📄本文表示 serves it)
     assert any("職員" in t for t in texts) and not any(
-        "本文" in t for t in texts)
+        body_marker in t for t in texts)
 
 
 def test_card_thread_structured_per_message(led, tmp_path):
@@ -704,6 +707,21 @@ def test_task_status_transition_and_stale_reject(led, tmp_path):
               "origin": dict(ORIGIN, message_id="eph-1")},
         CFG, now=NOW)
     assert out2["outcome"] == "rejected" and out2["error"] == "stale_task"
+
+
+def test_tasks_view_counts_the_tasks_past_its_row_limit(led, tmp_path):
+    card, spec = _delivered_card(led, tmp_path)
+    limit = notify_actions.TASK_VIEW_LIMIT
+    for i in range(limit):
+        _request(led, src_mid=100, title=f"合成タスク{i}")
+    r = _tasks_click(led, spec)
+    assert len(r["tasks"]) == limit and r["tasks_more"] == 0
+    assert all("total" not in t for t in r["tasks"])
+    for i in range(2):
+        _request(led, src_mid=101, title=f"合成の追加{i}")
+    r = _tasks_click(led, spec, suffix="cd")
+    assert len(r["tasks"]) == limit and r["tasks_more"] == 2
+    assert "tasks_more" in notify_actions.LIVE_RESULT_KEYS
 
 
 def test_task_status_done_absorbs_and_terminal_rejected(led, tmp_path):
