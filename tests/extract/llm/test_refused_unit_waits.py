@@ -293,7 +293,7 @@ def test_a_local_only_superseded_row_is_left_out_of_the_cloud_selection(routed, 
     assert blocked == 0 and jobs[0][0]["_superseded_local"] is True and jobs[0][0]["_cloud_mode"] == "off"
 
 
-def test_only_a_bindable_single_leaf_superseded_row_is_local_only(routed):
+def test_only_a_bindable_superseded_row_is_local_only(routed):
     """The selection-side check agrees with preparation on a selected row."""
     ledger, *_ = routed
     row, frame = _frozen(ledger)
@@ -302,7 +302,12 @@ def test_only_a_bindable_single_leaf_superseded_row_is_local_only(routed):
     assert extract_llm_context._superseded_local_only(ledger.db, stored) is False
     _persist(ledger, row, frame, _old_context(row, frame))
     assert extract_llm_context._superseded_local_only(ledger.db, stored) is True
-    # A multi-piece body keeps the superseded hold instead; an unbindable value is left to preparation.
-    assert extract_llm_context._superseded_local_only(
-        ledger.db, {**dict(stored), "body_text": "\n".join(f"合成の経過記録{i:03d}。" for i in range(800))}) is False
+    # A multi-piece body is local-only as well, as preparation migrates it.
+    long_row, long_frame = _frozen(
+        ledger, body="\n".join(f"合成の経過記録{i:03d}。" for i in range(800)), mid=2)
+    _persist(ledger, long_row, long_frame, _old_context(long_row, long_frame))
+    long_stored = next(candidate for candidate in worker._select_pending(ledger, 5, None, None, False)[0]
+                       if candidate["message_id"] == 2)
+    assert extract_llm_context._superseded_local_only(ledger.db, long_stored) is True
+    # An unbindable value is left to preparation.
     assert extract_llm_context._superseded_local_only(ledger.db, {**dict(stored), "posted_at_ts": float("inf")}) is False
