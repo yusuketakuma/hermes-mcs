@@ -330,7 +330,7 @@ def test_completed_paid_scan_can_finish_locally_when_key_disappears_before_quali
     monkeypatch.setattr(cloud_policy, 'provider_key', lambda *args: None)
     monkeypatch.setattr(extract_llm, '_cloud_mode', extract_llm_provider._cloud_mode)
     if not jev_configured:
-        monkeypatch.setattr(semantic_jev, 'api_key', lambda: None)
+        monkeypatch.setattr(semantic_jev, 'api_key', lambda *_args: None)
         monkeypatch.setattr(semantic_jev, 'JevClient', lambda **kwargs: pytest.fail('unconfigured Jev called'))
     for _ in range(40):
         result = step(runtime, cfg=cfg)

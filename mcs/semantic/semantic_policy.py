@@ -308,6 +308,9 @@ def off_cause(cfg: dict, *, key_present, root=None, transfer_status=None) -> str
 
 def runtime_key_present(cfg, root) -> bool:
     """Whether this MCS dotenv's Jev key is available to the external judge."""
+    block = cfg.get("semantic")
+    if isinstance(block, dict) and block.get("mode") == "off":
+        return False
     return bool(jev.api_key(root))
 
 

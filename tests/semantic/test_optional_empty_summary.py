@@ -22,6 +22,8 @@ def test_prior_audit_of_another_policy_does_not_hold_current_empty_audit(tmp_pat
 
     db = _ledger(tmp_path)
     try:
+        from semantic_testkit import _message
+        db.save_messages([_message()])
         fp, policy, other = 'fp-current', 'policy-current', 'policy-other'
         run = SimpleNamespace(ledger=db, pid=1, fp=fp, policy=policy)
         target = SimpleNamespace(mid=1, prev_audit=None)

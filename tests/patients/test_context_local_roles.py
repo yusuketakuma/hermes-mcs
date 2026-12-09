@@ -1096,6 +1096,8 @@ def test_cloud_on_rescan_still_uses_the_strict_paid_history_check(monkeypatch):
     u.local_route = lambda: None
     u.estimated_unit = False
     u.shadow_call = None
+    u.generation_contacted = False
+    u.generation_uncertain = False
     seen = []
     u.guard_local_input = lambda unit_key, mid, prompt, *, allow: seen.append(allow)
 

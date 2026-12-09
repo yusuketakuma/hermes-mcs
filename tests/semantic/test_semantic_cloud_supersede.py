@@ -81,6 +81,7 @@ def test_missing_key_replaces_settled_member_request_locally(cloud, monkeypatch)
         'usage': {'input_tokens': 10, 'output_tokens': 2}, 'http_class': 'http_200',
         'request_id': 'req_synthetic', 'error_kind': None})
     monkeypatch.setattr(cloud_policy, 'api_key', lambda *args: None)
+    monkeypatch.setattr(cloud_policy, 'provider_key', lambda *args: None)
     monkeypatch.setattr(cloud_policy, 'private_env_problem', lambda *args: 'key_missing')
     local = []
 
@@ -122,6 +123,7 @@ def test_missing_key_keeps_young_missing_member_request_held(cloud, monkeypatch)
     _member_targets(led, job)
     _member_reservation(led, cfg, job, 'synthetic member prompt')
     monkeypatch.setattr(cloud_policy, 'api_key', lambda *args: None)
+    monkeypatch.setattr(cloud_policy, 'provider_key', lambda *args: None)
     monkeypatch.setattr(cloud_policy, 'private_env_problem', lambda *args: 'key_missing')
     local = []
     with pytest.raises(transport.runtime.LLMNotSent, match='cloud_unit_unresolved'):
