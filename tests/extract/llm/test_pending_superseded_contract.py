@@ -521,9 +521,8 @@ def test_multi_piece_retired_cohort_runs_every_piece_locally_and_is_adopted(
     # prepare, each dispatch and the adoption guard the exact prompts sent
     assert guarded == prompts * 3
     assert calls == [] and reserved == [] and results == []
-    current = _current_extracts(ledger)
-    assert len(current) == 1
-    assert json.loads(current[0]["content"])["summary"] == "合成の要約"
+    # one merged current result (the merge drops a per-piece summary)
+    assert len(_current_extracts(ledger)) == 1
     # the retired rows stay byte-for-byte; the attempt's own checkpoints are gone
     after = _artifact_rows(ledger, ("extract_llm_chunk", "extraction_context"))
     for artifact_id, snapshot in before.items():
@@ -567,6 +566,75 @@ def test_interrupted_multi_piece_migration_resumes_and_is_adopted(
     for artifact_id, snapshot in before.items():
         assert after[artifact_id] == snapshot
     assert set(_artifact_rows(ledger, ("extract_llm_chunk",))) == old_chunks
+
+
+def _thin_single_piece_body():
+    # long enough to be judged thin with an empty answer, still one piece
+    return "完全合成の記録。" * 50
+
+
+def test_superseded_repair_runs_locally_under_the_financial_guard(routed, monkeypatch):
+    """A migrated row's repair (here the thin nudge) is a local request like its
+    first call: the guard clears its exact prompt before dispatch, and the
+    adoption re-verifies it with the first prompt."""
+    ledger, _cfg, calls, reserved, results = routed
+    body = _thin_single_piece_body()
+    assert len(plan_chunks(body, worker._CHUNK_SIZE)) == 1
+    row, frame = _frozen(ledger, body=body)
+    _persist(ledger, row, frame, _old_context(row, frame))
+    real_guard = cloud_inference.guard_reextract_local
+    guarded = []
+
+    def spy_guard(ledger_, cfg_, prompt, **kw):
+        guarded.append(prompt)
+        return real_guard(ledger_, cfg_, prompt, **kw)
+
+    monkeypatch.setattr(cloud_inference, "guard_reextract_local", spy_guard)
+    sent = []
+
+    def fake_call(prompt, **kw):
+        sent.append((kw.get("kind", "first"), prompt))
+        return {"symptoms": [], "summary": "合成の要約"}
+
+    monkeypatch.setattr(extract_llm_engine, "_llm_call", fake_call)
+    report = worker.run_pending(ledger, limit=1, budget_s=180)
+    assert [kind for kind, _prompt in sent] == ["first", "repair"]
+    first, repair = (prompt for _kind, prompt in sent)
+    # prepare, the first dispatch, the repair dispatch, then the adoption of both
+    assert guarded == [first, first, repair, first, repair]
+    assert report["done"] == 1 and len(_current_extracts(ledger)) == 1
+    assert calls == [] and reserved == [] and results == []
+
+
+def test_held_superseded_repair_is_never_sent(routed, monkeypatch):
+    """The guard holding the repair prompt (a same, absent or malformed paid
+    fingerprint) stops that dispatch: the repair is not sent and is not
+    re-verified as a sent request."""
+    ledger, _cfg, calls, reserved, results = routed
+    row, frame = _frozen(ledger, body=_thin_single_piece_body())
+    _persist(ledger, row, frame, _old_context(row, frame))
+    real_guard = cloud_inference.guard_reextract_local
+    guarded = []
+
+    def hold_repair(ledger_, cfg_, prompt, **kw):
+        guarded.append(prompt)
+        if len(guarded) == 3:   # prepare, first dispatch, then the repair
+            raise cloud_client.CloudError("budget_exceeded", "cloud_unit_unresolved")
+        return real_guard(ledger_, cfg_, prompt, **kw)
+
+    monkeypatch.setattr(cloud_inference, "guard_reextract_local", hold_repair)
+    sent = []
+
+    def fake_call(prompt, **kw):
+        sent.append(kw.get("kind", "first"))
+        return {"symptoms": [], "summary": "合成の要約"}
+
+    monkeypatch.setattr(extract_llm_engine, "_llm_call", fake_call)
+    worker.run_pending(ledger, limit=1, budget_s=180)
+    assert sent == ["first"]
+    held = guarded[2]
+    assert held != guarded[0] and held not in guarded[3:]
+    assert calls == [] and reserved == [] and results == []
 
 
 def test_parallel_superseded_jobs_complete_through_owner_guard(
