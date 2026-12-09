@@ -121,13 +121,17 @@ def test_still_flagged_local_fix_gets_one_cloud_attempt_with_audit_notes(qc_wind
     assert _current(ledger)[0]['artifact_id'] == current['artifact_id']
 
 
-def test_second_attempt_runs_locally_when_cloud_is_off(qc_window, monkeypatch):
+@pytest.mark.parametrize("cloud_configured", [False, True])
+def test_second_attempt_runs_locally_outside_the_cloud_lane(qc_window, monkeypatch, cloud_configured):
     ledger, cfg, local_calls, cloud_calls, _answers = qc_window
     _locally_fixed(ledger)
     _flag_current(ledger)
-    _open_window(cfg)
-    monkeypatch.delenv(cloud_policy.BACKLOG_WORKER_ENV, raising=False)
-    report = worker.run_pending(ledger, limit=1, workers=1, budget_s=180)
+    if cloud_configured:
+        _open_window(cfg)
+        monkeypatch.delenv(cloud_policy.BACKLOG_WORKER_ENV, raising=False)
+        report = worker.run_pending(ledger, limit=1, workers=1, budget_s=180)
+    else:
+        report = _local_pass(ledger)
     assert report['done'] == 1
     assert len(local_calls) == 3 and not cloud_calls and not _financial_rows(ledger)
     _current_row, meta = _current(ledger)
