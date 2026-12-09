@@ -259,6 +259,17 @@ def _credential_tag(jev_key, cloud_key):
     return _digest([str(key) if key else None for key in (jev_key, cloud_key)])
 
 
+def quality_credential_tag(cfg):
+    """Fingerprint only the credentials the configured quality path can use."""
+    import cloud_policy
+    import extract_llm
+    import semantic_jev
+    import semantic_policy
+    policy = semantic_policy.semantic_config(cfg, key_present=False)[0]
+    jev_key = None if semantic_policy.local_judge(policy) else semantic_jev.api_key()
+    return _credential_tag(jev_key, cloud_policy.selected_key(extract_llm.HOME, cfg))
+
+
 def _digest_iter(items):
     """_digest(list(items)) without holding the items: same bytes, one item at a time."""
     h = hashlib.sha256(b"[")
@@ -653,22 +664,30 @@ def _cloud_scan_binding(source_sig, contract, provider, occurrence):
 route_accepts = context_artifacts.route_accepts
 
 
-def _quality_assessment_code():
+def _quality_assessment_code(scfg=None):
     """Read the quality-checking code identity without probing provider credentials."""
-    return quality_identity.patient_quality_assessment_code()
+    return quality_identity.patient_quality_assessment_code(scfg)
+
+
+def _quality_assessment_code_for_config(cfg):
+    """Read the configured judge's quality code without probing provider credentials."""
+    import semantic_policy
+    scfg, _errors = semantic_policy.semantic_config(cfg, key_present=False)
+    return _quality_assessment_code(scfg)
 
 
 def _quality_assessment(scfg):
     """Bind quality-checking code and policy without spending or publication toggles."""
     import semantic_policy
-    return {"code": _quality_assessment_code(), "policy": semantic_policy.policy_fingerprint(scfg)}
+    return {"code": _quality_assessment_code(scfg),
+            "policy": semantic_policy.policy_fingerprint(scfg)}
 
 
 def _source_quality_hold_key(db, pid, cfg, source, chunks_sig):
     binding = dependency_loss.source_binding(db, pid, source["message_id"],
         **({"source_key": context_plan.source_key(source)} if isinstance(context_plan.source_key(source), str) else {}))
     scope = context_queries.patient_context_scope(db, pid)
-    return _digest([cfg, _quality_assessment_code(), scope, binding, source.get("first_seen"),
+    return _digest([cfg, _quality_assessment_code_for_config(cfg), scope, binding, source.get("first_seen"),
                     context_plan.source_signature(source), chunks_sig, context_artifacts.SOURCE_REPAIR_RULE])
 
 

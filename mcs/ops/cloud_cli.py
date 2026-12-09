@@ -211,7 +211,7 @@ def diagnostics(cfg, *, root=None, probe=False):
     semantic, sem_errors = runtime_config(cfg, root=root)
     jev_key = bool(jev.api_key(root))
     out = {
-        "jev": {"mode": semantic["mode"], "key_present": jev_key,
+        "jev": {"mode": semantic["mode"], "judge": semantic["judge"], "key_present": jev_key,
                 "status": "invalid" if sem_errors else "local" if (
                     not jev_key or semantic["mode"] == "off" or semantic["jev_held"]) else "configured",
                 "daily_request_budget": semantic["daily_request_budget"],
@@ -260,10 +260,13 @@ def diagnostics(cfg, *, root=None, probe=False):
                         reason = "daily_budget_exhausted"
                     elif used >= backlog_limit:
                         reason = "backlog_budget_reserved"
-                out["jev"]["backlog_budget"] = {
-                    "state": "recorded", "used_today": used, "backlog_limit": backlog_limit,
-                    "realtime_reserve": reserved, "daily_remaining": max(0, limit - used), "reason": reason,
-                    "effect": "jev_skipped_if_eligible" if semantic["mode"] != "off" and (reason or not jev_key) else None}
+                if semantic["judge"] == "local":
+                    out["jev"]["backlog_budget"] = None
+                else:
+                    out["jev"]["backlog_budget"] = {
+                        "state": "recorded", "used_today": used, "backlog_limit": backlog_limit,
+                        "realtime_reserve": reserved, "daily_remaining": max(0, limit - used), "reason": reason,
+                        "effect": "jev_skipped_if_eligible" if semantic["mode"] != "off" and (reason or not jev_key) else None}
             except (OSError, ValueError, sqlite3.Error):
                 pass
         try:

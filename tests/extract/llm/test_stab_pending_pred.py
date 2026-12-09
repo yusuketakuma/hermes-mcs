@@ -14,6 +14,7 @@ from inference_version import CURRENT_VERSION, VERSION_KEY
 from semantic_projection import PROJECTION_VERSION
 from extract_llm import (EXTRACT_VERSION, KIND, _human_flagged_sql,
                          _qc_flagged_sql, _thin_pending_sql)
+from extract_llm_qc import _qc_followup_sql
 from extract_testkit import _hash, _ledger, _message
 from extraction_predicates import (ELIGIBLE_MESSAGE, V4_PROJECTION_KIND, current_extract_pred, current_v4_id,
                                    json_or_null)
@@ -23,11 +24,12 @@ def _reference_pending_pred(db) -> str:
     """The composition before M5 (no guards, qc_fix tested first)."""
     return f"""{ELIGIBLE_MESSAGE}
         AND {current_v4_id()} IS NULL
-        AND ((NOT EXISTS (SELECT 1 FROM artifacts f
+        AND (((NOT EXISTS (SELECT 1 FROM artifacts f
                         WHERE f.kind='{KIND}' AND f.message_id=m.message_id
                           {current_extract_pred('f')}
                           AND json_extract({json_or_null('f.meta')},'$.extract_version')={EXTRACT_VERSION}
                           AND json_extract({json_or_null('f.meta')},'$.qc_fix') IS NOT NULL)
+             OR EXISTS ({_qc_followup_sql(val="1")}))
         AND (NOT EXISTS (SELECT 1 FROM artifacts a
                         WHERE a.kind='{KIND}' AND a.message_id=m.message_id
                           {current_extract_pred()}
@@ -160,8 +162,8 @@ def test_guarded_pending_pred_matches_reference(tmp_path):
             f"SELECT m.message_id FROM messages m WHERE {_reference_pending_pred(db.db)}")}
         assert new == ref
         # the fixture exercises each branch, not an empty corpus
-        assert {1, 6, 7, 10, 15, 18, 21}.issubset(ref)
-        assert not {5, 11, 12, 14, 16, 17, 20, 25, 26, 27, 40} & ref
+        assert {1, 6, 7, 10, 15, 17, 18, 21, 26}.issubset(ref)
+        assert not {5, 11, 12, 14, 16, 20, 25, 27, 40} & ref
     finally:
         db.close()
 
@@ -184,8 +186,8 @@ def test_two_pass_selection_equals_grouped_query(tmp_path):
         db.close()
 
 
-def test_cloud_followup_reads_only_a_reaudited_first_qc_fix(tmp_path):
-    """qc_cloud names the flagged source of a first (local) QC fix; booleans above are unchanged."""
+def test_followup_reads_only_a_reaudited_first_qc_fix(tmp_path):
+    """qc_cloud names the flagged source of a first QC fix in either lane; booleans above are unchanged."""
     db, now = _corpus(tmp_path)
     try:
         rows = db.db.execute(
@@ -196,7 +198,7 @@ def test_cloud_followup_reads_only_a_reaudited_first_qc_fix(tmp_path):
         assert all(r["qc_cloud"] == r["qc_src"] for r in rows if r["qc_cloud"] is not None)
         plain = db.db.execute(extract_llm._selection_sql(db.db, "DESC", "", None),
                               (None, 1, 0, now, now, 10_000)).fetchall()
-        assert all(r["qc_cloud"] is None for r in plain)
+        assert {r["message_id"] for r in plain if r["qc_cloud"] is not None} == {17, 26}
         attempts = dict(db.db.execute(
             "SELECT message_id, " + extract_llm.qc_fix_attempt_sql("meta") + " FROM artifacts "
             "WHERE kind=? AND message_id IN (5, 17, 25, 26, 27)", (KIND,)).fetchall())

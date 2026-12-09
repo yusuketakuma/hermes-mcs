@@ -120,7 +120,7 @@ Anthropic・OpenAI は `cloud_llm.mode` を off として扱います（明示�
 していれば、キーがあり確認に含まれる提供元を `provider_order` の順に選び、`provider` を明示していれば、そのサービスが
 確認に含まれるまで送りません。
 
-Jev が確認に含まれない場合は、明示した `semantic.mode` をそのまま保ち、Jev への送信だけを止めます。このMacでの
+`semantic.judge=local` は TypeSafe へ送信しないためこの確認の対象外です。`semantic.judge=jev` で Jev が確認に含まれない場合は、明示した `semantic.mode` をそのまま保ち、Jev への送信だけを止めます。このMacでの
 意味解析・`semantic_backlog` の外部AI経路（Anthropic・OpenAI の確認に従います）・公開条件の確認は続き、Jev を使えない
 ほかの場合（キー未登録・予算0など）と同じく、Jev の確認結果は `SKIPPED`、理由 `review_held` として記録します
 （`not_configured` とは区別します）。`enforce` の公開も同じで、Jev の確認を通ったもの（`PASS`）としては扱わず、

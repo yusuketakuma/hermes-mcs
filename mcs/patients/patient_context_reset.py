@@ -349,7 +349,7 @@ def apply_tx(db, req, now, *, cfg=None, backup_dir=None):
                         "entries": found["carryover"]}), "", json.dumps({"command_id": req["command_id"]}), now))
         today = cloud_policy._periods(now)[0]
         for artifact_id, created_at, meta in quality:
-            if created_at >= today:
+            if created_at >= today and meta.get("judge_provider") != "local":
                 carried = {"operation": CARRIED_JEV_OPERATION, "jev_requests": meta.get("jev_requests", 0)}
                 db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=?", (json.dumps(carried), artifact_id))
             else:

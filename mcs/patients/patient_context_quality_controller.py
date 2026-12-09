@@ -948,10 +948,11 @@ class _QualityStep:
         self.key = None
         self.cloud_key = None
         self.scfg = None
+        self.judge_local = False
         self.out_of_scope = None
         self.optional_quality = None
         self.no_send = None
-        # Why Jev is not asked; a page Jev skipped rebinds it, and every later check reads it.
+        # Why the judge is not asked; a skipped page rebinds it, and every later check reads it.
         self.skip_reason = None
         self.assessment = None
         self.summary = None
@@ -997,19 +998,24 @@ class _QualityStep:
                 return self.refused("skip_condition_changed")
         elif self.skip_reason is not None:
             try:
-                semantic_runtime._jev_window_check()
-                live_used = jev_usage_today(reader)
-                live_cap = semantic_policy.patient_context_jev_cap(
-                    live_semantic["daily_request_budget"], "summary" if self.source is None else "source")
-                still_skipped = ((self.skip_reason == "not_configured" and not live_key)
-                                 or (self.skip_reason == semantic_jev.REVIEW_HELD and live_semantic["jev_held"])
-                                 or (self.skip_reason == "disabled" and live_semantic["daily_request_budget"] <= 0)
-                                 or (self.skip_reason == "backlog_reserved" and live_used >= live_cap)
-                                 or (self.skip_reason == "daily_budget" and live_used >= live_cap)
-                                 or self.skip_reason == "service_unavailable"
-                                 or (self.skip_reason == "circuit_open" and semantic_runtime.circuit_open(reader)
-                                     and semantic_runtime._circuit_state(reader)["failure_class"]
-                                     in semantic_runtime._CIRCUIT_FAILURE_CLASSES))
+                if self.judge_local:
+                    # A local judgment has no TypeSafe window, spend or circuit to re-read.
+                    still_skipped = ((self.skip_reason == "disabled" and live_semantic["mode"] == "off")
+                                     or self.skip_reason == "service_unavailable")
+                else:
+                    semantic_runtime._jev_window_check()
+                    live_used = jev_usage_today(reader)
+                    live_cap = semantic_policy.patient_context_jev_cap(
+                        live_semantic["daily_request_budget"], "summary" if self.source is None else "source")
+                    still_skipped = ((self.skip_reason == "not_configured" and not live_key)
+                                     or (self.skip_reason == semantic_jev.REVIEW_HELD and live_semantic["jev_held"])
+                                     or (self.skip_reason == "disabled" and live_semantic["daily_request_budget"] <= 0)
+                                     or (self.skip_reason == "backlog_reserved" and live_used >= live_cap)
+                                     or (self.skip_reason == "daily_budget" and live_used >= live_cap)
+                                     or self.skip_reason == "service_unavailable"
+                                     or (self.skip_reason == "circuit_open" and semantic_runtime.circuit_open(reader)
+                                         and semantic_runtime._circuit_state(reader)["failure_class"]
+                                         in semantic_runtime._CIRCUIT_FAILURE_CLASSES))
                 if not still_skipped:
                     return self.refused("skip_condition_changed")
             except (semantic_jev.JevError, ValueError, sqlite3.Error):
@@ -1023,7 +1029,7 @@ class _QualityStep:
             return self.refused("admission")
         if not extract_llm._writer_current(full=True):
             return self.refused("writer_changed")
-        if live_key != self.key:
+        if not self.judge_local and live_key != self.key:
             return self.refused("jev_key_changed")
         if problems:
             return self.refused("semantic_config_invalid")
@@ -1039,7 +1045,7 @@ class _QualityStep:
                 return self.refused("jev_scope_excluded")
         if paused(reader.db, self.pid):
             return self.refused("patient_paused")
-        if cloud_policy.stopped(reader):
+        if cloud_policy.stopped(reader) and not self.judge_local:
             return self.refused("cloud_stopped")
         if cloud_policy.selected_key(extract_llm.HOME, live) != self.cloud_key:
             return self.refused("cloud_key_changed")
@@ -1151,7 +1157,8 @@ class _QualityStep:
             raise patient_context_refresh_state.Deferred("patient_summary_quality_lock")
         try:
             live_cfg, problems = semantic_policy.semantic_config(extract_llm.load_config(), key_present=bool(self.key))
-            if problems or live_cfg["daily_request_budget"] < self.scfg["daily_request_budget"]:
+            if (problems or (not self.judge_local and
+                    live_cfg["daily_request_budget"] < self.scfg["daily_request_budget"])):
                 raise patient_context_refresh_state.Deferred("patient_summary_quality_budget_changed")
             try:
                 # The SQLite writer wait, the reservation's statements and its commit end
@@ -1204,12 +1211,15 @@ def _quality_scope(st):
 
     if ledger.db.in_transaction:
         raise RuntimeError("patient_summary_transaction_active")
-    if cloud_policy.stopped(ledger):
+    requested_judge = cfg.get("semantic") if isinstance(cfg, dict) else None
+    local_requested = isinstance(requested_judge, dict) and requested_judge.get("judge") == "local"
+    if cloud_policy.stopped(ledger) and not local_requested:
         _note("cloud_stopped")
         return "deferred", None   # `cloud-llm stop` also stops sends to Jev without sticking after resume
     st.key = semantic_jev.api_key()
     st.cloud_key = cloud_policy.selected_key(extract_llm.HOME, cfg)
     st.scfg, errors = semantic_policy.semantic_config(cfg, key_present=bool(st.key))
+    st.judge_local = semantic_policy.local_judge(st.scfg)
     route = patient_context_refresh_state._route(cfg, pid)
     # A locally produced artifact (a local fallback or a local route) has optional quality checks.
     local_quality = bool(isinstance(base_meta, dict) and not base_meta.get('provider')
@@ -1226,8 +1236,8 @@ def _quality_scope(st):
     if errors:
         _note("semantic_config_invalid")
         return "deferred", None
-    # Jev cannot be asked: semantic off, the patient outside Jev's scope, or the
-    # facility review withholds Jev.
+    # The configured judge cannot be asked: semantic off, the patient outside its scope,
+    # or (for external Jev) the facility review withholds it.
     st.out_of_scope = semantic_policy.jev_scope_excludes(semantic_policy.jev_scope_policy(cfg)[0], pid)
     jev_off = st.scfg["mode"] == "off" or st.out_of_scope or st.scfg["jev_held"]
     st.optional_quality = local_quality
@@ -1255,7 +1265,7 @@ def _quality_scope(st):
 
 
 def _quality_skip(st):
-    """Decide why Jev is not asked, if it is not: Jev out of use, its review hold, budget or open circuit.
+    """Decide why the judge is not asked: scope/mode, external review hold, budget or open circuit.
 
     Returns the step's result when the window, the usage or the circuit cannot be read, else None."""
     import semantic_jev
@@ -1264,11 +1274,13 @@ def _quality_skip(st):
 
     ledger = st.ledger
     from semantic_store import jev_usage_today
-    # Jev is never asked here (semantic off, or the patient outside Jev's scope):
-    # no send deadline, budget or circuit decides, as on an install without Jev.
+    # The judge is never asked here (semantic off, or the patient outside its scope):
+    # no send deadline, budget or circuit decides, as on an install without that judge.
     st.no_send = ("disabled" if st.optional_quality and st.scfg['mode'] == 'off' else
                   patient_context_quality_receipts.OUT_OF_SCOPE if st.out_of_scope else None)
     st.skip_reason = st.no_send
+    if st.no_send is None and st.judge_local:
+        return None
     if st.no_send is None:
         lane_cap = semantic_policy.patient_context_jev_cap(
             st.scfg["daily_request_budget"], "summary" if st.source is None else "source")
@@ -1349,7 +1361,7 @@ def _quality_settled(st):
         patient_context_quality_receipts._quality_mark_pass(ledger, pid, identity, claim, selected, current, scfg["match_threshold"], deadline=deadline,
             descriptor=(semantic_runtime.patient_source_assessment_descriptor(st.assessment, scfg)
                         if purpose == "source" else None))
-        return "passed", {**identity, "_keys": patient_context_refresh_state._credential_tag(st.key, st.cloud_key),
+        return "passed", {**identity, "_keys": patient_context_refresh_state.quality_credential_tag(st.cfg),
             **({"_candidate_ref":source_candidate_ref,"_source_chunks_sig":initial["chunks_sig"]}
                if purpose == "source" else {})}
     if st.skip_reason is not None:
@@ -1364,7 +1376,7 @@ def _quality_settled(st):
                 return ("held" if problem == "patient_summary_invalid_exhausted" else "unknown"), identity
         patient_context_quality_receipts._quality_mark_skipped(ledger, pid, identity, claim, selected, current,
                               scfg["match_threshold"], st.skip_reason, deadline=deadline)
-        return "skipped", {**identity, "_keys": patient_context_refresh_state._credential_tag(st.key, st.cloud_key),
+        return "skipped", {**identity, "_keys": patient_context_refresh_state.quality_credential_tag(st.cfg),
             "_skip_reason": st.skip_reason,
             **({"_candidate_ref": source_candidate_ref, "_source_chunks_sig": initial["chunks_sig"]}
                if purpose == "source" else {})}
@@ -1372,7 +1384,7 @@ def _quality_settled(st):
 
 
 def _quality_bind_client(st):
-    """Bind a one-send Jev client to this step's guard, its usage reservation and the seal of a request never sent.
+    """Bind one judgment client to this step's guard, its logical reservation and the seal of a request never sent.
 
     Returns the step's result when the client cannot report its attempts, else None."""
     import semantic_jev
@@ -1392,9 +1404,15 @@ def _quality_bind_client(st):
     # accounting in semantic_usage first. A request without an answer leaves
     # its questions unknown for hours (UNANSWERED_REASK_S), so this one send
     # waits as long as the setting may allow.
-    client = semantic_jev.JevClient(api_key=st.key, model=scfg["model"],
-        attempt_timeout=semantic_policy.ATTEMPT_TIMEOUT_MAX_S, job_budget=scfg["job_budget_seconds"],
-        max_attempts=1)
+    if st.judge_local:
+        import semantic_local_jev
+        client = semantic_local_jev.LocalJevClient(
+            model=scfg["_judge_model"], attempt_timeout=semantic_policy.ATTEMPT_TIMEOUT_MAX_S,
+            job_budget=scfg["job_budget_seconds"], max_attempts=1)
+    else:
+        client = semantic_jev.JevClient(api_key=st.key, model=scfg["model"],
+            attempt_timeout=semantic_policy.ATTEMPT_TIMEOUT_MAX_S, job_budget=scfg["job_budget_seconds"],
+            max_attempts=1)
     if not getattr(client, "supports_attempt_hooks", False):
         _note("jev_client_hooks")
         return "deferred", None
@@ -1476,7 +1494,7 @@ def _quality_not_evaluated(st, outcome, page_key):
         except (ValueError, patient_context_refresh_state.Deferred):
             _note("skip_unrecorded")
             return "unknown", identity
-        return "skipped", {**identity, "_keys": patient_context_refresh_state._credential_tag(st.key, st.cloud_key),
+        return "skipped", {**identity, "_keys": patient_context_refresh_state.quality_credential_tag(st.cfg),
             "_skip_reason": reason,
             **({"_candidate_ref": source_candidate_ref, "_source_chunks_sig": initial["chunks_sig"]}
                if purpose == "source" else {})}
@@ -1519,7 +1537,7 @@ def _quality_outcome(st):
     patient_context_quality_receipts._quality_mark_pass(ledger, pid, identity, claim, st.selected, current, scfg["match_threshold"], deadline=deadline,
             descriptor=(semantic_runtime.patient_source_assessment_descriptor(st.assessment, scfg)
                         if purpose == "source" else None))
-    return "passed", {**identity, "_keys": patient_context_refresh_state._credential_tag(st.key, st.cloud_key),
+    return "passed", {**identity, "_keys": patient_context_refresh_state.quality_credential_tag(st.cfg),
             **({"_candidate_ref":source_candidate_ref,"_source_chunks_sig":initial["chunks_sig"]}
                if purpose == "source" else {})}
 

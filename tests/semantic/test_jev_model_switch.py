@@ -101,6 +101,14 @@ def test_list_is_not_asked_without_a_key_or_budget(home, monkeypatch):
     assert calls == []
 
 
+def test_local_judge_never_asks_typesafe_for_a_model_list(home):
+    factory = _lister(calls := [], [NEXT])
+    cfg = json.loads((home / "config.json").read_text())
+    cfg["semantic"]["judge"] = "local"
+    assert jev_model_updates.check(cfg, str(home), client_factory=factory) is None
+    assert calls == []
+
+
 def test_availability_is_checked_again_right_before_the_list_request(home):
     calls = []
     held = {"semantic": {"mode": "off", "project_ids": [], "daily_request_budget": 10}}

@@ -340,8 +340,10 @@ def worker(parent, *, index=None, context_only=False):
                         with _phase_progress("extract"):
                             result = None
                             try_ocr, ocr_turn = ocr_turn, not ocr_turn
-                            # attachment pages never reopen with the stored-message backlog
-                            if (try_ocr and resume_ids is None and not carry and cloud_policy.send_route("reextract")
+                            # Attachment pages never reopen for a new send; this pass only
+                            # revisits units a prior reservation still owns, so their paid
+                            # answers reach recovery instead of being stranded.
+                            if (try_ocr and resume_ids is None and not carry
                                     and isinstance(cfg.get('attachment_ocr'), dict)
                                     and cfg['attachment_ocr'].get('enabled') is True):
                                 import attachment_inference

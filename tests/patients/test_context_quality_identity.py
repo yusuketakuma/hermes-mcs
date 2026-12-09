@@ -41,6 +41,12 @@ CHECKING_PATH = {
 }
 
 
+
+
+def _local_prompt_changed(state_value, questions):
+    return "synthetic changed prompt"
+
+
 def _policy():
     policy, errors = semantic_policy.semantic_config(POLICY_CFG, key_present=True)
     assert not errors
@@ -311,3 +317,37 @@ def test_same_content_reextraction_keeps_overview_and_source_pass(world, monkeyp
         assert overview['identity']['audit_key'] == summary['identity']['audit_key'] == meta['quality_audit_key']
         snapshot, _, pending = context._pending(db.db, 1, config, route=route)
         assert not any(pending.values()) and snapshot['unfinished'] is False
+
+
+def test_local_judge_source_pass_descriptor_reconstructs(world):
+    _, path, config = world
+    config = {**config, 'semantic': {**config.get('semantic', {}), 'judge': 'local'}}
+    with closing(Ledger(str(path))) as db:
+        _complete_context(db, config)
+        route, policy = _route(config), semantic_policy.semantic_config(config, key_present=False)[0]
+        assessment = state._quality_assessment(policy)
+        _, captured, _ = _captured(db, config, route, assessment)
+        identity = captured['identity']
+        descriptor = semantic_runtime.patient_source_assessment_descriptor(assessment, policy)
+        assert descriptor['policy']['judge'] == 'local'
+        assert descriptor['policy']['judge_model']
+        db.db.execute('BEGIN')
+        try:
+            content = semantic_runtime.patient_source_pass_content(db.db, 1, identity, descriptor)
+            assert content is not None
+            assert semantic_runtime.patient_source_pass_verified(db.db, 1, identity, descriptor) is True
+        finally:
+            db.db.rollback()
+
+
+def test_local_judge_prompt_and_acceptance_code_move_only_local_assessments(monkeypatch):
+    import semantic_local_jev
+    policy = _policy()
+    local = {**policy, 'judge': 'local', '_judge_model': 'synthetic-local'}
+    external_code = state._quality_assessment(policy)['code']
+    local_code = state._quality_assessment(local)['code']
+    assert local_code != external_code
+
+    monkeypatch.setattr(semantic_local_jev, 'build_prompt', _local_prompt_changed)
+    assert state._quality_assessment(local)['code'] != local_code
+    assert state._quality_assessment(policy)['code'] == external_code

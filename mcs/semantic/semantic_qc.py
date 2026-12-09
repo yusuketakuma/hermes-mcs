@@ -2,9 +2,11 @@
 
 Annotate-only audit of the current extraction, whichever lane produced it
 (local, or the cloud re-extraction of stored posts). The drain's existing
-guards (OFF mode, circuit, paused, project_ids, daily budget, usage
-reservation, mid-run config recheck) apply verbatim — the job never
-mutates the extraction artifact and never suppresses an item.
+guards (OFF mode, paused, project_ids and mid-run config recheck) apply
+verbatim; the external-Jev circuit, daily budget and usage reservation apply
+only to external Jev, while the local judge uses the local-model transport
+and deadline — the job never mutates the extraction artifact and never
+suppresses an item.
 """
 from __future__ import annotations
 
@@ -22,7 +24,7 @@ from extraction_predicates import current_qc_pred, qc_source_id
 import semantic_jev as jev
 import semantic_runtime as runtime
 import semantic_jev_window
-from semantic_policy import QC_ARTIFACT, QC_JOB_KIND, runtime_config, waits_for_jev_quota
+from semantic_policy import QC_ARTIFACT, QC_JOB_KIND, runtime_config, waits_for_jev_quota, local_judge
 
 QC_MAX_ITEMS = 16
 # Answers a QC job obtained before Jev stopped it, bound to the extraction
@@ -350,7 +352,7 @@ def _process_qc_job(ledger, scfg: dict, job, jev_client,
                          for qid, text in ctx_items.items()]}
 
     def guard(stage):
-        if skip_reason is not None:
+        if skip_reason is not None and not local_judge(scfg):
             try:
                 semantic_jev_window.verify_jev_skip(ledger, skip_reason, scfg, lane=lane, cfg_path=cfg_path)
             except (jev.JevError, ValueError):
@@ -387,7 +389,7 @@ def _process_qc_job(ledger, scfg: dict, job, jev_client,
             guard('qc:wait')
             drop_wait()
             ledger.artifact_add_tx(QC_WAIT_KIND, json.dumps({"answers": reduced}),
-                                   project_id=pid, message_id=mid, model=jev.JEV_MODEL,
+                                   project_id=pid, message_id=mid, model=jev.model_in_use(scfg),
                                    meta={VERSION_KEY: CURRENT_VERSION, **binding})
 
     def write(content, qc, extra=None):

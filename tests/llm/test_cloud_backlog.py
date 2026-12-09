@@ -1720,6 +1720,34 @@ def test_worker_runs_only_message_extraction_while_the_backlog_is_reopened(carry
     assert waits == [10] and state.closed
 
 
+def test_worker_revisits_owned_attachment_pages_while_the_backlog_is_reopened(carry_worker, monkeypatch):
+    """A closed new-send route still lets the reopened worker reach paid-page recovery."""
+    import attachment_inference
+    import extract_llm
+    import mcs_util
+    state, _ = carry_worker
+    cfg = {"cloud_llm": {"mode": "on", "project_ids": [1], "window_start": "2026-11-01T00:00:00+09:00",
+                         "window_budget_usd": 60, "reextract_backlog_until": "2999-01-01T00:00:00+09:00"},
+           "attachment_ocr": {"enabled": True}}
+    monkeypatch.setattr(mcs_util, "load_config", lambda: cfg)
+    monkeypatch.setenv(extract_llm.cloud_policy.BACKLOG_WORKER_ENV, "1")
+    ocr_calls = []
+
+    def ocr(*args, **kwargs):
+        ocr_calls.append(kwargs.get("stage"))
+        return {"done": 0, "deferred": 0}
+
+    def extract(*args, **kwargs):
+        state.alive = False
+        return {"done": 1}
+
+    monkeypatch.setattr(attachment_inference, "run_pending", ocr)
+    monkeypatch.setattr(extract_llm, "run_pending", extract)
+    monkeypatch.setattr(extract_llm_resident, "run_pending", extract_llm.run_pending)
+    backlog.worker(991)
+    assert ocr_calls == ["cloud"] and state.closed
+
+
 def test_worker_runs_only_semantic_when_only_its_window_is_open(carry_worker, monkeypatch):
     import extract_llm
     import mcs_util
