@@ -96,11 +96,12 @@ def plan(db, patient_scan):
 
 # The lanes' turns: six overview (A), three scan (B) and one audit (C) of every ten.
 _SEQUENCE = "AAAAAABBBC"
-# An audit (C) checks a completed scan's stored quotations again, without the model; only some
-# also run a quality step, under that step's own caps and breakers. One audit turn therefore goes
-# on while the selected patient still has an audit due, for at most this many units, before the
-# overview's turns come round again. Each unit is still one pass with its own deadline and
-# admission, and a lane yields between passes as before (new extraction work first).
+# An audit (C) checks a completed scan's stored quotations again, without the local model; the
+# audit of a cloud-route source (and of a patient with an earlier quality failure) also runs a
+# quality step, under that step's own caps and breakers. One audit turn goes on while the selected
+# patient still has an audit due, for at most this many units, before the overview's turns come
+# round again. Each unit is still one pass with its own deadline and admission, and a lane yields
+# between passes as before (new extraction work first).
 AUDIT_TURN_UNITS = 8
 
 
