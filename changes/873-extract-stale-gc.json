@@ -1,0 +1,18 @@
+{
+  "category": "fixed",
+  "title": "期限切れの抽出準備が残り続ける問題を修正",
+  "summary": "抽出の古い結果を調べる保守処理が途中で止まっても、期限切れの抽出準備（リース）を少しずつ削除します。日次まとめの「処理待ち・失敗」には、抽出準備と患者要約の品質確認のリースを件数に含めません。実際に待っている取得・意味解析などの件数はこれまでどおり表示されます。",
+  "upgrade": "追加操作は不要です。常駐処理へ更新が反映されると、期限切れのリースは300秒以上の間隔を空けた保守処理1回につき64件まで削除されます。意味解析の fact_source が shadow・canonical なら承認の再確認が要ります（legacy は不要）。",
+  "details": [
+    "保守処理の走査は、不一致だけをSQLで絞ってから並べ替えるのではなく、artifact_idの範囲を区切って読み、読んだ行を確認します。一致する行がない範囲でも進行位置が進みます。",
+    "保守処理を実行した後は、完了・中断・失敗のいずれでも次回までの間隔が記録されます。書込みロックの取得を抽出のたびに繰り返しません。",
+    "coverage_gaps と健康状態の未着手件数は、リース用の2種類（extract_claim・patient_context_summary_quality_claim）を仕事の件数から外します。"
+  ],
+  "refs": [
+    "#873",
+    "mcs/extract/llm/extract_llm_selection.py",
+    "mcs/core/mcs_queries.py",
+    "mcs/ingest/health_report.py",
+    "mcs/core/fetch_job_kinds.py"
+  ]
+}

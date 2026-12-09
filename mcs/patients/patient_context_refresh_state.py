@@ -8,6 +8,7 @@ import math
 import re
 import time as time
 from error_codes import KNOWN_ERROR_CODES
+import fetch_job_kinds
 import writer_lock
 from writer_lock import acquire_run_lock as acquire_run_lock
 import local_llm
@@ -61,7 +62,7 @@ QUALITY_REPAIR_CANDIDATE = "patient_context_summary_quality_repair_candidate_v1"
 QUALITY_RETRY = "patient_context_summary_quality_retry_v1"
 
 
-QUALITY_CLAIM = "patient_context_summary_quality_claim"
+QUALITY_CLAIM = fetch_job_kinds.PATIENT_CONTEXT_SUMMARY_QUALITY_CLAIM
 
 
 QUALITY_SKIP = "patient_context_summary_quality_skipped_v1"
