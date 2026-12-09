@@ -2,7 +2,7 @@
   "category": "fixed",
   "title": "旧い契約世代の途中結果を持つ長い投稿の再抽出が6時間ごとの保留を繰り返す問題を修正",
   "summary": "複数片に分かれる長い投稿に旧い契約世代の途中結果（extract_llm_chunk）が残っていると、prepare_context_load_superseded で6時間保留され、抜け出せないままになっていました。こうした投稿も現行の契約のローカル処理として全片を新しく抽出し、採用まで進むようにしました。1回の周回で終わらなくても、次の周回で自分の途中結果から再開します。品質の修復（repair）も、金融ガードの照合を通ればローカルで進みます。旧い途中結果・予約・所有の記録はこれまでどおり変更しません。",
-  "upgrade": "抽出のワーカー（Hermes の gateway、または standalone の抽出 worker）の再起動で適用されます。設定の変更は不要です。保留中の投稿は、保留の期限が過ぎたあとローカル LLM で再抽出されます。本番で止まっている件数からの推測では約26件（10患者）を GPU で作り直します。クラウドへの送信と課金は発生しません。extract_llm_context.py・extract_llm_engine.py・extract_llm_prepare.py・extract_llm_runner.py・extract_llm_pass_guards.py は意味解析の候補指紋（semantic_candidate._MODULES）の対象なので、指紋が変わります。semantic.fact_source が shadow または canonical の環境では、適用前に設定を確認し、新しい候補で評価と承認をやり直してください。legacy の環境では再確認は不要です。",
+  "upgrade": "抽出のワーカー（Hermes の gateway、または standalone の抽出 worker）の再起動で適用されます。設定の変更は不要です。保留中の投稿は、保留の期限が過ぎたあとローカル LLM で再抽出されます。クラウドへの送信と課金は発生しません。extract_llm_context.py・extract_llm_engine.py・extract_llm_prepare.py・extract_llm_runner.py・extract_llm_pass_guards.py は意味解析の候補指紋（semantic_candidate._MODULES）の対象なので、指紋が変わります。semantic.fact_source が shadow または canonical の環境では、適用前に設定を確認し、新しい候補で評価と承認をやり直してください。legacy の環境では再確認は不要です。",
   "details": [
     "旧い契約世代の途中結果だけを持つ投稿は、これまで1片の本文だけを現行の契約のローカル処理へ移していました。複数片の本文は保留のままで、旧い途中結果は書込み時にも消えないため、条件が変わらず保留を繰り返していました。片の数にかかわらず移すようにしました。",
     "移した処理が途中で止まると、旧い途中結果と自分の現行の途中結果が混在します。これまでは混在を照合できない状態として扱い、prepare_context_load_unverifiable で見送り続けていました。旧い途中結果が1件以上あり、残りがすべて自分の現行の途中結果（提供元の契約がなく、同じ投稿の版と文脈の記録に結び付くもの）なら、同じ移行の続きとして扱い、同じ文脈の記録と途中結果から再開します。通常の経路で混在を照合できない状態とする扱いは変えていません。",
