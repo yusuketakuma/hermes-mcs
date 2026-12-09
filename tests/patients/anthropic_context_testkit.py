@@ -19,6 +19,7 @@ import time
 from datetime import date, datetime
 import pytest
 import cloud_usage_accounting
+import cloud_request_guard
 import extract_llm as worker
 import cloud_inference
 import patient_context_refresh as context_refresh
@@ -31,6 +32,7 @@ __all__ = ["runtime"]
 
 
 _REAL_SOURCE_FINANCIAL_GUARD = context_sources.guard_cloud_sources
+_REAL_CONTEXT_ORIGIN_GUARD = cloud_request_guard.guard_context_origins
 
 
 _SOURCE_REPAIR_PROVIDER = cloud_inference.CloudInferenceUnit
@@ -81,6 +83,7 @@ def step(runtime, **kwargs):
 def cloud(runtime, monkeypatch):
     # Pure transport fixture; real_cloud restores the financial dependency boundary.
     monkeypatch.setattr(context_sources, 'guard_cloud_sources', lambda *_a, **_kw: None)
+    monkeypatch.setattr(cloud_request_guard, 'guard_context_origins', lambda *_a, **_kw: None)
     led, clock, local_calls = runtime
     import semantic_jev
     clock.mono = time.monotonic()

@@ -209,9 +209,11 @@ class CloudInferenceUnit:
                     key_present=bool(state.key))
                 # Terminal loss ends new sends, but a paid result that already
                 # arrived is still judged by scope and saved.
-                if loss is not None and inference:
-                    refuse("pre_send", loss)
-                    raise CloudFallback("cloud_send_blocked")
+                if loss is not None:
+                    if inference:
+                        refuse("pre_send", loss)
+                        raise CloudFallback("cloud_send_blocked")
+                    return state.settings, state.key, state.selection or self.selection
                 raise CloudObservationIncomplete(f"cloud_contract_{state.state}")
             return state.settings, state.key, state.selection
 
@@ -349,9 +351,9 @@ class CloudInferenceUnit:
                 if loss is not None and inference:
                     refuse('pre_send', loss)
                     raise CloudFallback('cloud_send_blocked')
-                if pin is None and (errors or chosen is None):
+                if pin is None and (errors or chosen is None) and loss is None:
                     raise CloudObservationIncomplete('cloud_profile_unverified')
-                if not live_key:
+                if not live_key and loss is None:
                     raise CloudObservationIncomplete('cloud_key_unverified')
                 # The run window gates each new POST (retries included); a result that
                 # already arrived is still judged only by scope, not by the clock.
