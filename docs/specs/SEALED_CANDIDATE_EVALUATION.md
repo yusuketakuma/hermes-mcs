@@ -29,9 +29,9 @@
 - semantic抽出・監査・描画・projection・設定・合否判定と、実効緊急表示 `structured_view` のロードされたコード・定数。
 - `local_llm.resolve(cfg)` のendpoint/model、local_llm設定、semanticのJev model、`POLICY_VERSION`。
 - semanticの閾値・calibration・fact_source等の解釈設定、extract設定（`patient_state_context` は未指定とfalseを同一視）、実効 `vital_urgency` 方針。
-- Anthropicを利用できる場合のモデル、mode、許可route、患者範囲。自動有効化でも、私有設定から読めるキーの有無で利用経路を区別する。キーの値は指紋に含めない。
+- 意味解析のクラウド経路の送信契約（`cloud_profile_contract.configured_contract`）。設定がこの経路を計画しているとき（`cloud_policy.semantic_planned`。`routes` に `semantic_backlog` があり、`semantic_backlog_until` を書いている。値は null でもよい）だけ入れる。送信先になり得るproviderごとに、backlog・quality_repairの用途別のprovider・モデル・effort・プロファイル・出力上限を束ねる。`provider` が `auto` なら `provider_order` の全providerを順に並べ、モデルを明示したときはそのモデルのproviderだけにする。契約は設定だけから作り、キーの値・有無と施設確認の記録は読まない。
 
-昇格証拠そのもの、承認参照、retry/時間budget、通知までの待機時間、semanticのmode、summary/loop mode、semanticのproject scopeは指紋から除く。承認日付だけで解釈cacheを変えない。Anthropicのキー登録・削除で利用経路が変わる場合や、利用中のmode・患者範囲を変える場合は、canonicalの旧承認を再利用しない。必要な再評価・再承認が済むまで、既存の候補不一致の診断と停止条件を保つ。キーを別の値へ交換しても、利用経路とモデル・範囲が同じならキーの値だけで候補を変えない。legacyの既存policy hashを維持し、canonical/shadowのpolicy hashには候補指紋を含める。
+昇格証拠そのもの、承認参照、retry/時間budget、通知までの待機時間、semanticのmode、summary/loop mode、semanticのproject scopeは指紋から除く。クラウドのmode・患者範囲（`project_ids`・`exclude_project_ids`）・費用上限・`semantic_backlog_until` の日時と、キーの登録・削除・交換も指紋から除く。これらは処理するか、クラウドへ送るかを決めるだけで、事実の読み方を変えないため、切り替えてもcanonicalの承認を保つ。ただしprovider設定を分けて保存する環境では、設定の読込みでキーと施設確認により選んだproviderのモデル・プロファイルだけがcfgに入る。そのため、選ばれるproviderが変わると指紋が変わることがある。承認日付だけで解釈cacheを変えない。送信先のモデル・プロファイル・providerの選び方（`provider`・`provider_order`）を変えた場合は、canonicalの旧承認を再利用しない。必要な再評価・再承認が済むまで、既存の候補不一致の診断と停止条件を保つ。legacyの既存policy hashを維持し、canonical/shadowのpolicy hashには候補指紋を含める。
 
 定数は配列・辞書・集合・正規表現・タイムゾーンを含め、型と値を安定した形式で束ねる。実行中の表示cacheや失敗回数など、明示した可変状態は除く。未知の定数型を黙って省略しない。この識別範囲の修正前に作成した候補の証拠・承認は流用せず、現候補で再評価・再承認する。
 
