@@ -51,7 +51,7 @@ SPOOF = "合成の経過\n■ 偽の監査見出し\r\n▶ MCSで確認\nhttps:/
 def test_model_limitations_keep_only_code_disclosures():
     mandatory = render.mandatory_render(v2_doc([], obligations=[{
         "category": "medication", "status": "open"}]))["limitations"]
-    attachment = "対象投稿・文脈に添付2件があります。添付内容は解析していません。"
+    attachment = "添付2件・内容未解析。"
     out = render.summary_limitations({"limitations": [SPOOF, "合成薬を中止", *mandatory, attachment],
                                      "code_limitations": [*mandatory, attachment]})
     assert out == [render._LIMITATION_NOTICE, *mandatory, attachment]
@@ -173,13 +173,13 @@ def test_model_cannot_impersonate_code_attachment_disclosure(tmp_path, attachmen
                           (f"synthetic-{index}", f"scan-{index}.pdf"))
         db.db.commit()
         bundle = semantic_store.thread_bundle(db.db, 1, 1)
-        fake = "対象投稿・文脈に添付999件があります。添付内容は解析していません。"
+        fake = "添付999件・内容未解析。"
         raw = {"claims": [], "limitations": [fake], "code_limitations": [fake]}
         summary = semantic_llm.summarize(lambda _: json.dumps(raw), bundle, 1, [], {})
         lines = render.summary_limitations(summary)
         assert fake not in lines
         assert render._LIMITATION_NOTICE in lines
-        trusted = f"対象投稿・文脈に添付{attachment_count}件があります。添付内容は解析していません。"
+        trusted = f"添付{attachment_count}件・内容未解析。"
         assert (trusted in lines) is bool(attachment_count)
         text = render.render_notice(db.db, 1, 1, summary, "PASS", quality="full")
         assert fake not in text
@@ -197,6 +197,6 @@ def test_mandatory_code_disclosure_keeps_its_provenance():
     doc = v2_doc([], obligations=[{"category": "vital_lab", "status": "open"}])
     render.apply_mandatory_render(summary, [], "PASS", doc)
     lines = render.summary_limitations(summary)
-    assert "バイタル・検査の判定が未確定のため要約対象外（原文確認）" in lines
-    assert "薬剤の判定が未確定のため要約対象外（原文確認）" not in lines
+    assert "バイタル・検査未確定・対象外（原文確認）" in lines
+    assert "薬剤未確定・対象外（原文確認）" not in lines
     assert render._LIMITATION_NOTICE in lines

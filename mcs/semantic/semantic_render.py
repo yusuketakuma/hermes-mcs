@@ -15,11 +15,11 @@ import semantic_facts as sf
 import semantic_send_gate
 import semantic_transport
 from semantic_send_gate import enforce_block_reason
-from semantic_llm import OVERSIZE_LIMITATION, OUTPUT_OVERLONG_LIMITATION
+from semantic_llm import OVERSIZE_LIMITATION, OUTPUT_OVERLONG_LIMITATION, attachment_limitation
 
-_SECTION_LABEL = {"medication": "薬剤・処方に関する情報",
-                  "status": "現在の状況（対象投稿時点）",
-                  "pharmacy": "薬局への影響", "followup": "未決事項／フォローアップ",
+_SECTION_LABEL = {"medication": "薬剤・処方",
+                  "status": "状況（投稿時点）",
+                  "pharmacy": "薬局への影響", "followup": "未決・フォロー",
                   "progress": "前回からの進展", "flow": "投稿の流れ",
                   "other": "その他"}
 
@@ -32,29 +32,62 @@ _CATEGORY_LABEL = {
 }
 
 
-_LIMITATION_NOTICE = "要約対象外の情報があります。MCS原文を確認してください。"
+_LIMITATION_NOTICE = "要約対象外あり。原文確認。"
 # An empty claim list whose one repair is spent is committed NEEDS_REVIEW with this reason.
-EMPTY_SUMMARY_LIMITATION = "要約を作成できなかったため内容は未確認です（MCS原文確認）"
+EMPTY_SUMMARY_LIMITATION = "要約未作成・内容未確認（原文確認）"
+
+
+def _category_limitation(label: str) -> str:
+    return f"{label}未確定・対象外（原文確認）"
+
+
+_LEGACY_CATEGORY_LIMITATIONS = {
+    f"{label}の判定が未確定のため要約対象外（原文確認）": _category_limitation(label)
+    for label in _CATEGORY_LABEL.values()}
+_LEGACY_LIMITATIONS = {
+    "要約対象外の情報があります。MCS原文を確認してください。": _LIMITATION_NOTICE,
+    "要約を作成できなかったため内容は未確認です（MCS原文確認）": EMPTY_SUMMARY_LIMITATION,
+    "対象投稿または文脈が大きすぎるため要約を生成できませんでした": OVERSIZE_LIMITATION,
+    "要約の出力が長すぎるため要約を生成できませんでした": OUTPUT_OVERLONG_LIMITATION,
+    **_LEGACY_CATEGORY_LIMITATIONS,
+}
+_LEGACY_ATTACHMENT_RE = re.compile(r"対象投稿・文脈に添付([0-9]+)件があります。添付内容は解析していません。")
+_ATTACHMENT_RE = re.compile(r"添付([0-9]+)件・内容未解析。")
+
+
+def _code_limitation_text(item: str, allowed: set[str]) -> str | None:
+    if item in allowed:
+        return item
+    if item in _LEGACY_LIMITATIONS:
+        return _LEGACY_LIMITATIONS[item]
+    legacy_attachment = _LEGACY_ATTACHMENT_RE.fullmatch(item)
+    if legacy_attachment:
+        return attachment_limitation(int(legacy_attachment.group(1)))
+    return item if _ATTACHMENT_RE.fullmatch(item) else None
 
 
 def summary_limitations(summary: dict) -> list[str]:
     """Render only fixed code vocabulary from the mixed limitations channel."""
-    allowed = {f"{label}の判定が未確定のため要約対象外（原文確認）"
-               for label in _CATEGORY_LABEL.values()}
+    allowed = {_category_limitation(label) for label in _CATEGORY_LABEL.values()}
     allowed.add(OVERSIZE_LIMITATION)
     allowed.add(OUTPUT_OVERLONG_LIMITATION)
     allowed.add(EMPTY_SUMMARY_LIMITATION)
     lines = []
+    accepted = {}
     for item in summary.get("code_limitations") or []:
-        if isinstance(item, str) and (item in allowed or re.fullmatch(
-                r"対象投稿・文脈に添付[0-9]+件があります。添付内容は解析していません。", item)):
-            if item not in lines:
-                lines.append(item)
+        if not isinstance(item, str):
+            continue
+        text = _code_limitation_text(item, allowed)
+        if text is not None:
+            accepted[item] = text
+            if text not in lines:
+                lines.append(text)
     # Matching a template does not establish provenance for model/old mixed text.
-    if any(item not in lines for item in summary.get("limitations") or []):
+    def uncoded(item) -> bool:
+        return item not in accepted and item not in accepted.values()
+    if any(uncoded(item) for item in summary.get("limitations") or []):
         lines.insert(0, _LIMITATION_NOTICE)
     return lines
-
 
 MANDATORY_PAGE_BUDGET = 1900    # chars/page — the send-path chunk bound
 
@@ -176,7 +209,7 @@ def mandatory_render(doc: dict,
                                             "failed"):
             continue
         label = _CATEGORY_LABEL.get(ob.get("category"), "その他の所見")
-        line = f"{label}の判定が未確定のため要約対象外（原文確認）"
+        line = _category_limitation(label)
         if line not in lim_seen:
             lim_seen.add(line)
             lims.append(line)
