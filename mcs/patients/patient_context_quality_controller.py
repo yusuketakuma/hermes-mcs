@@ -339,8 +339,15 @@ _SOURCE_REPAIR_HELD_CODES = frozenset({
 
 
 def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, current, deadline, admit, threshold,
-                                *, cloud_mode):
-    """Advance one reserved source repair unit; no saved slot may dispatch again."""
+                                *, cloud_mode, local_repair=None, local_admit=None):
+    """Advance one source repair unit; no saved slot may dispatch again.
+
+    The header fixes who makes the repair: a cloud header keeps the reserved cloud path and a
+    local one (``repair_backend``) the local LLM, whatever the mode is now. Without a header the
+    cloud repairs while ``cloud_mode`` is ``on``. Otherwise ``local_repair``, the unit's reading
+    of why the cloud is off, decides: ``local`` repairs under ``local_admit``, ``wait`` waits for
+    the cloud, and None (a caller that did not read it) stops as ``cloud_off``. Every repair is
+    bound to the QA identity of the scan it repairs (``captured['qa_binding']``), not the route."""
     import extract_llm
     import cloud_client
     import cloud_inference
@@ -352,17 +359,7 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
     if ledger.db.in_transaction or not current():
         return 'deferred', None
     occurrence = patient_context_refresh_sources._source_occurrence(ledger.db, pid, source)
-    route = patient_context_refresh_state._route(cfg, pid)
-    selection, errors = cloud_profile_contract.resolve_profile(
-        cfg, route='patient_context', purpose='quality_repair',
-        root=extract_llm.HOME, ledger=ledger, ordered=True)
-    if selection is None:
-        selection, errors = cloud_profile_contract.resolve_profile(
-            cfg, route='patient_context', purpose='quality_repair',
-            root=extract_llm.HOME)
-        if errors or selection is None:
-            _note('repair_profile')
-            return 'deferred', None
+    qa_binding = captured['qa_binding']
     def other_spent(db):
         return context_artifacts.other_repair_spent(
             db, pid, context_plan.source_key(source), repair_key,
@@ -373,6 +370,10 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
             return 'held', None
         header = patient_context_refresh_sources._source_repair_header(reader.db, pid, repair_key)
         saved_origin = header['meta'] if header is not None else {}
+        try:
+            local = context_artifacts.repair_backend(saved_origin) == context_artifacts.LOCAL_REPAIR
+        except ValueError:
+            raise ValueError('patient_context_source_repair_invalid') from None
         saved_format = saved_origin.get('source_question_format', 1)
         saved_assessment = saved_origin.get('quality_assessment')
         legacy = (semantic_audit.PATIENT_SOURCE_QUESTION_FORMAT != 1
@@ -386,7 +387,7 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
                 # Keep the paid plan bound to its original answers and request fingerprint.
                 # These pages are reconstructed locally; only the current audit can send pages.
                 repair_identity, _ = semantic_audit.patient_source_quality_identity(
-                    source, captured['facts'], occurrence, context_artifacts.quality_binding(route),
+                    source, captured['facts'], occurrence, qa_binding,
                     captured['chunks_sig'], saved_assessment, question_format=saved_format)
                 protected, codes, receipt_sig = patient_context_refresh_sources._source_repair_inputs(
                     reader.db, pid, {**captured, 'identity':repair_identity}, threshold)
@@ -403,25 +404,51 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
         if len(reserved_units) > 1:
             return 'unknown', None
         if existing_units and not reserved_units:
-            patient_context_refresh_sources._source_repair_parts(reader.db, pid, source, context_artifacts.quality_binding(route), repair_key, require_complete=False)
-        return None, (protected, codes, receipt_sig, header, existing_units, reserved_units, repair_identity, legacy)
+            patient_context_refresh_sources._source_repair_parts(reader.db, pid, source, qa_binding, repair_key, require_complete=False)
+        return None, (protected, codes, receipt_sig, header, local, reserved_units, repair_identity, legacy)
 
     (status, evidence), repair_fence = patient_context_quality_receipts._quality_read(ledger, deadline, read_repair)
     if status is not None:
         return status, None
     if not repair_fence():
         return 'deferred', None
-    protected, codes, receipt_sig, header, existing_units, reserved_units, repair_identity, legacy = evidence
-    origin = {VERSION_KEY:patient_context_refresh_state.CURRENT_VERSION, 'repair_input_key':repair_key, 'source_key':context_plan.source_key(source),
-        'source_sig':context_plan.source_signature(source),
-        'original_source_sig':context_plan.original_source_signature(source), 'source_binding':occurrence['source_binding'],
-        'source_occurrence_version':1, 'source_occurrence':occurrence, 'body_length':source['body_length'],
-        'contract':route['contract'], 'original_audit_key':repair_identity['audit_key'], 'original_failure_key':repair_identity['failure_key'],
-        'original_chunks_sig':captured['chunks_sig'], 'protected_sig':patient_context_refresh_state._facts_sig(sorted(protected, key=lambda f:f['id'])),
-        'original_receipts_sig':receipt_sig, 'plan':PLAN_VERSION}
-    if route['provider']:
-        origin.update(provider=route['provider'], model=route['provider']['model'])
+    protected, codes, receipt_sig, header, local, reserved_units, repair_identity, legacy = evidence
+    if header is None and _headerless_repair_work(ledger.db, pid, repair_key):
+        return 'held', None
+    if header is None and cloud_mode != 'on':
+        if local_repair == 'wait':
+            _note('repair_local_wait')
+            return 'deferred', None
+        if local_repair != 'local':
+            _note('cloud_off')
+            return 'cloud_off', None
+        local = True
+    origin = context_artifacts.repair_origin(
+        source, occurrence, qa_binding, repair_input_key=repair_key, audit_key=repair_identity['audit_key'],
+        failure_key=repair_identity['failure_key'], chunks_sig=captured['chunks_sig'],
+        protected_sig=patient_context_refresh_state._facts_sig(sorted(protected, key=lambda f:f['id'])),
+        receipts_sig=receipt_sig, local=local)
     binding = context_artifacts.quality_binding(origin)
+    if local:
+        return _local_source_repair_step(ledger, pid, cfg, workday_id, captured, claim, current, deadline, admit,
+                                         local_admit, origin=origin, binding=binding, header=header,
+                                         protected=protected, codes=codes, other_spent=other_spent)
+    if header is not None and cloud_mode != 'on' and header['phase'] not in ('ready', 'sealing'):
+        # Only the cloud continues a repair it began; a ready or sealing one needs no answer.
+        if header['phase'] in ('held', 'unknown'):
+            return 'held', None
+        _note('cloud_off')
+        return 'cloud_off', None
+    selection, errors = cloud_profile_contract.resolve_profile(
+        cfg, route='patient_context', purpose='quality_repair',
+        root=extract_llm.HOME, ledger=ledger, ordered=True)
+    if selection is None:
+        selection, errors = cloud_profile_contract.resolve_profile(
+            cfg, route='patient_context', purpose='quality_repair',
+            root=extract_llm.HOME)
+        if errors or selection is None:
+            _note('repair_profile')
+            return 'deferred', None
     repair_provider = cloud_inference.cloud_provider_contract(selection=selection)
     needs_response_proof = selection['profile'] is not None or repair_provider != origin.get('provider')
     if needs_response_proof:
@@ -430,21 +457,11 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
             origin['source_question_format'] = semantic_audit.PATIENT_SOURCE_QUESTION_FORMAT
         elif 'source_question_format' in header['meta']:
             origin['source_question_format'] = header['meta']['source_question_format']
-    if header is None and (patient_context_refresh_sources._source_repair_units(ledger.db, pid, repair_key) or ledger.db.execute(
-            "SELECT 1 FROM artifacts WHERE kind='cloud_usage_reserve' AND project_id=? AND "
-            "CASE WHEN json_valid(meta) THEN json_extract(meta,'$.owner.repair_input_key') END=? LIMIT 1",
-            (pid, repair_key)).fetchone()):
-        return 'held', None
     if header:
-        if header['meta'] != origin or header['phase'] in ('held','unknown'):
-            return 'held', None
-        if header['phase'] == 'ready':
-            ref = {'repair_artifact_id':header['artifact_id'],'repair_input_key':repair_key,
-                   'candidate_key':header['candidate_key'],'chunks_sig':header['chunks_sig']}
-            patient_context_refresh_sources._source_repair_chunks(ledger.db, pid, source, binding, ref)
-            return 'source_candidate', ref
-    if header and header['phase'] == 'sealing':
-        return _source_repair_seal(ledger, pid, source, binding, protected, header, identity, claim, current, deadline)
+        settled = _source_repair_settled(ledger, pid, source, binding, protected, header, origin, identity,
+                                         claim, current, deadline)
+        if settled is not None:
+            return settled
     saved = {key:header[key] for key in ('cursor','split') if header and key in header}
     chunks, cursor, saved, _ = context_plan.scan_plan(source, saved)
     span = [sum(map(len, chunks[:cursor])), sum(map(len, chunks[:cursor + 1]))]
@@ -631,6 +648,149 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
     return ('pending' if status == 'deferred' else status), ref
 
 
+def _headerless_repair_work(db, pid, repair_key):
+    """Whether this input has repair units or a cloud reservation but no header: work of an
+    earlier repair, which no new one may start over."""
+    return bool(patient_context_refresh_sources._source_repair_units(db, pid, repair_key) or db.execute(
+        "SELECT 1 FROM artifacts WHERE kind='cloud_usage_reserve' AND project_id=? AND "
+        "CASE WHEN json_valid(meta) THEN json_extract(meta,'$.owner.repair_input_key') END=? LIMIT 1",
+        (pid, repair_key)).fetchone())
+
+
+def _source_repair_settled(ledger, pid, source, binding, protected, header, origin, identity, claim, current, deadline):
+    """Settle a saved header that needs no answer, or None while a unit is still to be answered.
+
+    A header of another origin, or a held one, holds; a ready repair is offered for adoption
+    and a sealing one is sealed."""
+    if header['meta'] != origin or header['phase'] in ('held', 'unknown'):
+        return 'held', None
+    if header['phase'] == 'ready':
+        ref = {'repair_artifact_id':header['artifact_id'],'repair_input_key':identity['source_input_key'],
+               'candidate_key':header['candidate_key'],'chunks_sig':header['chunks_sig']}
+        patient_context_refresh_sources._source_repair_chunks(ledger.db, pid, source, binding, ref)
+        return 'source_candidate', ref
+    if header['phase'] == 'sealing':
+        return _source_repair_seal(ledger, pid, source, binding, protected, header, identity, claim, current, deadline)
+    return None
+
+
+# A local repair asks again after any other refusal of a span, up to this many times in all.
+_LOCAL_REPAIR_ATTEMPTS = 3
+
+
+def _local_source_repair_step(ledger, pid, cfg, workday_id, captured, claim, current, deadline, admit, local_admit,
+                              *, origin, binding, header, protected, codes, other_spent):
+    """Advance one local repair unit: one span per tick, saved with its header in one commit.
+
+    Nothing is reserved or paid, so an answer lost before its commit is asked for again. A
+    refusal the same input always gives holds at once; any other counts against the span, which
+    holds after ``_LOCAL_REPAIR_ATTEMPTS``."""
+    identity, source = captured['identity'], captured['sources'][0]
+    if header is not None:
+        settled = _source_repair_settled(ledger, pid, source, binding, protected, header, origin, identity,
+                                         claim, current, deadline)
+        if settled is not None:
+            return settled
+    saved = {key:header[key] for key in ('cursor','split') if header and key in header}
+    place = {'cursor':saved.get('cursor', 0), 'split':saved.get('split', 0)}
+    chunks, cursor, saved, _ = context_plan.scan_plan(source, saved)
+    span = [sum(map(len, chunks[:cursor])), sum(map(len, chunks[:cursor + 1]))]
+    if patient_context_refresh_state.time.monotonic() + patient_context_refresh_state.CALL_SECONDS + patient_context_refresh_state.COMMIT_MARGIN > deadline:
+        _note('repair_deadline')
+        return 'deferred', None
+    if local_admit is None or not local_admit():
+        _note('repair_local_capacity')
+        return 'deferred', None
+    model = patient_context_refresh_state._local_provenance(cfg)['model']
+    meta = context_artifacts.local_repair_slot_meta(
+        origin, context_artifacts.local_repair_unit_key(identity['source_input_key'], span, saved.get('split', 0)), model)
+    def commit(next_header, **written):
+        return _local_repair_commit(ledger, pid, identity, claim, current, deadline, admit, header, origin,
+                                    other_spent, next_header, message_id=source['message_id'] or None, **written)
+    try:
+        result = _scan(cfg, source, saved, workday_id, deadline, local_admit,
+                       source_repair={'codes':codes, 'protected':protected,
+                           'historical_by_id':{fact['id']:{'historical':fact['historical']} if 'historical' in fact else {}
+                                               for fact in captured['facts']}})
+    except patient_context_refresh_state.Deferred as exc:
+        _note(str(exc))
+        return 'deferred', None
+    except ValueError as exc:
+        prior = header.get('attempts', 0) if header is not None else 0
+        attempts = prior + 1 if type(prior) is int and prior >= 0 else _LOCAL_REPAIR_ATTEMPTS
+        held = (str(exc) in _SOURCE_REPAIR_HELD_CODES or str(exc) == 'patient_context_source_repair_protected'
+                or attempts >= _LOCAL_REPAIR_ATTEMPTS)
+        _note('repair_local_held' if held else str(exc))
+        if not commit({'phase':'held' if held else 'scanning', **place, 'attempts':attempts}):
+            return 'deferred', None
+        return ('held' if held else 'deferred'), None
+    split = result.get('chunk_span') is None
+    shard_count = 1 if split else max(1, math.ceil(len(result['facts']) / context_plan.MAX_SOURCE_FACTS))
+    parts = [{'phase':'split' if split else 'complete', 'chunk_span':span, 'part':part, 'parts':shard_count,
+              'facts':[] if split else result['facts'][part * context_plan.MAX_SOURCE_FACTS:(part + 1) * context_plan.MAX_SOURCE_FACTS]}
+             for part in range(shard_count)]
+    if not commit({'phase':'sealing' if result['complete'] else 'scanning', 'cursor':result['cursor'],
+                   'split':result.get('split', 0), 'attempts':0}, parts=parts, part_meta=meta, model=model):
+        return 'deferred', None
+    if not result['complete']:
+        return 'pending', None
+    header = patient_context_refresh_sources._source_repair_header(ledger.db, pid, identity['source_input_key'])
+    status, ref = _source_repair_seal(ledger, pid, source, binding, protected, header, identity, claim, current, deadline)
+    # The final unit was durably saved. Resume its seal on the next tick.
+    return ('pending' if status == 'deferred' else status), ref
+
+
+def _local_repair_commit(ledger, pid, identity, claim, current, deadline, admit, header, origin, other_spent,
+                         next_header, *, message_id, parts=(), part_meta=None, model=None):
+    """Save one local repair step in one commit: its header, created when there is none, and its parts.
+
+    The header must be as it was read; a new one also requires that this input has no repair
+    work and the raw source no other spent repair. False when the step may not write now."""
+    repair_key = identity['source_input_key']
+    # A withdrawn admission or a live gateway-restart intent ends the wait before its cap.
+    fd, _ = patient_context_refresh_state.wait_run_lock(
+        deadline=deadline, fence=lambda: admit() and not writer_lock.restart_intent_active())
+    if fd is None:
+        return False
+    try:
+        if not current():
+            return False
+        ledger.db.execute('BEGIN IMMEDIATE')
+        try:
+            if (not current() or not patient_context_quality_receipts._quality_owns(ledger.db, pid, identity['input_key'], claim)
+                    or patient_context_refresh_sources._source_repair_header(ledger.db, pid, repair_key) != header
+                    or header is None and (_headerless_repair_work(ledger.db, pid, repair_key) or other_spent(ledger.db))):
+                raise ValueError('patient_context_source_repair_changed')
+            before_writes = ledger.db.total_changes
+            expected_writes = len(parts) + 1  # every part plus the header
+            if header is None:
+                ledger.artifact_add_tx(patient_context_refresh_state.SOURCE_REPAIR,
+                                       json.dumps(next_header, separators=(',', ':')), project_id=pid, meta=origin)
+            else:
+                patient_context_refresh_sources._source_repair_update_tx(ledger.db, header, next_header)
+            for part in parts:
+                aid = ledger.artifact_add_tx(patient_context_refresh_state.SOURCE_REPAIR_CANDIDATE,
+                    json.dumps(part, ensure_ascii=False, separators=(',', ':')), project_id=pid,
+                    message_id=message_id, model=model, meta=part_meta)
+                stored = ledger.db.execute('SELECT kind,project_id,message_id,content,model,meta FROM artifacts WHERE artifact_id=?', (aid,)).fetchone()
+                if (stored is None or tuple(stored[:3]) != (patient_context_refresh_state.SOURCE_REPAIR_CANDIDATE, pid, message_id)
+                        or loads_dict(stored[3]) != part or stored[4] != model or loads_dict(stored[5]) != part_meta):
+                    raise ValueError('patient_context_source_repair_changed')
+            stored_header = patient_context_refresh_sources._source_repair_header(ledger.db, pid, repair_key)
+            if (ledger.db.total_changes - before_writes != expected_writes
+                    or stored_header is None or stored_header['meta'] != origin
+                    or any(stored_header.get(key) != value for key, value in next_header.items())
+                    or not current(expected_writes)):
+                raise ValueError('patient_context_source_repair_changed')
+            ledger.db.commit()
+        except BaseException:
+            ledger.db.rollback()
+            raise
+    finally:
+        os.close(fd)
+    return True
+
+
 def _source_repair_seal(ledger, pid, source, binding, protected, header, identity, claim, current, deadline):
     """Seal only a complete verified pass; this checkpoint resumes without another POST."""
     repair_key = identity['source_input_key']
@@ -758,7 +918,7 @@ class _QualityStep:
     """One quality step's inputs, what its stages decide and the live checks they share."""
 
     def __init__(self, ledger, pid, cfg, workday_id, doc, deadline, admit, *, cloud_mode, base_doc, base_meta, source,
-                 source_candidate_ref):
+                 source_candidate_ref, local_repair=None, local_admit=None):
         self.ledger = ledger
         self.pid = pid
         self.cfg = cfg
@@ -767,6 +927,8 @@ class _QualityStep:
         self.deadline = deadline
         self.admit = admit
         self.cloud_mode = cloud_mode
+        self.local_repair = local_repair
+        self.local_admit = local_admit
         self.base_doc = base_doc
         self.base_meta = base_meta
         self.source = source
@@ -1325,7 +1487,8 @@ def _quality_outcome(st):
                 _note("candidate_failed")
                 return "held", identity
             repair_status, ref = _source_quality_repair_step(ledger, pid, cfg, st.workday_id, initial,
-                claim, current, deadline, admit, scfg["match_threshold"], cloud_mode=st.cloud_mode)
+                claim, current, deadline, admit, scfg["match_threshold"], cloud_mode=st.cloud_mode,
+                local_repair=st.local_repair, local_admit=st.local_admit)
             if repair_status in _REPAIR_STOPS:
                 _note(_REPAIR_STOPS[repair_status])
             return repair_status, ref
@@ -1349,15 +1512,17 @@ def _quality_outcome(st):
 
 
 def _quality_step(ledger, pid, cfg, workday_id, doc, deadline, admit, *, cloud_mode, base_doc=None, base_meta=None,
-                  source=None, source_candidate_ref=None):
+                  source=None, source_candidate_ref=None, local_repair=None, local_admit=None):
     """Audit one bounded page of the current candidate outside DB and run locks.
 
-    ``cloud_mode`` is the cloud mode the caller's unit runs under; a repair, which only the cloud
-    makes, is sent only while it is ``on`` and is ``cloud_off`` otherwise. The stages run in
-    order and the first that returns a result ends the step; from the claim on, the claim is
-    released however the step ends."""
+    ``cloud_mode`` is the cloud mode the caller's unit runs under; a cloud repair is sent only
+    while it is ``on``. A source repair the cloud has not begun is made by the local LLM where
+    ``local_repair`` says so (``_source_quality_repair_step``); without it, the repair is
+    ``cloud_off``. The stages run in order and the first that returns a result ends the step;
+    from the claim on, the claim is released however the step ends."""
     st = _QualityStep(ledger, pid, cfg, workday_id, doc, deadline, admit, cloud_mode=cloud_mode, base_doc=base_doc,
-                      base_meta=base_meta, source=source, source_candidate_ref=source_candidate_ref)
+                      base_meta=base_meta, source=source, source_candidate_ref=source_candidate_ref,
+                      local_repair=local_repair, local_admit=local_admit)
     for stage in (_quality_scope, _quality_skip, _quality_capture):
         stopped = stage(st)
         if stopped is not None:
