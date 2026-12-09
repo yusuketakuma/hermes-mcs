@@ -648,13 +648,18 @@ def _empty_repair_candidate(db, pid, mid, fp, policy, revision, mode, facts, *, 
 
         # The consumed result, the producer and every recovery gate belong to
         # this marker's own empty-repair candidate, which a later (redone)
-        # pre-audit candidate may follow. An unreadable older row fails
-        # closed (validation_unavailable).
-        bound = None
+        # pre-audit candidate may follow. A row that cannot be parsed fails
+        # closed (validation_unavailable); a row made after the marker whose
+        # meta is not an object is never skipped (judged below).
+        bound = unreadable = None
         repair_checked = None
         for repair_row in itertools.chain([row] if row is not None else [], rows):
             repair_content, repair_meta = strict_json(repair_row['content']), strict_json(repair_row['meta'])
-            if (isinstance(repair_meta, dict) and repair_meta.get('stage') == 'empty_repair'
+            if not isinstance(repair_meta, dict):
+                if unreadable is None and repair_row['artifact_id'] > marker['artifact_id']:
+                    unreadable = (repair_content, repair_meta, repair_row)
+                continue
+            if (repair_meta.get('stage') == 'empty_repair'
                     and repair_meta.get('fingerprint') == fp
                     and type(repair_meta.get('repair_artifact_id')) is int
                     and repair_meta['repair_artifact_id'] == marker['artifact_id']):
@@ -681,10 +686,14 @@ def _empty_repair_candidate(db, pid, mid, fp, policy, revision, mode, facts, *, 
                         return held('empty_repair_candidate_producer', False)
                     repair_checked = fail_reason or 'empty_repair_audit_not_ready'
                 break
-        if bound is None and row is not None and (candidate_bound or not isinstance(meta, dict)):
-            # The latest candidate is of this stage and input but not linked
-            # to the marker, or unreadable: it is judged on its own first
+        if unreadable is not None:
+            # An unreadable record made after the marker and newer than the
+            # linked candidate (or with none linked) holds on its own first
             # failed gate (fail closed).
+            bound = unreadable
+        elif bound is None and candidate_bound:
+            # The latest candidate is of this stage and input but not linked
+            # to the marker: it is judged on its own first failed gate.
             bound = (content, meta, row)
         if (fact_kind is not None
                 and semantic_store.facts_rewritten_after(db, fact_kind, mid, fp, marker['artifact_id'])

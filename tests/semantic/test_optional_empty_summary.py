@@ -982,7 +982,7 @@ def interrupted_empty_repair(tmp_path, monkeypatch):
         state.db.close()
 
 
-def test_oversize_empty_repair_keeps_prior_pair_after_restart(interrupted_empty_repair, monkeypatch):
+def test_oversize_empty_repair_keeps_prior_pair_until_one_ordinary_summary(interrupted_empty_repair, monkeypatch):
     import semantic_llm
 
     state = interrupted_empty_repair
@@ -1020,10 +1020,22 @@ def test_oversize_empty_repair_keeps_prior_pair_after_restart(interrupted_empty_
     assert_held()
     state.restart()
     state.phase = "recovered"
+    # The oversize repair left no candidate: the marker is released into one
+    # ordinary summary, never a second repair, and the target is not held.
     for _ in range(2):
         state.retry()
         state.run()
-        assert_held()
+        if state.db.job_state("semantic", 1, 1) != "pending":
+            break
+    assert state.db.job_state("semantic", 1, 1) == "done"
+    assert state.summaries == [False, True, False] and oversize_results == [True]
+    assert state.llm_calls > llm_calls
+    [repair] = state.db.artifacts("semantic_repair", message_id=1)
+    assert json.loads(repair["meta"])["empty_repair"] is True
+    summary = state.db.artifacts("semantic_summary", message_id=1)[-1]
+    audit = state.db.artifacts("semantic_audit", message_id=1)[-1]
+    assert dict(summary) != state.old_summary and dict(audit) != state.old_audit
+    assert json.loads(audit["meta"])["summary_artifact_id"] == summary["artifact_id"]
 
 
 def _assert_resumed_needs_review(state, answers, llm_calls, adverse="claim_contradicts"):

@@ -344,13 +344,15 @@ The Jev incremental-value experiment is a separate synthetic comparison; its rep
     (`audit_empty_unverified`). Audits of another fingerprint or of an
     older inference version judged another input and are not compared.
     Once the repair is spent, an empty result again (in the same pass,
-    or after the summarizer ran once without a repair), a repair with no
-    result or an oversize one is committed NEEDS_REVIEW with the findings
+    or after the summarizer ran once without a repair) or a repair with
+    no result is committed NEEDS_REVIEW with the findings
     `summary_empty_unverified` and `repair_unavailable` and the fixed
     `code_limitations` line `semantic_render.EMPTY_SUMMARY_LIMITATION`,
     which the notice plan renders under 原文・制約 so the reason for
     要確認 is stated. NEEDS_REVIEW is never noticed or published, and
-    the stored result is reused by later passes (no model call).
+    the stored result is reused by later passes (no model call). An
+    oversize repair result keeps the prior pair and is held; it leaves
+    no candidate, so the next pass releases the marker (below).
   - Empty repair: a reservation reserves nothing once a final
     (PASS/NEEDS_REVIEW) result of its candidate was committed
     (`empty_repair_consumed`: an audit after the candidate counting the
@@ -361,10 +363,11 @@ The Jev incremental-value experiment is a separate synthetic comparison; its rep
     row and its candidate is not bound to the current facts
     (`empty_repair_over_earlier_facts`; judged on the candidate linked to
     the marker, not on a later pre-audit candidate), when the repair left
-    no candidate linked to its marker — an empty or missing result, or a
-    stop after dispatch — and the latest candidate is not an
-    `empty_repair` candidate of the same fingerprint nor unreadable
-    (`empty_repair_result_missing`), when its candidate was written
+    no candidate linked to its marker — an empty, missing or oversize
+    result, or a stop after dispatch — and the latest candidate is not an
+    `empty_repair` candidate of the same fingerprint, nor is any candidate
+    written after the marker unreadable (`empty_repair_result_missing`;
+    an unreadable one newer than the linked candidate holds), when its candidate was written
     by a local model that is no longer current and would otherwise be
     recovered with nothing recorded — every recovery gate satisfied,
     provenance proven, `audit_state` `ready`/`inflight` and `partial_answers`

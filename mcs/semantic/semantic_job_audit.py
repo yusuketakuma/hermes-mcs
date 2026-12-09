@@ -389,7 +389,12 @@ def _repair(run, t):
         t.summary["_facts"] = t.facts
         return True
     if empty_repair:
-        _settle_empty(run, t)
+        if summary2 is None:
+            _settle_empty(run, t)
+        else:
+            # An oversize result keeps the prior pair; with no candidate left,
+            # the next pass releases the marker (empty_repair_result_missing).
+            t.hold_empty(run)
         return False
     t.status = "NEEDS_REVIEW"
     t.findings.append({"code": "repair_unavailable"})
