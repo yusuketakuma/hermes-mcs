@@ -933,8 +933,9 @@ def _source_quality_capture(db, pid, cfg, source_key, assessment, *, route=None,
     selected_ref = candidate_ref or scan.get("accepted_candidate_ref")
     if selected_ref is not None and selected_ref.get("repair_input_key") != identity["source_input_key"]:
         raise ValueError("patient_source_quality_source_changed")
+    # ``qa_binding`` is the scan's own origin: a repair of this source is bound to it, not to the route.
     return {"identity": identity, "sources": sources, "facts": facts, "pages": pages,
-            "chunks_sig": scan["_chunks_sig"]}
+            "chunks_sig": scan["_chunks_sig"], "qa_binding": qa_binding}
 
 
 def _source_quality_verified(db, pid, source, route, cfg, scan, *, scan_proof=None):
@@ -999,20 +1000,27 @@ def _source_repair_update_tx(db, row, content):
 
 
 def _source_repair_units(db, pid, repair_input_key):
-    """Retain exact original financial bindings, including unresolved unit slots."""
+    """Retain exact original financial bindings, including unresolved unit slots.
+
+    A local unit (``repair_backend``) has no reservation and is only ever stored complete or split."""
     rows = []
     for row in db.execute("SELECT artifact_id,content,CASE WHEN typeof(meta)='text' AND length(meta)<=32768 "
                           "THEN meta END FROM artifacts WHERE kind=? AND project_id=? ORDER BY artifact_id",
                           (patient_context_refresh_state.SOURCE_REPAIR_CANDIDATE, pid)):
         meta = loads_dict(row[2])
+        try:
+            local = context_artifacts.repair_backend(meta) == context_artifacts.LOCAL_REPAIR
+        except ValueError:
+            raise ValueError('patient_context_source_repair_invalid') from None
         if (not meta or read_version(meta) is None or not valid_hash(meta.get('repair_input_key'))
-                or not valid_hash(meta.get('unit_key')) or not valid_hash(meta.get('request_fp'))
-                or type(meta.get('reservation_artifact_id')) is not int or meta['reservation_artifact_id'] <= 0
-                or not isinstance(meta.get('reservation_id'), str)):
+                or not valid_hash(meta.get('unit_key'))
+                or not local and (not valid_hash(meta.get('request_fp'))
+                                  or type(meta.get('reservation_artifact_id')) is not int or meta['reservation_artifact_id'] <= 0
+                                  or not isinstance(meta.get('reservation_id'), str))):
             raise ValueError('patient_context_source_repair_invalid')
         if meta['repair_input_key'] == repair_input_key:
             content = loads_dict(row[1])
-            if not content or content.get('phase') not in ('reserved','complete','split'):
+            if not content or content.get('phase') not in (('complete','split') if local else ('reserved','complete','split')):
                 raise ValueError('patient_context_source_repair_invalid')
             rows.append({'artifact_id':row[0], 'raw_content':row[1], 'raw_meta':row[2], 'meta':meta, **content})
     return rows
@@ -1041,7 +1049,8 @@ def _source_repair_parts(db, pid, source, binding, repair_input_key, *, require_
         rows = context_artifacts.staged_rows(db, pid, context_plan.source_key(source), repair_input_key,
             source_sig=context_plan.source_signature(source), binding=binding, source_binding=occurrence["source_binding"],
             source_occurrence=occurrence, body_size=source.get("body_length"), require_complete=require_complete,
-            repair_provider=repair_provider)
+            repair_provider=repair_provider,
+            repair_backend=context_artifacts.repair_backend(header['meta']) if header is not None else None)
     if "body_text" not in source:
         source = {**source, "body_text": _hydrate_source_body(db, pid, source)}
     chunks, unique, material = [], {}, []
