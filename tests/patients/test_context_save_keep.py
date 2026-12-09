@@ -38,14 +38,17 @@ def test_kept_local_result_is_not_saved_once_its_source_changed(runtime, monkeyp
     assert document(led, state.SCAN) is None and len(calls) == 1
 
 
-def test_kept_local_result_is_not_saved_after_the_writer_changed(runtime, monkeypatch):
+@pytest.mark.parametrize('changed', ['before_resume', 'under_the_lock'])
+def test_kept_local_result_is_not_saved_after_the_writer_changed(runtime, monkeypatch, changed):
     led, clock, calls = runtime
     seed(led, body=TWO_CHUNKS)
     del calls[:]
     contended_lock(monkeypatch, clock, grant_after=999)
     assert step(runtime)['reason'] == 'run_lock' and len(calls) == 1
-    # An update between the suspension and the resume: the kept result is not saved by the new code.
-    monkeypatch.setattr(extract_llm, '_writer_current', lambda **_: False)
+    # An update between the suspension and the resume, or one the resume check did not see yet and
+    # the save transaction does: the kept result is not saved by the new code.
+    monkeypatch.setattr(extract_llm, '_writer_current', (lambda **_: False) if changed == 'before_resume'
+                        else (lambda **_: not led.db.in_transaction))
     monkeypatch.setattr(state, 'acquire_run_lock', lambda: os.open(os.devnull, os.O_RDONLY))
     assert step(runtime)['status'] == 'source_changed'
     assert document(led, state.SCAN) is None and len(calls) == 1
