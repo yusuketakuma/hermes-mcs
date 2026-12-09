@@ -89,7 +89,7 @@ def test_card_delivery_stall(db, cfg, transport, age, stalled):
 def test_semantic_stall_needs_old_due_job_and_no_progress(db):
     on = {"semantic": {"mode": "shadow", "loop_mode": "shadow", "project_ids": []}}
     _sem_job(db, 1, "pending", OLD)
-    assert health_report.backlog_stalls(db.db, {}, time.time()) == []   # off
+    assert health_report.backlog_stalls(db.db, {"semantic": {"mode": "off"}}, time.time()) == []
     # a job no feature reads is left unrun on purpose: not a stall
     # loop/summary must be off explicitly: unset they default to assist and read the jobs
     unread = {"semantic": {"mode": "shadow", "loop_mode": "off", "summary_mode": "off", "project_ids": []}}

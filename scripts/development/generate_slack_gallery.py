@@ -150,7 +150,7 @@ class Screen:
         small time/sender line over its summary and folded source text,
         then one area for observed stamps and their sending menu.
         Reply cards (layout 4) show one post each: the root card adds
-        "↳ 返信 N件を保存済み", a reply card (post>0) sits in the thread."""
+        "↳ 返信 N件保存", a reply card (post>0) sits in the thread."""
         heading = HEADING.format(icon="✅" if acked else "💬")
         y = self.paragraph(x, y, heading if post == 0 else "↳ " + heading, width, 21, INK, True)
         y = self.paragraph(x, y - 4, META.format(n=2 if full else 1), width, 17, MUTED)
@@ -158,7 +158,7 @@ class Screen:
         if full:
             y = self.paragraph(x, y - 4, "🆕 返信+1", width, 17, GREEN)
         if replies:
-            y = self.paragraph(x, y - 4, f"↳ 返信 {replies}件を保存済み", width, 17, GREEN)
+            y = self.paragraph(x, y - 4, f"↳ 返信 {replies}件保存", width, 17, GREEN)
         shown = POSTS[:2] if full else POSTS[post:post + 1]
         status = self.processing[post]
         for (sender, bullets), stamps in zip(shown, STAMPS[0 if full else post:]):

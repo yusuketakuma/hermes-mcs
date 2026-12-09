@@ -576,13 +576,13 @@ def _page_statements(snapshot, route, query, monkeypatch=None):
 
 
 def test_summary_state_follows_the_chat_card_rule(snapshot, monkeypatch):
-    monkeypatch.setattr(local_chat_view, "progress_state",
-                        lambda db, mid, cfg: {"state": "attention", "completed": 1, "total": 2})
+    monkeypatch.setattr(local_chat_view._PageReads, "progress_state",
+                        lambda self, mid: {"state": "attention", "completed": 1, "total": 2})
     message = _message(snapshot, 30, project=2)
     assert (message["summary_state"], message["summary_state_label"]) == ("attention", "要約 要確認")
     # an exhausted extraction is still a failure, whatever the progress reads
     assert _message(snapshot, 20)["summary_state"] == "failed"
-    monkeypatch.setattr(local_chat_view, "progress_state", lambda db, mid, cfg: None)
+    monkeypatch.setattr(local_chat_view._PageReads, "progress_state", lambda self, mid: None)
     assert _message(snapshot, 30, project=2)["summary_state"] == "pending"
 
 
@@ -636,7 +636,16 @@ def test_timeline_reads_each_post_detail_once_per_page(snapshot, monkeypatch):
             "ROW_NUMBER() OVER (PARTITION BY parent_id", "SELECT message_id,profession,organization FROM messages",
             "SELECT parent_id,count(*) FROM messages", "SELECT message_id,state,count(*) AS count FROM attachments")
     for text in once:
-        assert sum(text in statement for statement in statements) == 1, text
+        if text == "FROM message_revisions r":
+            # The page's observed-edit read is separate from the one batched
+            # extraction-progress probe; per-post proof probes would add their own.
+            matching = [statement for statement in statements
+                        if text in statement and "JOIN json_each" not in statement]
+            assert len(matching) == 1, text
+        else:
+            assert sum(text in statement for statement in statements) == 1, text
+    assert sum("SELECT m.project_id,m.message_id FROM messages m JOIN json_each" in statement
+               for statement in statements) == 1
     assert not any("WHERE message_id=?" in s and "profession,organization" in s for s in statements)
 
 
