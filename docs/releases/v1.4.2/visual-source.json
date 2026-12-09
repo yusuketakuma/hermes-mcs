@@ -1,0 +1,25 @@
+{
+  "artifacts": [
+    {
+      "path": "docs/releases/v1.4.2/fixes-overview-v142.svg",
+      "sha256": "b57346b17d4051aefddb8be1cdcd718ded2cc2a3f933655bc01e5d707a536f2a"
+    },
+    {
+      "path": "docs/releases/v1.4.2/fixes-overview-v142.png",
+      "sha256": "0380197a7ce4ea6b9f551880ae8185dbac71b557290804bb0a9841d23168e25c"
+    }
+  ],
+  "kind": "synthetic explanatory diagram",
+  "source": "docs/releases/v1.4.2/fixes-overview-v142.svg",
+  "code": [
+    "mcs/patients/patient_context_quality_controller.py",
+    "mcs/patients/patient_context_schedule.py",
+    "mcs/extract/llm/extract_llm_prepare.py",
+    "mcs/semantic/semantic_job_audit.py",
+    "mcs/core/local_backup.py",
+    "mcs/core/run_log.py"
+  ],
+  "renderer": "macOS sips, 800x430",
+  "visual_check": "Generated at 800x430; full-size labels and arrows checked after widening the left column so the row headings fit. A 390x210 render was inspected separately: the title, row headings and column headers stay legible, while the 13px box text becomes small and is easier to read at full size.",
+  "publication": "tag公開前のため releases/download/v1.4.2/ への到達・表示は未確認。公開後に確認する"
+}

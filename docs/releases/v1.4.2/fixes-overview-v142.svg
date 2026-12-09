@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="430" viewBox="0 0 800 430">
+  <rect width="800" height="430" fill="#f7fbff"/>
+  <text x="400" y="34" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="24" font-weight="700" fill="#17324d">v1.4.2で直した3つの問題</text>
+  <text x="400" y="57" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="13" fill="#526476">患者コンテキストの停滞、抽出と意味解析の保留、残り続ける台帳の複製を修正しました（合成図）</text>
+
+  <defs>
+    <filter id="shadow"><feDropShadow dx="0" dy="2" stdDeviation="3" flood-opacity="0.13"/></filter>
+  </defs>
+
+  <text x="303" y="90" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="15" font-weight="700" fill="#8a3430">以前</text>
+  <text x="635" y="90" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="15" font-weight="700" fill="#1e5e3f">v1.4.2</text>
+
+  <!-- row 1 -->
+  <rect x="14" y="102" width="132" height="84" rx="10" fill="#ffffff" stroke="#6b8ba1" stroke-width="2" filter="url(#shadow)"/>
+  <text x="80" y="140" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="13" font-weight="700" fill="#183b55">患者コンテキストが</text>
+  <text x="80" y="161" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="13" font-weight="700" fill="#183b55">止まる</text>
+  <rect x="158" y="102" width="290" height="84" rx="10" fill="#fff5f4" stroke="#c45d56" stroke-width="2" filter="url(#shadow)"/>
+  <text x="303" y="137" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="13" fill="#8a4a45">✕ クラウドなしでは不合格の原文を直せない</text>
+  <text x="303" y="160" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="13" fill="#8a4a45">✕ 資料の監査は1回の番で1単位だけ</text>
+  <rect x="490" y="102" width="290" height="84" rx="10" fill="#eaf7ef" stroke="#3c8d62" stroke-width="2" filter="url(#shadow)"/>
+  <text x="635" y="137" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="13" fill="#3d6c55">✓ ローカルLLMで1回修復し再確認で採用</text>
+  <text x="635" y="160" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="13" fill="#3d6c55">✓ 監査は1回の番で最大8単位進める</text>
+  <line x1="451" y1="144" x2="478" y2="144" stroke="#42677f" stroke-width="3"/>
+  <path d="M476,138 L487,144 L476,150 z" fill="#42677f"/>
+
+  <!-- row 2 -->
+  <rect x="14" y="202" width="132" height="84" rx="10" fill="#ffffff" stroke="#6b8ba1" stroke-width="2" filter="url(#shadow)"/>
+  <text x="80" y="240" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="13" font-weight="700" fill="#183b55">抽出と意味解析の</text>
+  <text x="80" y="261" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="13" font-weight="700" fill="#183b55">保留が続く</text>
+  <rect x="158" y="202" width="290" height="84" rx="10" fill="#fff5f4" stroke="#c45d56" stroke-width="2" filter="url(#shadow)"/>
+  <text x="303" y="237" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="13" fill="#8a4a45">✕ 旧い途中結果を持つ長い投稿が保留を反復</text>
+  <text x="303" y="260" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="13" fill="#8a4a45">✕ 要約が空の投稿が約1時間ごとに選び直し</text>
+  <rect x="490" y="202" width="290" height="84" rx="10" fill="#eaf7ef" stroke="#3c8d62" stroke-width="2" filter="url(#shadow)"/>
+  <text x="635" y="237" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="13" fill="#3d6c55">✓ 現行の契約でローカルに全片を作り直す</text>
+  <text x="635" y="260" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="13" fill="#3d6c55">✓ 1回の修復でも空なら「要確認」で確定</text>
+  <line x1="451" y1="244" x2="478" y2="244" stroke="#42677f" stroke-width="3"/>
+  <path d="M476,238 L487,244 L476,250 z" fill="#42677f"/>
+
+  <!-- row 3 -->
+  <rect x="14" y="302" width="132" height="84" rx="10" fill="#ffffff" stroke="#6b8ba1" stroke-width="2" filter="url(#shadow)"/>
+  <text x="80" y="340" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="13" font-weight="700" fill="#183b55">台帳の複製が</text>
+  <text x="80" y="361" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="13" font-weight="700" fill="#183b55">残り続ける</text>
+  <rect x="158" y="302" width="290" height="84" rx="10" fill="#fff5f4" stroke="#c45d56" stroke-width="2" filter="url(#shadow)"/>
+  <text x="303" y="337" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="13" fill="#8a4a45">✕ 人承認の操作ごとの台帳全体の複製が</text>
+  <text x="303" y="360" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="13" fill="#8a4a45">消されずに残り続ける</text>
+  <rect x="490" y="302" width="290" height="84" rx="10" fill="#eaf7ef" stroke="#3c8d62" stroke-width="2" filter="url(#shadow)"/>
+  <text x="635" y="337" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="13" fill="#3d6c55">✓ data/backups/ に作り、7日で自動削除</text>
+  <text x="635" y="360" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="13" fill="#3d6c55">✓ ログの控えは新しい順に100本まで</text>
+  <line x1="451" y1="344" x2="478" y2="344" stroke="#42677f" stroke-width="3"/>
+  <path d="M476,338 L487,344 L476,350 z" fill="#42677f"/>
+
+  <text x="400" y="416" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="12" fill="#526476">更新後は Hermes gateway・抽出と意味解析のワーカー（standalone では常駐処理）の再起動で反映されます</text>
+</svg>

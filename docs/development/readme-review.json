@@ -1,55 +1,55 @@
 {
-  "version": "1.4.1",
+  "version": "1.4.2",
   "sections": {
     "features": {
-      "notes": "1.4.1の29件の変更記録を照合しました。不具合修正・セキュリティ修正が中心で、追加の2件（ローカルLLMの呼出しの計測をmcs.logへ残す、運用観測へ抽出品質の集計を出す）は運用者向けの観測項目です。いずれも「できること」の表の既存行（処理状況と費用を確認する・処理の失敗を調べる）の説明の範囲に収まり、表へ行を足す変更や既存行と矛盾する変更はありませんでした。LINE WORKSの通知不達と独立実行のDiscordのまとめ配信の不達の修正は、表の通知の説明どおりに動くよう戻す修正です。",
+      "notes": "1.4.2の24件の変更記録を照合しました。不具合修正が中心で、変更（changed）の3件は、品質確認で不合格になった原文をクラウドなしでもローカルLLMで1回修復すること、資料の監査を1回の番で最大8単位進めること、日次バックアップとDB保守の開始条件を厳しくすることです。READMEの処理分担の表はクラウドLLMの役割を「患者コンテキストの作成・更新と、その品質修復」と書いていますが、クラウドだけが修復するとは書いておらず、ローカルでの修復の追加と矛盾しません。資料の品質確認で不合格・保留・結果不明の資料を外すという説明も、修復した資料をJevの再確認に合格した場合だけ使う今回の動作と一致します。「できること」の表へ行を足す変更はありませんでした。",
       "sources": [
-        "CHANGELOG.md",
         "README.md",
-        "changes/archive/1.4.1/850-local-llm-metrics.json",
-        "changes/archive/1.4.1/extract-observe.json",
-        "changes/archive/1.4.1/lineworks-http-worker-20261208.json",
-        "changes/archive/1.4.1/discord-standalone-summary-20261208.json"
+        "CHANGELOG.md",
+        "changes/archive/1.4.2/pctx-local-source-repair.json",
+        "changes/archive/1.4.2/874-patient-context-audit-turn.json",
+        "changes/archive/1.4.2/825-housekeeping-snapshot-deadline.json",
+        "changes/archive/1.4.2/872-superseded-multi-piece-resume.json",
+        "changes/archive/1.4.2/erb-empty-summary-settle.json"
       ]
     },
     "demos": {
-      "notes": "通知カードの要約の見出しと区切り（summary-clarity）とタスク一覧の残り件数の表示が変わるため、Slack画面9組とLINE WORKS画面2組は同じ候補の中で生成コードから作り直されています（docs/screenshots 配下のSVG・PNG・assets.json）。現行実装との一致は、このPRのrelease-notes.ymlが実行する generate_slack_gallery.py --check と generate_lineworks_gallery.py --check で確かめます。画面例はすべて架空の説明用データで、表示条件の変更はありません。",
+      "notes": "Slack・Discord・LINE WORKSの画面例に影響する表示の変更はありません。v1.4.1からdocs/screenshots配下の変更はなく、Slack画面9組とLINE WORKS画面2組の生成コードも変わっていません。DiscordではURLの直後のMarkdownの記号を文字として扱うようになりましたが、READMEのDiscordの画面例にこの形の本文はありません。画面例はすべて架空の説明用データです。",
       "sources": [
         "docs/screenshots/slack-gallery/README.md",
         "docs/screenshots/lineworks-gallery/README.md",
         "scripts/development/generate_slack_gallery.py",
-        "changes/archive/1.4.1/summary-clarity.json",
-        "changes/archive/1.4.1/task-list-more-860.json"
+        "changes/archive/1.4.2/discord-md-url-escape-20261209.json"
       ]
     },
     "quickstart": {
-      "notes": "導入コマンド・事前チェック・初期設定の流れに変更はありません。LINE WORKSアダプターの起動入口を python3 -m lineworks_adapter の1つにそろえましたが、LINEWORKS.mdの手順はもともとこの入口を案内しています（READMEには起動コマンドの記載がありません）。更新は従来どおりの再起動で、台帳のスキーマ番号は変わりません。復旧ツールの修正は、更新手順書（UPGRADE_AGENT.md）のとおり復旧ツールを入れ直すまで反映されないことをCHANGELOGの更新時の注意に記載しました。",
+      "notes": "導入コマンド・事前チェック・初期設定の流れに変更はありません。台帳のスキーマ番号は13のままで（mcs/core/ledger.py・ledger_schema.py・ledger_migrations.pyはv1.4.1と同じ）、更新は従来どおりの更新手順と再起動です。必要な再起動（Hermes gateway、抽出・意味解析のワーカー、クラウドを使う設定では患者コンテキストの専用子）とsemantic.fact_sourceがshadow・canonicalの環境での承認のやり直しは、CHANGELOGの要約と更新時の注意に記載しました。自動公開の必須設定（release-publish）はリポジトリの保守者向けで、READMEの導入手順には関係しません。",
       "sources": [
         "docs/guides/INSTALLATION.md",
-        "docs/guides/LINEWORKS.md",
         "docs/guides/UPGRADE_AGENT.md",
-        "changes/archive/1.4.1/858-lineworks-single-entry.json",
-        "changes/archive/1.4.1/868-recovery-drain-launchctl-retry.json"
+        "mcs/core/ledger.py",
+        "changes/archive/1.4.2/semantic-candidate-cloud-mode-875.json",
+        "changes/archive/1.4.2/release-publish-identify-config.json"
       ]
     },
     "safety": {
-      "notes": "Slack通知では、停止中・経路切替後の閲覧ボタンの応答を止め、操作者だけに見える返答でマークアップを解釈しないようにし、外部・他ワークスペースと共有されたチャンネルへの患者情報の送信を保留します。検査に使うscope（channels:read・groups:read など）はINSTALLATION.mdに記載済みで、scopeが無い場合は未確認として記録し送信を止めません。施設まとめカードの「本文」は全入居者の閲覧範囲を確認し、訪問ルートの設定ファイルはシンボリックリンクを拒み、外部通信を決まった2つのホストのHTTPSに限ります。既読化・人承認・no-redirect/no-proxyの条件は変わらず、READMEの安全性の説明と矛盾しません。",
+      "notes": "OCR失敗の受付・通知の取消・運用警報の取り下げで作る台帳全体の複製（患者情報を含む）は、data/backups/に作られて7日で自動的に消えるようになり、通知の取消でも空き容量を確かめます。人承認の操作は従来どおり--confirm-human・理由・receiptの経路だけで、既存のbefore-*.dbは自動では消しません。遠隔アクセスの経路設定は通常ファイルだけを読み、DiscordではURLの直後の記法を文字として扱います。外部送信先・既読化・no-redirect/no-proxyの条件は変わらず、READMEの外部送信の表と安全性の説明に矛盾はありません。",
       "sources": [
         "README.md",
         "SECURITY.md",
-        "docs/guides/INSTALLATION.md",
-        "changes/archive/1.4.1/slack-notify-harden-20261208.json",
-        "changes/archive/1.4.1/facility-batch-display.json",
-        "changes/archive/1.4.1/homecare-route-harden-859.json"
+        "docs/guides/BACKUP.md",
+        "changes/archive/1.4.2/871-operation-backup-retention.json",
+        "changes/archive/1.4.2/dv2-small-fixes.json",
+        "changes/archive/1.4.2/discord-md-url-escape-20261209.json"
       ]
     },
     "docs": {
-      "notes": "READMEの対象版とCHANGELOG・GitHub Releaseへのリンクを生成器で1.4.1へ更新しました。CHANGELOGに以前・今回・メリットの比較表と説明図（合成図、PNGはリリース添付へ配置予定）を要約の直後へ入れ、更新時の注意と技術詳細の配置を確認しました。README本文の記述にほかの修正が必要な箇所はありませんでした。",
+      "notes": "READMEの対象版とCHANGELOG・GitHub Releaseへのリンクを生成器で1.4.2へ更新しました。CHANGELOGの要約の直後に以前・今回・メリットの比較表と説明図（合成図、PNGはリリース添付へ配置予定）を置き、更新時の注意と技術詳細の配置を確認しました。README本文のリンク先のガイド（USER_GUIDE.md・BACKUP.md・NOTIFICATION_RECOVERY.md など）はv1.4.2の作業中に更新済みで、移動・廃止したガイドはありません。",
       "sources": [
         "README.md",
         "CHANGELOG.md",
         "docs/development/RELEASE_NOTES.md",
-        "docs/releases/v1.4.1/visual-source.json"
+        "docs/releases/v1.4.2/visual-source.json"
       ]
     }
   }
