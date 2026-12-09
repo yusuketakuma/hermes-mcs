@@ -97,6 +97,18 @@ def _reservation_sched(ledger):
             or type(value['n']) is not int or not 0 <= value['n'] < 2**63 - 1
             for key, value in entries.items()):
         raise ValueError('semantic_scheduler_invalid')
+    holds = sched.get('input_holds', {})
+    if (not isinstance(holds, dict) or any(
+            not isinstance(key, str) or not key.isascii() or not key.isdigit()
+            or len(key) > 19 or str(int(key)) != key or int(key) >= 2**63
+            or not isinstance(value, dict) or set(value) != {'p', 'd', 't', 'n'}
+            or not isinstance(value['p'], str) or len(value['p']) != 64
+            or not isinstance(value['d'], str) or len(value['d']) != 64
+            or type(value['t']) not in (int, float)
+            or not math.isfinite(value['t']) or not 0 <= value['t'] < 1e12
+            or type(value['n']) is not int or not 0 <= value['n'] < 2**63 - 1
+            for key, value in holds.items())):
+        raise ValueError('semantic_scheduler_invalid')
     cursors = sched.get('payload_hold_cursors', {})
     if (not isinstance(cursors, dict) or any(
             key not in ('combined', 'realtime', 'backlog')
