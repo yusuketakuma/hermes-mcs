@@ -196,7 +196,7 @@ class CloudInferenceUnit:
         purpose = purpose or ("patient_context" if route == "patient_context" else "backlog")
         raw_cfg = copy.deepcopy(cfg)
 
-        def pinned(live):
+        def pinned(live, inference=True):
             # A pinned unit (cloud_profile_contract.route_contract) sends only under its own contract:
             # the settings, key and selection come from resolve_contract alone, never from
             # whichever provider the configuration prefers now.
@@ -207,7 +207,9 @@ class CloudInferenceUnit:
                 loss = cloud_request_guard.terminal_loss_code(
                     live, root=HOME, provider=pin_provider, settings=state.settings,
                     key_present=bool(state.key))
-                if loss is not None:
+                # Terminal loss ends new sends, but a paid result that already
+                # arrived is still judged by scope and saved.
+                if loss is not None and inference:
                     refuse("pre_send", loss)
                     raise CloudFallback("cloud_send_blocked")
                 raise CloudObservationIncomplete(f"cloud_contract_{state.state}")
@@ -330,7 +332,7 @@ class CloudInferenceUnit:
                     self._denial_proven = True
                     raise CloudFallback('cloud_unit_changed')
                 if pin is not None:
-                    now, live_key, chosen = pinned(live)
+                    now, live_key, chosen = pinned(live, inference=inference)
                 else:
                     now = resolve_cloud_settings(live)
                     chosen, errors = cloud_profile_contract.resolve_runtime_profile(
@@ -344,7 +346,9 @@ class CloudInferenceUnit:
                 loss = cloud_request_guard.terminal_loss_code(
                     live, root=HOME, provider=self.selection.get('provider'), settings=now,
                     key_present=bool(live_key))
-                if loss is not None:
+                # Terminal loss ends new sends (and their retries), but a paid
+                # result that already arrived is still judged by scope, not the clock.
+                if loss is not None and inference:
                     refuse('pre_send', loss)
                     raise CloudFallback('cloud_send_blocked')
                 if not live_key:
