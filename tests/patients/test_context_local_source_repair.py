@@ -114,6 +114,9 @@ def test_a_failed_source_is_repaired_locally_with_the_cloud_off_and_adopted(
     _local_model(monkeypatch, runtime, [_REPAIR_HOME, _REPAIR_BED])
     _cloud_off(monkeypatch, cloud, reason)
     _run(runtime, lambda: _scan(led).get('accepted_candidate_ref'), role=role)
+    # Adoption and the overview are separate units: the audit turn may finish the repair in lane C,
+    # then lane A publishes the overview of the adopted scan.
+    _run(runtime, lambda: readiness.context_view_input(led.db, 1, cfg=CFG), role=role)
     assert (len(source_repair['sent']), len(led.artifacts('cloud_usage_reserve')), len(cloud[0])) == (sent, reserves, scans)
     assert _local_header(led)['phase'] == 'ready'
     parts = _rows(led, state.SOURCE_REPAIR_CANDIDATE)
