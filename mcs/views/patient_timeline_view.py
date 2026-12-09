@@ -2,9 +2,9 @@
 from datetime import datetime
 import hashlib
 import math
-import sqlite3
 
 from mcs_util import html_to_text
+from patient_read_scope import read_snapshot
 
 _EVENT_KEYS = ("measured_on", "observed_on", "onset", "last_confirmed_on")
 _TIMELINE_CONTEXT = frozenset(("living", "adl", "care_level", "care_services", "services_provided",
@@ -82,9 +82,7 @@ def care_events(db, project_id, *, cfg=None) -> dict:
     from clinical_care_detail import care_detail_service
     from care_event_timeline import intervention_states
 
-    db.execute("SAVEPOINT care_event_view")
-    changes = db.total_changes
-    try:
+    with read_snapshot(db, "care_event_view", "patient_context_read_changed"):
         projected = collect(db, project_id, cfg=cfg)
         items = []
         speaker_links = {}
@@ -160,15 +158,4 @@ def care_events(db, project_id, *, cfg=None) -> dict:
         result = {"view": "care_events", "items": items, "coverage": projected["coverage"],
                   "order_basis": "event_day_then_posting_time",
                   "intervention_states": intervention_states(items, projected["coverage"])}
-        if db.total_changes != changes:
-            raise RuntimeError("patient_context_read_changed")
-    except BaseException:
-        try:
-            db.execute("ROLLBACK TO care_event_view")
-            db.execute("RELEASE care_event_view")
-        except sqlite3.Error:
-            pass
-        raise
-    else:
-        db.execute("RELEASE care_event_view")
-        return result
+    return result

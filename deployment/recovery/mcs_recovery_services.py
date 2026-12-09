@@ -107,6 +107,19 @@ def _bootstrap_agent(label, plist):
     return r is not None and r.returncode == 0
 
 
+def _wait_stopped(label, until):
+    """Standalone copy of update_services._wait_stopped (this file runs
+    outside the repo under the install-verified recovery_python — keep
+    the semantics in sync): wait out temporary launchctl print failures;
+    only a confirmed stop counts. An unknown answer at the deadline
+    fails closed."""
+    while time.monotonic() < until:
+        if _agent_pid(label, unknown=-1) is None:
+            break
+        time.sleep(0.5)
+    return _agent_pid(label, unknown=-1) is None
+
+
 def _restart_drainers(bounce=True):
     """Release the update hold before launching replacement workers.
 
@@ -143,12 +156,7 @@ def _restart_drainers(bounce=True):
     if bounce:
         for label in mcs_recovery_core.RESIDENT_LABELS:
             _launchctl(["bootout", f"gui/{os.getuid()}/{label}"])
-            deadline = time.monotonic() + 15
-            while time.monotonic() < deadline:
-                if _agent_pid(label, unknown=-1) in (None, -1):
-                    break
-                time.sleep(0.5)
-            if _agent_pid(label, unknown=-1) is not None:
+            if not _wait_stopped(label, time.monotonic() + 15):
                 problems.append(label)
         if problems:
             return problems

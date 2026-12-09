@@ -18,6 +18,7 @@ import mcs_queries as context_queries
 import patient_context_projection as context_state
 import patient_context_quality_receipts
 import patient_context_refresh_state
+from patient_read_scope import read_snapshot
 
 
 def _source_scope(value):
@@ -135,7 +136,6 @@ def _scan_read_binding(sources, route, cfg, *, signed=None):
 @contextmanager
 def _scan_read_owner(db, pid):
     """Own lexical read-only proofs, retaining distinct pinned and runtime contracts."""
-    db.execute("SAVEPOINT context_read_scans")
     active, proofs = [True], {}
     changes = db.total_changes
 
@@ -154,23 +154,12 @@ def _scan_read_owner(db, pid):
             proofs[key] = (db, pid, binding, code, version, changes, active, scans)
         return proofs[key]
 
-    try:
-        yield proof_for
-        if db.total_changes != changes:
-            raise RuntimeError("patient_context_read_changed")
-    except BaseException:
-        active[0] = False
-        proofs.clear()
+    with read_snapshot(db, "context_read_scans", "patient_context_read_changed"):
         try:
-            db.execute("ROLLBACK TO context_read_scans")
-            db.execute("RELEASE context_read_scans")
-        except sqlite3.Error:
-            pass  # SQLite can already have unwound its savepoints on interruption.
-        raise
-    else:
-        active[0] = False
-        proofs.clear()
-        db.execute("RELEASE context_read_scans")
+            yield proof_for
+        finally:
+            active[0] = False
+            proofs.clear()
 
 
 def _scans_from_read(db, pid, sources, route, cfg, proof):
