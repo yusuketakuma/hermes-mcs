@@ -1007,7 +1007,7 @@ def test_layout10_late_reply_attachment_uses_the_reply_card_not_the_root(led, tm
     assert _dispatch(led, _intent(led, payload={"message_ids": [100, 101]}), SLACK)["dispatched"]
     layouts = {row["card_id"]: row["layout"] for row in
                led.db.execute("SELECT card_id,layout FROM notification_cards")}
-    assert sorted(layouts.values()) == [10, 10]
+    assert sorted(layouts.values()) == [notify_cards.REPLY_LAYOUT, notify_cards.REPLY_LAYOUT]
     path = tmp_path / "synthetic-reply-file"
     path.write_bytes(b"synthetic reply file")
     sha256 = hashlib.sha256(path.read_bytes()).hexdigest()

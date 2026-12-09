@@ -497,7 +497,7 @@ def test_rx_period_block_lists_open_ends_by_date(led):
     # the heading and filter follow the detector's horizon (expiry_ahead_days, default 3)
     block = text.split("■ 処方期限の記録（3日以内・期限後）\n", 1)[1].split("\n■", 1)[0]
     assert block.splitlines()[:2] == ["・09/29 project 2（2日経過）", "・10/04 project 1（あと3日）"]
-    assert "原記録で確認" in block and "project 3" not in block and "project 4" not in block
+    assert "原記録確認" in block and "project 3" not in block and "project 4" not in block
 
 
 @pytest.mark.parametrize("signals_notify", [False, True])
