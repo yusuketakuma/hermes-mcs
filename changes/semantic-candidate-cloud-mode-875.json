@@ -1,7 +1,7 @@
 {
   "category": "fixed",
   "title": "クラウドの mode を切り替えるだけで意味解析の承認が無効になる問題を修正",
-  "summary": "意味解析のクラウド経路を計画している設定で、cloud_llm の mode を切り替えても、クラウドのキーを登録・削除しても、意味解析の候補の指紋（candidate_fingerprint）は変わらなくなります。これまでは mode を off から on に戻すだけで承認済みの評価証拠と一致しなくなり、設定検査の semantic_fact_source_evidence_mismatch で意味解析が legacy・off に戻っていました。モデル・プロファイル・provider の選び方を変えたときは、これまでどおり承認のやり直しが要ります。",
+  "summary": "意味解析のクラウド経路を計画している設定で、cloud_llm の mode を切り替えても、意味解析の候補の指紋（candidate_fingerprint）は変わらなくなります。指紋の計算はキーの有無を読みません。これまでは mode を off から on に戻すだけで承認済みの評価証拠と一致しなくなり、設定検査の semantic_fact_source_evidence_mismatch で意味解析が legacy・off に戻っていました。モデル・プロファイル・provider の選び方を変えたときは、これまでどおり承認のやり直しが要ります。",
   "upgrade": "設定の変更は不要です。Hermes gateway（standalone では MCS の常駐処理）の再起動後に有効になります。指紋の作り方と、指紋の対象のコード（semantic_candidate.py・cloud_profile_contract.py）が変わるため、既存の承認は更新後に1回だけ一致しなくなります。semantic.fact_source が canonical の環境では、現行の評価手順で評価証拠を作り直して承認し直してください。それまで意味解析は legacy・off として止まります。shadow の環境では方針の指紋（policy_fingerprint）が変わるため、保存済みの意味解析結果と品質確認の合格（PASS）記録は現行として再利用されず、確認し直しが要ります。legacy（既定）では再確認は不要です。一度確認すれば、以後は mode を切り替えても再確認は要りません。",
   "details": [
     "指紋から外した値: クラウドの mode、患者範囲（project_ids・exclude_project_ids）、費用上限、semantic_backlog_until の日時、キーの有無、施設確認の記録。指紋を作るときにキーと施設確認の記録を読まなくなります。",
