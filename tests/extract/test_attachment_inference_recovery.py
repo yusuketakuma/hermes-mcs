@@ -1,5 +1,6 @@
 """Synthetic OCR inference retains paid answers and local evidence across refusals."""
 import json
+import time
 
 import pytest
 
@@ -51,6 +52,43 @@ def test_paid_response_survives_config_unavailable_and_recovers_without_resend(p
     assert len(cloud_calls) == len(local_calls) == 1
     assert _financial(ledger) == financial
     assert worker.current(ledger.db, 1, key, cfg=cfg)['ready'] is True
+
+
+def test_missing_key_replaces_settled_paid_page_with_local_result(page_store, monkeypatch):
+    """LP4: key removal ends an owned attachment page instead of holding it forever."""
+    ledger, cfg, key, local_calls, cloud_calls, _ = page_store
+    assert run(ledger, cfg, 'local')['done'] == 1
+    local = _local(ledger, key)
+    cfg['cloud_llm']['mode'] = 'on'
+
+    def config():
+        return {} if cloud_calls else cfg
+
+    monkeypatch.setattr(cloud_inference, 'load_config', config)
+    monkeypatch.setattr(worker, 'load_config', config)
+    with legacy_cloud_routes():
+        first = run(ledger, cfg, 'cloud')
+    assert first['done'] == 0 and first['deferred'] == 1
+    assert len(cloud_calls) == len(ledger.artifacts('cloud_usage_reserve')) == 1
+    assert len(ledger.artifacts('cloud_usage_result')) == 1
+    assert worker.current(ledger.db, 1, key, cfg=cfg)['ready'] is False
+
+    monkeypatch.setattr(cloud_inference, 'load_config', lambda: cfg)
+    monkeypatch.setattr(worker, 'load_config', lambda: cfg)
+    monkeypatch.setattr(cloud_policy, 'api_key', lambda *args: None)
+    monkeypatch.setattr(cloud_policy, 'private_env_problem', lambda *args: 'key_missing')
+    import mcs_ocr
+    second = mcs_ocr._reconcile_terminal_cloud_loss(ledger, cfg, time.monotonic() + 300)
+    if second is not None and not second['done'] and not second['deferred']:
+        second = mcs_ocr._reconcile_terminal_cloud_loss(ledger, cfg, time.monotonic() + 300)
+    assert second is not None and second['deferred'] == 1 and len(cloud_calls) == 1
+    disposition, = ledger.artifacts('cloud_usage_disposition')
+    meta = json.loads(disposition['meta'])
+    assert (meta['disposition'], meta['supersede_reason']) == ('superseded_local', 'cloud_lost')
+    current = worker.current(ledger.db, 1, key, cfg=cfg)
+    assert current['ready'] is True and current['stage'] == 'local'
+    assert _local(ledger, key) == local and len(local_calls) == 1
+    assert run(ledger, cfg, 'cloud')['done'] == 0 and len(cloud_calls) == 1
 
 
 def test_parent_source_change_during_http_settles_cost_but_rejects_adoption(page_store, monkeypatch):

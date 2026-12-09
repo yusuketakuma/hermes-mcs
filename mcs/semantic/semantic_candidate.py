@@ -255,22 +255,6 @@ def loaded_source_contract():
     return dict(_LOADED_SOURCES)
 
 
-def _cloud_contract(cfg):
-    """The semantic cloud send contract: each provider's model and profiles, or None
-    while the configuration plans no semantic cloud route.
-
-    The mode, the keys, the facility review and the project scope only decide
-    whether a unit goes to the cloud, so switching them keeps an approval; a
-    changed model, profile or provider choice asks for a new one. Identity must
-    agree outside the worker; only route_open may send."""
-    import cloud_policy
-    import cloud_profile_contract
-    cfg = cfg if isinstance(cfg, dict) else {}
-    if not cloud_policy.semantic_planned(cfg):
-        return None
-    return cloud_profile_contract.configured_contract(cfg, route="semantic_backlog")
-
-
 # Extract settings that only select which work runs, never how a fact is read.
 # Leaving them out of the fingerprint narrows when an owner-approved promotion
 # stays valid (owner question O-11), so it is NOT active: on approval, the
@@ -327,7 +311,6 @@ def _fingerprint(cfg: dict, omitted_extract: tuple) -> str:
         'extract': extraction,
         'vital_urgency': extract_validation.vital_threshold_policy(cfg),
         'local_llm': cfg.get('local_llm', {}),
-        'cloud_llm': _cloud_contract(cfg),
     })
 
 

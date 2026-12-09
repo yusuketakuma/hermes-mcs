@@ -8,6 +8,7 @@ import cloud_inference
 import cloud_policy
 import cloud_profile_contract
 import cloud_request_guard
+import cloud_usage_record
 import semantic_transport as transport
 from semantic_cloud_testkit import cloud as cloud, direct as direct, rows as rows
 from test_cloud_response_recovery import legacy_cloud_routes
@@ -44,7 +45,9 @@ def _chat(led, cfg, job, prompt, local_fallback):
         with transport.backlog_inference(led, cfg, job, time.monotonic() + 120, lambda: True, direct,
                                          local_fallback=local_fallback) as chat:
             transport.set_inference_target(2)
-            return chat(prompt)
+            # A closed route with no cloud owner hands the job to the processor's
+            # ordinary local function rather than building a cloud transport.
+            return local_fallback(prompt) if chat is None else chat(prompt)
 
 
 def test_stale_missing_member_request_is_replaced_locally_once(cloud):
@@ -66,6 +69,64 @@ def test_stale_missing_member_request_is_replaced_locally_once(cloud):
     assert json.loads(_chat(led, cfg, job, 'synthetic member prompt', fallback)) == {'facts': []}
     assert len(local) == 2 and not calls and len(_dispositions(led)) == 1
     assert len(rows(led, 'cloud_usage_reserve')) == 1 and not rows(led, 'cloud_usage_result')
+
+
+def test_missing_key_replaces_settled_member_request_locally(cloud, monkeypatch):
+    """LP4 reproduction inverted: an owned member no longer waits forever after key removal."""
+    led, cfg, job, calls = cloud
+    _member_targets(led, job)
+    reservation = _member_reservation(led, cfg, job, 'synthetic member prompt')
+    cloud_usage_record.record_result(led, reservation, {
+        'model': reservation['model'], 'request_fp': reservation['request_fp'],
+        'usage': {'input_tokens': 10, 'output_tokens': 2}, 'http_class': 'http_200',
+        'request_id': 'req_synthetic', 'error_kind': None})
+    monkeypatch.setattr(cloud_policy, 'api_key', lambda *args: None)
+    monkeypatch.setattr(cloud_policy, 'private_env_problem', lambda *args: 'key_missing')
+    local = []
+
+    def fallback(prompt, timeout=None):
+        local.append(prompt)
+        return '{"facts": []}'
+
+    assert json.loads(_chat(led, cfg, job, 'synthetic member prompt', fallback)) == {'facts': []}
+    assert local == ['synthetic member prompt'] and not calls
+    assert [(row['reservation_id'], row['disposition'], row['supersede_reason']) for row in _dispositions(led)] == [
+        (reservation['reservation_id'], 'superseded_local', 'cloud_lost')]
+
+
+def test_expired_period_replaces_settled_member_request_locally(cloud):
+    """LP4: an expired cloud period ends an owned member instead of holding it forever."""
+    led, cfg, job, calls = cloud
+    _member_targets(led, job)
+    reservation = _member_reservation(led, cfg, job, 'synthetic member prompt')
+    cloud_usage_record.record_result(led, reservation, {
+        'model': reservation['model'], 'request_fp': reservation['request_fp'],
+        'usage': {'input_tokens': 10, 'output_tokens': 2}, 'http_class': 'http_200',
+        'request_id': 'req_synthetic', 'error_kind': None})
+    cfg['cloud_llm']['until'] = '2000-01-01T00:00:00+00:00'
+    local = []
+
+    def fallback(prompt, timeout=None):
+        local.append(prompt)
+        return '{"facts": []}'
+
+    assert json.loads(_chat(led, cfg, job, 'synthetic member prompt', fallback)) == {'facts': []}
+    assert local == ['synthetic member prompt'] and not calls
+    assert [(row['reservation_id'], row['disposition'], row['supersede_reason']) for row in _dispositions(led)] == [
+        (reservation['reservation_id'], 'superseded_local', 'cloud_lost')]
+
+
+def test_missing_key_keeps_young_missing_member_request_held(cloud, monkeypatch):
+    """LP4: only an unknown paid result continues to hold after the cloud is terminally lost."""
+    led, cfg, job, calls = cloud
+    _member_targets(led, job)
+    _member_reservation(led, cfg, job, 'synthetic member prompt')
+    monkeypatch.setattr(cloud_policy, 'api_key', lambda *args: None)
+    monkeypatch.setattr(cloud_policy, 'private_env_problem', lambda *args: 'key_missing')
+    local = []
+    with pytest.raises(transport.runtime.LLMNotSent, match='cloud_unit_unresolved'):
+        _chat(led, cfg, job, 'synthetic member prompt', lambda p, timeout=None: local.append(p))
+    assert not local and not calls and not _dispositions(led)
 
 
 def test_young_missing_member_request_still_holds(cloud):

@@ -37,29 +37,25 @@ def test_window_changes_do_not_change_received_input_generation(until):
     assert semantic_runtime.config_generation(changed) != semantic_runtime.config_generation(cfg)
 
 
-def test_cloud_contract_is_stable_across_worker_context_and_window_expiry(monkeypatch):
+def test_cloud_send_window_never_changes_candidate_fingerprint(monkeypatch):
     cfg = {"cloud_llm": {"mode": "on", "project_ids": [1]}}
-    assert semantic_candidate._cloud_contract(cfg) is None
-    assert not cloud_policy.semantic_planned(cloud_policy.cloud_config(cfg)[0])
+    before = semantic_candidate.candidate_fingerprint(cfg)
     _open_window(cfg)
     clock = [cloud_policy.until_epoch("2998-12-31T23:59:59+09:00")]
     monkeypatch.setattr(cloud_policy, "time", SimpleNamespace(time=lambda: clock[0]))
-    monkeypatch.setattr(cloud_policy, "provider_key", lambda *a, **kw: "synthetic-key")
     monkeypatch.delenv(cloud_policy.BACKLOG_WORKER_ENV, raising=False)
-    first = semantic_candidate._cloud_contract(cfg)
-    assert first is not None
     assert not cloud_policy.route_open("semantic_backlog", cfg)
+    assert semantic_candidate.candidate_fingerprint(cfg) == before
     monkeypatch.setenv(cloud_policy.BACKLOG_WORKER_ENV, "1")
     assert cloud_policy.route_open("semantic_backlog", cfg)
-    assert semantic_candidate._cloud_contract(cfg) == first
+    assert semantic_candidate.candidate_fingerprint(cfg) == before
     clock[0] += 1
     assert not cloud_policy.route_open("semantic_backlog", cfg)
-    assert semantic_candidate._cloud_contract(cfg) == first
     cfg["cloud_llm"]["semantic_backlog_until"] = None
     assert not cloud_policy.route_open("semantic_backlog", cfg)
-    assert semantic_candidate._cloud_contract(cfg) == first
+    assert semantic_candidate.candidate_fingerprint(cfg) == before
     del cfg["cloud_llm"]["semantic_backlog_until"]
-    assert semantic_candidate._cloud_contract(cfg) is None
+    assert semantic_candidate.candidate_fingerprint(cfg) == before
 
 
 def test_cloud_selection_requires_worker_and_live_window(cloud, monkeypatch):

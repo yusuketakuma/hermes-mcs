@@ -20,7 +20,7 @@ from inference_version import (CURRENT_VERSION, is_current,
 import semantic_runtime as runtime
 from semantic_policy import (JOB_KIND, QC_JOB_KIND, KIND_AUDIT, KIND_CANDIDATE,
                              KIND_FACT_PROJ, KIND_FACTS, KIND_FACTS_V2, KIND_REPAIR,
-                             KIND_SUMMARY, primary_verdicts_consumed, runtime_config, local_judge)
+                             KIND_SUMMARY, primary_verdicts_consumed)
 import semantic_notice
 
 from semantic_reprocess import (
@@ -780,8 +780,6 @@ def _cloud_selection_memory_guard(fn):
 def _select_cloud_due(ledger, lane, kinds, qc_active, max_jobs, long_defers=None, *,
                       excluded=(), turns=None, held_after=None, deadline=None, isolated=False):
     """Choose active patients and their newest activity before archived cloud work."""
-    import cloud_inference
-    import cloud_policy
     global _cloud_selection_progress
     if deadline is not None and time.monotonic() >= deadline:
         raise _CloudSelectionIncomplete('deadline')
@@ -818,19 +816,16 @@ def _select_cloud_due(ledger, lane, kinds, qc_active, max_jobs, long_defers=None
         except OSError as error:
             raise _CloudSelectionIncomplete('reader_unavailable') from error
     cfg = load_config()
-    settings = cloud_inference.resolve_cloud_settings(cfg)
-    if (lane != "backlog" or settings["mode"] != "on" or "semantic_backlog" not in settings["routes"]
-            or not cloud_policy.route_open("semantic_backlog", settings)
-            or not cloud_policy.selected_key()):
+    admission = semantic_transport.cloud_lane_admission(cfg, lane=lane)
+    if not admission.open:
+        # The cloud-only lane selects nothing while its shared admission is
+        # closed. A local judgment is local-model work in particular: this
+        # lane must not substitute another judge or consume the job as
+        # unavailable.
         _cloud_selection_progress = None
         return [], [], [], [], {"turn": None}
-    semantic_settings = runtime_config(cfg)[0]
-    if local_judge(semantic_settings):
-        # A local judgment is local-model work. The cloud-only lane must not
-        # substitute another judge or consume the job as unavailable; the
-        # local lane owns it when the local model is admitted there.
-        _cloud_selection_progress = None
-        return [], [], [], [], {"turn": None}
+    settings = admission.settings
+    semantic_settings = admission.semantic
     semantic_scope = semantic_settings["project_ids"]
     # Caller-owned transactions may include uncommitted rows. Never retain a
     # cursor derived from them beyond this invocation.

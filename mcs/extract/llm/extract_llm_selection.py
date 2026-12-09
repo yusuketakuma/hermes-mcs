@@ -237,7 +237,7 @@ def _selection_sql(db, order: str, adm_sql: str, fresh: bool | None = None,
                    archived: bool | None = None, rehold: bool | None = None,
                    prioritize_patients: bool = False, bounded: bool = True,
                    cloud_followup: bool = False, include_projection: bool = True,
-                   include_protected_holds: bool = True) -> str:
+                   include_protected_holds: bool = True, terminal_cloud_loss: bool = False) -> str:
     """run_pending's due-row selection.
 
     Retry state is read through correlated subqueries instead of a
@@ -263,7 +263,8 @@ def _selection_sql(db, order: str, adm_sql: str, fresh: bool | None = None,
                           " AND COALESCE(p.is_archived,0)!=0)")
     priority = patient_priority.activity_order_sql('m.project_id') + ', ' if prioritize_patients else ''
     pending = pending_pred(db, include_projection=include_projection,
-                           include_protected_holds=include_protected_holds)
+                           include_protected_holds=include_protected_holds,
+                           include_cloud_followup=terminal_cloud_loss)
     if cloud_followup:
         # A sealed (v4-adopted) source still needs its required cloud pass:
         # the sealed-source fence lives on the write side, not on selection.
@@ -281,7 +282,8 @@ def _selection_sql(db, order: str, adm_sql: str, fresh: bool | None = None,
     return f"""
       SELECT m.message_id, m.project_id, {inference_dependency_loss.SOURCE_BINDING_COLUMNS},
              ({_qc_flagged_sql()}) AS qc_src,
-             ({_qc_cloud_followup_sql() if cloud_followup else _qc_followup_sql()}) AS qc_cloud,
+             ({_qc_cloud_followup_sql() if cloud_followup
+               else _qc_followup_sql(include_open=terminal_cloud_loss)}) AS qc_cloud,
              ({_thin_pending_sql(db)}) AS thin_src,
              ({_human_flagged_sql()}) AS human_src,
              COALESCE((SELECT MAX(COALESCE(json_extract(e.meta,'$.attempts'),0))
@@ -680,7 +682,7 @@ def _select_pending(ledger, limit: int, admitted_ids: set | None,
                     oldest_first: bool, *, archived_first: bool = False,
                     fair_oldest: bool = False, prioritize_patients: bool = False,
                     cloud_only: bool = False, deadline: float | None = None,
-                    exclude_ids=None, approved_first: bool = False,
+                    terminal_cloud_loss: bool = False, exclude_ids=None, approved_first: bool = False,
                     approved_fill: bool = False,
                     approved_adm_ids=_INHERIT_ADM) -> tuple[list, int | None]:
     deadline = deadline if cloud_only else None
@@ -717,6 +719,7 @@ def _select_pending(ledger, limit: int, admitted_ids: set | None,
                 archived_first=archived_first, fair_oldest=fair_oldest,
                 prioritize_patients=prioritize_patients, cloud_only=cloud_only,
                 receipt_check=receipt_check, deadline=deadline,
+                terminal_cloud_loss=terminal_cloud_loss,
                 approved_first=approved_first, approved_fill=approved_fill,
                 approved_adm_ids=approved_adm_ids,
                 **({"exclude_ids": exclude_ids} if exclude_ids else {}))
@@ -763,9 +766,22 @@ def _admission_sql(admitted_ids) -> tuple[str, list]:
     return " AND m.message_id IN (SELECT value FROM json_each(?))", [json.dumps(sorted(admitted_ids))]
 
 
+def _terminal_loss_rows_exist(db) -> bool:
+    """Whether any extraction reservation exists for the terminal-loss scan to end.
+
+    Keyless local-only installations are permanently in terminal loss; without
+    this gate every extraction selection would still pay for the cloud-unit
+    handoff subqueries even though there is no cloud unit they could end."""
+    return db.execute("""SELECT 1 FROM artifacts
+        WHERE kind='cloud_usage_reserve' AND message_id IS NOT NULL
+          AND COALESCE(CASE WHEN json_valid(meta) THEN json_extract(meta,'$.route') END,
+                       'reextract')='reextract' LIMIT 1""").fetchone() is not None
+
+
 def selectable_pending(ledger, *, admitted_ids: set | None = None,
                        shard: tuple[int, int] | None = None,
-                       notified_since: float | None = None) -> bool:
+                       notified_since: float | None = None,
+                       terminal_cloud_loss: bool = False) -> bool:
     """Whether run_pending's local walk could select a row now.
 
     Runs the selection's own query (``_selection_sql``: eligibility, admission,
@@ -779,7 +795,10 @@ def selectable_pending(ledger, *, admitted_ids: set | None = None,
         adm_sql += " AND m.notified_at >= ?"
         adm_params = [*adm_params, notified_since]
     now = time.time()
-    return ledger.db.execute(_selection_sql(ledger.db, "DESC", adm_sql), (
+    if terminal_cloud_loss:
+        terminal_cloud_loss = _terminal_loss_rows_exist(ledger.db)
+    return ledger.db.execute(_selection_sql(ledger.db, "DESC", adm_sql,
+                                            terminal_cloud_loss=terminal_cloud_loss), (
         *adm_params,
         shard[1] if shard else None,
         shard[1] if shard else 1,
@@ -792,7 +811,7 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
                          oldest_first: bool, *, archived_first: bool = False,
                          fair_oldest: bool = False, prioritize_patients: bool = False,
                          cloud_only: bool = False, receipt_check=None,
-                         deadline: float | None = None, exclude_ids=None,
+                         deadline: float | None = None, terminal_cloud_loss: bool = False, exclude_ids=None,
                          approved_first: bool = False,
                          approved_fill: bool = False,
                          approved_adm_ids=_INHERIT_ADM) -> tuple[list, int | None]:
@@ -875,6 +894,8 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
     # time.time(), so it is compared against the same Python clock —
     # never SQLite's unixepoch(), which can disagree with it.
     now = time.time()
+    if terminal_cloud_loss:
+        terminal_cloud_loss = _terminal_loss_rows_exist(ledger.db)
     # Every approved local rebuild (active, adopted or lapsed and held) stays off the cloud
     # follow-up: an approval never hands its unit back to the cloud. The local
     # walk uses the same set to lift approved units out of backlog order.
@@ -893,6 +914,7 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
         cursor = ledger.db.execute(_selection_sql(ledger.db, order, sql + scope,
                                                fresh, archived, rehold, bounded=not cloud_only,
                                                prioritize_patients=prioritize_patients, cloud_followup=cloud_only,
+                                               terminal_cloud_loss=terminal_cloud_loss,
                                                include_projection=include_projection,
                                                include_protected_holds=include_protected_holds), (
             *params, *scope_params,

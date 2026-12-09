@@ -33,9 +33,9 @@ def test_init_heals_nondict_semantic(monkeypatch, tmp_path):
     assert cfg["signals"] == {"notify": True}
 
 
-def test_init_project_ids_without_mode_narrow_the_key_default(monkeypatch, tmp_path):
-    """--project-ids alone must reach config: with a key and no semantic block
-    the runtime default is every project."""
+def test_init_project_ids_without_mode_narrow_the_default(monkeypatch, tmp_path):
+    """--project-ids alone must reach config: without them, an omitted mode
+    covers every project."""
     import semantic_policy
     _init_env(monkeypatch, tmp_path, {"mcs_login_id": "u1", "notify_target": "local"})
     monkeypatch.setattr(mcs_setup.sys, "argv",

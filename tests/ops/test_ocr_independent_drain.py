@@ -44,6 +44,18 @@ def job(tmp_path, monkeypatch):
     return state
 
 
+def test_drain_reconciles_terminal_cloud_loss_before_local_work(job, monkeypatch):
+    calls = []
+
+    def reconcile(*args):
+        calls.append(args)
+        return None
+
+    monkeypatch.setattr(mcs_ocr, '_reconcile_terminal_cloud_loss', reconcile)
+    assert mcs_ocr.run(CFG).get('reason') is None
+    assert len(calls) == 1
+
+
 def test_drain_is_local_first_and_finishes_multiple_units_with_one_publication(job, monkeypatch):
     events = []
     local = iter([1, 1, 1, 1, 1, 0, 0])

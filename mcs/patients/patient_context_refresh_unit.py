@@ -530,18 +530,16 @@ class _Unit:
         return cloud_request_guard.unit_reserved(self.ledger, route="patient_context", project_id=self.pid,
             message_id=mid, unit_key=unit_key, source_sig=self.unit_sig(), sent_only=True)
 
-    def cloud_stop(self, stop, progress, history):
+    def cloud_stop(self, stop, progress, history, *, cloud_requested=True):
         """Classify one ``(stage, code)`` stop: the verdict, its bounded code and whether local
         work may replace paid requests. An unnamed stop holds, which is the earlier path.
 
         ``progress`` (cloud work for the current input) decides between waiting and the other
         verdicts; ``history`` (any paid request of the unit key) is what there is to replace."""
-        import cloud_send_admission
-        stage, code = stop if stop is not None else ("pre_send", "unknown")
-        code = code if code in cloud_send_admission.REFUSAL_CODES else "unknown"
-        verdict = cloud_send_admission.classify_refusal(stage, code, progress=progress)
+        import cloud_request_guard
         # Before a send, only a unit key the cloud was asked for has anything to replace.
-        return verdict, code, verdict == "local" and (history or stage != "pre_send")
+        return cloud_request_guard.classify_unit_stop(stop, progress=progress, history=history,
+                                                      cloud_requested=cloud_requested)
 
     def cloud_off(self, progress, history, *, pinned=False):
         """Classify the stop of a unit the cloud is not attempted for: a source that already
@@ -551,17 +549,14 @@ class _Unit:
         for this patient, nothing would come back, whatever the cloud did for the patient
         before: such a unit keeps the earlier local path, and a local-only installation never
         waits."""
-        verdict, code, replace = self.cloud_stop(("pre_send", "local_pinned" if pinned else self.off_reason),
-                                                 progress, history)
         # ``progress`` does not enter this rule. The route's provider is part of every unit's
         # input, so without one no cloud cursor is loaded and no request the cloud route made
         # belongs to the current input. A shadow comparison is the exception: it also runs
         # without a route provider, and its request carries the same input a later pass has
         # with the cloud off. That answer was only ever compared, so nothing would come back
-        # for such a unit either, and it holds like the rest.
-        if verdict == "defer" and not self.cloud_requested:
-            verdict = "hold"
-        return verdict, code, replace
+        # for such a unit either; the shared judgment holds it rather than waits.
+        return self.cloud_stop(("pre_send", "local_pinned" if pinned else self.off_reason),
+                               progress, history, cloud_requested=self.cloud_requested)
 
     def cloud_wait(self):
         """Defer a new overview before it claims a generation slot when the cloud stopped for

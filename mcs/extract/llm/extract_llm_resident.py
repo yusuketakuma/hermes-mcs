@@ -20,6 +20,7 @@ import cloud_backlog
 import cloud_backlog_codes
 import cloud_backlog_pool
 import cloud_inference
+import cloud_request_guard
 import extract_validation
 import local_llm
 from ledger import Ledger, LedgerReader
@@ -264,9 +265,14 @@ class _ContextScanShare:
 def _extraction_pending(ledger, *, recent_only: bool, admitted_ids=None, shard=None) -> bool:
     """Whether run_pending could select extraction work now (``selectable_pending``);
     ``recent_only`` limits it to the new-arrival priority window."""
+    try:
+        terminal_loss = cloud_request_guard.terminal_loss_code(load_config()) is not None
+    except Exception:
+        terminal_loss = False
     return selectable_pending(
         ledger, admitted_ids=admitted_ids, shard=shard,
-        notified_since=time.time() - _ARRIVAL_CARRY_S if recent_only else None)
+        notified_since=time.time() - _ARRIVAL_CARRY_S if recent_only else None,
+        terminal_cloud_loss=terminal_loss)
 
 
 def _semantic_pending(ledger, *, due_only: bool, include_qc: bool = False,

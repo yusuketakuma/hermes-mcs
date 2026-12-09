@@ -367,7 +367,8 @@ def _has_kind(kind: str, alias: str, project: bool = False) -> str:
 
 
 def pending_pred(db, *, include_thin: bool = True, version: int | None = None,
-                 include_projection: bool = True, include_protected_holds: bool = True) -> str:
+                 include_projection: bool = True, include_protected_holds: bool = True,
+                 include_cloud_followup: bool = False) -> str:
     """Shared body-current extraction and quality-retry eligibility.
 
     Evaluated per stored message, so the JSON-heavy subqueries sit behind
@@ -398,6 +399,18 @@ def pending_pred(db, *, include_thin: bool = True, version: int | None = None,
     thin = f"EXISTS ({_thin_pending_sql(db, version=version)})" if include_thin else "0"
     projection = (f"(NOT {_has_kind(V4_PROJECTION_KIND, 'v0', project=True)}"
                   f" OR {current_v4_id()} IS NULL)") if include_projection else "1=1"
+    upgrade_gate = (f"(NOT {_has_kind(UPGRADE_KIND, 'u0', project=True)}"
+                    f" OR NOT EXISTS ({_hold_sql(version=version, include_protected=include_protected_holds)}))")
+    # Only an existing reservation is a cloud unit LP4 may end. The shared
+    # second attempt itself may run locally without one; this arm exists only
+    # to reach an open cloud attempt's replacement guard.
+    cloud_owned = """EXISTS (SELECT 1 FROM artifacts cr
+        WHERE cr.kind='cloud_usage_reserve'
+          AND cr.message_id=m.message_id AND cr.project_id=m.project_id
+          AND COALESCE(CASE WHEN json_valid(cr.meta) THEN json_extract(cr.meta,'$.route') END,
+                       'reextract')='reextract')"""
+    cloud_followup = (f"OR (({_qc_followup_sql(version=version, include_open=True)}) IS NOT NULL AND {cloud_owned} AND {upgrade_gate})"
+                      if include_cloud_followup else "")
     return f"""{ELIGIBLE_MESSAGE}
         AND {projection}
         AND (((NOT EXISTS (SELECT 1 FROM artifacts a
@@ -409,8 +422,8 @@ def pending_pred(db, *, include_thin: bool = True, version: int | None = None,
              OR {thin})
         AND (NOT EXISTS ({_qc_fixed_sql(version=version)})
              OR EXISTS ({_qc_followup_sql(val="1", version=version)}))
-        AND (NOT {_has_kind(UPGRADE_KIND, 'u0', project=True)}
-             OR NOT EXISTS ({_hold_sql(version=version, include_protected=include_protected_holds)})))
+        AND {upgrade_gate})
+             {cloud_followup}
              OR ({_has_kind(EXTRACT_FEEDBACK_KIND, 'h0')}
                  AND EXISTS ({_human_flagged_sql(val="1", version=version)})))"""
 
@@ -592,7 +605,9 @@ def _qc_attempt_superseded(ledger, r) -> bool:
 def qc_second_terminal_sql(msg: str = "m", src: str = "qf.artifact_id") -> str:
     """Whether the body's QC second cloud attempt already reached its terminal evidence.
 
-    A closed record is terminal whatever its outcome. An open record is
+    A closed record is terminal whatever its outcome, except a close that only
+    records replacement by local work: that close is the handoff to the shared
+    second attempt, not evidence that the extraction finished. An open record is
     terminal too when it cannot resume this extraction at the current source
     revision (missing/unreadable binding included); only the matching open
     attempt is still unfinished. Records without a readable ``purpose`` never
@@ -603,6 +618,7 @@ def qc_second_terminal_sql(msg: str = "m", src: str = "qf.artifact_id") -> str:
           AND (ca.project_id IS NULL OR ca.project_id={msg}.project_id)
           AND json_extract({content},'$.purpose')='qc'
           AND json_extract({content},'$.hash')={msg}.content_hash
+          AND COALESCE(json_extract({content},'$.superseded_local'),0)!=1
           AND (json_extract({content},'$.state')='closed'
                OR NOT COALESCE(json_extract({content},'$.state')='open'
                        AND json_type({content},'$.source_artifact_id')='integer'
@@ -612,8 +628,12 @@ def qc_second_terminal_sql(msg: str = "m", src: str = "qf.artifact_id") -> str:
 
 
 def qc_second_open_sql(msg: str = "m", src: str = "qf.artifact_id") -> str:
-    """Whether the body's QC second cloud attempt is still open for this extraction and revision."""
+    """Whether the body's QC second cloud attempt is still open for this extraction and revision.
+
+    Attempt records are append-only, so a close row of the same body ends the
+    matching open row rather than editing it."""
     content = json_or_null("ca.content")
+    closed = json_or_null("cc.content")
     return f"""EXISTS (SELECT 1 FROM artifacts ca
         WHERE ca.kind='{CLOUD_ATTEMPT_KIND}' AND ca.message_id={msg}.message_id
           AND (ca.project_id IS NULL OR ca.project_id={msg}.project_id)
@@ -623,7 +643,13 @@ def qc_second_open_sql(msg: str = "m", src: str = "qf.artifact_id") -> str:
           AND json_type({content},'$.source_artifact_id')='integer'
           AND json_extract({content},'$.source_artifact_id')={src}
           AND json_type({content},'$.revision')='integer'
-          AND json_extract({content},'$.revision')={source_revision_sql(msg)})"""
+          AND json_extract({content},'$.revision')={source_revision_sql(msg)}
+          AND NOT EXISTS (SELECT 1 FROM artifacts cc
+              WHERE cc.kind='{CLOUD_ATTEMPT_KIND}' AND cc.message_id={msg}.message_id
+                AND (cc.project_id IS NULL OR cc.project_id={msg}.project_id)
+                AND json_extract({closed},'$.purpose')='qc'
+                AND json_extract({closed},'$.hash')={msg}.content_hash
+                AND json_extract({closed},'$.state')='closed'))"""
 
 
 def _qc_followup_pred(src: str = "qf.artifact_id", *, include_open: bool = True) -> str:
@@ -634,17 +660,19 @@ def _qc_followup_pred(src: str = "qf.artifact_id", *, include_open: bool = True)
           AND NOT {qc_second_terminal_sql(src=src)}{open_clause}"""
 
 
-def _qc_followup_sql(val: str = "qf.artifact_id", *, version: int | None = None) -> str:
+def _qc_followup_sql(val: str = "qf.artifact_id", *, version: int | None = None,
+                     include_open: bool = False) -> str:
     """Scalar subquery: the current extraction its newest audit still flags after the first QC re-extract.
 
     The second attempt is common work: either processing lane may perform it.
     It starts while no terminal evidence of the body's QC cloud attempt exists;
     a plain cloud send of the body does not consume this free local-capable
     attempt. A source not yet re-audited is not flagged, and an attempt-2
-    marker ends the sequence."""
+    marker ends the sequence. ``include_open`` only names an open cloud attempt;
+    it is for the terminal-loss replacement path, never for ordinary local takeover."""
     return f"""SELECT {val} FROM artifacts qf
         WHERE qf.artifact_id=({_qc_flagged_sql(version=version)})
-          AND {_qc_followup_pred(include_open=False)}"""
+          AND {_qc_followup_pred(include_open=include_open)}"""
 
 
 def _qc_cloud_followup_sql(val: str = "qf.artifact_id", *, version: int | None = None) -> str:

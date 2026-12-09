@@ -13,6 +13,7 @@ import writer_lock
 import cloud_client
 import cloud_backlog_codes
 import cloud_inference
+import cloud_request_guard
 import extract_schema
 import extract_validation
 import extract_quality
@@ -286,6 +287,11 @@ def run_pending(ledger, limit: int = 20, budget_s: float = 180,
     if carry:
         return _settle_retained_pass(ledger, carry, per_write_lock=per_write_lock,
                                      write_wait_s=write_wait_s, deadline=deadline)
+    try:
+        terminal_cloud_loss = bool(allow_cloud and not cloud_only
+                                   and cloud_request_guard.terminal_loss_code(load_config()) is not None)
+    except Exception:
+        terminal_cloud_loss = False
     return _ExtractPass(
         ledger, deadline, limit=limit, admitted_ids=admitted_ids,
         per_write_lock=per_write_lock, workers=workers, shard=shard,
@@ -293,6 +299,7 @@ def run_pending(ledger, limit: int = 20, budget_s: float = 180,
         write_wait_s=write_wait_s, carry=carry, archived_first=archived_first,
         fair_oldest=fair_oldest, allow_cloud=allow_cloud, background=background,
         cloud_only=cloud_only, prioritize_patients=prioritize_patients,
+        terminal_cloud_loss=terminal_cloud_loss,
         run_lock_fd=run_lock_fd, approved_first=approved_first,
         approved_fill=approved_fill, approved_adm_ids=approved_adm_ids,
         lock_deadline=lock_deadline).run()
@@ -337,7 +344,7 @@ class _ExtractPass:
     def __init__(self, ledger, deadline, *, limit, admitted_ids, per_write_lock, workers, shard,
                  oldest_first, batch_k, vital_policy, write_wait_s, carry, archived_first,
                  fair_oldest, allow_cloud, background, cloud_only, prioritize_patients,
-                 run_lock_fd, approved_first, approved_fill, approved_adm_ids, lock_deadline):
+                 terminal_cloud_loss, run_lock_fd, approved_first, approved_fill, approved_adm_ids, lock_deadline):
         self.ledger = ledger
         self.deadline = deadline
         self.lock_deadline = lock_deadline
@@ -357,6 +364,7 @@ class _ExtractPass:
         self.background = background
         self.cloud_only = cloud_only
         self.prioritize_patients = prioritize_patients
+        self.terminal_cloud_loss = terminal_cloud_loss
         self.run_lock_fd = run_lock_fd
         self.approved_first = approved_first
         self.approved_fill = approved_fill
@@ -397,6 +405,7 @@ class _ExtractPass:
                 archived_first=self.archived_first,
                 fair_oldest=self.fair_oldest, cloud_only=self.cloud_only,
                 prioritize_patients=self.prioritize_patients,
+                terminal_cloud_loss=self.terminal_cloud_loss,
                 approved_first=self.approved_first,
                 approved_fill=self.approved_fill,
                 approved_adm_ids=self.approved_adm_ids,
@@ -514,8 +523,8 @@ class _ExtractPass:
             candidates, extra_fresh = _select_pending(
                 self.ledger, self.limit, self.admitted_ids, self.shard, self.oldest_first,
                 archived_first=self.archived_first, fair_oldest=self.fair_oldest,
-                prioritize_patients=self.prioritize_patients, exclude_ids=seen,
-                approved_first=self.approved_first, approved_fill=self.approved_fill,
+                prioritize_patients=self.prioritize_patients, terminal_cloud_loss=self.terminal_cloud_loss,
+                exclude_ids=seen, approved_first=self.approved_first, approved_fill=self.approved_fill,
                 approved_adm_ids=self.approved_adm_ids)
             if not candidates:
                 break
@@ -751,6 +760,19 @@ class _ExtractPass:
                     provider.discard()
                 # An unknown send keeps its source/backend claim; only a known outcome can fall back.
                 r["_cloud_failed"] = provider.possibly_sent
+                replaced = (str(error) == "cloud_send_blocked"
+                            and cloud_inference.supersede_refused(provider))
+                refusal = getattr(provider, "refusal", None)
+                terminal_loss = (type(refusal) is tuple and len(refusal) == 2
+                                 and refusal[1] in cloud_request_guard.TERMINAL_LOSS_CODES)
+                if terminal_loss and r.get("_cloud_owned") and not replaced:
+                    _CALL_NOTES.defer_reason = "cloud_unit_unresolved"
+                    return _DEFERRED
+                if replaced and r.get("qc_cloud"):
+                    # The paid cloud attempt is over even though the local lane
+                    # still has to produce the replacement extraction.
+                    self._owner_call(lambda: _close_cloud_attempt(
+                        self.ledger, r, superseded_local=True))
                 unresolved = getattr(provider, 'unresolved', provider.possibly_sent)
                 if self.cloud_only or unresolved or (str(error) == "cloud_send_blocked" and (saved or chunks_out)):
                     _CALL_NOTES.defer_reason = "cloud_unit_unresolved" if unresolved else "cloud_fallback"

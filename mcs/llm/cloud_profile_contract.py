@@ -281,8 +281,10 @@ def resolve_contract(cfg, pin, *, route, purpose, root=None, ledger=None, wait=T
     if pinned_errors and not cap_missing:
         return judged("gone", "contract_invalid")
     if not key:
-        absent = cloud_policy.private_env_problem(provider_registry.PROVIDER_MODULES[provider].KEY_ENV, root) == "key_missing"
-        return judged("gone" if absent else "waiting", "key_missing" if absent else "key_unverified")
+        import cloud_request_guard
+        problem = cloud_policy.private_env_problem(provider_registry.PROVIDER_MODULES[provider].KEY_ENV, root)
+        absent = problem in cloud_request_guard.TERMINAL_KEY_LOSS_CODES
+        return judged("gone" if absent else "waiting", problem if absent else "key_unverified")
     import external_transfer
     review = external_transfer.status(root)
     if not external_transfer.service_allowed(review, provider):
