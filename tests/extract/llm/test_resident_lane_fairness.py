@@ -347,10 +347,11 @@ def test_context_backlog_probes_read_real_extraction_and_semantic_rows(tmp_path,
         _job(db, next_try=time.time() + 3600)
         assert module._semantic_pending(db, due_only=True) is False
         assert module._semantic_pending(db, due_only=False) is True
-        assert module._lane2_context_eligible(db, **nothing) is False
+        assert module._lane2_context_eligible(db, **nothing) is True
         db.db.execute("UPDATE fetch_jobs SET next_try=0 WHERE kind='semantic'")
         assert module._semantic_pending(db, due_only=True) is True
         assert module._context_priority_pending(db, **nothing) is True
+        assert module._lane2_context_eligible(db, **nothing) is False
         db.db.execute("DELETE FROM fetch_jobs")
         _job(db, next_try=0, payload={
             "eligible": True, "notification_free": True, "reprocess_only": True})

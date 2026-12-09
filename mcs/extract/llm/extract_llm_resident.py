@@ -334,7 +334,7 @@ def _context_priority_pending(ledger, **selection) -> bool:
 
 def _lane2_context_eligible(ledger, **selection) -> bool:
     """Lane 2 scans only after both semantic jobs it can advance and extraction backlog are empty."""
-    return _probe(ledger, lambda: not (_semantic_pending(ledger, due_only=False,
+    return _probe(ledger, lambda: not (_semantic_pending(ledger, due_only=True,
                                                          include_qc=True,
                                                          ignore_waiting_qc=True)
                                        or _extraction_pending(ledger, recent_only=False, **selection)))
