@@ -98,9 +98,9 @@ def parse_scope(text) -> dict | str:
                 ids = [int(v) for v in num.split(",")
                        if v.isascii() and v.isdigit()]
             except ValueError:
-                return f"患者の指定が不正です（患者IDは数字で指定してください）: {tok[:40]}"
+                return f"患者指定が不正（患者IDは数字）: {tok[:40]}"
             if not ids or len(ids) != len(num.split(",")):
-                return f"患者の指定が不正です（患者IDは数字で指定してください）: {tok[:40]}"
+                return f"患者指定が不正（患者IDは数字）: {tok[:40]}"
             out["projects"] += ids
         elif key in ("days", "日数") and num.isascii() and num.isdigit():
             try:
@@ -108,12 +108,12 @@ def parse_scope(text) -> dict | str:
             except ValueError:
                 days = 0
             if not 1 <= days <= MAX_DAYS:
-                return f"絞込みを解釈できません: {tok[:40]}（{SCOPE_HELP}）"
+                return f"絞込み不明: {tok[:40]}（{SCOPE_HELP}）"
             out["days"] = days
         else:
-            return f"絞込みを解釈できません: {tok[:40]}（{SCOPE_HELP}）"
+            return f"絞込み不明: {tok[:40]}（{SCOPE_HELP}）"
     if len(out["homecare"]) > 1:
-        return "facility・unit・homeの指定は1つだけにしてください。"
+        return "facility・unit・homeは1つだけ。"
     return out
 
 
@@ -137,7 +137,7 @@ def _scope_label(flt, name, meta=None) -> str:
     if meta.get("homecare_state") == "missing":
         label += "（在宅台帳なし）"
     elif meta.get("homecare_state") == "unreadable":
-        label += "（在宅台帳を読めません）"
+        label += "（在宅台帳不明）"
     elif meta.get("unlinked_mcs"):
         label += f"（範囲未確認 {meta['unlinked_mcs']}件）"
     return label
@@ -265,7 +265,7 @@ def _ago(seconds) -> str:
 def _observed(meta) -> str:
     return (f"観測 {datetime.fromtimestamp(meta['reactions_observed_at'], JST):%m-%d %H:%M}"
             if meta["reactions"] is not None else
-            "スタンプ記録を読み取れません" if meta["reactions_status"] == "invalid"
+            "スタンプ記録不明" if meta["reactions_status"] == "invalid"
             else "スタンプ" + ACQUISITION_STATES["not_fetched"])
 
 
@@ -278,7 +278,7 @@ def _own_unreacted(db, until, ok, room, self_id) -> list:
     """本人のroot投稿で他者の反応が観測されていないもの。未取得・不正は別に数える。"""
     found = followup_queue.own_unreacted_rows(db, until, ok, self_id)
     if found["self_id_missing"]:
-        return ["本人の送信者IDが不明のため判定していません。"]
+        return ["本人ID不明のため未判定。"]
     rows = [(f"・{room(r['project_id'])} "
              f"{_ago(until - r['posted_at_ts'])}・{_observed(r['metadata'])}",
              {r["project_id"]}) for r in found["rows"]]
@@ -292,7 +292,7 @@ def _response_state_text(state) -> str:
     reply, stamp = state
     reply_text = {"reply_present": "あり", "reply_unknown": "判定不可（本人ID・時刻不明）",
                   "reply_absent": "観測なし"}[reply]
-    stamp_text = {"reaction_invalid": "記録を読み取れません", "reaction_failed": "再" + ACQUISITION_STATES["fetch_failed"],
+    stamp_text = {"reaction_invalid": "記録不明", "reaction_failed": "再" + ACQUISITION_STATES["fetch_failed"],
                   "reaction_missing": ACQUISITION_STATES["not_fetched"], "reaction_present": "あり",
                   "reaction_absent": "観測なし"}[stamp]
     stamp_text = "本人スタンプ" + stamp_text
@@ -313,7 +313,7 @@ def _addressed_unanswered(db, until, ok, room, self_id, signals_on,
     for r in found["rows"]:
         state = "本人ID不明" if self_id is None else _response_state_text(r["state"])
         if r["kind"] == "signal":
-            text = f"・{room(r['project_id'])} 薬剤師宛の依頼に返信の記録なし・{state}"
+            text = f"・{room(r['project_id'])} 薬剤師宛の依頼に返信記録なし・{state}"
         else:
             target = {"station": "自事業所宛", "staff": "自事業所の職員宛"}.get(
                 r.get("addressed_kind"), "自分宛")
@@ -323,9 +323,9 @@ def _addressed_unanswered(db, until, ok, room, self_id, signals_on,
     rows = [(t, {pid}) for pid, t in rows]
     notes = []
     if self_id is None:
-        notes.append("本人の送信者IDが不明のため本人宛と返信は判定していません。"
+        notes.append("本人ID不明のため本人宛・返信は未判定。"
                      if found.get("own_identity_known") else
-                     "本人の送信者IDが不明のためメンションは判定していません。")
+                     "本人ID不明のためメンションは未判定。")
     if found.get("station_own"):
         notes.append(f"自事業所宛: {found['station_own']}投稿")
     if found.get("station_other"):
@@ -466,7 +466,7 @@ def build(db, cfg, since: float, until: float, flt=None, *,
             " 🚨" + structured_view.urgency_qc_suffix(db, m)
             if u == "llm" else " 🚨"), {p})
         for p, m, u in urgent], fold=True)
-    section(f"自分宛で返信の記録なし（直近{OWN_POST_DAYS}日）",
+    section(f"自分宛返信記録なし（直近{OWN_POST_DAYS}日）",
             _addressed_unanswered(db, until, ok, room, self_id, signals_on,
                                   archived, latest=latest), fold=True)
 
@@ -586,7 +586,7 @@ def _rx_period_lines(latest, ok, room, archived, today, ahead) -> list:
     if len(ends) > MAX_LIST:
         lines.append(f"  他{len(ends) - MAX_LIST}件")
     if lines:
-        lines.append("※ 抽出した期間表現の終了日です。処方の継続・切れは原記録で確認してください")
+        lines.append("※ 期間表現の終了日。処方継続・切れは原記録確認")
     return lines
 
 
@@ -597,7 +597,7 @@ def _nonzero(parts) -> str:
 
 def _stamp_gaps(unfetched, invalid) -> str:
     return "・".join(t for t, n in ((f"スタンプ{ACQUISITION_STATES['not_fetched']} {unfetched}投稿", unfetched),
-                                    (f"スタンプ記録を読み取れない {invalid}投稿", invalid)) if n)
+                                    (f"スタンプ記録不明 {invalid}投稿", invalid)) if n)
 
 
 _JOB_JA = {"extract_claim": "抽出準備", "extract_qc": "抽出監査",
@@ -647,7 +647,7 @@ def view(db, cfg, scope_text, *, name=None, allowed=None, now=None,
     staff = _staff_details_for_actor(actor) if flt["mine"] else None
     effective_name = " ".join(str(name or "").split()) or (staff[1] if staff else "")
     if flt["mine"] and not effective_name:
-        return {"error": "担当で絞るには名前が必要です。名前欄に入力してください。"}
+        return {"error": "担当絞込みには名前が必要。"}
     now = time.time() if now is None else now
     shown: set = set()
     parts = build(db, cfg, now - flt["days"] * DAY_S, now, flt, names=names,

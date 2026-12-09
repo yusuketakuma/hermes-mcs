@@ -150,11 +150,13 @@ DISPATCH_GROUP_LIMIT = 10  # the ordinary flush window, without a new configurat
 # in tiers (notify_card_identity.TIERED_LAYOUT).
 # Layouts 10 and 11 keep those faces and part the confirmed output from what
 # remains to check in the original (notify_card_identity.SUMMARY_CLARITY_LAYOUT).
+# Layouts 12 and 13 keep those faces and use concise Japanese wording
+# (notify_card_identity.CONCISE_LAYOUT).
 # CARD_LAYOUT is the newest layout this code can write; rollback checks the
 # stored layout on the DB selected by the updater's schema/backup contract.
-CARD_LAYOUT = 11
-REPLY_LAYOUT = 10             # reply-card threads and patient history
-FACE_LAYOUT = 11              # every card that is not a reply-card thread
+CARD_LAYOUT = 13
+REPLY_LAYOUT = 12             # reply-card threads and patient history
+FACE_LAYOUT = 13              # every card that is not a reply-card thread
 
 
 # ---------- cards / renders ----------

@@ -15,7 +15,7 @@ from mcs_contract import project_url, valid_group_name, valid_id
 ACTION_FIRST_LAYOUT = 6
 
 
-REPLY_LAYOUTS = frozenset({4, 5, 6, 8, 10})
+REPLY_LAYOUTS = frozenset({4, 5, 6, 8, 10, 12})
 
 
 # Layout 7 is the face-card counterpart of 6 (LINE WORKS, Discord without
@@ -35,6 +35,11 @@ TIERED_LAYOUT = 8
 # the confirmed output with a rule line; their section label, counted bare-event rows,
 # and duplicate 要点 wording are render-time wording only. Earlier cards keep their wording.
 SUMMARY_CLARITY_LAYOUT = 10
+
+
+# Layouts 12 and 13 keep the clarity faces and use concise Japanese wording
+# in newly written cards. Earlier cards keep their wording and fingerprints.
+CONCISE_LAYOUT = 12
 
 
 def reply_layout(layout) -> bool:

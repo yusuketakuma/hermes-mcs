@@ -135,14 +135,39 @@ def test_legacy_content_fp_migrates_only_when_delivery_presentation_changes(led,
 def test_layout_one_card_keeps_legacy_face_and_new_cards_use_layout_two(led):
     _delivered_card(led)
     card = _card(led)
-    # Reply cards use layout eight; ordinary faces use the newest layout nine.
-    assert card["layout"] == notify_cards.FACE_LAYOUT == 11
-    assert notify_cards.CARD_LAYOUT == 11 and notify_cards.REPLY_LAYOUT == 10
+    # Reply cards use layout twelve; ordinary faces use the newest layout thirteen.
+    assert card["layout"] == notify_cards.FACE_LAYOUT == 13
+    assert notify_cards.CARD_LAYOUT == 13 and notify_cards.REPLY_LAYOUT == 12
     new = notify_cards.card_content(led.db, card)
     legacy = notify_cards.card_content(led.db, {**card, "layout": 1})
     assert " · 起点 " in legacy["containers"][0]["text"]
     assert " · 起点 " not in new["containers"][0]["text"]
     assert notify_render.content_fingerprint(legacy) != notify_render.content_fingerprint(new)
+
+
+def test_concise_layout_uses_short_check_wording_and_older_layout_is_unchanged(led):
+    _seed_thread(led, mids=(100,))
+    led.db.execute("UPDATE messages SET body_text=? WHERE message_id=100",
+                   ("合成です。受診かもしれません。",))
+    led.db.commit()
+    _llm_extract(led, 100, {"event_records": [
+        {"kind": "exam", "evidence": "受診かもしれません", "unverified": True}]})
+    _dispatch(led, _intent(led, payload={"message_ids": [100]}))
+    card = _card(led)
+    assert card["layout"] == notify_cards.FACE_LAYOUT == 13
+    concise = "\n".join(part["text"] for part in notify_cards.card_content(led.db, card)["containers"]
+                        if part.get("type") == "text")
+    legacy = "\n".join(part["text"] for part in notify_cards.card_content(led.db, {**card, "layout": 11})["containers"]
+                       if part.get("type") == "text")
+    assert "🔎 要確認 1件" in concise
+    assert "本文で確認が必要" not in concise
+    assert "🔎 本文で確認が必要 1件" in legacy
+    assert "🔎 要確認" not in legacy
+    legacy_card = {**card, "layout": 11}
+    legacy_content = notify_cards.card_content(led.db, legacy_card)
+    legacy_card["content_fp"] = notify_cards._presentation_fp(legacy_card, legacy_content)
+    assert notify_cards._presentation_fp(
+        legacy_card, notify_cards.card_content(led.db, legacy_card)) == legacy_card["content_fp"]
 
 
 # 2 ---------------------------------------------------------------------
