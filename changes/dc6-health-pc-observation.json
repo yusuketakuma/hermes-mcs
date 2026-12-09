@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "患者コンテキストの健康観測が大きな走査記録で時間切れになる問題を修正",
+  "summary": "患者コンテキストの健康観測で、大きな走査記録がある環境でも件数・状態・品質状態を観測時間内に数えやすくなりました。数え方と健康記録へ出る項目は変わりません。",
+  "upgrade": "追加の操作は不要です。更新後の常駐処理から適用されます。意味解析の fact_source が shadow・canonical なら承認の再確認が要る（legacy は不要）。",
+  "details": [
+    "走査レーンと品質状態の集計で、必要な固定項目だけを SQL の JSON 抽出へまとめ、同じ大きな JSON を項目ごとに読み直さないようにしました。",
+    "JSON として不正な行はこれまでどおり invalid_rows にだけ数え、レーン・品質状態には入れません。"
+  ],
+  "refs": [
+    "mcs/patients/patient_context_refresh_readiness.py",
+    "tests/patients/test_context_lane_metrics_observation.py"
+  ]
+}

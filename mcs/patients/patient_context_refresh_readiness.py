@@ -763,23 +763,33 @@ def lane_metrics(db) -> dict:
     C = finished scans awaiting audit; split/repair count history scans that
     took the finer plan or passed the one bounded repair. A latest row whose
     content is not a JSON object is counted in ``invalid_rows`` only, never
-    raised and never in a lane or quality count. The caller bounds time."""
-    from patient_context_status import _object, latest_current_pred
+    raised and never in a lane or quality count. The fixed top-level fields
+    are extracted together in SQL instead of rereading each large scan for
+    every field and again for quality counts."""
+    from patient_context_status import latest_current_pred
     lanes = {lane: dict.fromkeys(("length_stop", "unsupported", "other_failure", "split", "repair"), 0)
              for lane in "ABC"}
     invalid_rows = 0
-    valid = _object("a.content")
+    quality = dict.fromkeys(("none", "pending", "deferred", "held", "failed",
+                             "unavailable", "unknown", "budget", "disabled", "other"), 0)
+    valid_object = ("json_valid(a.content) AND "
+                    "substr(ltrim(a.content,char(9)||char(10)||char(13)||' '),1,1)='{'")
     for row in db.execute(
-            "SELECT CASE WHEN a.kind=? THEN 'A' WHEN json_extract(CASE WHEN " + valid + " THEN a.content END,'$.complete') THEN 'C' "
-            "ELSE 'B' END AS lane, json_extract(CASE WHEN " + valid + " THEN a.content END,'$.failure') AS failure, "
-            "SUM(COALESCE(json_extract(CASE WHEN " + valid + " THEN a.content END,'$.split'),0)>0) AS split, "
-            "SUM(COALESCE(json_extract(CASE WHEN " + valid + " THEN a.content END,'$.repairs'),0)>0) AS repair, "
-            "COUNT(*) AS n, SUM(NOT (" + valid + ")) AS invalid "
-            "FROM artifacts a JOIN patients p ON p.project_id=a.project_id "
+            "WITH lane_rows AS MATERIALIZED (SELECT a.kind, CASE WHEN " + valid_object
+            + " THEN json_extract(a.content,'$.complete','$.failure','$.split','$.repairs','$.quality_state')"
+            " END AS fields FROM artifacts a JOIN patients p ON p.project_id=a.project_id "
             "WHERE a.kind IN (?,?) AND COALESCE(p.is_archived,0)=0 AND "
             + current_meta_pred("a.meta", target=patient_context_refresh_state.CURRENT_VERSION)
-            + " AND (a.kind!=? OR " + latest_current_pred() + ") "
-            "GROUP BY 1,2", (patient_context_refresh_state.PROGRESS, patient_context_refresh_state.PROGRESS, patient_context_refresh_state.SCAN, patient_context_refresh_state.SCAN, patient_context_refresh_state.SCAN)):
+            + " AND (a.kind!=? OR " + latest_current_pred() + ")) "
+            "SELECT CASE WHEN kind=? THEN 'A' WHEN json_extract(fields,'$[0]') THEN 'C' ELSE 'B' END AS lane, "
+            "json_extract(fields,'$[1]') AS failure, "
+            "SUM(COALESCE(json_extract(fields,'$[2]'),0)>0) AS split, "
+            "SUM(COALESCE(json_extract(fields,'$[3]'),0)>0) AS repair, "
+            "COUNT(*) AS n, SUM(fields IS NULL) AS invalid, json_extract(fields,'$[4]') AS qs "
+            "FROM lane_rows GROUP BY 1,2,7",
+            (patient_context_refresh_state.PROGRESS, patient_context_refresh_state.SCAN,
+             patient_context_refresh_state.SCAN, patient_context_refresh_state.SCAN,
+             patient_context_refresh_state.PROGRESS)):
         invalid_rows += row[5]
         lane, failure = row[0], row[1]
         if failure:
@@ -787,22 +797,17 @@ def lane_metrics(db) -> dict:
         if lane != "A":
             lanes["B"]["split"] += row[2]
             lanes["B"]["repair"] += row[3]
+            valid_count = row[4] - row[5]
+            if valid_count:
+                raw = row[6]
+                state = raw.partition(":")[0] if type(raw) is str and raw else "none"
+                quality[state if state in quality else "other"] += valid_count
     published = db.execute(
         "SELECT COUNT(*) FROM artifacts a JOIN patients p ON p.project_id=a.project_id "
         "WHERE a.kind IN (?,?) AND COALESCE(p.is_archived,0)=0 AND " + current_meta_pred("a.meta", target=patient_context_refresh_state.CURRENT_VERSION)
         + " AND CASE WHEN json_valid(a.meta) "
         "THEN json_extract(a.meta,'$.published')=1 ELSE 0 END", (patient_context_refresh_state.KIND,
         patient_context_refresh_state.LEGACY_KIND)).fetchone()[0]
-    quality = dict.fromkeys(("none", "pending", "deferred", "held", "failed",
-                             "unavailable", "unknown", "budget", "disabled", "other"), 0)
-    for row in db.execute(
-            "SELECT json_extract(CASE WHEN " + valid + " THEN a.content END,'$.quality_state') AS qs, COUNT(*) "
-            "FROM artifacts a JOIN patients p ON p.project_id=a.project_id "
-            "WHERE a.kind=? AND COALESCE(p.is_archived,0)=0 AND " + latest_current_pred()
-            + " AND " + valid + " GROUP BY 1", (patient_context_refresh_state.SCAN, patient_context_refresh_state.SCAN)):
-        raw = row[0]
-        state = raw.partition(":")[0] if type(raw) is str and raw else "none"
-        quality[state if state in quality else "other"] += row[1]
     return {"lanes": lanes, "quality": quality, "published": published, "invalid_rows": invalid_rows}
 
 
