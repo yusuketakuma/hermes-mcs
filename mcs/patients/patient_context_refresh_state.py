@@ -195,6 +195,7 @@ QUALITY_DETAIL_CODES = frozenset({
     "cloud_off", "repair_profile", "repair_budget", "repair_deadline", "repair_prompt_capacity",
     "repair_dispatch", "repair_evidence_held", "repair_slot_unknown", "repair_deferred",
     "repair_local_wait", "repair_local_capacity", "repair_local_held",
+    "repair_other_spent", "repair_evidence_unresolved", "repair_headerless_work",
     # the save-time check
     "save_proof_unread", "save_proof_changed", "save_policy_changed", "save_receipt_invalid",
     "save_repair_unverified",
