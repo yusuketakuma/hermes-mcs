@@ -719,6 +719,28 @@ def test_bounded_request_logs_one_allowlisted_metric_line(monkeypatch):
     assert "messages" not in row and "prompt" not in row and "content" not in row
 
 
+@pytest.mark.parametrize("finish,logged", [
+    ("length", "length"), ("synthetic-id", None), ("Synthetic_Token.1", None),
+    (["stop"], None), (7, None)])
+def test_bounded_request_logs_only_known_finish_reasons(monkeypatch, finish, logged):
+    """A token-shaped finish_reason the server returns is not a fixed name: only the
+    known finish reasons reach the call record, and an unhashable one never raises."""
+    captured = []
+    monkeypatch.setattr(local_llm, "_emit_call_record", captured.append)
+    payload = _response('{"a": 1}', finish=finish)
+
+    def send(endpoint, method, body, timeout, api_key=None, deadline=None):
+        return 200, {}, json.dumps(payload).encode()
+
+    monkeypatch.setattr(local_llm.bounded_http, "bounded_http_request", send)
+    with local_llm.call_route("extract"):
+        status, _headers, _raw = local_llm.bounded_request(
+            local_llm.ENDPOINT, "POST", {"messages": [{"role": "user", "content": "x"}]}, 5)
+    assert status == 200
+    row, = captured
+    assert row["finish_reason"] == logged
+
+
 def test_bounded_request_logs_transport_failure_and_skips_slot_probe(monkeypatch):
     captured = []
     monkeypatch.setattr(local_llm, "_emit_call_record", captured.append)

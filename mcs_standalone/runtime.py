@@ -928,10 +928,17 @@ async def serve(root, cfg, connector=None, *, restart_provision=None):
             runtime.drain_hold_until: `update` and cmd/cmd_int are never
             interrupted, so while one lives that is the uninterrupted cap.
             The connector and its accepted work then share the common
-            deadline, or CONNECTOR_DRAIN_S once a held child ends past it. Work still running at its bound is abandoned with
+            deadline, or CONNECTOR_DRAIN_S once a held child ends past it. When
+            that child ended before this drain began, closing the restart transport
+            shares the same CONNECTOR_DRAIN_S. Work still running at its bound is abandoned with
             os._exit so the OS frees standalone.lock."""
             started = time.monotonic() if drain_started is None else drain_started
             deadline = started + DRAIN_TOTAL_CAP_S
+            if held_at is not None and held_at > deadline and hold_until(started) <= deadline:
+                # The restart waited for a held child past the common deadline and it has
+                # ended: the transport close starts only now, so it gets the connector's share.
+                deadline = min(time.monotonic() + CONNECTOR_DRAIN_S,
+                               started + UNINTERRUPTED_DRAIN_CAP_S)
             timed_out = False
             runtime.restarting = True
             runtime.native_admission.close()
@@ -942,7 +949,7 @@ async def serve(root, cfg, connector=None, *, restart_provision=None):
                 try:
                     while (not closing.done() or runtime.children or runtime.orphan_candidates
                            or runtime.identity_probe):
-                        hold = hold_until(started)
+                        hold = max(hold_until(started), deadline)
                         if time.monotonic() >= hold:
                             timed_out = True
                             break

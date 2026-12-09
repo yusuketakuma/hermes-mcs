@@ -247,10 +247,23 @@ def complete_eval_at(db):
 
 def _save_eval_state(db, eval_id, state, next_start, ran_types,
                      deferred_types, errors, now, input_fingerprint=None):
+    """Save the per-detector run times and the inputs the detectors reflect.
+
+    ``input_fingerprint`` names the inputs this run evaluated (None for an unscheduled
+    run, which keeps the stored one). A complete run stores it. A partial run (deferred
+    or failed detectors) keeps the stored one when it evaluated the same inputs and
+    drops it otherwise: the detectors that did run no longer reflect the stored inputs,
+    so the next scheduled run evaluates every detector."""
     names = {name for name, _ in DETECTORS}
     ran_at = {name: t for name, t in state["ran_at"].items() if name in names}
     ran_at.update((name, now) for name in ran_types)
-    fingerprint = input_fingerprint if input_fingerprint is not None else state.get("input_fingerprint")
+    previous = state.get("input_fingerprint")
+    if input_fingerprint is None:
+        fingerprint = previous
+    elif deferred_types or errors:
+        fingerprint = previous if input_fingerprint == previous else None
+    else:
+        fingerprint = input_fingerprint
     content = {"v": 1, "at": now, "ran_at": ran_at,
                "next_start": next_start,
                "deferred": deferred_types, "errors": errors}
@@ -459,8 +472,7 @@ def evaluate(ledger, cfg: dict, now: float | None = None,
                            and _signal_tier(sig_cfg, name) != "immediate"), None)
         _save_eval_state(
             ledger.db, eval_id, eval_state, next_start,
-            ran_types, deferred_types, errors, now,
-            input_fingerprint=(input_fingerprint if not deferred_types and not errors else None))
+            ran_types, deferred_types, errors, now, input_fingerprint=input_fingerprint)
         if not deferred_types and not errors:
             signal_list_stats.write_open_counts_tx(
                 ledger.db, cfg, complete_eval_at(ledger.db), now, latest=state_after)

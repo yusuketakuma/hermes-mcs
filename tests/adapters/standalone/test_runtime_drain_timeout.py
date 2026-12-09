@@ -280,6 +280,32 @@ def test_stuck_transport_close_does_not_abandon_a_running_update(host, fake_cloc
     assert 2000 <= at - started_at[0] < 2000 + 2
 
 
+def test_update_that_ends_before_the_drain_begins_closes_without_timeout(
+        host, fake_clock, clock_exit, monkeypatch):
+    """A restart that waited in the main loop for a long update past the common deadline
+    starts the drain only after the update ended: closing the transport and the connector
+    share CONNECTOR_DRAIN_S from then, so a clean close is no connector_drain_timeout."""
+    events, exits = clock_exit
+    host.children["update"] = {"process": object(), "kind": "core"}
+    monkeypatch.setattr(runtime, "Runtime", lambda *a, **k: host)
+    started_at = []
+
+    def tick(*_a, **_k):
+        if not started_at:
+            started_at.append(fake_clock.now)
+        host.restarting = True
+        if fake_clock.now - started_at[0] >= 2000:
+            host.children.pop("update", None)
+        return False
+
+    monkeypatch.setattr(host, "tick", tick)
+    assert asyncio.run(runtime.serve(host.root, host.cfg)) == 0
+    assert exits == []
+    assert "connector_drain_timeout" not in events
+    elapsed = fake_clock.now - started_at[0]
+    assert runtime.DRAIN_TOTAL_CAP_S < 2000 <= elapsed < 2000 + runtime.CONNECTOR_DRAIN_S
+
+
 @pytest.mark.parametrize("platform", ["darwin", "linux"])
 def test_uninterrupted_drain_cap_fits_inside_the_service_stop_timeout(tmp_path, monkeypatch, platform):
     monkeypatch.setattr(service, "helper_path", lambda *a, **k: str(tmp_path / "helper.py"))

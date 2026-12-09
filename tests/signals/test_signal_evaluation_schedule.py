@@ -107,6 +107,43 @@ def test_deferred_tick_keeps_the_previous_fingerprint(led):
     assert set(retried["detectors_ran"]) == ALL
 
 
+def _broken_detector(name):
+    def broken(*args):
+        raise RuntimeError("synthetic detector failure")
+
+    return tuple((stype, broken if stype == name else det)
+                 for stype, det in mcs_signals.DETECTORS)
+
+
+def test_partial_run_under_other_settings_drops_the_stored_fingerprint(led, monkeypatch):
+    """Detectors that ran under settings B no longer reflect settings A: going back to A
+    within 30 minutes must evaluate every detector, not skip them as unchanged."""
+    settings = {"signals": {"self_organizations": ["合成薬局"]}}
+    _scheduled(led, _jst(2026, 9, 21, 12))
+    with monkeypatch.context() as patch:
+        patch.setattr(mcs_signals, "DETECTORS", _broken_detector("rx_request_visibility"))
+        partial = _scheduled(led, _jst(2026, 9, 21, 12, 5), settings)
+    assert partial["input_changed"] is True and partial["errors"]
+
+    back = _scheduled(led, _jst(2026, 9, 21, 12, 10))
+    assert back["input_changed"] is True
+    assert set(back["detectors_ran"]) == ALL
+
+
+def test_partial_run_under_the_same_inputs_keeps_skipping_detectors_not_due(led, monkeypatch):
+    """A failed detector under unchanged inputs leaves the others current: the next tick
+    runs only the detector that is still due."""
+    _scheduled(led, _jst(2026, 9, 21, 12))
+    with monkeypatch.context() as patch:
+        patch.setattr(mcs_signals, "DETECTORS", _broken_detector("rx_request_visibility"))
+        partial = _scheduled(led, _jst(2026, 9, 21, 12, 30))
+    assert partial["input_changed"] is False and partial["errors"]
+
+    later = _scheduled(led, _jst(2026, 9, 21, 12, 35))
+    assert later["input_changed"] is False
+    assert later["detectors_ran"] == ["rx_request_visibility"]
+
+
 def test_settings_archive_and_threshold_changes_re_evaluate(led, monkeypatch):
     _msg(led.db, 1, ts=_jst(2026, 9, 20))
     _scheduled(led, _jst(2026, 9, 21, 12))
