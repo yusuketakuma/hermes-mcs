@@ -91,19 +91,83 @@ def test_empty_repair_first_failed_gate_is_read_only(empty_candidate, where, key
 @pytest.mark.parametrize('case,reason,reserved', [
     ('no_marker', 'marker_missing', True),
     ('no_rows', 'marker_missing', False),
-    ('no_candidate', 'candidate_missing', True),
     ('bad_content', 'candidate_invalid', True),
     ('bad_marker', 'marker_invalid', True),
 ])
 def test_empty_missing_records_preserve_reservation(empty_candidate, case, reason, reserved):
     db, content, meta, marker, _, seed = empty_candidate
     seed(None if case == 'bad_content' else content,
-         None if case in ('no_rows', 'no_candidate') else meta,
+         None if case == 'no_rows' else meta,
          marker_meta=None if case in ('no_rows', 'no_marker') else ([] if case == 'bad_marker' else marker))
     diag = {}
     assert summary._empty_repair_candidate(db, 1, 1, 'fp', 'policy', 'revision', 'assist', [],
                                          reason_out=diag) == (None, reserved)
     assert diag == {'code': 'empty_repair_' + reason}
+
+
+def _redone_pre_audit(db, meta, content, artifact_id, **changes):
+    redone = dict(meta, stage='pre_audit', **changes)
+    redone.pop('repair_artifact_id')
+    db.execute('INSERT INTO artifacts VALUES (?,?,1,1,?,?)',
+               (artifact_id, summary.KIND_CANDIDATE, json.dumps(content), json.dumps(redone)))
+    db.commit()
+
+
+@pytest.mark.parametrize('earlier_pre_audit', [False, True])
+def test_marker_without_its_result_releases_the_target(empty_candidate, earlier_pre_audit):
+    """A repair that left no candidate (an empty or missing result, or a stop after dispatch)
+    reserves nothing: the spent repair stays on its marker and the target is summarized once
+    without a repair, instead of being held for good on an earlier pre-audit candidate."""
+    db, content, meta, _, calls, seed = empty_candidate
+    seed(content, None)
+    if earlier_pre_audit:
+        _redone_pre_audit(db, meta, dict(content, claims=[]), 0)
+    before = db.total_changes
+    diag = {}
+    assert summary._empty_repair_candidate(db, 1, 1, 'fp', 'policy', 'revision', 'assist', [],
+                                         reason_out=diag) == (None, False)
+    assert diag == {'code': 'empty_repair_result_missing'}
+    assert calls == [] and db.total_changes == before
+
+
+@pytest.mark.parametrize('superseded', [False, True])
+def test_markers_own_candidate_is_judged_under_a_later_pre_audit_candidate(empty_candidate, monkeypatch,
+                                                                           superseded):
+    """A pre-audit candidate written after a superseded release does not hold the target on
+    its own binding: the candidate linked to the marker is validated."""
+    db, content, meta, _, calls, seed = empty_candidate
+    seed(content, meta)
+    _redone_pre_audit(db, meta, content, 5)
+    if superseded:
+        monkeypatch.setattr(summary, '_empty_repair_prior', lambda *_: ['synthetic-newer-pair'])
+        monkeypatch.setattr(summary, '_empty_repair_prior_superseded', lambda *_: True)
+    diag = {}
+    result = summary._empty_repair_candidate(db, 1, 1, 'fp', 'policy', 'revision', 'assist', [],
+                                             reason_out=diag)
+    if superseded:
+        assert result == (None, False) and diag == {'code': 'empty_repair_prior_superseded'}
+    else:
+        recovered, reserved = result
+        assert reserved is True and recovered['content'] == content and recovered['meta'] == meta
+        assert diag == {}
+
+
+@pytest.mark.parametrize('bound_to_facts', [True, False])
+def test_fact_rewrite_is_judged_on_the_markers_own_candidate(empty_candidate, monkeypatch, bound_to_facts):
+    """A fact row written after the reservation releases the target only when the marker's
+    own candidate is not bound to the current facts, whatever a later pre-audit candidate holds."""
+    db, content, meta, _, calls, seed = empty_candidate
+    seed(content, meta if bound_to_facts else dict(meta, claim_input_binding='synthetic-earlier-facts'))
+    _redone_pre_audit(db, meta, content, 5, claim_input_binding='synthetic-earlier-facts')
+    monkeypatch.setattr(summary.semantic_store, 'facts_rewritten_after', lambda *_: True)
+    diag = {}
+    result = summary._empty_repair_candidate(db, 1, 1, 'fp', 'policy', 'revision', 'assist', [],
+                                             reason_out=diag, fact_kind='synthetic-facts')
+    if bound_to_facts:
+        recovered, reserved = result
+        assert reserved is True and recovered['content'] == content and diag == {}
+    else:
+        assert result == (None, False) and diag == {'code': 'empty_repair_over_earlier_facts'}
 
 
 def test_empty_recovery_preserves_legacy_tuple_and_does_not_report_failure(empty_candidate):
@@ -303,9 +367,10 @@ def test_unrecoverable_earlier_model_candidate_never_releases_reservation(
         diag = {}
         result = summary._empty_repair_candidate(db, 1, 1, 'fp', 'policy', 'revision', 'assist', [],
                                                  reason_out=diag)
+    # A later pre-audit candidate does not hide the marker's own candidate:
+    # that one is judged, and its own first failed gate keeps the hold.
     assert result == (None, True)
-    expected = 'candidate_binding' if followed_by_pre_audit else reason
-    assert diag == {'code': 'empty_repair_' + expected}
+    assert diag == {'code': 'empty_repair_' + reason}
 
 
 def test_non_dict_earlier_model_candidate_content_stays_held(empty_candidate):
