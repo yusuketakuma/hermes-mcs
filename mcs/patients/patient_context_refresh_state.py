@@ -37,6 +37,12 @@ SCAN = "patient_context_scan_v1"
 CHUNK = "patient_context_scan_chunk_v1"
 
 
+SCAN_RESCAN = "patient_context_scan_rescan_v1"
+
+
+CHUNK_RESCAN = "patient_context_scan_rescan_chunk_v1"
+
+
 PROGRESS = "patient_context_progress_v1"
 
 
@@ -342,9 +348,9 @@ def _published_version(db, pid):
 
 def _artifact_meta(kind, meta, mid):
     meta = {**meta, VERSION_KEY: CURRENT_VERSION}
-    if kind in (SCAN, CHUNK):
+    if kind in (SCAN, CHUNK, SCAN_RESCAN, CHUNK_RESCAN):
         meta.setdefault("source_key", mid if mid is not None else 0)
-    if kind == SCAN:
+    if kind in (SCAN, SCAN_RESCAN):
         meta['backend_slot'] = _digest([meta.get('contract'), meta.get('provider'),
                                         meta.get('source_binding'), _local_producer(meta)])
     return meta
@@ -453,9 +459,74 @@ def _save_source_chunk_tx(ledger, pid, mid, source_key, chunk_span, facts, meta)
     return replacement_ids
 
 
+def _invalidate_rescan_tx(ledger, pid, source_key, *, keep_signal=None, write_count=None):
+    """Retire hidden rescan rows of one source; active scan rows are never touched."""
+    if not ledger.db.in_transaction:
+        raise RuntimeError("patient_context_source_transaction_required")
+    signal_clause = ""
+    params = [SCAN_RESCAN, CHUNK_RESCAN, pid, source_key]
+    if keep_signal is not None:
+        signal_clause = " AND COALESCE(json_extract(meta,'$.rescan_signal_key'),'')<>?"
+        params.append(keep_signal)
+    cur = ledger.db.execute(
+        "UPDATE artifacts SET meta=json_set(meta,'$.invalidated',json('true')) "
+        "WHERE kind IN (?,?) AND project_id=? AND " + current_meta_pred("meta", target=CURRENT_VERSION)
+        + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.source_key') END IS ? "
+        "AND json_extract(meta,'$.invalidated') IS NOT 1" + signal_clause,
+        params)
+    if write_count is not None:
+        if cur.rowcount < 0:
+            raise ValueError("patient_context_source_adoption_changed")
+        write_count[0] += cur.rowcount
+    return cur.rowcount
+
+
+def _save_rescan_chunk_tx(ledger, pid, mid, source_key, chunk_span, facts, meta, rescan_signal_key, *, write_count=None):
+    """Write one hidden rescan unit without touching the active rows of the same unit key."""
+    if not ledger.db.in_transaction:
+        raise RuntimeError("patient_context_source_transaction_required")
+    unit_key = _stored_unit_key(meta, chunk_span)
+    parts = max(1, math.ceil(len(facts) / context_plan.MAX_SOURCE_FACTS))
+    replacement_ids = []
+    for part in range(parts):
+        content = {"chunk_span": chunk_span, "part": part, "parts": parts,
+                   "facts": facts[part * context_plan.MAX_SOURCE_FACTS:(part + 1) * context_plan.MAX_SOURCE_FACTS]}
+        row_meta = _artifact_meta(CHUNK_RESCAN, {**meta, "unit_key": unit_key,
+            "chunk_key": _digest([unit_key, part]), "rescan_signal_key": rescan_signal_key}, mid)
+        mid_value = None if mid == 0 else mid
+        replacement_ids.append(ledger.artifact_add_tx(
+            CHUNK_RESCAN, json.dumps(content, ensure_ascii=False), project_id=pid,
+            message_id=mid_value, model=row_meta.get("model", ""), meta=row_meta))
+    if write_count is not None:
+        write_count[0] += len(replacement_ids)
+    return replacement_ids
+
+
+def _write_rescan_scan_tx(ledger, pid, content, meta, mid, rescan_signal_key, *, write_count=None):
+    """Write the newest hidden rescan checkpoint, invalidating earlier hidden checkpoints of its signal."""
+    if not ledger.db.in_transaction:
+        raise RuntimeError("patient_context_source_transaction_required")
+    row_meta = _artifact_meta(SCAN_RESCAN, {**meta, "rescan_signal_key": rescan_signal_key}, mid)
+    mid_value = None if mid == 0 else mid
+    cur = ledger.db.execute(
+        "UPDATE artifacts SET meta=json_set(meta,'$.invalidated',json('true')) "
+        "WHERE kind=? AND project_id=? AND message_id IS ? AND " + current_meta_pred("meta", target=CURRENT_VERSION)
+        + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.source_key') END IS ? "
+        "AND COALESCE(json_extract(meta,'$.rescan_signal_key'),'')=? "
+        "AND json_extract(meta,'$.invalidated') IS NOT 1",
+        (SCAN_RESCAN, pid, mid_value, row_meta.get("source_key"), rescan_signal_key))
+    artifact_id = ledger.artifact_add_tx(SCAN_RESCAN, json.dumps(content, ensure_ascii=False),
+        project_id=pid, message_id=mid_value, model=row_meta.get("model", ""), meta=row_meta)
+    if write_count is not None:
+        if cur.rowcount < 0:
+            raise ValueError("patient_context_source_adoption_changed")
+        write_count[0] += cur.rowcount + 1
+    return artifact_id
+
+
 def _adoption_artifact_matches(db, artifact_id, kind, pid, mid, content, meta):
     meta = _artifact_meta(kind, meta, mid)
-    mid = None if kind == SCAN and mid == 0 else mid
+    mid = None if kind in (SCAN, SCAN_RESCAN) and mid == 0 else mid
     row = db.execute("SELECT kind=?,project_id=?,message_id IS ?,content=?,model=?,meta=? "
         "FROM artifacts WHERE artifact_id=?", (kind, pid, mid, json.dumps(content, ensure_ascii=False),
         meta.get("model", ""), json.dumps(meta, ensure_ascii=False), artifact_id)).fetchone()
@@ -494,6 +565,11 @@ def _summary_contract():
 def _checks():
     """Retry marker: a contract code change reopens exhausted retries."""
     return _digest([_SCAN_CODE, _SUMMARY_CODE])
+
+
+def _rescan_signal(cfg):
+    """The retry signal of one hidden rescan attempt."""
+    return _digest(["patient-context-rescan/1", _checks(), RETRY_GENERATION, local_llm.resolve(cfg)[1]])
 
 
 def _route(cfg, pid=None):

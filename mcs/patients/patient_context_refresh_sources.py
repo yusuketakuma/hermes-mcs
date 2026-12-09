@@ -447,6 +447,106 @@ def _current_scans_snapshot(db, pid, sources, route, *, cfg=None, check_quality=
     return result
 
 
+def _rescan_signal(meta):
+    value = meta.get("rescan_signal_key")
+    return value if type(value) is str and len(value) == 64 else None
+
+
+def _rescan_sig(db, pid, source_key=None):
+    """Digest live hidden rescan rows so a suspended save notices another worker."""
+    clause, params = "", (patient_context_refresh_state.SCAN_RESCAN,
+                          patient_context_refresh_state.CHUNK_RESCAN, pid)
+    if source_key is not None:
+        clause = " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.source_key') END IS ?"
+        params = (*params, source_key)
+    rows = db.execute("SELECT kind,artifact_id,content,meta FROM artifacts WHERE kind IN (?,?) AND project_id=?"
+        + clause + " AND " + current_meta_pred("meta", target=patient_context_refresh_state.CURRENT_VERSION)
+        + " AND COALESCE(json_extract(CASE WHEN json_valid(meta) THEN meta END,'$.invalidated'),0)=0 "
+        "ORDER BY artifact_id", params).fetchall()
+    return patient_context_refresh_state._digest([[row[0], row[1], row[2], row[3]] for row in rows])
+
+
+def _rescan_chunk_entries(db, pid, source, scan, *, artifact_ids=None):
+    """Live hidden chunk rows bound to one hidden scan, as raw rows."""
+    meta = scan.get("_source_meta") or {}
+    signal = _rescan_signal(meta)
+    if signal is None:
+        return []
+    ids = ""
+    params = [patient_context_refresh_state.CHUNK_RESCAN, pid, context_plan.source_key(source), signal]
+    if artifact_ids is not None:
+        ids = " AND artifact_id IN (" + ",".join("?" for _ in artifact_ids) + ")"
+        params.extend(artifact_ids)
+    rows = db.execute("SELECT artifact_id,content,meta FROM artifacts WHERE kind=? AND project_id=? "
+        "AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.source_key') END IS ? "
+        "AND COALESCE(json_extract(meta,'$.rescan_signal_key'),'')=?" + ids
+        + " AND " + current_meta_pred("meta", target=patient_context_refresh_state.CURRENT_VERSION)
+        + " ORDER BY artifact_id", params).fetchall()
+    out = []
+    for artifact_id, content, raw_meta in rows:
+        row_meta = loads_dict(raw_meta) or {}
+        if (row_meta.get("invalidated") in (None, False, 0)
+                and row_meta.get("source_sig") == context_plan.source_signature(source)
+                and context_artifacts.provenance(row_meta) is not None
+                and _binding(row_meta) == scan.get("_binding")
+                and _source_chunk_marker_matches(row_meta, scan)):
+            out.append((artifact_id, content, row_meta))
+    return out
+
+
+def _rescan_chunks(db, pid, source, scan):
+    """Read hidden rescan chunks in the same validated shape as original chunks."""
+    rows = ((content, meta, artifact_id) for artifact_id, content, meta in
+            _rescan_chunk_entries(db, pid, source, scan))
+    yield from _source_chunk_rows(rows, source, {"contract": scan.get("_source_meta", {}).get("contract")}, scan)
+
+
+def _current_rescan(db, pid, source, active, route, *, signal=None):
+    """The newest live hidden rescan of ``active`` for this source, or None when it no longer matches it."""
+    key = context_plan.source_key(source)
+    rows = db.execute("SELECT artifact_id,content,meta FROM artifacts WHERE kind=? AND project_id=? "
+        "AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.source_key') END IS ? AND "
+        + current_meta_pred("meta", target=patient_context_refresh_state.CURRENT_VERSION)
+        + " AND COALESCE(json_extract(CASE WHEN json_valid(meta) THEN meta END,'$.invalidated'),0)=0 "
+        "ORDER BY artifact_id DESC", (patient_context_refresh_state.SCAN_RESCAN, pid, key)).fetchall()
+    selected = None
+    for artifact_id, raw_doc, raw_meta in rows:
+        doc, meta = loads_dict(raw_doc) or {}, loads_dict(raw_meta) or {}
+        if ((signal is None or _rescan_signal(meta) == signal)
+                and meta.get("source_sig") == context_plan.source_signature(source)
+                and _scan_row_accepts(route, doc, meta)
+                and doc.get("base_chunks_sig") == active.get("_chunks_sig")
+                and patient_context_refresh_state._digest(doc.get("source_occurrence"))
+                    == patient_context_refresh_state._digest(active.get("source_occurrence"))):
+            selected = (artifact_id, doc, meta)
+            break
+    if selected is None:
+        return None
+    artifact_id, doc, meta = selected
+    scan = {**doc, "_artifact_id": artifact_id, "_source_meta": meta, "_binding": _binding(meta)}
+    proofs, units, ranges = [], {}, []
+    for chunk_id, content, row_meta in _rescan_chunk_entries(db, pid, source, scan):
+        proofs.append(patient_context_refresh_state._digest([row_meta.get("chunk_key"), content]))
+        chunk = loads_dict(content) or {}
+        part, count, unit_key = chunk.get("part"), chunk.get("parts"), row_meta.get("unit_key")
+        if (not isinstance(unit_key, str) or type(part) is not int or type(count) is not int
+                or not 0 <= part < count):
+            ranges.append(None)
+            continue
+        unit = units.setdefault(unit_key, {"span": chunk.get("chunk_span"), "count": count, "seen": set(), "valid": True})
+        unit["valid"] &= unit["span"] == chunk.get("chunk_span") and unit["count"] == count and part not in unit["seen"]
+        unit["valid"] &= isinstance(chunk.get("facts"), list) and len(chunk["facts"]) <= context_plan.MAX_SOURCE_FACTS
+        unit["seen"].add(part)
+    for unit in units.values():
+        ranges.append(unit["span"] if unit["valid"] and len(unit["seen"]) == unit["count"] else None)
+    scan["_chunks_sig"] = patient_context_refresh_state._digest(sorted(proofs))
+    if scan.get("audited_chunks_sig") != scan["_chunks_sig"]:
+        scan["audited"] = False
+    if scan.get("complete") and not context_plan.ranges_complete(ranges, source.get("body_length", 0)):
+        scan.update(complete=False, audited=False, held=True, failure="patient_context_chunk_proof_invalid")
+    return scan
+
+
 def _source_quality_state_key(db, pid, cfg, source, chunks_sig, *, unknown=False):
     """Bind a source quality state to the inputs that could change its result.
 
@@ -915,7 +1015,7 @@ def _quality_capture(db, pid, cfg, workday_id, summary, assessment_contract, dis
     return {"identity": identity, "sources": snapshot["sources"], "facts": facts, "state": state}
 
 
-def _source_quality_capture(db, pid, cfg, source_key, assessment, *, route=None, scan_proof=None, candidate_ref=None):
+def _source_quality_capture(db, pid, cfg, source_key, assessment, *, route=None, scan_proof=None, candidate_ref=None, rescan_signal_key=None):
     """Capture one original and its complete accepted chunks in the caller's snapshot."""
     import semantic_audit
     if not db.in_transaction:
@@ -947,6 +1047,8 @@ def _source_quality_capture(db, pid, cfg, source_key, assessment, *, route=None,
     artifact_ids = None
     if scan_proof is None:
         scan = _current_scans(db, pid, sources, route, check_quality=False).get(source_key, {})
+        if rescan_signal_key is not None:
+            scan = _current_rescan(db, pid, source, scan, route, signal=rescan_signal_key) or {}
     else:
         proof_db, proof_pid, proof_sig, proof_route, changes, scan, artifact_ids = scan_proof
         if (proof_db is not db or proof_pid != pid or proof_sig != context_plan.source_signature(source)
@@ -961,7 +1063,9 @@ def _source_quality_capture(db, pid, cfg, source_key, assessment, *, route=None,
         artifact_ids = [part["_artifact_id"] for part in selected]
     facts_by_id = {}
     # Source QA reads the stored facts exactly; no read-time interpretation is added.
-    with closing(_source_chunks(db, pid, source, route, scan, artifact_ids=artifact_ids)) as chunks:
+    chunk_rows = (_rescan_chunks(db, pid, source, scan) if rescan_signal_key is not None
+                  else _source_chunks(db, pid, source, route, scan, artifact_ids=artifact_ids))
+    with closing(chunk_rows) as chunks:
         for chunk in chunks:
             values = chunk.get("facts")
             if not isinstance(values, list) or len(context_plan.validated_source_facts(source, values)) != len(values):
@@ -999,7 +1103,8 @@ def _source_quality_verified(db, pid, source, route, cfg, scan, *, scan_proof=No
         try:
             captured = _source_quality_capture(db, pid, cfg, context_plan.source_key(source),
                                                patient_context_refresh_state._quality_assessment(policy), route=route, scan_proof=scan_proof,
-                                               candidate_ref=scan.get("accepted_candidate_ref"))
+                                               candidate_ref=scan.get("accepted_candidate_ref"),
+                                               rescan_signal_key=_rescan_signal(scan.get("_source_meta") or {}))
             identity = captured["identity"]
             if (context_plan.source_signature(captured["sources"][0]) != context_plan.source_signature(source)
                     or captured["chunks_sig"] != scan.get("_chunks_sig")

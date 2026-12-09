@@ -75,6 +75,37 @@ FIRST_GENERATION = {
 }
 
 
+def test_source_unit_key_and_backend_slot_fixed_values():
+    source_sig = '1' * 64
+    chunk_span = [3, 17]
+    contract = {'version': 'patient-context-nightly/1', 'chunks': 2, 'facts': 2}
+    occurrence = {'source_binding': '2' * 64, 'first_seen': 100.0, 'scope': {'project_id': 1}}
+    cloud = {'backend': 'anthropic', 'model': 'claude-test', 'profile': None}
+    local_meta = {
+        'source_sig': source_sig, 'contract': contract, 'provider': None,
+        'provenance': {'backend': 'local', 'model': 'synthetic', 'profile': None},
+        'source_occurrence': occurrence, 'source_binding': '2' * 64,
+    }
+    cloud_meta = {
+        'source_sig': source_sig, 'contract': contract, 'provider': cloud,
+        'provenance': {'backend': 'anthropic', 'model': 'claude-test', 'profile': None},
+        'source_occurrence': occurrence, 'source_binding': '2' * 64,
+    }
+    fallback_meta = {
+        **local_meta, 'route_provider': cloud, 'local_fallback': True,
+    }
+    assert state._unit_key(source_sig, chunk_span, contract, None, 'synthetic', occurrence) == '101f4693a64fa7bcae4e555eb6528d53bba3ab255f055751aabcaa881df2b063'
+    assert state._unit_key(source_sig, chunk_span, contract, cloud, None, occurrence) == '3626d74cc6f352e3a9a3c8ea3faaa75dd2c2b8444ee9c09529fa3a4d70478fcb'
+    assert state._unit_key(source_sig, chunk_span, contract, cloud, 'synthetic', occurrence) == '910b911a2b0e96f440ea417473fd9ec324ea6e661b1ae348ed27a05c3047ad83'
+    assert state._stored_unit_key(local_meta, chunk_span) == '101f4693a64fa7bcae4e555eb6528d53bba3ab255f055751aabcaa881df2b063'
+    assert state._stored_unit_key(cloud_meta, chunk_span) == '3626d74cc6f352e3a9a3c8ea3faaa75dd2c2b8444ee9c09529fa3a4d70478fcb'
+    assert state._stored_unit_key(fallback_meta, chunk_span) == '910b911a2b0e96f440ea417473fd9ec324ea6e661b1ae348ed27a05c3047ad83'
+    assert state._artifact_meta(state.SCAN, local_meta, 1)['backend_slot'] == '2e79478a2be139670f91c32a2865a8dd803eeed7cd73cf8be5d8cc526f49b33a'
+    assert state._artifact_meta(state.SCAN, cloud_meta, 1)['backend_slot'] == '8c15ad6b3ca0be2e5016271073bbfe3530703eddc3d438416ad9549fd6fc0f3f'
+    assert state._artifact_meta(state.SCAN, fallback_meta, 1)['backend_slot'] == '2e79478a2be139670f91c32a2865a8dd803eeed7cd73cf8be5d8cc526f49b33a'
+    assert state._artifact_meta(state.SCAN_RESCAN, local_meta, 1)['backend_slot'] == '2e79478a2be139670f91c32a2865a8dd803eeed7cd73cf8be5d8cc526f49b33a'
+
+
 def test_contract_code_follows_the_generation_not_the_file_bytes():
     assert state._SCAN_CODE == state._generation_code('scan', state.SCAN_GENERATION)
     assert state._SUMMARY_CODE == state._generation_code('summary', state.SUMMARY_GENERATION)

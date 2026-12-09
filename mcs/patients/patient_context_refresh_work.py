@@ -188,6 +188,17 @@ def _work_overview(u):
                     ledger.db, pid, snapshot["sources"], snapshot["route"], facts, cfg=cfg)}
 
 
+def _new_rescan_checkpoint(active, cfg):
+    """The first hidden checkpoint of a rescan, bound to the active scan it tries to improve."""
+    return {"cursor": 0, "complete": False, "audited": False, "rescan_state": "scanning",
+            "base_chunks_sig": active.get("_chunks_sig"),
+            "base_dropped": patient_context_refresh_sources._scan_dropped(active),
+            "source_occurrence_version": 1, "source_occurrence": active.get("source_occurrence"),
+            "checks": patient_context_refresh_state._checks(),
+            "retry_generation": patient_context_refresh_state.RETRY_GENERATION,
+            "retry_model": patient_context_refresh_state.local_llm.resolve(cfg)[1]}
+
+
 def _work_sources(u):
     """Lanes B/C: choose the first source due for the lane and bind the unit to it, then scan or audit it.
 
@@ -195,35 +206,48 @@ def _work_sources(u):
     ledger, cfg, pid, lane, snapshot, meta = u.ledger, u.cfg, u.pid, u.lane, u.snapshot, u.meta
     scans = patient_context_refresh_sources._current_scans(ledger.db, pid, snapshot["sources"], snapshot["route"], cfg=cfg)
     usable_sources = [candidate for candidate in snapshot["sources"] if context_plan.source_usable(candidate)]
-    def reopened_failure(candidate):
-        stored = scans.get(context_plan.source_key(candidate), {})
-        return bool(stored.get("failure")
-                    and patient_context_refresh_readiness._retry_signal_changed(stored, cfg))
-    # A reopened failure is retried before the patient's never-tried backlog; the
-    # source order inside each of those two groups is unchanged, so new arrivals keep it.
-    ordered = sorted(usable_sources, key=lambda candidate: 0 if reopened_failure(candidate) else 1)
-    for candidate in ordered:
-        stored = scans.get(context_plan.source_key(candidate), {})
+    rescan_targets = snapshot.get("_rescan_targets") or {}
+    entries = []
+    for index, candidate in enumerate(usable_sources):
+        key = context_plan.source_key(candidate)
+        stored = scans.get(key, {})
         cloud_pending = (lane == "B" and patient_context_refresh_readiness._needs_cloud_scan(
             stored, u.mode == "on"))
-        if not patient_context_refresh_readiness._ready({} if cloud_pending else stored, u.now, cfg):
+        ready = patient_context_refresh_readiness._ready({} if cloud_pending else stored, u.now, cfg)
+        ordinary = ready and ((lane == "B" and (not stored.get("complete") or cloud_pending)) or
+                              (lane == "C" and stored.get("complete") and not stored.get("audited")))
+        reopened = bool(stored.get("failure") and patient_context_refresh_readiness._retry_signal_changed(stored, cfg))
+        if ordinary:
+            entries.append((0 if reopened else 1, index, candidate, stored, None))
             continue
-        if (lane == "B" and (not stored.get("complete") or cloud_pending)) or (
-                lane == "C" and stored.get("complete") and not stored.get("audited")):
-            meta["source_sig"] = context_plan.source_signature(candidate)
-            meta["original_source_sig"] = context_plan.original_source_signature(candidate)
-            meta["source_key"] = context_plan.source_key(candidate)
-            u.saved, u.source = patient_context_refresh_readiness._reopened(stored, cfg), candidate
-            u.source = next(context_queries.patient_context_sources(
-                ledger.db, pid, mid=context_plan.source_key(candidate), cfg=cfg), None)
-            if u.source is None:
-                return {"status": "source_changed", "done": 0}
-            u.selected_source = u.source
-            u.selected_occurrence = patient_context_refresh_sources._source_occurrence(ledger.db, pid, u.source)
-            if lane == "B":
-                return _work_scan(u)
-            _work_audit(u)
-            break
+        due = rescan_targets.get(key)
+        if due is not None and due["lane"] == lane:
+            entries.append((2, index, candidate, stored, due))
+    for _, _, candidate, stored, due in sorted(entries):
+        meta["source_sig"] = context_plan.source_signature(candidate)
+        meta["original_source_sig"] = context_plan.original_source_signature(candidate)
+        meta["source_key"] = context_plan.source_key(candidate)
+        u.source = next(context_queries.patient_context_sources(
+            ledger.db, pid, mid=context_plan.source_key(candidate), cfg=cfg), None)
+        if u.source is None:
+            return {"status": "source_changed", "done": 0}
+        u.selected_source = u.source
+        u.selected_occurrence = patient_context_refresh_sources._source_occurrence(ledger.db, pid, u.source)
+        if due is None:
+            u.saved = patient_context_refresh_readiness._reopened(stored, cfg)
+        else:
+            hidden = due.get("hidden")
+            u.rescan = True
+            u.rescan_restart = due.get("restart") is True
+            u.rescan_signal_key = patient_context_refresh_state._rescan_signal(cfg)
+            u.saved = (_new_rescan_checkpoint(stored, cfg) if hidden is None or u.rescan_restart
+                       else {key: value for key, value in hidden.items() if key != "_artifact_id"})
+            u.frozen_rescan_sig = patient_context_refresh_sources._rescan_sig(
+                ledger.db, pid, context_plan.source_key(candidate))
+        if lane == "B":
+            return _work_scan(u)
+        _work_audit(u)
+        break
     return None
 
 
@@ -288,6 +312,32 @@ def _retire_stray_local_unit(u, unit_key):
     return {"status": "source_changed", "done": 0}
 
 
+def _retire_stray_rescan_unit(u, unit_key):
+    """Retire only hidden rows of a rescan unit whose hidden checkpoint stops before it."""
+    ledger, pid = u.ledger, u.pid
+    if ledger.db.in_transaction:
+        return {"status": "deferred", "done": 0, "reason": "transaction_active"}
+    fd = patient_context_refresh_state.acquire_run_lock()
+    if fd is None:
+        return {"status": "deferred", "done": 0, "reason": "run_lock"}
+    try:
+        ledger.db.execute("BEGIN IMMEDIATE")
+        try:
+            ledger.db.execute(
+                "UPDATE artifacts SET meta=json_set(meta,'$.invalidated',json('true')) "
+                "WHERE kind=? AND project_id=? AND json_extract(meta,'$.unit_key')=? "
+                "AND COALESCE(json_extract(meta,'$.rescan_signal_key'),'')=? "
+                "AND json_extract(meta,'$.invalidated') IS NOT 1",
+                (patient_context_refresh_state.CHUNK_RESCAN, pid, unit_key, u.rescan_signal_key))
+            ledger.db.commit()
+        except BaseException:
+            ledger.db.rollback()
+            raise
+    finally:
+        os.close(fd)
+    return {"status": "source_changed", "done": 0}
+
+
 def _work_scan(u):
     """Lane B: scan the chosen source's next chunk, through the cloud or locally.
 
@@ -300,11 +350,19 @@ def _work_scan(u):
     u.scan_input = patient_context_refresh_state._cloud_scan_binding(
         meta["source_sig"], meta["contract"], None, u.selected_occurrence)
     prior_unit = _next_unit(u, source, saved, u.selected_occurrence)
+    stray_kind = (patient_context_refresh_state.CHUNK_RESCAN if u.rescan
+                  else patient_context_refresh_state.CHUNK)
+    signal_clause = (" AND COALESCE(json_extract(meta,'$.rescan_signal_key'),'')=?" if u.rescan else "")
+    stray_params = ((stray_kind, pid, prior_unit, u.rescan_signal_key) if u.rescan
+                    else (stray_kind, pid, prior_unit))
     if ledger.db.execute("SELECT 1 FROM artifacts WHERE kind=? AND project_id=? AND "
             + current_meta_pred("meta", target=patient_context_refresh_state.CURRENT_VERSION)
             + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.unit_key')=? "
-            "AND COALESCE(json_extract(meta,'$.invalidated'),0)=0 END LIMIT 1",
-            (patient_context_refresh_state.CHUNK, pid, prior_unit)).fetchone():
+            + signal_clause +
+            " AND COALESCE(json_extract(meta,'$.invalidated'),0)=0 END LIMIT 1",
+            stray_params).fetchone():
+        if u.rescan:
+            return _retire_stray_rescan_unit(u, prior_unit)
         if not snapshot["route"]["provider"]:
             return _retire_stray_local_unit(u, prior_unit)
         # A past equal input is not a new dispatch right. A
@@ -350,7 +408,9 @@ def _work_audit(u):
     # subject rewrites; confidence scores are not evidence.
     audited_ids = []
     with _audit_read(u):
-        for part in patient_context_refresh_sources._source_chunks(ledger.db, pid, source, snapshot["route"], saved):
+        chunk_rows = (patient_context_refresh_sources._rescan_chunks(ledger.db, pid, source, saved) if u.rescan
+                      else patient_context_refresh_sources._source_chunks(ledger.db, pid, source, snapshot["route"], saved))
+        for part in chunk_rows:
             if len(context_plan.validated_source_facts(source, part.get("facts"))) != len(part.get("facts", [])):
                 raise ValueError("patient_context_audit_mismatch")
             audited_ids.append(part["_artifact_id"])
@@ -359,7 +419,8 @@ def _work_audit(u):
         return
     try:
         quality_status, quality_result = u.quality_step(
-            ledger, pid, cfg, workday_id, {}, u.deadline, u.admit, source=source)
+            ledger, pid, cfg, workday_id, {}, u.deadline, u.admit, source=source,
+            source_rescan_key=u.rescan_signal_key if u.rescan else None)
     except (patient_context_refresh_state.Deferred, ValueError, RuntimeError) as exc:
         u.result = None
         raise patient_context_refresh_state.Deferred(
@@ -367,7 +428,8 @@ def _work_audit(u):
     if quality_status == "source_candidate":
         quality_status, quality_result = u.quality_step(
             ledger, pid, cfg, workday_id, {}, u.deadline, u.admit, source=source,
-            source_candidate_ref=quality_result)
+            source_candidate_ref=quality_result,
+            source_rescan_key=u.rescan_signal_key if u.rescan else None)
     if quality_status not in ("passed", "skipped"):
         u.result = None
         if quality_status == "unknown" and quality_result is not None:
