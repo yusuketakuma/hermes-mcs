@@ -13,6 +13,7 @@ import time
 from collections import deque
 import semantic_runtime
 import semantic_policy
+import semantic_jev_window
 import writer_lock
 import inference_version as inference
 import cloud_backlog
@@ -269,11 +270,19 @@ def _extraction_pending(ledger, *, recent_only: bool, admitted_ids=None, shard=N
         notified_since=time.time() - _ARRIVAL_CARRY_S if recent_only else None)
 
 
-def _semantic_pending(ledger, *, due_only: bool) -> bool:
+def _semantic_pending(ledger, *, due_only: bool, ignore_waiting_qc: bool = False) -> bool:
     """Whether the drain would run semantic/QC work: only the kinds it drains under the
     current config (``semantic_policy.drain_kinds``); ``due_only`` counts only jobs whose
-    retry time has come."""
-    kinds = semantic_policy.drain_kinds(semantic_policy.runtime_config(load_config())[0])
+    retry time has come. Lane 2 also leaves out QC while the drain's shared Jev
+    preflight says it can only wait for the next quota or circuit window."""
+    scfg = semantic_policy.runtime_config(load_config())[0]
+    kinds = semantic_policy.drain_kinds(scfg)
+    if ignore_waiting_qc and semantic_policy.QC_JOB_KIND in kinds:
+        skip = semantic_jev_window.jev_preflight_skip(ledger, scfg, lane="backlog")
+        if (skip in semantic_jev_window.JEV_WAIT_SKIPS
+                and semantic_policy.waits_for_jev_quota(
+                    scfg, "backlog", semantic_policy.QC_JOB_KIND)):
+            kinds = tuple(kind for kind in kinds if kind != semantic_policy.QC_JOB_KIND)
     if not kinds:
         return False
     sql = ("SELECT 1 FROM fetch_jobs WHERE state='pending' AND kind IN ("
@@ -313,8 +322,9 @@ def _context_priority_pending(ledger, **selection) -> bool:
 
 
 def _lane2_context_eligible(ledger, **selection) -> bool:
-    """Lane 2 scans only after both semantic jobs and extraction backlog are empty."""
-    return _probe(ledger, lambda: not (_semantic_pending(ledger, due_only=False)
+    """Lane 2 scans only after both semantic jobs it can advance and extraction backlog are empty."""
+    return _probe(ledger, lambda: not (_semantic_pending(ledger, due_only=False,
+                                                         ignore_waiting_qc=True)
                                        or _extraction_pending(ledger, recent_only=False, **selection)))
 
 
