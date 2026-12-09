@@ -434,6 +434,9 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
         return _local_source_repair_step(ledger, pid, cfg, workday_id, captured, claim, current, deadline, admit,
                                          local_admit, origin=origin, binding=binding, header=header,
                                          protected=protected, codes=codes)
+    if other_spent(ledger.db):
+        _note('repair_other_spent')
+        return 'held', None
     def bind_answers(repair_provider):
         """Bind the origin to the provider that answers the repair and to its audit."""
         origin.update(repair_provider=repair_provider, quality_assessment=repair_identity['assessment'], quality_threshold=threshold)
