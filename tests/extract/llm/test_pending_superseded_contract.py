@@ -445,6 +445,46 @@ def test_guarded_prompt_is_the_dispatched_prompt(routed, monkeypatch):
     assert len(seen) >= 2 and all(p == prompts[0] for p in seen)
 
 
+def test_single_piece_superseded_rows_stay_out_of_batch_lane(routed, monkeypatch):
+    """A context-free one-piece migrated row still takes the guarded single
+    lane when batching is enabled: the shared batch envelope is not its
+    guarded exact prompt, so batching must not send it."""
+    ledger, _cfg, calls, reserved, results = routed
+    for mid, body in ((1, None), (2, "別の完全合成の記録。")):
+        row, frame = _frozen(ledger, body=body, mid=mid)
+        _persist(ledger, row, frame, _old_context(row, frame))
+    real_guard = cloud_inference.guard_reextract_local
+    guarded = []
+
+    def spy_guard(ledger_, cfg_, prompt, **kw):
+        guarded.append(prompt)
+        return real_guard(ledger_, cfg_, prompt, **kw)
+
+    monkeypatch.setattr(cloud_inference, "guard_reextract_local", spy_guard)
+    batch_prompts = []
+
+    def fake_batch(prompt, **_kw):
+        batch_prompts.append(prompt)
+        return {"items": [{"i": i, "symptoms": [], "summary": f"合成の要約{i}",
+                           "urgency": "routine"} for i in range(2)]}
+
+    monkeypatch.setattr(extract_llm_runner, "_llm_call", fake_batch)
+    prompts = []
+
+    def fake_call(prompt, **_kw):
+        prompts.append(prompt)
+        return {"symptoms": [], "summary": "合成の要約"}
+
+    monkeypatch.setattr(extract_llm_engine, "_llm_call", fake_call)
+    report = worker.run_pending(ledger, limit=2, budget_s=180, batch_k=2)
+    assert report["done"] == 2
+    assert batch_prompts == []
+    assert len(prompts) == 2
+    assert len(guarded) == 6
+    assert all(guarded.count(prompt) == 3 for prompt in prompts)
+    assert calls == [] and reserved == [] and results == []
+
+
 def test_failed_local_attempt_preserves_every_old_row(routed, monkeypatch):
     """A failed migrated attempt deletes nothing: old checkpoints, frames,
     reservations and ownership stay byte-for-byte identical."""
