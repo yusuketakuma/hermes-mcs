@@ -37,6 +37,7 @@ def test_context_child_finishes_real_guarded_pipeline(runtime, real_cloud, monke
     cfg, posts = real_cloud
     if not cloud_ready:
         monkeypatch.setattr(cloud_policy, "api_key", lambda *_: None)
+        monkeypatch.setattr(cloud_policy, "provider_key", lambda *_: None)
         # The cloud transport fixture pins mode=on for its paid tests. Use the
         # real key-aware selector to exercise the child caller's local route.
         monkeypatch.setattr(extract_llm, "_cloud_mode", _REAL_CLOUD_MODE)
