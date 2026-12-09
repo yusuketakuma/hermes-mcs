@@ -45,14 +45,8 @@ _FACT_LIST_FIELDS = ("meds", "symptoms", "labs", "allergies", "events", "event_r
                      "requests", "patient_context")
 
 
-def facts(v: dict | None, split_conditions: bool = False) -> set:
-    """Clinical assertions retained independently of prose fields.
-
-    With split_conditions a request's located condition is its own
-    fact, so a repair that grounds an unverified request's condition
-    still covers the prior request, and losing a located one regresses.
-    """
-    facts = set()
+def _fact_entries(v: dict | None, split_conditions: bool = False):
+    """Yield the same normalized fact tuples ``facts`` collects, one at a time."""
     for key in _FACT_LIST_FIELDS:
         if key == "events" and (v or {}).get("event_records"):
             continue  # The enum is the compatibility projection of these records.
@@ -64,29 +58,38 @@ def facts(v: dict | None, split_conditions: bool = False) -> set:
                 if key == "patient_context":
                     details = item.pop("details", [])
                     for detail in details:
-                        facts.add(("patient_context_detail", json.dumps(
+                        yield ("patient_context_detail", json.dumps(
                             {"parent": item, "key": detail["key"], "value": detail["value"]},
-                            sort_keys=True, ensure_ascii=False)))
+                            sort_keys=True, ensure_ascii=False))
                 if key == "labs":
                     details = {k: item.pop(k) for k in ("subject", "status", "measured_on", "condition")
                                if k in item}
                     for field, value in details.items():
-                        facts.add(("lab_detail", json.dumps(
+                        yield ("lab_detail", json.dumps(
                             {"parent": item, "key": field, "value": value},
-                            sort_keys=True, ensure_ascii=False)))
+                            sort_keys=True, ensure_ascii=False))
                 if split_conditions and key == "requests" \
                         and "condition" in item:
-                    facts.add(("request_condition", json.dumps(
-                        item, sort_keys=True, ensure_ascii=False)))
+                    yield ("request_condition", json.dumps(
+                        item, sort_keys=True, ensure_ascii=False))
                     item.pop("condition")
-            facts.add((key, json.dumps(item, sort_keys=True,
-                                       ensure_ascii=False)))
+            yield (key, json.dumps(item, sort_keys=True,
+                                   ensure_ascii=False))
     for key, value in ((v or {}).get("vitals") or {}).items():
-        facts.add(("vitals", key, value))
+        yield ("vitals", key, value)
     reply = (v or {}).get("reply")
     if isinstance(reply, dict) and reply.get("kind"):
-        facts.add(("reply", reply["kind"]))
-    return facts
+        yield ("reply", reply["kind"])
+
+
+def facts(v: dict | None, split_conditions: bool = False) -> set:
+    """Clinical assertions retained independently of prose fields.
+
+    With split_conditions a request's located condition is its own
+    fact, so a repair that grounds an unverified request's condition
+    still covers the prior request, and losing a located one regresses.
+    """
+    return set(_fact_entries(v, split_conditions=split_conditions))
 
 
 def _retains_clinical_items(prior, candidate):
@@ -182,6 +185,26 @@ def thin_fact_count(v: dict) -> int:
                 not isinstance(item, str if field == "events" else dict) for item in items)):
             return 0
     return len(facts(_thin_fact_view(v)))
+
+
+def thin_fact_count_capped(v: dict, limit: int) -> int:
+    """``min(thin_fact_count(v), limit)`` — stops normalizing once the cap is reached.
+
+    The exact count only matters below the thinness threshold; a row that
+    already holds ``limit`` distinct facts can never be thin, so the rest of
+    the document is not canonicalized. The result is exact for counts below
+    ``limit``."""
+    for field in _FACT_LIST_FIELDS:
+        items = v.get(field)
+        if items is not None and (not isinstance(items, list) or any(
+                not isinstance(item, str if field == "events" else dict) for item in items)):
+            return 0
+    seen = set()
+    for entry in _fact_entries(_thin_fact_view(v)):
+        seen.add(entry)
+        if len(seen) >= limit:
+            return limit
+    return len(seen)
 
 
 def is_thin(v: dict | None, body: str | None) -> bool:

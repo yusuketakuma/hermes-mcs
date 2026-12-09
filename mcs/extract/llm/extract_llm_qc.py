@@ -235,14 +235,28 @@ def _thin_fact_count(raw):
         return 0
 
 
+def _thin_fact_count_capped(raw, limit):
+    """``min(thin_fact_count, limit)`` for the pending test, which only compares below the cap."""
+    document = loads_dict(raw)
+    if document is None:
+        return 0
+    try:
+        return extract_quality.thin_fact_count_capped(document, max(0, int(limit or 0)))
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError, RecursionError):
+        return 0
+
+
 def _register_thin_fact_count(db):
     """Register once on a borrowed connection without changing its transaction."""
     try:
-        db.execute("SELECT mcs_thin_fact_count(NULL)").fetchone()
+        db.execute("SELECT mcs_thin_fact_count(NULL,0)").fetchone()
     except sqlite3.OperationalError as error:
-        if "no such function: mcs_thin_fact_count" not in str(error):
+        # Missing entirely, or only the exact-count arity: (re)registering both is idempotent.
+        if not ("no such function: mcs_thin_fact_count" in str(error)
+                or "wrong number of arguments" in str(error)):
             raise
         db.create_function("mcs_thin_fact_count", 1, _thin_fact_count, deterministic=True)
+        db.create_function("mcs_thin_fact_count", 2, _thin_fact_count_capped, deterministic=True)
 
 
 # Quality re-extractions (thin and completeness alike: both write the same
@@ -302,14 +316,14 @@ def _thin_pending_sql(db, *, version: int | None = None) -> str:
     meta = json_or_null("t.meta")
     return f"""SELECT t.artifact_id FROM artifacts t
         WHERE t.kind='{KIND}' AND t.message_id=m.message_id
-          {current_extract_pred('t')}
           AND json_extract({meta},'$.extract_version')={version}
           AND json_extract({meta},'$.prefilter') IS NULL
           AND json_extract({meta},'$.thin_retried') IS NULL
           AND json_extract({meta},'$.human_fix') IS NULL
           AND ((length(m.body_text) >= {extract_quality._THIN_BODY_MIN}
-                AND mcs_thin_fact_count(t.content) < {extract_quality._THIN_FACTS_MIN})
+                AND mcs_thin_fact_count(t.content, {extract_quality._THIN_FACTS_MIN}) < {extract_quality._THIN_FACTS_MIN})
                OR ({_completeness_retry_sql(meta, 't.artifact_id')}))
+          {current_extract_pred('t')}
           ORDER BY t.artifact_id DESC LIMIT 1"""
 
 

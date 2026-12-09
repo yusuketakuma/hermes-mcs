@@ -105,7 +105,7 @@ REVIEWED = {
     'extract_llm_engine': 'fe672e8621d309e7b6500b07b9007236936c76c40cfc610520dc4584a1dccc0d',
     'extract_llm_prompts': 'b1ebb8c8536db15e6d87918526bb9893e595cb02c14cf4b971fac33d071d5ba1',
     'extract_med_grounding': '1a00db7c4de9708a15aa09cd180b9520205e2025f64d1d88bf79b6f913eee5c3',
-    'extract_quality': 'b0c67353cc29d76f51c5a819807aa5f338cd6795dbf056ee7c3cd789a188becd',
+    'extract_quality': 'f06d8523b704b93948d7d67c8c0858307a473e1b6cda5b3349f1bea418b01757',
     'extract_request_cues': 'cfd6e1ecd2c3b382a421c0c225e19f47f95b7ae36e6555ce9b4ef0d1d310b2de',
     'extract_request_grounding': '32c9fb57c5d36f8b7a8344bb243e06ad96b839c2a2987c690ee57c6e77b59f0a',
     'extract_rx_actions': '4480f27bfe02f745fa87e2fdf1f99417202233da83ec2ce37e8fa261c33f9196',
