@@ -733,7 +733,12 @@ def source_occurrence(db, pid, source):
 
 # Bump when repair evidence or resumption rules change: it is part of the
 # source quality hold key, so every held source is re-evaluated once.
-SOURCE_REPAIR_RULE = 3
+# 4 (#851 LP2, #874): a repair is bound to the QA identity of the scan it repairs, not the
+# route, so a cloud repair with every part saved is adopted with the cloud off, and the local
+# model repairs where the cloud has no work. Each held source passes lane C once and settles
+# from its stored answers and repair rows, without asking Jev again or calling the local model;
+# only a ready cloud repair never checked as a candidate gets that check.
+SOURCE_REPAIR_RULE = 4
 
 
 def source_repair_inputs(db, pid, captured, threshold):

@@ -317,3 +317,36 @@ def test_a_local_repair_without_a_local_slot_writes_nothing_and_resumes(runtime,
     _run(runtime, lambda: _scan(led).get('accepted_candidate_ref'), wall=3600)
     assert _local_header(led)['phase'] == 'ready'
     assert _adopted_texts(led) == {_REPAIR_HOME, _REPAIR_BED}
+
+
+def _asked(runtime, source_repair):
+    return len(runtime[2]), len(runtime[0].synthetic_jev_requests), len(source_repair['sent'])
+
+
+def test_the_repair_rule_version_re_evaluates_a_held_source_once_without_asking(
+        runtime, cloud, source_repair, monkeypatch):
+    """Rule 4 (#851 LP2, #874): a source held under rule 3 passes lane C once more and settles
+    from its stored answers and repair rows, asking neither Jev nor the local model."""
+    led, clock, _ = runtime
+    assert context_artifacts.SOURCE_REPAIR_RULE == 4
+    _until_failed(runtime)
+    _local_model(monkeypatch, runtime, [_REPAIR_HOME])   # the repair finds nothing new
+    _cloud_off(monkeypatch, cloud, 'mode_off')
+    with monkeypatch.context() as previous_release:
+        previous_release.setattr(context_artifacts, 'SOURCE_REPAIR_RULE', 3)
+        _run(runtime, lambda: _scan(led).get('quality_state') == 'held', wall=3600)
+        held, asked = _scan(led)['quality_hold_key'], _asked(runtime, source_repair)
+        # Under the old hold key the stored hold stays: nothing is asked again.
+        for _ in range(4):
+            clock.wall += 3600
+            step(runtime)
+        assert (_scan(led)['quality_hold_key'], _asked(runtime, source_repair)) == (held, asked)
+    _run(runtime, lambda: _scan(led).get('quality_state') == 'held'
+         and _scan(led)['quality_hold_key'] != held, wall=3600)
+    assert _asked(runtime, source_repair) == asked
+    assert _local_header(led)['phase'] == 'ready' and not _scan(led).get('accepted_candidate_ref')
+    again = _scan(led)['quality_hold_key']
+    for _ in range(4):
+        clock.wall += 3600
+        step(runtime)
+    assert (_scan(led)['quality_hold_key'], _asked(runtime, source_repair)) == (again, asked)
