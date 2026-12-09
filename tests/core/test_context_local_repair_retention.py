@@ -19,7 +19,7 @@ def _local_repair(db, pid, *, slot, mark='local', header_phase='scanning'):
                     project_id=pid, meta=origin)
     if slot:
         db.artifact_add(SLOT, json.dumps({'phase': 'complete', 'chunk_span': [0, 4], 'part': 0, 'parts': 1,
-                                          'facts': []}), project_id=pid, message_id=1, model='synthetic-local',
+                                          'facts': []}), project_id=pid, model='synthetic-local',
                         meta={**origin, 'unit_key': '8' * 64,
                               'provenance': {'backend': 'local', 'model': 'synthetic-local', 'profile': None}})
 

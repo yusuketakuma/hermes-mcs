@@ -162,9 +162,9 @@ def test_a_local_repair_is_refused_on_any_mix_or_other_input(runtime, request, c
             led.db.execute("UPDATE artifacts SET content=json_set(content,'$.phase','reserved') WHERE artifact_id=?",
                            (staged.slot,))
     elif case == 'other_pid':
-        # The same rows read for another patient: the stored occurrence names patient 1.
+        # The header read for another patient: its stored occurrence names patient 1.
         with led.db:
-            led.db.execute('UPDATE artifacts SET project_id=2 WHERE artifact_id IN (?,?)', (staged.header, staged.slot))
+            led.db.execute('UPDATE artifacts SET project_id=2 WHERE artifact_id=?', (staged.header,))
         pid = 2
     elif case == 'other_occurrence':
         occurrence = {**staged.occurrence, 'first_seen': (staged.occurrence['first_seen'] or 0) + 1}
