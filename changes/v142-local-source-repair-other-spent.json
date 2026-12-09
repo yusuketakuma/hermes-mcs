@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "別入力の修復消費でローカル原文修復が止まる問題を修正",
+  "summary": "患者コンテキストの原文品質修復で、別入力が修復を消費済みでも、無料のローカル修復が開始前にrepair_other_spentで保持されないようにしました。有料クラウド修復だけが、予約確定時の既存guardで重複消費を拒否します。",
+  "upgrade": "常駐の患者コンテキスト処理の再起動で適用されます。既存の患者データは移行不要です。pytestはこのMacでは実行していません。",
+  "details": [
+    "cloud.mode=offやスコープ外でローカル修復へ進む場合、別入力の修復消費はローカルmodel呼出しを止めません。",
+    "新しい有料クラウド修復の予約時には、これまでどおり別入力の消費を確認して二重消費を防ぎます。",
+    "合成テストはtests/patients/test_context_local_source_repair.pyに残しています。"
+  ],
+  "refs": [
+    "mcs/patients/patient_context_quality_controller.py",
+    "tests/patients/test_context_local_source_repair.py"
+  ]
+}

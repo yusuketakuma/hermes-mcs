@@ -366,8 +366,6 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
             body_size=source['body_length'])
     def read_repair(reader):
         # A stop names its gate in place of the evidence; it is noted once the read is sealed.
-        if other_spent(reader.db):
-            return 'held', 'repair_other_spent'
         header = patient_context_refresh_sources._source_repair_header(reader.db, pid, repair_key)
         saved_origin = header['meta'] if header is not None else {}
         try:
@@ -435,7 +433,7 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
     if local:
         return _local_source_repair_step(ledger, pid, cfg, workday_id, captured, claim, current, deadline, admit,
                                          local_admit, origin=origin, binding=binding, header=header,
-                                         protected=protected, codes=codes, other_spent=other_spent)
+                                         protected=protected, codes=codes)
     def bind_answers(repair_provider):
         """Bind the origin to the provider that answers the repair and to its audit."""
         origin.update(repair_provider=repair_provider, quality_assessment=repair_identity['assessment'], quality_threshold=threshold)
@@ -688,7 +686,7 @@ _LOCAL_REPAIR_ATTEMPTS = 3
 
 
 def _local_source_repair_step(ledger, pid, cfg, workday_id, captured, claim, current, deadline, admit, local_admit,
-                              *, origin, binding, header, protected, codes, other_spent):
+                              *, origin, binding, header, protected, codes):
     """Advance one local repair unit: one span per tick, saved with its header in one commit.
 
     Nothing is reserved or paid, so an answer lost before its commit is asked for again. A
@@ -715,7 +713,7 @@ def _local_source_repair_step(ledger, pid, cfg, workday_id, captured, claim, cur
         origin, context_artifacts.local_repair_unit_key(identity['source_input_key'], span, saved.get('split', 0)), model)
     def commit(next_header, **written):
         return _local_repair_commit(ledger, pid, identity, claim, current, deadline, admit, header, origin,
-                                    other_spent, next_header, message_id=source['message_id'] or None, **written)
+                                    next_header, message_id=source['message_id'] or None, **written)
     try:
         result = _scan(cfg, source, saved, workday_id, deadline, local_admit,
                        source_repair={'codes':codes, 'protected':protected,
@@ -749,12 +747,12 @@ def _local_source_repair_step(ledger, pid, cfg, workday_id, captured, claim, cur
     return ('pending' if status == 'deferred' else status), ref
 
 
-def _local_repair_commit(ledger, pid, identity, claim, current, deadline, admit, header, origin, other_spent,
+def _local_repair_commit(ledger, pid, identity, claim, current, deadline, admit, header, origin,
                          next_header, *, message_id, parts=(), part_meta=None, model=None):
     """Save one local repair step in one commit: its header, created when there is none, and its parts.
 
     The header must be as it was read; a new one also requires that this input has no repair
-    work and the raw source no other spent repair. False when the step may not write now."""
+    work. False when the step may not write now."""
     repair_key = identity['source_input_key']
     # A withdrawn admission or a live gateway-restart intent ends the wait before its cap.
     fd, _ = patient_context_refresh_state.wait_run_lock(
@@ -768,7 +766,7 @@ def _local_repair_commit(ledger, pid, identity, claim, current, deadline, admit,
         try:
             if (not current() or not patient_context_quality_receipts._quality_owns(ledger.db, pid, identity['input_key'], claim)
                     or patient_context_refresh_sources._source_repair_header(ledger.db, pid, repair_key) != header
-                    or header is None and (_headerless_repair_work(ledger.db, pid, repair_key) or other_spent(ledger.db))):
+                    or header is None and _headerless_repair_work(ledger.db, pid, repair_key)):
                 raise ValueError('patient_context_source_repair_changed')
             before_writes = ledger.db.total_changes
             expected_writes = len(parts) + 1  # every part plus the header
