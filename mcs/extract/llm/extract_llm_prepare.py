@@ -387,11 +387,8 @@ def _prepare_jobs(ledger, rows, target, prefilter: bool, *, allow_cloud=True,
         if mode in ("on", "shadow", "dry_run"):
             r["_cloud_config"] = copy.deepcopy(cfg)
             r["_cloud_settings"] = cloud_inference.resolve_cloud_settings(cfg)
-            selection, errors = cloud_profile_contract.resolve_profile(
-                cfg, route="reextract", purpose="backlog", root=HOME, ledger=ledger, ordered=True)
-            if selection is None:
-                selection, errors = cloud_profile_contract.resolve_profile(
-                    cfg, route="reextract", purpose="backlog", root=HOME)
+            selection, _errors = cloud_profile_contract.resolve_runtime_profile(
+                cfg, route="reextract", purpose="backlog", root=HOME, ledger=ledger)
             if selection is not None and mode == "on" and r.get("qc_cloud"):
                 pinned = _qc_contract(ledger, cfg, r, selection)
                 selection = None if pinned is None else pinned[1]

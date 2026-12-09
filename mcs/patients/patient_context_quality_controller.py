@@ -24,10 +24,10 @@ _note = patient_context_refresh_state.record_quality_detail
 
 # Local servers vary in structured-output support. Probe the shared schema/object/plain
 # ladder once per endpoint/model, and degrade one rung when a later call is rejected.
-_FORMAT_REJECT_STATUSES = (400, 404, 422)
+_FORMAT_REJECT_STATUSES = local_llm.FORMAT_REJECT_STATUSES
 _FORMAT_MODES = {}
-_NEXT_FORMAT = {"schema": "object", "object": "plain"}
-_FORMAT_PROBE_RETRY_S = 600
+_NEXT_FORMAT = local_llm.NEXT_FORMAT
+_FORMAT_PROBE_RETRY_S = local_llm.FORMAT_PROBE_RETRY_S
 
 
 # The coarse stop of a repair that ended without a candidate and named no finer gate.
@@ -208,16 +208,12 @@ def _quality_repair_candidate(ledger, pid, cfg, workday_id, doc, identity, claim
     # allowance. Spent attempts must still reach shared response recovery.
     request_texts = {"system": extract_llm.anthropic_client.SYSTEM,
                      "messages": [{"content": prompt}]}
-    selection, errors = cloud_profile_contract.resolve_profile(
+    selection, errors = cloud_profile_contract.resolve_runtime_profile(
         cfg, route="patient_context", purpose="quality_repair",
-        root=extract_llm.HOME, ledger=ledger, ordered=True)
-    if selection is None:
-        selection, errors = cloud_profile_contract.resolve_profile(
-            cfg, route="patient_context", purpose="quality_repair",
-            root=extract_llm.HOME)
-        if errors or selection is None:
-            _note("repair_profile")
-            return "deferred", None
+        root=extract_llm.HOME, ledger=ledger)
+    if errors or selection is None:
+        _note("repair_profile")
+        return "deferred", None
     distinct = (selection['profile'] is not None
                 or cloud_inference.cloud_provider_contract(selection=selection) != patient_context_refresh_state._route(cfg, pid)["provider"])
     selected_tokens = cloud_policy.selection_max_tokens(selection)
@@ -460,16 +456,12 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
             bind_answers(header['meta']['repair_provider'])
         return _source_repair_settled(ledger, pid, source, binding, protected, header, origin, identity,
                                       claim, current, deadline)
-    selection, errors = cloud_profile_contract.resolve_profile(
+    selection, errors = cloud_profile_contract.resolve_runtime_profile(
         cfg, route='patient_context', purpose='quality_repair',
-        root=extract_llm.HOME, ledger=ledger, ordered=True)
-    if selection is None:
-        selection, errors = cloud_profile_contract.resolve_profile(
-            cfg, route='patient_context', purpose='quality_repair',
-            root=extract_llm.HOME)
-        if errors or selection is None:
-            _note('repair_profile')
-            return 'deferred', None
+        root=extract_llm.HOME, ledger=ledger)
+    if errors or selection is None:
+        _note('repair_profile')
+        return 'deferred', None
     repair_provider = cloud_inference.cloud_provider_contract(selection=selection)
     needs_response_proof = selection['profile'] is not None or repair_provider != origin.get('provider')
     if needs_response_proof:
@@ -1587,57 +1579,52 @@ def _ask(cfg, payload, deadline, admit, *, provider=None, evidence_out=None, loc
         if local_guard is not None:
             local_guard(prompt)
         endpoint, model = local_llm.resolve(cfg)
-        chat = (lambda prompt, **kw: local_llm.admitted_chat("mcs.extract", prompt, **kw)) \
+        chat = (lambda prompt, **kw: local_llm.admitted_chat("mcs.patient_context", prompt, **kw)) \
             if local_llm.admission_enabled() else local_llm.chat
         err: dict = {}
         # the turn wait (lane 2's request) may precede the send: the call
         # window applies from the send, and a turn won with less than a
         # call left is reported busy rather than sent to time out
         format_key = (endpoint, model)
-        cached = _FORMAT_MODES.get(format_key)
-        fmt = (cached[0] if cached is not None and
-               (cached[0] == "schema" or patient_context_refresh_state.time.monotonic() - cached[1] < _FORMAT_PROBE_RETRY_S)
-               else None)
+        fmt = local_llm.cached_format(
+            _FORMAT_MODES, endpoint, model, ("schema", "object", "plain"),
+            _FORMAT_PROBE_RETRY_S, patient_context_refresh_state.time.monotonic)
         if fmt is None and schema is not None:
             probe_err: dict = {}
             with local_llm.call_route(metric_route, inherit=True):
-                probe = (local_llm.admitted_probe_format(
-                    "mcs.extract", endpoint, model, schema, timeout=10, deadline=deadline,
-                    slot=local_llm.request_slot(), error_out=probe_err,
-                    verify=lambda text: loads_dict(text) is not None)
-                         if local_llm.admission_enabled() else
-                         local_llm.probe_format(
-                    endpoint, model, schema, timeout=10, deadline=deadline,
-                    slot=local_llm.request_slot(), error_out=probe_err,
-                    verify=lambda text: loads_dict(text) is not None))
-            if probe is None or (probe == "plain" and probe_err.get("kind") == "transport"):
+                probe = local_llm.probe_format_cached(
+                    endpoint, model, schema, memory=_FORMAT_MODES,
+                    client_route="mcs.patient_context", retry_s=_FORMAT_PROBE_RETRY_S,
+                    timeout=10, deadline=deadline, slot=local_llm.request_slot(),
+                    error_out=probe_err, verify=lambda text: loads_dict(text) is not None, clock=patient_context_refresh_state.time.monotonic)
+            if probe is None:
                 kind = probe_err.get("kind")
                 raise patient_context_refresh_state.Deferred(
                     "patient_context_turn_busy" if kind == "busy" else
                     "patient_context_endpoint_unavailable" if probe_err.get("status") == 503 else
                     "patient_context_endpoint_unsent")
             fmt = probe
-            _FORMAT_MODES[format_key] = (probe, patient_context_refresh_state.time.monotonic())
         fmt = fmt or "object"
-        while True:
-            response_format = ({"type": "json_schema",
-                                "json_schema": {"name": schema_name, "schema": schema}}
-                               if fmt == "schema" and schema is not None else
-                               {"type": "json_object"} if fmt == "object" else None)
-            with local_llm.call_route(metric_route, inherit=True):
-                response = chat(prompt,
-                                endpoint=endpoint, model=model, timeout=patient_context_refresh_state.CALL_SECONDS,
-                                max_tokens=context_plan.LOCAL_COMPLETION_TOKENS, deadline=deadline,
-                                response_format=response_format,
-                                extra_payload={"id_slot": local_llm.request_slot()},
-                                error_out=err, turn_min_s=patient_context_refresh_state.CALL_SECONDS + patient_context_refresh_state.COMMIT_MARGIN)
-            if (response_format is not None and response is not None
-                    and response.get("status") in _FORMAT_REJECT_STATUSES
-                    and fmt in _NEXT_FORMAT):
-                fmt = _NEXT_FORMAT[fmt]
-                _FORMAT_MODES[format_key] = (fmt, patient_context_refresh_state.time.monotonic())
-                continue
-            break
+
+        def _format_downgraded(next_fmt, _response, _err, _count):
+            _FORMAT_MODES[format_key] = (next_fmt, patient_context_refresh_state.time.monotonic())
+
+        def _send_kwargs(_fmt, _response_format, _sends, _downgrades):
+            return {"extra_payload": {"id_slot": local_llm.request_slot()}}
+
+        with local_llm.call_route(metric_route, inherit=True):
+            result = local_llm.formatted_chat(
+                prompt, endpoint=endpoint, model=model, fmt=fmt,
+                client_route="mcs.patient_context", schema=schema,
+                schema_name=schema_name,
+                timeout=patient_context_refresh_state.CALL_SECONDS,
+                max_tokens=context_plan.LOCAL_COMPLETION_TOKENS, deadline=deadline,
+                error_out=err,
+                turn_min_s=patient_context_refresh_state.CALL_SECONDS + patient_context_refresh_state.COMMIT_MARGIN,
+                sender=chat, prepare_send=_send_kwargs,
+                on_downgrade=_format_downgraded)
+        response = result.response
+        fmt = result.format
     if call_metrics is not None and isinstance(response, dict):
         usage = response.get("usage") if isinstance(response.get("usage"), dict) else {}
         row = {"seconds": round(max(0.0, patient_context_refresh_state.time.monotonic() - started), 3),
@@ -1664,12 +1651,15 @@ def _ask(cfg, payload, deadline, admit, *, provider=None, evidence_out=None, loc
     if (evidence_out is not None and isinstance(response, dict) and response.get("status") == 200
             and isinstance(response.get("text"), str)):
         evidence_out.append((prompt, response["text"]))
-    if response and response.get("status") == 200 and response.get("finish_reason") == "length":
+    acceptance = local_llm.acceptance_error(response)
+    if acceptance == "length_stop":
         raise ValueError("patient_context_length_stop")
-    if not response or response.get("finish_reason") != "stop" or response.get("status") != 200:
+    if acceptance is not None and acceptance != "empty":
         raise ValueError("patient_context_incomplete_response")
     answer = loads_dict(response.get("text"))
     if answer is None:
+        # An empty completion reached the structured-output reader before
+        # this consolidation too; keep its domain failure code unchanged.
         raise ValueError("patient_context_invalid_response")
     return answer
 

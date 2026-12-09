@@ -472,13 +472,9 @@ def llm_extract(body: str, *, context: str | None = None,
                                 profile_cfg, unit_pin, route="reextract", purpose="quality_repair",
                                 root=HOME, wait=False).selection
                         else:
-                            selected, errors = cloud_profile_contract.resolve_profile(
+                            selected, errors = cloud_profile_contract.resolve_runtime_profile(
                                 profile_cfg, route="reextract", purpose="quality_repair",
-                                root=HOME, ordered=True)
-                            if errors or selected is None:
-                                selected, errors = cloud_profile_contract.resolve_profile(
-                                    profile_cfg, route="reextract", purpose="quality_repair",
-                                    root=HOME)
+                                root=HOME, fallback_on_ordered_block=True)
                             if errors:
                                 selected = None
                         if selected is None:

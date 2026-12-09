@@ -847,11 +847,8 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
     if cloud_only:
         raw_cfg = load_config()
         cfg = cloud_inference.resolve_cloud_settings(raw_cfg)
-        selection, errors = cloud_profile_contract.resolve_profile(
-            raw_cfg, route="reextract", purpose="backlog", root=HOME, ledger=ledger, ordered=True)
-        if selection is None:
-            selection, errors = cloud_profile_contract.resolve_profile(
-                raw_cfg, route="reextract", purpose="backlog", root=HOME)
+        selection, _errors = cloud_profile_contract.resolve_runtime_profile(
+            raw_cfg, route="reextract", purpose="backlog", root=HOME, ledger=ledger)
         if selection is not None:
             required_contract = cloud_inference.cloud_provider_contract(selection=selection)
         if (cfg["mode"] != "on" or "reextract" not in cfg["routes"]

@@ -1115,3 +1115,29 @@ def test_probe_wrapper_classification_keeps_evidence(monkeypatch,
     if status:
         assert err.get("status") == status and "kind" not in err
     assert extract_llm_provider._FMT_MODE is None
+
+
+def test_format_retry_selects_the_wire_slot_at_each_send(monkeypatch):
+    """A format downgrade retries through the caller's slot selection again,
+    instead of pinning the first send's dynamic physical-slot choice."""
+    import local_llm
+    monkeypatch.setattr(local_llm, "admission_enabled", lambda: False)
+    monkeypatch.setattr(extract_llm_provider, "_FMT_MODE", "schema")
+    monkeypatch.setattr(extract_llm_provider, "_FMT_TS", time.monotonic())
+    monkeypatch.setattr(extract_llm_provider, "_FMT_CACHE", {})
+    monkeypatch.setattr(extract_llm_provider, "_FMT_TARGET", None)
+    chosen = iter([1, 2])
+    monkeypatch.setattr(extract_llm_provider, "_choose_slot", lambda: next(chosen))
+    wire_slots = []
+    replies = iter([
+        {"status": 422, "text": None, "finish_reason": None},
+        {"status": 200, "text": "{}", "finish_reason": "stop"},
+    ])
+
+    def chat(prompt, **kw):
+        wire_slots.append(kw["extra_payload"]["id_slot"])
+        return next(replies)
+
+    monkeypatch.setattr(local_llm, "chat", chat)
+    assert extract_llm_provider._llm_call("synthetic prompt") == {}
+    assert wire_slots == [1, 2]
