@@ -11,15 +11,27 @@ def _cursor(led):
     return document(led, state.PROGRESS, pid=0)['cursor']
 
 
-def test_one_audit_turn_takes_units_up_to_its_bound_while_audits_are_due():
-    best = {'A': 1, 'B': 1, 'C': 1}
+def _round(best, units):
     cursor, lanes = 0, []
-    for _ in range(6 + 3 + schedule.AUDIT_TURN_UNITS + 1):
+    for _ in range(units):
         lane, _, cursor = schedule.lane_rotation(best, {'cursor': cursor})
         lanes.append(lane)
-    # With every lane due, a round is six overviews, three scans and one audit turn of the bound.
-    assert ''.join(lanes) == 'AAAAAABBB' + 'C' * schedule.AUDIT_TURN_UNITS + 'A'
+    return ''.join(lanes)
+
+
+def test_one_audit_turn_takes_units_up_to_its_bound_while_audits_are_due():
     assert schedule.AUDIT_TURN_UNITS > 1
+    # With scans and audits due, a round is three scans and one audit turn of the bound.
+    assert _round({'B': 1, 'C': 1}, 3 + schedule.AUDIT_TURN_UNITS + 1) == (
+        'BBB' + 'C' * schedule.AUDIT_TURN_UNITS + 'B')
+
+
+def test_an_overview_due_keeps_the_six_three_one_round():
+    # An overview never waits for audits: with one due, the audit keeps its one unit of the round.
+    assert _round({'A': 1, 'B': 1, 'C': 1}, 21) == 'AAAAAABBBC' * 2 + 'A'
+    assert schedule.lane_rotation({'A': 1, 'C': 1}, {'cursor': 9}) == ('C', 9, 0)
+    # An overview due ends a running audit turn, as the round after an audit did before.
+    assert schedule.lane_rotation({'A': 1, 'C': 1}, {'cursor': 19}) == ('A', 0, 1)
 
 
 def test_a_patient_without_a_due_audit_ends_the_turn():
@@ -41,7 +53,7 @@ def test_the_cursor_slot_stays_readable_as_before():
     assert written[-1] == 0
 
 
-def test_an_audit_turn_runs_pass_by_pass_inside_each_deadline(runtime):
+def test_an_audit_turn_runs_pass_by_pass_inside_each_deadline(runtime, audit_before_overview):
     led, _, calls = runtime
     seed(led)
     scanned = step(runtime)
@@ -54,7 +66,7 @@ def test_an_audit_turn_runs_pass_by_pass_inside_each_deadline(runtime):
     assert (audited['status'], audited['lane']) == ('progressed', 'C'), audited
     # The audit asks the model nothing, and its turn stays open for the next due audit.
     assert len(calls) == before and document(led, state.SCAN)['audited'] and _cursor(led) == 19
-    # This patient has no other audit due: the next unit is its overview, and the turn ends.
+    # Its overview is due and no other audit: the next unit is the overview, and the turn ends.
     overview = step(runtime)
     assert (overview['status'], overview['lane']) == ('progressed', 'A'), overview
     assert _cursor(led) == 1
