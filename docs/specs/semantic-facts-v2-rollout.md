@@ -352,7 +352,8 @@ The Jev incremental-value experiment is a separate synthetic comparison; its rep
     要確認 is stated. NEEDS_REVIEW is never noticed or published, and
     the stored result is reused by later passes (no model call). An
     oversize repair result keeps the prior pair and is held; it leaves
-    no candidate, so the next pass releases the marker (below).
+    no candidate, so the next pass releases the marker (below) and the
+    ordinary path audits the kept summary again.
   - Empty repair: a reservation reserves nothing once a final
     (PASS/NEEDS_REVIEW) result of its candidate was committed
     (`empty_repair_consumed`: an audit after the candidate counting the
