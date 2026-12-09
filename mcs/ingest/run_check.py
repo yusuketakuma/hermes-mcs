@@ -1113,17 +1113,30 @@ def _run_tick_stages(adapter, ledger, args, cfg, result, deadline, run_id,
     sem_on = _semantic_enabled(ledger, cfg, result)
     seed_on = sem_on and _semantic_seeding(cfg)
     notify_max_age_s = _notify_max_age_s(cfg, result)
+    jobs_input_fingerprint = None
+    if args.jobs_only:
+        import derive_inputs
+        jobs_input_fingerprint = derive_inputs.fingerprint(ledger.db)
     _collect_or_drain(adapter, ledger, args, cfg, result, deadline, run_id,
                       seed_on, notify_max_age_s)
 
     # -- derived data ----------------------------------------------
     # jobs-only runs give the realtime LLM slice no budget: the
-    # resident backlog workers own background extraction.
+    # resident backlog workers own background extraction. They spend no
+    # scan time at all when their jobs wrote no derive input.
     if not _code_changed(result):
-        _run_stage(result, "derive", deadline, run_derive.stage_derive,
-                   ledger, result, deadline, cfg,
-                   llm_budget_cap=0 if args.jobs_only else 90, run_lock_fd=lock_fd,
-                   finish_deadline=_snapshot_deadline())
+        jobs_data_unchanged = False
+        if args.jobs_only:
+            import derive_inputs
+            jobs_data_unchanged = jobs_input_fingerprint == derive_inputs.fingerprint(ledger.db)
+        if jobs_data_unchanged:
+            result["derive"] = {"skipped": "jobs_data_unchanged"}
+            _run_stage(result, "derive", deadline, lambda: result["derive"])
+        else:
+            _run_stage(result, "derive", deadline, run_derive.stage_derive,
+                       ledger, result, deadline, cfg,
+                       llm_budget_cap=0 if args.jobs_only else 90, run_lock_fd=lock_fd,
+                       finish_deadline=_snapshot_deadline())
     _require_closed_transaction(ledger, result)
 
     _run_stage(result, "deliver", deadline, _deliver,
