@@ -511,6 +511,25 @@ def test_summary_prior_failure_matches_input_and_newer_pass_resolves_it(tmp_path
         led.close()
 
 
+def test_summary_prior_failure_resolves_across_input_representations(tmp_path):
+    led = _ledger(tmp_path)
+    try:
+        led.ensure_patient(1)
+        input_key, alias_key = 'a' * 64, 'b' * 64
+        led.artifact_add(patient_context_refresh_state.QUALITY_FAIL, '{}', project_id=1,
+                         meta=_quality_receipt_meta(input_key))
+        assert patient_context_quality_receipts._summary_prior_quality_failure(led.db, 1, (alias_key, input_key))
+        led.artifact_add(patient_context_refresh_state.QUALITY_PASS, '{}', project_id=1,
+                         meta={key: value for key, value in _quality_receipt_meta(alias_key).items()
+                               if key != 'failure_key'})
+        assert not patient_context_quality_receipts._summary_prior_quality_failure(led.db, 1, (alias_key, input_key))
+        led.artifact_add(patient_context_refresh_state.QUALITY_FAIL, '{}', project_id=1,
+                         meta=_quality_receipt_meta(input_key))
+        assert patient_context_quality_receipts._summary_prior_quality_failure(led.db, 1, (alias_key, input_key))
+    finally:
+        led.close()
+
+
 def test_summary_prior_failure_row_without_provable_input_fails_closed(tmp_path):
     led = _ledger(tmp_path)
     try:

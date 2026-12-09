@@ -113,7 +113,7 @@ def _generation_plan(db, pid, cfg, snapshot, now, *, cohort=False):
         if owns_read:
             db.execute('BEGIN')
         try:
-            facts, _, _, quality_input_key = patient_context_refresh_sources._summary_quality_input_facts(
+            facts, _, _, quality_input_key = patient_context_refresh_sources._summary_quality_input_keys(
                 db, pid, cfg, hydrated, workday_id)
         finally:
             if owns_read:

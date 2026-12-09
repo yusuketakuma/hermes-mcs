@@ -55,14 +55,23 @@ def _strict_meta(raw):
 def _summary_prior_quality_failure(db, pid, input_key):
     """Whether an unresolved summary failure belongs to this exact quality input.
 
-    A failure row whose metadata cannot prove its input is adverse evidence for every
-    later overview: ignoring it would let a corrupted receipt erase the fail-closed gate.
+    ``input_key`` may be the key recomputable for the publication scope together with
+    the whole-patient representation used before scoped publication. Those aliases are
+    representations of the same quality input; failure rows outside all of them belong
+    to a changed input. A failure row whose metadata cannot prove its input is adverse
+    evidence for every later overview: ignoring it would let a corrupted receipt erase
+    the fail-closed gate.
     """
     failures = db.execute("SELECT artifact_id,meta FROM artifacts WHERE project_id=? AND kind=?",
                           (pid, patient_context_refresh_state.QUALITY_FAIL)).fetchall()
     if not failures:
         return False
-    if not valid_hash(input_key):
+    if valid_hash(input_key):
+        input_keys = {input_key}
+    elif (isinstance(input_key, (list, tuple)) and input_key
+            and all(valid_hash(key) for key in input_key)):
+        input_keys = set(input_key)
+    else:
         return True
     max_fail = 0
     for artifact_id, raw in failures:
@@ -72,7 +81,7 @@ def _summary_prior_quality_failure(db, pid, input_key):
             return True
         if read_version(meta) != CURRENT_VERSION:
             continue
-        if meta["input_key"] == input_key:
+        if meta["input_key"] in input_keys:
             max_fail = max(max_fail, artifact_id)
     if not max_fail:
         return False
@@ -81,7 +90,7 @@ def _summary_prior_quality_failure(db, pid, input_key):
                                        (pid, patient_context_refresh_state.QUALITY_PASS)):
         meta = _strict_meta(raw)
         if (meta is not None and read_version(meta) == CURRENT_VERSION
-                and meta.get("input_key") == input_key):
+                and meta.get("input_key") in input_keys):
             max_pass = max(max_pass, artifact_id)
     return max_fail > max_pass
 

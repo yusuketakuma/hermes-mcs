@@ -179,8 +179,8 @@ def _legacy_publication_snapshot(db, pid, cfg, doc, meta, snapshot):
     return prior if prior['source_sig'] == meta.get('source_sig') else None
 
 
-def _summary_quality_input_key(db, pid, cfg, snapshot, workday_id, *, read_proof=None):
-    """The exact quality input of this snapshot, recomputed without extending stored formats."""
+def _summary_quality_input_keys(db, pid, cfg, snapshot, workday_id, *, read_proof=None):
+    """The quality input representations of this snapshot, recomputed without extending stored formats."""
     if (not isinstance(workday_id, str)
             or not patient_context_quality_receipts._summary_quality_failure_recorded(db, pid)):
         return None
@@ -188,7 +188,7 @@ def _summary_quality_input_key(db, pid, cfg, snapshot, workday_id, *, read_proof
     if owns_read:
         db.execute("BEGIN")
     try:
-        return patient_context_refresh_sources._summary_quality_input_facts(
+        return patient_context_refresh_sources._summary_quality_input_keys(
             db, pid, cfg, snapshot, workday_id, read_proof=read_proof)[3]
     except (ValueError, TypeError, KeyError, OSError, RuntimeError):
         return None
@@ -264,7 +264,7 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
                and patient_context_refresh_sources._summary_valid(db, pid, doc, {context_plan.source_key(s): s for s in sources},
                                   allow_historical=bool(meta.get("quality_audit_key")))
                and (not patient_context_quality_receipts._summary_quality_required(
-                        db, pid, snapshot, _summary_quality_input_key(
+                        db, pid, snapshot, _summary_quality_input_keys(
                             db, pid, cfg, snapshot, meta.get("workday_id") or meta.get("night_id"),
                             read_proof=read_proof))
                     or _quality_publication_allowed(db, pid, cfg, doc, meta, read_proof=read_proof,
@@ -648,7 +648,7 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
             required_scans.append({} if _needs_cloud_scan(scan, cloud_scan) else scan)
     overview_bound = _bound_signature_matches(db, pid, cfg, meta, snapshot, snapshots, read=read)
     scans_unchanged = _scans_unchanged(db, pid, meta, snapshot["sources"], stored, source_keys)
-    quality_input_key = _summary_quality_input_key(
+    quality_input_key = _summary_quality_input_keys(
         db, pid, cfg, snapshot,
         patient_context_refresh_state.workday_window(
             now if now is not None else patient_context_refresh_state.time.time())[0])

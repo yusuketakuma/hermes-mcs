@@ -822,6 +822,39 @@ def _summary_quality_input_facts(db, pid, cfg, snapshot, workday_id, *, read_pro
     return facts, total, state, input_key
 
 
+def _summary_quality_input_keys(db, pid, cfg, snapshot, workday_id, *, read_proof=None):
+    """Read overview facts and every stored representation of this quality input.
+
+    Scoped publication signs the selected cohort, while quality rows written before it
+    (or by a direct summary-quality step without the publication metadata) bind the
+    whole-patient snapshot. Both digests are existing representations of the same
+    clinical input when they cover the same sources, so publication decisions must
+    compare against both rather than treating the representation difference as a
+    changed input. If the alternate cannot be recomputed, ``None`` makes the receipt
+    comparison fail closed.
+    """
+    facts, total, state, input_key = _summary_quality_input_facts(
+        db, pid, cfg, snapshot, workday_id, read_proof=read_proof)
+    keys = [input_key]
+    current_keys = {context_plan.source_key(source) for source in snapshot['sources']}
+    try:
+        if snapshot.get('source_scope') is None:
+            alternate = _snapshot(
+                db, pid, cfg, route=snapshot['route'], cutoff=snapshot.get('publication_cutoff'),
+                source_keys=[context_plan.source_key(source) for source in snapshot['sources']])
+        else:
+            alternate = _snapshot(
+                db, pid, cfg, route=snapshot['route'], cutoff=snapshot.get('publication_cutoff'))
+        same_sources = {context_plan.source_key(source) for source in alternate['sources']} == current_keys
+        if same_sources:
+            _, _, _, alternate_key = _summary_quality_input_facts(
+                db, pid, cfg, alternate, workday_id)
+            keys.append(alternate_key)
+    except (ValueError, TypeError, KeyError):
+        keys.append(None)
+    return facts, total, state, tuple(dict.fromkeys(keys))
+
+
 def _quality_input(db, pid, snapshot, all_facts, state, summary, assessment_contract, display_projection):
     """Bind inputs built within the caller's same active read or write snapshot."""
     if (not isinstance(summary, list) or len(summary) > context_selection.MAX_SUMMARY

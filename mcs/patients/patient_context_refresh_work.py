@@ -70,7 +70,7 @@ def _work_overview(u):
         if not borrowed:
             ledger.db.execute("BEGIN")
         try:
-            facts, total, projected, u.summary_input_key = patient_context_refresh_sources._summary_quality_input_facts(
+            facts, total, projected, u.summary_input_key = patient_context_refresh_sources._summary_quality_input_keys(
                 ledger.db, pid, cfg, snapshot, workday_id)
         finally:
             if not borrowed:

@@ -7,11 +7,12 @@
     "概要の過去の不合格は、資料・事実・状態を結び付けた input_key が今回の入力と同じものだけに数えます。資料や事実が変わった後の概要は、品質確認を待たずに公開できます。",
     "同じ input_key の不合格より後に、同じ input_key の合格が保存されていれば、その不合格は解消済みとします。合格より後に同じ入力の不合格があれば、再び公開を止めます。",
     "品質不合格の記録が壊れている、または input_key を証明できない場合は、公開を止める側に倒します。",
-    "概要の表示と公開判定では、保存形式を増やさずに今の入力から input_key を作り直して照合します。原文の品質確認（purpose=source）の判定は変えません。"
+    "概要の表示と公開判定では、保存形式を増やさずに今の入力から input_key を作り直して照合します。同じ資料集合を患者全体の従来表現と source_scope 付き表現のどちらで記録した不合格も、同じ臨床入力のものとして照合し、表現の差だけで不合格を見落としません。原文の品質確認（purpose=source）の判定は変えません。"
   ],
   "refs": [
     "mcs/patients/patient_context_quality_receipts.py",
     "mcs/patients/patient_context_refresh_save.py",
+    "mcs/patients/patient_context_refresh_sources.py",
     "mcs/patients/patient_context_refresh_readiness.py",
     "tests/patients/test_patient_summary_quality.py"
   ]
