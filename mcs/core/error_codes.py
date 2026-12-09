@@ -3,7 +3,8 @@
 Contains every code-shaped string literal that runtime code (``mcs/``
 except ``*/eval``, ``adapters/``, ``hermes_plugin/``, ``mcs_standalone/``,
 ``lineworks_adapter/``) raises as the sole complete ``ValueError`` message
-(directly or via the ``_err`` helper), extracted by AST so concatenation
+(directly, via the ``_err`` helper, or returned as ``return ValueError(code)`` by a
+helper whose result is raised), extracted by AST so concatenation
 prefixes and dynamic messages are excluded;
 ``tests/core/test_error_code_registry.py`` fails on an unregistered one. Audited fixed validation-return codes are also
 registered explicitly. ``safe_error_code`` echoes a message only on an
@@ -101,7 +102,7 @@ KNOWN_ERROR_CODES = frozenset({
     "ocr_ack_receipt_unverified", "ocr_ack_restore_conflict", "ocr_ack_snapshot_required", "ocr_ack_source_unverified", "ocr_ack_state_changed", "ocr_ack_target_changed", "ocr_ack_target_invalid", "ocr_ack_targets_invalid",
     "ocr_document_scope_invalid", "ocr_retry_errors_invalid", "ocr_run_args", "ocr_status_invalid", "openai_profile_invalid", "operation_lock_held", "operator_metadata_invalid", "options_invalid",
     "original_source_key_invalid", "orphan_claim_phase_invalid", "output_limits", "output_schema", "output_schema_table_overlap", "owned_deadline_invalid", "owned_input_invalid", "owned_lifetime_fd_changed",
-    "owned_lifetime_fd_invalid", "patient_cloud_extraction_contract_unverified", "patient_context_artifact_changed", "patient_context_audit_mismatch", "patient_context_cloud_failed", "patient_context_cloud_receipt_changed", "patient_context_cloud_source_changed", "patient_context_cloud_source_unverified",
+    "owned_lifetime_fd_invalid", "patient_cloud_extraction_contract_unverified", "patient_context_artifact_changed", "patient_context_artifact_invalid", "patient_context_audit_mismatch", "patient_context_cloud_failed", "patient_context_cloud_receipt_changed", "patient_context_cloud_source_changed", "patient_context_cloud_source_unverified",
     "patient_context_dictionary_unverified", "patient_context_environment_unverified", "patient_context_generation_changed", "patient_context_generation_input_invalid", "patient_context_generation_outcome_invalid", "patient_context_generation_unsent_unverified", "patient_context_generation_unverified", "patient_context_incomplete_response",
     "patient_context_invalid_items", "patient_context_invalid_response", "patient_context_length_stop", "patient_context_original_unit_unverified", "patient_context_prompt_capacity", "patient_context_qc_scope_invalid", "patient_context_scan_capacity", "patient_context_source_adoption_changed",
     "patient_context_source_adoption_epoch", "patient_context_source_changed", "patient_context_source_repair_changed", "patient_context_source_repair_invalid", "patient_context_source_repair_protected", "patient_context_source_repair_spent", "patient_context_source_repair_unresolved", "patient_context_source_scope_invalid",
