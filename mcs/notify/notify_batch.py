@@ -95,8 +95,11 @@ def _batch_payload(row) -> dict | None:
 
 
 def _unsealed_batches(db, limit=100):
-    """Unsealed scheduled batch rows in the caller transaction; a windowed batch is
-    rare enough that one bounded scan covers patient- and facility-keyed events alike."""
+    """Unsealed scheduled batch rows in the caller transaction, newest-first
+    and bounded at ``limit`` rows; rows past the bound are invisible to the
+    active-batch lookup, the pending-id exclusion and the immediate release
+    (a windowed batch is rare enough that the bound is not expected to be
+    reached in practice)."""
     return db.execute(
         """SELECT event_id,project_id,payload,next_try FROM notify_outbox o
            WHERE kind='new_messages' AND route='interactive'

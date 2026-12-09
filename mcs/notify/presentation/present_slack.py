@@ -1,7 +1,9 @@
 """Slack presentation choices for MCS cards and clicker-only answers.
 
-The runner-side half of Slack's layout; Block Kit itself is built by
-adapters/slack/cards.py. Shared safety stays in notify_cards/adapters.
+The runner-side half of Slack's layout; the card blocks are composed by
+adapters/slack/cards.py over the part rendering of
+adapters/slack/presentation.py's render_parts. Shared safety stays in
+notify_cards/adapters.
 """
 from __future__ import annotations
 

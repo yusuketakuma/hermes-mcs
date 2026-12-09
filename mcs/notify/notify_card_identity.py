@@ -9,7 +9,8 @@ from mcs_contract import project_url, valid_group_name, valid_id
 
 # Card layouts 6 and 7: each post's summary leads with 📌 依頼 and 薬剤,
 # and the heading icon follows the card state. Layouts 4-6 are reply-card
-# threads (a card per post); 1-3 and 7 cover their whole thread, so the
+# threads (a card per post); 1-3 and 7 cover their whole thread. The
+# later pairs below (8 with 9, 10 with 11) keep those two faces, so the
 # action-first features stay a linear ``layout >= ACTION_FIRST_LAYOUT``.
 ACTION_FIRST_LAYOUT = 6
 
