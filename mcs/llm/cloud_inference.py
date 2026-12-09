@@ -337,8 +337,6 @@ class CloudInferenceUnit:
                     now = resolve_cloud_settings(live)
                     chosen, errors = cloud_profile_contract.resolve_runtime_profile(
                         live, route=route, purpose=purpose, root=HOME, ledger=ledger)
-                    if errors or chosen is None:
-                        raise CloudObservationIncomplete('cloud_profile_unverified')
                     # The unit never migrates providers: judge the key of the
                     # provider its selection carries, not the provider auto
                     # would choose now.
@@ -351,6 +349,8 @@ class CloudInferenceUnit:
                 if loss is not None and inference:
                     refuse('pre_send', loss)
                     raise CloudFallback('cloud_send_blocked')
+                if pin is None and (errors or chosen is None):
+                    raise CloudObservationIncomplete('cloud_profile_unverified')
                 if not live_key:
                     raise CloudObservationIncomplete('cloud_key_unverified')
                 # The run window gates each new POST (retries included); a result that
