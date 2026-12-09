@@ -14,6 +14,7 @@ from adapters.common import eventlog
 from adapters.common.paths import read_verified_attachment
 from adapters.common.worker import SendNotAdmitted, await_settled
 from .channel_kind import conversation_kind
+from .channel_kind_store import write_channel_kinds
 from mcs_standalone.credential_gate import protected
 from .delivery_files import _upload_file_id
 from .presentation import escape_mrkdwn
@@ -413,8 +414,10 @@ async def send(root, target, payload):
         problem = await _identity(client, settings)
         if problem:
             return {"result": "not_sent", "error_code": problem}
-        if settings.get("patient_bearing", True) \
-                and await conversation_kind(client, settings["channel_id"]) == "external_shared":
+        kind = await conversation_kind(client, settings["channel_id"])
+        with suppress(OSError):
+            write_channel_kinds(settings.get("data_root"), {settings["channel_id"]: kind})
+        if settings.get("patient_bearing", True) and kind == "external_shared":
             return {"result": "not_sent", "error_code": "channel_external_shared"}
         try:
             # Slack parses explicit <!channel>/<@U…> even with parse=none.

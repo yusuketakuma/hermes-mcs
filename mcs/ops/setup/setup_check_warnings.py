@@ -141,6 +141,58 @@ def _queue_warnings(cfg: dict | None = None, *, home) -> list[str]:
     return out
 
 
+def _slack_channel_warnings(cfg: dict | None = None, *, home) -> list[str]:
+    """Read the adapter's opaque Slack channel-kind snapshot; never query Slack."""
+    if not isinstance(cfg, dict):
+        return []
+    import chat_destination
+    import summary_schedule
+    expected, patient_bearing = set(), set()
+    for value, bearing in ((cfg.get("notify_target"), True),
+                           (cfg.get("notify_system_target"), False),
+                           (summary_schedule.configured_target(cfg), True)):
+        key = chat_destination.target_identity(value)
+        if key is not None and key[0] == "slack":
+            expected.add(key[1])
+            if bearing:
+                patient_bearing.add(key[1])
+    for key in chat_destination.route_identities(cfg.get("notify")):
+        if key is not None and key[0] == "slack":
+            expected.add(key[1])
+            patient_bearing.add(key[1])
+    if not expected:
+        return []
+    path = os.path.join(home, "data", "slack_state", "channel_kinds.json")
+    try:
+        record = read_json_nofollow(path, 65536)
+    except FileNotFoundError:
+        record = None
+    except (OSError, ValueError, RecursionError):
+        return ["Slackの送り先チャンネル種別の記録を読み取れません。種別を確認できていないため、問題なしとは判断できません"]
+    channels = record.get("channels") if isinstance(record, dict) else None
+    if not isinstance(channels, dict):
+        channels = {}
+    out = []
+    for channel in sorted(expected):
+        entry = channels.get(channel)
+        kind = entry.get("kind") if isinstance(entry, dict) else None
+        if kind == "private" or kind == "dm":
+            continue
+        target = f"Slackチャンネル {channel}"
+        if kind == "public":
+            if channel in patient_bearing:
+                out.append(f"{target} は公開チャンネルで、患者情報を送っています。非公開チャンネルへ移してください")
+            else:
+                out.append(f"{target} は公開チャンネルです。非公開チャンネルへ移してください")
+        elif kind == "external_shared":
+            out.append(f"{target} は外部共有チャンネルのため送信を保留中です。Slack Connect / 外部共有を解除し、gateway を再起動してください")
+        elif kind == "unverified":
+            out.append(f"{target} の種別を確認できていません（Slackへの照会に失敗）。問題なしとは判断できません。gateway の再起動後に再確認してください")
+        else:
+            out.append(f"{target} の種別はまだ記録されていません（gateway が未起動か旧版）。問題なしとは判断できません。gateway の起動後に再確認してください")
+    return out
+
+
 def _journal_warnings(*, home) -> list[str]:
     """Name delivery journals with a torn or unparsable line (read-only).
 
