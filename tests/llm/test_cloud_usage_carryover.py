@@ -122,6 +122,10 @@ def test_maintenance_removes_carryover_only_after_every_entry_ages_out(tmp_path,
                                                  "cost_usd": "1", "settled": True}]}),
     json.dumps({"schema": c.CARRYOVER_KIND, "entries": [{"at": 1, "provider": "anthropic", "requests": 1,
                                                           "cost_usd": "-1", "settled": True}]}),
+    json.dumps({"schema": c.CARRYOVER_KIND, "entries": [{"at": 1, "provider": ["anthropic"], "requests": 1,
+                                                          "cost_usd": "1", "settled": True}]}),
+    json.dumps({"schema": c.CARRYOVER_KIND, "entries": [{"at": 10 ** 400, "provider": "anthropic", "requests": 1,
+                                                          "cost_usd": "1", "settled": True}]}),
 ])
 def test_maintenance_keeps_malformed_carryover_that_stops_sending(tmp_path, now, content):
     """A broken carry-over keeps stopping cloud sends; ageing out must not quietly lift the stop."""

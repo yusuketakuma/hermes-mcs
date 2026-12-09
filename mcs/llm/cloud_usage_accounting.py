@@ -280,10 +280,16 @@ def _carryover_rows(content, providers):
         raise AnthropicError("pricing_unverified", "carryover_invalid")
     rows = []
     for entry in document["entries"]:
-        if (not isinstance(entry, dict) or set(entry) != _CARRYOVER_FIELDS
-                or type(entry["at"]) not in (int, float) or not math.isfinite(entry["at"])
-                or entry["provider"] not in providers or type(entry["settled"]) is not bool
-                or type(entry["requests"]) is not int or entry["requests"] < 0):
+        try:
+            # an unhashable provider or an int too large for a float is malformed too
+            valid = (isinstance(entry, dict) and set(entry) == _CARRYOVER_FIELDS
+                     and type(entry["at"]) in (int, float) and math.isfinite(entry["at"])
+                     and isinstance(entry["provider"], str) and entry["provider"] in providers
+                     and type(entry["settled"]) is bool
+                     and type(entry["requests"]) is int and entry["requests"] >= 0)
+        except OverflowError:
+            valid = False
+        if not valid:
             raise AnthropicError("pricing_unverified", "carryover_invalid")
         try:
             cost = _decimal(entry["cost_usd"])
