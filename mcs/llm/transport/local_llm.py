@@ -669,10 +669,8 @@ def _metric_route() -> str:
     return route if _valid_route(route) else "unscoped"
 
 
-def _bounded_token(value, limit: int = 80):
-    if not isinstance(value, str) or not value or len(value) > limit or not value.isascii():
-        return None
-    return value if all(c.isalnum() or c in "_.:-" for c in value) else None
+# The finish reasons a call record keeps; any other value the server sends is logged as null.
+_FINISH_REASONS = frozenset({"stop", "length", "tool_calls", "function_call", "content_filter"})
 
 
 def _emit_call_record(record: dict) -> None:
@@ -720,7 +718,9 @@ def _record_wire_call(start: float, body, status=None, raw: bytes | None = None,
                 record[key] = timings.get(key)
             choices = payload.get("choices")
             if isinstance(choices, list) and choices and isinstance(choices[0], dict):
-                record["finish_reason"] = _bounded_token(choices[0].get("finish_reason"))
+                finish = choices[0].get("finish_reason")
+                record["finish_reason"] = (finish if isinstance(finish, str)
+                                          and finish in _FINISH_REASONS else None)
     try:
         _emit_call_record(record)
     except Exception:
