@@ -168,6 +168,7 @@ KNOWN_ERROR_CODES = frozenset({
     "llm_admission_path_unset", "registered_unfetched_items_limit",
     "birth_mismatch", "database_identity", "launchd_pid_mismatch", "marker_present",
     "witness_missing", "witness_reason", "witness_started_unknown", "witness_version", "retirable_bounds_invalid",
+    "local_llm_format_unprobed", "ops_aggregation_transaction_active", "patient_context_chunk_proof_invalid", "local_judge_model_invalid", "local_judge_attempts_invalid",
 })
 
 
