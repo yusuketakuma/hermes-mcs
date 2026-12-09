@@ -82,6 +82,17 @@ def test_replay_is_bounded_and_restartable_for_roots_replies_archives_and_null_f
     assert store.db.execute('SELECT body_state FROM messages WHERE message_id=4').fetchone()[0] is None
 
 
+def test_reprocess_seed_records_reasons_key_even_when_empty(store):
+    _save(store)
+    with store.db:
+        store.semantic_seed_tx(1, [1], {
+            'source': 'inference_reprocess', 'notification_free': True,
+            'inference_generation': 'synthetic-execution'},
+            _source_generation='synthetic-source', _reprocess_reasons=[])
+    payload = json.loads(_job(store)['payload'])
+    assert payload['reprocess_reasons'] == []
+
+
 def test_job_and_cursor_rollback_together_after_seed_failure(store, monkeypatch):
     _save(store)
     original = store.semantic_seed_tx
