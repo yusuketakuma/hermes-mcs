@@ -739,7 +739,8 @@ class LedgerCaptureMixin:
                 dependency_loss.equivalent_tx(self.db, m.project_id, m.message_id, old_origin)
             invalidation_scope = ("WHERE message_id=? AND (project_id=? OR project_id IS NULL) AND kind IN "
                 "('extract_v1','extract_llm','extract_llm_chunk','semantic_source_manifest',"
-                "'semantic_extraction_chunk','patient_context_scan_v1','patient_context_scan_chunk_v1') "
+                "'semantic_extraction_chunk','patient_context_scan_v1','patient_context_scan_chunk_v1',"
+                "'patient_context_scan_rescan_v1','patient_context_scan_rescan_chunk_v1') "
                 "AND CASE WHEN json_valid(meta) THEN json_type(meta)='object' "
                 "AND json_extract(meta,'$.invalidated') IS NOT 1 END")
             # Intake often has only thread projections. Avoid a no-op UPDATE

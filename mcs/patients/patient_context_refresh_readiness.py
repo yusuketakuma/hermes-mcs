@@ -615,6 +615,45 @@ def _summary_quality_wait(progress, cfg, snapshot, scans, overview, now):
     return progress
 
 
+def _rescan_due(db, pid, cfg, source, scan, route, now=None):
+    """The hidden rescan state of one dropped completed active scan, and which lane may serve it."""
+    if (not scan.get("complete") or scan.get("failure") or scan.get("held")
+            or not patient_context_refresh_sources._scan_dropped(scan)
+            or not _retry_signal_changed(scan, cfg)):
+        return None
+    hidden = patient_context_refresh_sources._current_rescan(db, pid, source, scan, route)
+    if hidden is None or _retry_signal_changed(hidden, cfg):
+        return {"lane": "B", "hidden": hidden, "restart": True}
+    state = hidden.get("rescan_state")
+    if state in ("not_promoted", "held", "promoted"):
+        return None
+    if state == "failed":
+        attempts = hidden.get("attempts", 0)
+        if type(attempts) is not int or attempts < 0 or attempts >= 5:
+            return None
+        return {"lane": "B", "hidden": hidden, "restart": False} if _ready(hidden, now, cfg) else None
+    if state == "scanning" and _ready(hidden, now, cfg):
+        return {"lane": "B", "hidden": hidden, "restart": False}
+    if state == "complete" and not hidden.get("failure") and _ready(hidden, now, cfg):
+        return {"lane": "C", "hidden": hidden, "restart": False}
+    return None
+
+
+def _rescan_pending(db, pid, cfg, snapshot, scans, now=None):
+    """Lane pendings and source targets of hidden rescans, below ordinary failure/new work."""
+    pending, targets = {"B": False, "C": False}, {}
+    for source in snapshot["sources"]:
+        if not context_plan.source_usable(source):
+            continue
+        key = context_plan.source_key(source)
+        scan = scans.get(key, {})
+        due = _rescan_due(db, pid, cfg, source, scan, snapshot["route"], now=now)
+        if due is not None:
+            pending[due["lane"]] = True
+            targets[key] = due
+    return pending, targets
+
+
 def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=None, cloud_scan=False, source_keys=None,
              observed_out=None, read=None):
     """The patient's snapshot for ``source_keys``, its progress and which lanes are due.
@@ -720,6 +759,9 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
                              and (recheck["source"] or estimate or not patient_context_refresh_sources._reask_due(scan))
                              or recheck["source"] and scan.get("_audit_skipped"))
                         for scan in scans)}
+    if not estimate:
+        snapshot["_rescan_pending"], snapshot["_rescan_targets"] = _rescan_pending(
+            db, pid, cfg, snapshot, stored, now=now)
     return snapshot, progress, pending
 
 

@@ -935,7 +935,7 @@ class _QualityStep:
     """One quality step's inputs, what its stages decide and the live checks they share."""
 
     def __init__(self, ledger, pid, cfg, workday_id, doc, deadline, admit, *, cloud_mode, base_doc, base_meta, source,
-                 source_candidate_ref, local_repair=None, local_admit=None):
+                 source_candidate_ref, local_repair=None, local_admit=None, source_rescan_key=None):
         self.ledger = ledger
         self.pid = pid
         self.cfg = cfg
@@ -950,6 +950,7 @@ class _QualityStep:
         self.base_meta = base_meta
         self.source = source
         self.source_candidate_ref = source_candidate_ref
+        self.source_rescan_key = source_rescan_key
         # Read and decided before the claim.
         self.source_keys = None
         self.key = None
@@ -1069,7 +1070,7 @@ class _QualityStep:
         patient_context_quality_receipts._quality_integrity(reader.db, pid)
         refreshed = (patient_context_refresh_sources._source_quality_capture(
                         reader.db, pid, live, context_plan.source_key(source), self.assessment,
-                        candidate_ref=self.source_candidate_ref)
+                        candidate_ref=self.source_candidate_ref, rescan_signal_key=self.source_rescan_key)
                      if source is not None else
                      patient_context_refresh_sources._quality_capture(
                         reader.db, pid, live, self.workday_id, self.summary, self.assessment, self.display_projection,
@@ -1224,6 +1225,9 @@ def _quality_scope(st):
     if source is not None:
         scan = patient_context_refresh_sources._current_scans(ledger.db, pid, [source], route, check_quality=False).get(
             context_plan.source_key(source), {})
+        if st.source_rescan_key is not None:
+            scan = patient_context_refresh_sources._current_rescan(
+                ledger.db, pid, source, scan, route, signal=st.source_rescan_key) or {}
         actual = scan.get('_source_meta', {})
         local_quality = bool(not actual.get('provider')
                              and (actual.get('route_provider') or not route['provider']))
@@ -1313,7 +1317,7 @@ def _quality_capture(st):
         patient_context_quality_receipts._quality_integrity(ledger.db, pid)
         st.initial = (patient_context_refresh_sources._source_quality_capture(
                           ledger.db, pid, cfg, context_plan.source_key(source), st.assessment,
-                          candidate_ref=st.source_candidate_ref)
+                          candidate_ref=st.source_candidate_ref, rescan_signal_key=st.source_rescan_key)
                       if source is not None else
                       patient_context_refresh_sources._quality_capture(
                           ledger.db, pid, cfg, st.workday_id, st.summary, st.assessment, st.display_projection,
@@ -1500,7 +1504,7 @@ def _quality_outcome(st):
     current = st.current
     if patient_context_quality_receipts._quality_failed(ledger.db, pid, identity):
         if purpose == "source":
-            if source_candidate_ref is not None:
+            if source_candidate_ref is not None or st.source_rescan_key is not None:
                 _note("candidate_failed")
                 return "held", identity
             repair_status, ref = _source_quality_repair_step(ledger, pid, cfg, st.workday_id, initial,
@@ -1529,7 +1533,7 @@ def _quality_outcome(st):
 
 
 def _quality_step(ledger, pid, cfg, workday_id, doc, deadline, admit, *, cloud_mode, base_doc=None, base_meta=None,
-                  source=None, source_candidate_ref=None, local_repair=None, local_admit=None):
+                  source=None, source_candidate_ref=None, local_repair=None, local_admit=None, source_rescan_key=None):
     """Audit one bounded page of the current candidate outside DB and run locks.
 
     ``cloud_mode`` is the cloud mode the caller's unit runs under; a cloud repair is sent only
@@ -1539,7 +1543,7 @@ def _quality_step(ledger, pid, cfg, workday_id, doc, deadline, admit, *, cloud_m
     from the claim on, the claim is released however the step ends."""
     st = _QualityStep(ledger, pid, cfg, workday_id, doc, deadline, admit, cloud_mode=cloud_mode, base_doc=base_doc,
                       base_meta=base_meta, source=source, source_candidate_ref=source_candidate_ref,
-                      local_repair=local_repair, local_admit=local_admit)
+                      local_repair=local_repair, local_admit=local_admit, source_rescan_key=source_rescan_key)
     for stage in (_quality_scope, _quality_skip, _quality_capture):
         stopped = stage(st)
         if stopped is not None:

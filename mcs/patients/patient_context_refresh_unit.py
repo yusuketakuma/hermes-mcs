@@ -148,6 +148,10 @@ class _Unit:
         self.validation_failures = []
         self.selected_source = None
         self.selected_occurrence = None
+        self.rescan = False
+        self.rescan_restart = False
+        self.rescan_signal_key = None
+        self.frozen_rescan_sig = None
         # What a paid answer may be taken up for. The overview and the audit read every source of
         # the patient. A scan reads one source and binds to it once it is chosen (scan_input), so
         # that another message of the patient leaves its paid answer usable.
@@ -705,6 +709,9 @@ class _Unit:
             saved.update(local_saved)
             if saved.get("complete"):
                 raise patient_context_refresh_state.Deferred("patient_context_cloud_pending")
+        if self.rescan:
+            # An unpromoted rescan never supersedes the paid receipts the active scan still cites.
+            allow = False
         if not self.local_admit():
             raise patient_context_refresh_state.Deferred("patient_context_local_capacity")
         def guard_local(prompt):

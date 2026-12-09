@@ -288,7 +288,9 @@ def _context_scan_cloud_pins(con, rows):
     summary_kind = 'patient_context_v1'
     repair_kind = 'patient_context_summary_quality_repair_v1'
     candidate_kind = 'patient_context_summary_quality_repair_candidate_v1'
-    citing_kinds = ('patient_context_scan_chunk_v1', 'patient_context_scan_v1', summary_kind, repair_kind, candidate_kind)
+    citing_kinds = ('patient_context_scan_chunk_v1', 'patient_context_scan_v1',
+                    'patient_context_scan_rescan_chunk_v1', 'patient_context_scan_rescan_v1',
+                    summary_kind, repair_kind, candidate_kind)
     batch = [(row, parsed(row[3])) for row in rows if row[1] in receipt_kinds]
     if not batch:
         return set(), set()
