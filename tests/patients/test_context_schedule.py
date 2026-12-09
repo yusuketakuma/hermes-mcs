@@ -145,7 +145,8 @@ def test_two_plans_require_cas_before_advancing(db):
 def test_lane_rotation_keeps_six_three_one_schedule():
     lanes = [schedule.lane_rotation({"A": 1, "B": 1, "C": 1}, {"cursor": i})[0] for i in range(10)]
     assert lanes == list("AAAAAABBBC")
-    assert schedule.lane_rotation({"C": 1}, {"cursor": 0}) == ("C", 9, 0)
+    # The audit slot keeps its turn for the next unit, counting the units it took in the cursor.
+    assert schedule.lane_rotation({"C": 1}, {"cursor": 0}) == ("C", 9, 19)
     assert schedule.lane_rotation({}, {"cursor": 9}) == (None, 9, 0)
 
 
@@ -154,9 +155,11 @@ def test_rotation_advances_after_selected_slot_and_keeps_backlog_share():
     # rather than restarting the search from the original slot on each tick.
     cursor = 0
     observed = []
-    for _ in range(8):
+    turn = 3 + schedule.AUDIT_TURN_UNITS
+    for _ in range(2 * turn):
         lane, selected, cursor = schedule.lane_rotation({'B': 1, 'C': 1}, {'cursor': cursor})
         observed.append((lane, selected))
-    assert observed == [('B', 6), ('B', 7), ('B', 8), ('C', 9)] * 2
+    # Every round still gives the scans their three turns; one audit turn takes up to its bound.
+    assert observed == ([('B', 6), ('B', 7), ('B', 8)] + [('C', 9)] * schedule.AUDIT_TURN_UNITS) * 2
     assert cursor == 0
-    assert schedule.lane_rotation({'C': 1}, {'cursor': 7}) == ('C', 9, 0)
+    assert schedule.lane_rotation({'C': 1}, {'cursor': 7}) == ('C', 9, 19)

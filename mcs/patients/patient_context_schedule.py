@@ -94,11 +94,40 @@ def plan(db, patient_scan):
     return {'project_id': pid, 'next': state, 'exhausted': False, 'reason': 'candidate'}
 
 
+# The lanes' turns: six overview (A), three scan (B) and one audit (C) of every ten.
+_SEQUENCE = "AAAAAABBBC"
+# An audit (C) checks a completed scan's stored quotations again, without the local model; the
+# audit of a cloud-route source (and of a patient with an earlier quality failure) also runs a
+# quality step, under that step's own caps and breakers. One audit turn goes on while the selected
+# patient has an audit due and no overview due, for at most this many units: an overview never
+# waits for audits, but the scans' turns come after the audit turn. Each unit is still one pass
+# with its own deadline and admission, and a lane yields between passes as before (new extraction
+# work first).
+AUDIT_TURN_UNITS = 8
+
+
 def lane_rotation(best, rotation):
-    """Choose the next available lane with the unchanged six/three/one schedule."""
-    sequence = "AAAAAABBBC"
-    index = rotation.get("cursor", 0) % len(sequence)
+    """Choose the next available lane with the unchanged six/three/one schedule; one audit turn may take
+    several units in a row.
+
+    The stored cursor's remainder by the sequence length is the turn's slot, so an older reader still
+    finds it. A cursor at the audit slot also counts, in its quotient, the units its turn already took:
+    the turn stays on that slot while a selected patient has an audit due, no overview due, and fewer
+    than ``AUDIT_TURN_UNITS`` units were taken; any other patient moves on to the next due lane, as
+    after an audit before (an overview due first)."""
+    sequence = _SEQUENCE
+    cursor = rotation.get("cursor", 0)
+    index = cursor % len(sequence)
+    # The units the audit turn at this slot already took; an overview due ends a running turn, which
+    # then reads the rotation as after an audit before.
+    taken = max(0, cursor // len(sequence)) if sequence[index] == "C" else 0
+    if taken and "A" in best:
+        index, taken = 0, 0
     selected = next(((index + i) % len(sequence) for i in range(len(sequence))
                      if sequence[(index + i) % len(sequence)] in best), index)
     lane = sequence[selected] if sequence[selected] in best else None
+    if lane == "C" and "A" not in best:
+        taken = taken if selected == index else 0
+        if taken + 1 < AUDIT_TURN_UNITS:
+            return lane, selected, selected + len(sequence) * (taken + 1)
     return lane, selected, (selected + 1) % len(sequence)
