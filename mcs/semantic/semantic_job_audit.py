@@ -123,12 +123,15 @@ def _empty_claims(run, t):
 
 
 # Audit rows a new result for this input would follow: rows of another
-# fingerprint or of another (valid) inference version judged another input;
-# a row whose meta cannot be read might be of this input and counts.
+# fingerprint, another (valid) inference version, or a policy proven different
+# judged another input; a row whose meta cannot be read might be of this input
+# and counts. A policy left unreadable still counts: it proves no exclusion.
 _PRIOR_AUDIT_SCOPE = (
     "CASE WHEN json_valid(meta) THEN CASE WHEN json_type(meta)='object' THEN "
     "CASE WHEN json_type(meta,'$.fingerprint')='text' AND " + valid_meta_pred('meta') + " "
     "THEN json_extract(meta,'$.fingerprint')=? AND " + current_meta_pred('meta') + " "
+    "AND CASE WHEN json_type(meta,'$.policy_fingerprint')='text' "
+    "THEN json_extract(meta,'$.policy_fingerprint')=? ELSE 1 END "
     "ELSE 1 END ELSE 1 END ELSE 1 END")
 
 
@@ -137,7 +140,7 @@ def _prior_audit_bound(run, t):
     prior_row = run.ledger.db.execute(
         "SELECT content,meta FROM artifacts WHERE kind=? AND project_id=? AND message_id=? "
         f"AND {_PRIOR_AUDIT_SCOPE} ORDER BY artifact_id DESC LIMIT 1",
-        (KIND_AUDIT, run.pid, t.mid, run.fp)).fetchone()
+        (KIND_AUDIT, run.pid, t.mid, run.fp, run.policy)).fetchone()
     if prior_row is None:
         return True
     try:
