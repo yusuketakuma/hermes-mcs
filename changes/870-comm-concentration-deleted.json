@@ -1,0 +1,10 @@
+{
+  "category": "fixed",
+  "title": "投稿集中の件数から削除済みの投稿を除外",
+  "summary": "投稿集中のシグナルは、直近72時間の件数に削除済みの投稿を数えないようになりました。削除の多いルームで集中が出続けたり、解消されずに残ったりすることが減ります。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "投稿集中の検出と解消の判定の両方で body_state が deleted の投稿を除く。"
+  ],
+  "refs": ["mcs/signals/signal_detectors.py", "mcs/signals/mcs_signals.py"]
+}
