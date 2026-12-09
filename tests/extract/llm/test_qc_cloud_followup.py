@@ -870,6 +870,7 @@ def test_a_temporary_stop_keeps_the_attempt_open_and_unsent(qc_window, monkeypat
         assert errors == [cloud_policy.COST_LIMIT_REQUIRED]
     else:   # the key file cannot be read: not proof that the key was removed
         monkeypatch.setattr(cloud_policy, "provider_key", lambda name, root=None: None)
+        monkeypatch.setattr(cloud_policy, "private_env_problem", lambda *args: "env_file_unreadable")
     _local_pass(ledger)
     _cloud_pass(ledger)
     assert _attempts(ledger) == [('qc', 'open')], "a stop that may be temporary keeps the attempt"
@@ -880,6 +881,84 @@ def test_a_temporary_stop_keeps_the_attempt_open_and_unsent(qc_window, monkeypat
         sent = [_sent_text(call) for call in cloud_calls]
         assert len(sent) >= 2 and len(set(sent)) == len(sent) and not openai_calls
         assert _attempts(ledger) == [('qc', 'open'), ('qc', 'closed')]
+
+
+def _supersede_reasons(ledger):
+    return [(json.loads(row['meta']).get('disposition'), json.loads(row['meta']).get('supersede_reason'))
+            for row in ledger.artifacts('cloud_usage_disposition')]
+
+
+def test_a_missing_key_without_a_cloud_unit_does_not_start_a_new_qc_attempt(qc_window, monkeypatch):
+    import extract_llm_resident
+    ledger, cfg, _local_calls, _cloud_calls, _answers = qc_window
+    _locally_fixed(ledger)
+    _flag_current(ledger)
+    _open_window(cfg)
+    monkeypatch.setattr(cloud_policy, "provider_key", lambda name, root=None: None)
+    monkeypatch.setattr(cloud_policy, "private_env_problem", lambda *args: "key_missing")
+    assert worker._select_pending(ledger, 5, None, None, False, terminal_cloud_loss=True)[0] == []
+    assert extract_llm_resident._extraction_pending(ledger, recent_only=False) is False
+    assert _reservations(ledger) == 0
+
+
+def test_a_missing_key_replaces_a_pinned_qc_attempt_and_finishes_locally(qc_window, monkeypatch):
+    ledger, _cfg, local_calls, cloud_calls, _answers = qc_window
+    openai_calls, lift = _capped_after_the_first_chunk(qc_window, monkeypatch)
+    lift()
+    monkeypatch.setattr(cloud_policy, "provider_key", lambda name, root=None: None)
+    monkeypatch.setattr(cloud_policy, "private_env_problem", lambda *args: "key_missing")
+    report = _cloud_pass(ledger)
+    assert report['done'] == 0 and len(cloud_calls) == 1 and not openai_calls
+    assert _attempts(ledger) == [('qc', 'open'), ('qc', 'closed')], "the ended cloud attempt hands over"
+    assert _supersede_reasons(ledger) == [('superseded_local', 'cloud_lost')]
+    assert _reservations(ledger) == 1, "nothing is reserved or sent again"
+
+    local_before = len(local_calls)
+    assert _local_pass(ledger)['done'] == 1
+    assert len(cloud_calls) == 1 and _reservations(ledger) == 1 and len(local_calls) > local_before
+    assert _supersede_reasons(ledger) == [('superseded_local', 'cloud_lost')]
+    assert _current(ledger)[1]['provider_provenance']['providers'] == ['local']
+    _flag_current(ledger)
+    assert worker._select_pending(ledger, 5, None, None, False, terminal_cloud_loss=True)[0] == [], (
+        "the locally finished second attempt ends the QC sequence")
+
+
+def test_a_missing_key_makes_the_qc_handoff_visible_to_the_resident_probe(qc_window, monkeypatch):
+    import extract_llm_resident
+    ledger, _cfg, _local_calls, cloud_calls, _answers = qc_window
+    _openai_calls, lift = _capped_after_the_first_chunk(qc_window, monkeypatch)
+    lift()
+    monkeypatch.setattr(cloud_policy, "provider_key", lambda name, root=None: None)
+    monkeypatch.setattr(cloud_policy, "private_env_problem", lambda *args: "key_missing")
+    assert extract_llm_resident._extraction_pending(ledger, recent_only=False) is True
+    assert len(cloud_calls) == 1
+
+
+def test_a_missing_key_lets_the_local_lane_replace_a_pinned_qc_attempt(qc_window, monkeypatch):
+    ledger, _cfg, local_calls, cloud_calls, _answers = qc_window
+    openai_calls, lift = _capped_after_the_first_chunk(qc_window, monkeypatch)
+    lift()
+    monkeypatch.setattr(cloud_policy, "provider_key", lambda name, root=None: None)
+    monkeypatch.setattr(cloud_policy, "private_env_problem", lambda *args: "key_missing")
+    local_before = len(local_calls)
+    with ledger.db:
+        ledger.db.execute("DELETE FROM fetch_jobs WHERE kind='extract_claim'")   # the cloud worker's lease expired
+    report = worker.run_pending(ledger, limit=1, workers=1, budget_s=180,
+                                allow_cloud=True, background=True)
+    assert report['done'] == 0 and report['deferred'] == 1
+    assert len(cloud_calls) == 1 and not openai_calls and _reservations(ledger) == 1
+    assert _attempts(ledger) == [('qc', 'open'), ('qc', 'closed')], "the local lane records the durable handoff"
+    assert _supersede_reasons(ledger) == [('superseded_local', 'cloud_lost')]
+    with ledger.db:
+        ledger.db.execute("DELETE FROM fetch_jobs WHERE kind='extract_claim'")   # the bounded refusal wait expired
+    assert _local_pass(ledger)['done'] == 1
+    assert len(cloud_calls) == 1 and not openai_calls and _reservations(ledger) == 1
+    assert len(local_calls) > local_before
+    assert _supersede_reasons(ledger) == [('superseded_local', 'cloud_lost')]
+    assert _current(ledger)[1]['provider_provenance']['providers'] == ['local']
+    _flag_current(ledger)
+    assert worker._select_pending(ledger, 5, None, None, False, terminal_cloud_loss=True)[0] == [], (
+        "the locally finished second attempt ends the QC sequence")
 
 
 def test_a_qc_attempt_without_a_paid_request_is_never_closed(qc_window):
@@ -1045,6 +1124,20 @@ def test_an_unreadable_configuration_keeps_a_contract_waiting(qc_window, monkeyp
     _cfg, pin = _valid_pin(qc_window, monkeypatch)
     state = cloud_profile_contract.resolve_contract(fallback, pin, route="reextract", purpose="backlog")
     assert (state.state, state.reason) == ("waiting", "config_unavailable")
+
+
+@pytest.mark.parametrize("problem,expected", [
+    ("key_missing", ("gone", "key_missing")),
+    ("env_file_missing", ("gone", "env_file_missing")),
+    ("env_file_mode_not_0600", ("waiting", "key_unverified")),
+    ("env_file_unreadable", ("waiting", "key_unverified")),
+])
+def test_an_absent_private_key_is_terminal_for_a_pinned_contract(qc_window, monkeypatch, problem, expected):
+    cfg, pin = _valid_pin(qc_window, monkeypatch)
+    monkeypatch.setattr(cloud_policy, "provider_key", lambda name, root=None: None)
+    monkeypatch.setattr(cloud_policy, "private_env_problem", lambda *args: problem)
+    state = cloud_profile_contract.resolve_contract(cfg, pin, route="reextract", purpose="backlog")
+    assert (state.state, state.reason) == expected
 
 
 @pytest.mark.parametrize("fault", ["empty", "provider_unavailable"])

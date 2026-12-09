@@ -353,7 +353,8 @@ def _has_kind(kind: str, alias: str, project: bool = False) -> str:
 
 
 def pending_pred(db, *, include_thin: bool = True, version: int | None = None,
-                 include_projection: bool = True, include_protected_holds: bool = True) -> str:
+                 include_projection: bool = True, include_protected_holds: bool = True,
+                 include_cloud_followup: bool = False) -> str:
     """Shared body-current extraction and quality-retry eligibility.
 
     Evaluated per stored message, so the JSON-heavy subqueries sit behind
@@ -384,6 +385,18 @@ def pending_pred(db, *, include_thin: bool = True, version: int | None = None,
     thin = f"EXISTS ({_thin_pending_sql(db, version=version)})" if include_thin else "0"
     projection = (f"(NOT {_has_kind(V4_PROJECTION_KIND, 'v0', project=True)}"
                   f" OR {current_v4_id()} IS NULL)") if include_projection else "1=1"
+    upgrade_gate = (f"(NOT {_has_kind(UPGRADE_KIND, 'u0', project=True)}"
+                    f" OR NOT EXISTS ({_hold_sql(version=version, include_protected=include_protected_holds)}))")
+    # Only an existing reservation is a cloud unit LP4 may end. A first QC
+    # re-extract that never reached the cloud is not newly created just
+    # because the key is absent.
+    cloud_owned = """EXISTS (SELECT 1 FROM artifacts cr
+        WHERE cr.kind='cloud_usage_reserve'
+          AND cr.message_id=m.message_id AND cr.project_id=m.project_id
+          AND COALESCE(CASE WHEN json_valid(cr.meta) THEN json_extract(cr.meta,'$.route') END,
+                       'reextract')='reextract')"""
+    cloud_followup = (f"OR (({_qc_cloud_followup_sql()}) IS NOT NULL AND {cloud_owned} AND {upgrade_gate})"
+                      if include_cloud_followup else "")
     return f"""{ELIGIBLE_MESSAGE}
         AND {projection}
         AND (((NOT EXISTS (SELECT 1 FROM artifacts a
@@ -394,8 +407,9 @@ def pending_pred(db, *, include_thin: bool = True, version: int | None = None,
                  AND EXISTS ({_qc_flagged_sql(val="1", version=version)}))
              OR {thin})
         AND NOT EXISTS ({_qc_fixed_sql(version=version)})
-        AND (NOT {_has_kind(UPGRADE_KIND, 'u0', project=True)}
-             OR NOT EXISTS ({_hold_sql(version=version, include_protected=include_protected_holds)})))
+        AND {upgrade_gate})
+             OR (EXISTS ({_qc_cloud_loss_handoff_sql(version=version)}) AND {upgrade_gate})
+             {cloud_followup}
              OR ({_has_kind(EXTRACT_FEEDBACK_KIND, 'h0')}
                  AND EXISTS ({_human_flagged_sql(val="1", version=version)})))"""
 
@@ -422,7 +436,7 @@ def qc_fix_attempt_sql(meta: str) -> str:
     """Automatic QC re-extractions an extraction's ``meta`` records: 0, 1, 2, or NULL when unreadable.
 
     The first (local) feedback re-extract wrote ``qc_fix`` without an attempt,
-    so a missing attempt reads as 1; the cloud second attempt records 2."""
+    so a missing attempt reads as 1; the second feedback attempt records 2."""
     doc = json_or_null(meta)
     return f"""(CASE WHEN json_extract({doc},'$.qc_fix') IS NULL THEN 0
            WHEN json_type({doc},'$.qc_fix')<>'object' THEN NULL
@@ -592,6 +606,25 @@ def _qc_cloud_followup_sql(val: str = "qf.artifact_id") -> str:
           AND NOT {cloud_attempt_spent_sql()}"""
 
 
+def _qc_cloud_loss_handoff_sql(*, version: int | None = None) -> str:
+    """Whether the body's cloud second attempt ended by a recorded local replacement.
+
+    The close record is the durable handoff to the local lane. It applies only
+    while the newest audit still flags the first local QC extraction; once the
+    replacement extraction is written that audit is no longer current."""
+    content = json_or_null("ca.content")
+    return f"""SELECT 1 FROM artifacts qf
+        WHERE qf.artifact_id=({_qc_flagged_sql(version=version)})
+          AND {qc_fix_attempt_sql('qf.meta')}=1
+          AND EXISTS (SELECT 1 FROM artifacts ca
+              WHERE ca.kind='{CLOUD_ATTEMPT_KIND}' AND ca.message_id=m.message_id
+                AND (ca.project_id IS NULL OR ca.project_id=m.project_id)
+                AND json_type({content})='object'
+                AND json_extract({content},'$.hash')=m.content_hash
+                AND json_extract({content},'$.state')='closed'
+                AND json_extract({content},'$.superseded_local')=1)"""
+
+
 def _qc_feedback(ledger, src_artifact_id):
     """Flagged QC audit for a current extraction -> {src, qc, notes}
     for a feedback re-extract, or None when nothing actionable remains
@@ -599,7 +632,7 @@ def _qc_feedback(ledger, src_artifact_id):
     # Same audit row _qc_flagged_sql pinned: the newest CURRENT QC of
     # this extraction generation — never an older/stale audit.
     row = ledger.db.execute(
-        f"""SELECT q.artifact_id, q.content FROM artifacts q
+        f"""SELECT q.artifact_id, q.content, a.meta AS source_meta FROM artifacts q
            JOIN artifacts a ON a.artifact_id=?
            JOIN messages m ON m.message_id=a.message_id
            WHERE q.kind='extract_qc' AND q.message_id=a.message_id
@@ -620,7 +653,9 @@ def _qc_feedback(ledger, src_artifact_id):
     notes = _qc_notes(c)
     if not notes:
         return None
-    return {"src": src_artifact_id, "qc": row["artifact_id"], "notes": notes}
+    source = loads_dict(row["source_meta"]) or {}
+    return {"src": src_artifact_id, "qc": row["artifact_id"], "notes": notes,
+            "source_fixed": isinstance(source.get("qc_fix"), dict)}
 
 
 def _qc_notes(c):

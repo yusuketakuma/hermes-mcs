@@ -7,6 +7,7 @@ import time
 import writer_lock
 import inference_version as inference
 import bounded_http
+import cloud_request_guard
 import cloud_usage_record
 from clinical_chunking import PLAN_VERSION
 import local_llm
@@ -375,13 +376,15 @@ def _claim(ledger, r, lease_s: float = _EXTRACT_LEASE_S, *, lease_for=None,
             return None
         if isinstance(r, dict) and r.get('_cloud_mode') in ('on', 'shadow'):
             now = time.time()
+            terminal_loss = r.get('_terminal_cloud_loss') in cloud_request_guard.TERMINAL_LOSS_CODES
             followup = bool(r.get('_required_cloud_contract'))
-            # The cloud lane's own filter is re-read here, so the claim admits
-            # exactly what selection would admit now (QC window, settled QC rows).
+            # The lane's own filter is re-read here, so the claim admits exactly
+            # what selection would admit now (QC window, settled QC rows, or the
+            # terminal-loss handoff a local pass selected).
             lane_sql, lane_params = cloud_lane_sql(now) if followup else ('', ())
             current = ledger.db.execute(
                 _selection_sql(ledger.db, 'DESC', ' AND m.message_id=?' + lane_sql,
-                               cloud_followup=followup),
+                               cloud_followup=followup, terminal_cloud_loss=terminal_loss),
                 (r['message_id'], *lane_params, None, 1, 0, now, now, 1)).fetchone()
             if (r.get('_required_cloud_contract') and cloud_completion_any(ledger.db, r)[0] is not None):
                 ledger.db.commit()

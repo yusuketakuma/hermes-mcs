@@ -284,9 +284,13 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
     # held unless the config itself declares the retirement — explicit
     # off/dry_run or a verifiable route/project exclusion. A computed
     # 'off' (mode omitted, key unreadable) proves nothing.
-    owned = cloud_request_guard.owns_any_request(ledger.db, route="semantic_backlog",
-                                                 project_id=job["project_id"], message_ids=targets) \
-        and not cloud_policy.scope_revoked(cfg, "semantic_backlog", job["project_id"])
+    reserved = cloud_request_guard.owns_any_request(ledger.db, route="semantic_backlog",
+                                                    project_id=job["project_id"], message_ids=targets)
+    cloud_loss = cloud_request_guard.terminal_loss_code(cfg, root=HOME) if reserved else None
+    decision = cloud_request_guard.owned_unit_decision(
+        cfg, route="semantic_backlog", project_id=job["project_id"], owned=reserved,
+        off_reason=cloud_loss, progress=True, history=True)
+    owned = reserved and decision.keeps_cloud
     if not cloud_policy.history_target_ready(ledger.db, job["project_id"], job["message_id"]) \
             or not cloud_policy.history_thread_ready(ledger.db, job["project_id"], job["message_id"]) \
             or not cloud_policy.history_thread_allowed(ledger.db, job["project_id"], job["message_id"]):
@@ -401,9 +405,13 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
         # reservation must never take the job-level local switch — its unit
         # still needs recovery or a hold. An alien reservation on the same
         # thread stays a send guard only and never forbids this target's local.
-        return cloud_request_guard.owns_member_request(ledger.db, route="semantic_backlog",
-                                                       project_id=job["project_id"], target_id=mid,
-                                                       identity=current_unit_identity(mid))
+        reserved = cloud_request_guard.owns_member_request(ledger.db, route="semantic_backlog",
+                                                           project_id=job["project_id"], target_id=mid,
+                                                           identity=current_unit_identity(mid))
+        decision = cloud_request_guard.owned_unit_decision(
+            cfg, route="semantic_backlog", project_id=job["project_id"], owned=reserved,
+            off_reason=cloud_loss if reserved else None, progress=True, history=True)
+        return reserved and decision.keeps_cloud
 
     def member_unbound(mid):
         # The closed-route member may take the existing local() only when its
@@ -518,8 +526,8 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
             # the call could not prove the request fresh.
             if provider.possibly_sent:
                 possibly_sent_targets.add(provider.message_id)
-            # An account stop ends a request only for a member a local lane can take over;
-            # judged as it stands once the request ended (this call adds no hold of its own).
+            # An account stop or terminal cloud loss ends a request only for a member a
+            # local lane can take over; judged as it stands once the request ended.
             ended = reason == 'cloud_unit_unresolved' and cloud_inference.supersede_refused(
                 provider, local_admits=lambda: local_open(provider.message_id, sent=held_before))
             if ended:
@@ -584,8 +592,8 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
                 owned = target_owned(provider.message_id)
                 if (owned and local_fallback is not None and cloud_inference.supersede_refused(
                         provider, local_admits=lambda: local_open(provider.message_id))):
-                    # An account stop holds the cloud until a person resumes it: the member's
-                    # own requests now carry superseded_local receipts and local work answers.
+                    # An account stop or terminal cloud loss ends the member's own requests
+                    # with superseded_local receipts and local work answers.
                     # A member local work cannot take over (a kept cloud chunk, another live
                     # request) records nothing and stays held for the cloud.
                     return local(prompt, timeout, ended=True)

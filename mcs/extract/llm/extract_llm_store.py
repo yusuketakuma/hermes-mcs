@@ -11,6 +11,7 @@ import time
 import inference_version as inference
 import cloud_client
 import cloud_profile_contract
+import cloud_request_guard
 import cloud_usage_record
 import cloud_inference
 import provider_registry
@@ -231,12 +232,12 @@ def _record_cloud_attempt_tx(ledger, r, reservation) -> int:
     return db.total_changes - before
 
 
-def _close_cloud_attempt_tx(db, r):
+def _close_cloud_attempt_tx(db, r, **binding):
     """Record in the caller's transaction that a cloud re-extraction of the row's body ended."""
-    _add_cloud_attempt_tx(db, r, "closed")
+    _add_cloud_attempt_tx(db, r, "closed", **binding)
 
 
-def _close_cloud_attempt(ledger, r) -> bool:
+def _close_cloud_attempt(ledger, r, **binding) -> bool:
     """Record, in its own transaction, that a paid cloud re-extraction of the row's body ended for good.
 
     A QC second attempt ends only once a paid request opened it: before that
@@ -247,7 +248,7 @@ def _close_cloud_attempt(ledger, r) -> bool:
         ledger.db.execute("BEGIN IMMEDIATE")
         if r.get("qc_cloud") and not _open_attempt_contracts(ledger.db, r):
             return False
-        _close_cloud_attempt_tx(ledger.db, r)
+        _close_cloud_attempt_tx(ledger.db, r, **binding)
     return True
 
 
@@ -256,7 +257,8 @@ def _cloud_attempt_withdrawn(ledger, cfg, r) -> bool:
 
     It has when its records disagree, a readable configuration, review and
     key file no longer offer its pinned contract (cloud_profile_contract.resolve_contract
-    ``gone``), or a newer audit changed the notes it started under
+    ``gone``; a terminal key loss is left open for the replacement guard),
+    or a newer audit changed the notes it started under
     (``_qc_attempt_superseded``), or the post left the QC window, where
     selection no longer resumes it (so the open set stays within that window);
     a waiting or unverifiable contract has not."""
@@ -264,11 +266,14 @@ def _cloud_attempt_withdrawn(ledger, cfg, r) -> bool:
     scope, scope_params = semantic_qc.qc_scope_sql(time.time())
     in_window = ledger.db.execute(f"SELECT 1 FROM messages m WHERE m.message_id=? AND m.project_id=? AND {scope}",
                                   (r["message_id"], r["project_id"], *scope_params)).fetchone() is not None
+    contract_state = cloud_profile_contract.resolve_contract(
+        cfg, started[0], route="reextract", purpose="backlog", root=HOME, wait=False) if started else None
+    terminal_key_loss = (contract_state is not None and contract_state.state == "gone"
+                         and contract_state.reason in cloud_request_guard.TERMINAL_KEY_LOSS_CODES)
     return bool(started) and (any(contract != started[0] for contract in started)
                               or not in_window
                               or _qc_attempt_superseded(ledger, r)
-                              or cloud_profile_contract.resolve_contract(cfg, started[0], route="reextract", purpose="backlog",
-                                                                         root=HOME, wait=False).state == "gone")
+                              or (contract_state.state == "gone" and not terminal_key_loss))
 
 
 def _open_cloud_attempts(db, r=None) -> list:

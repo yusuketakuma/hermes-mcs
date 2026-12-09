@@ -28,7 +28,7 @@ def paid(tmp_path, monkeypatch):
     cfg = {'cloud_llm': {'mode': 'on', 'provider': 'anthropic', 'project_ids': [1]}}
     calls, locks, state = [], [], {'current': True, 'generation': 1, 'crash': False}
     monkeypatch.setattr(cloud_inference, 'load_config', lambda: cfg)
-    monkeypatch.setattr(cloud_policy, 'selected_key', lambda *_args: 'synthetic-key')
+    monkeypatch.setattr(cloud_policy, 'provider_key', lambda *_args: 'synthetic-key')
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
     monkeypatch.setattr(cloud_inference.writer_lock, 'updater_state', lambda: (False, state['generation']))
     monkeypatch.setattr(cloud_backlog, 'owner_alive', lambda: True)
@@ -159,7 +159,7 @@ def test_temporary_send_gate_keeps_previously_paid_answer(paid, monkeypatch, wai
 @pytest.mark.parametrize('fault', ['empty_config', 'config_read', 'profile', 'key', 'source_read'])
 def test_unreadable_post_response_guard_preserves_recoverable_answer(paid, monkeypatch, fault):
     path, cfg, calls, _locks, _state, unit, _restart = paid
-    load, profile, key = cloud_inference.load_config, cloud_profile_contract.resolve_profile, cloud_policy.selected_key
+    load, profile, key = cloud_inference.load_config, cloud_profile_contract.resolve_profile, cloud_policy.provider_key
     def observed_load():
         if calls and fault == 'empty_config':
             return {}
@@ -170,6 +170,9 @@ def test_unreadable_post_response_guard_preserves_recoverable_answer(paid, monke
         return (None, ['synthetic unavailable']) if calls and fault == 'profile' else profile(*args, **kwargs)
     def observed_key(*args, **kwargs):
         return None if calls and fault == 'key' else key(*args, **kwargs)
+    key_problem = cloud_policy.private_env_problem
+    def observed_key_problem(*args, **kwargs):
+        return "env_file_unreadable" if calls and fault == 'key' else key_problem(*args, **kwargs)
     def current():
         if calls and fault == 'source_read':
             raise ValueError('synthetic unreadable source')
@@ -178,7 +181,8 @@ def test_unreadable_post_response_guard_preserves_recoverable_answer(paid, monke
         with monkeypatch.context() as patch:
             patch.setattr(cloud_inference, 'load_config', observed_load)
             patch.setattr(cloud_profile_contract, 'resolve_profile', observed_profile)
-            patch.setattr(cloud_policy, 'selected_key', observed_key)
+            patch.setattr(cloud_policy, 'provider_key', observed_key)
+            patch.setattr(cloud_policy, 'private_env_problem', observed_key_problem)
             provider = unit(ledger, current=current)
             with pytest.raises(cloud_inference.CloudObservationIncomplete), legacy_cloud_routes():
                 _ask(provider)
