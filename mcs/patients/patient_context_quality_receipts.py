@@ -295,8 +295,17 @@ def _quality_integrity(db, pid):
                     patient_context_refresh_state._quality_kind(patient_context_refresh_state.QUALITY_SKIP, {"purpose": "source"})) else loads_dict(row[1]))
         except (ValueError, TypeError, UnicodeError, RecursionError):
             raise ValueError("patient_summary_quality_metadata_invalid") from None
+        required = kinds[row[0]]
+        if row[0] in (patient_context_refresh_state.SOURCE_REPAIR, patient_context_refresh_state.SOURCE_REPAIR_CANDIDATE):
+            try:
+                local = context_artifacts.repair_backend(meta) == context_artifacts.LOCAL_REPAIR
+            except ValueError:
+                raise ValueError("patient_summary_quality_metadata_invalid") from None
+            if local:
+                # A local repair reserved nothing, and ``repair_backend`` refused any reservation key.
+                required = tuple(key for key in required if key != "request_fp")
         if (not isinstance(meta, dict) or VERSION_KEY not in meta or read_version(meta) is None
-                or any(not valid_hash(meta.get(key)) for key in kinds[row[0]])):
+                or any(not valid_hash(meta.get(key)) for key in required)):
             raise ValueError("patient_summary_quality_metadata_invalid")
 
 
