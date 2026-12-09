@@ -6,7 +6,7 @@ import sqlite3
 import threading
 import patient_context_artifacts as context_artifacts
 from mcs_util import loads_dict, strict_json, valid_hash
-from inference_version import VERSION_KEY, current_meta_pred, read_version
+from inference_version import CURRENT_VERSION, VERSION_KEY, current_meta_pred, read_version
 import patient_context_plan as context_plan
 import patient_context_refresh_state
 
@@ -38,11 +38,61 @@ def _has_prior_quality_failure(db, pid, *, purpose=None):
                       + ','.join('?' for _ in kinds) + ') LIMIT 1', (pid, *kinds)).fetchone() is not None
 
 
-def _summary_quality_required(db, pid, snapshot):
-    """Keep substantive zero-fact sources and prior failures subject to summary quality checks."""
+def _summary_quality_failure_recorded(db, pid):
+    """Whether any summary-purpose failure row exists, before its input can be compared."""
+    return db.execute("SELECT 1 FROM artifacts WHERE project_id=? AND kind=? LIMIT 1",
+                      (pid, patient_context_refresh_state.QUALITY_FAIL)).fetchone() is not None
+
+
+def _strict_meta(raw):
+    try:
+        meta = strict_json(raw)
+    except (TypeError, ValueError, UnicodeError, RecursionError):
+        return None
+    return meta if isinstance(meta, dict) else None
+
+
+def _summary_prior_quality_failure(db, pid, input_key):
+    """Whether an unresolved summary failure belongs to this exact quality input.
+
+    A failure row whose metadata cannot prove its input is adverse evidence for every
+    later overview: ignoring it would let a corrupted receipt erase the fail-closed gate.
+    """
+    failures = db.execute("SELECT artifact_id,meta FROM artifacts WHERE project_id=? AND kind=?",
+                          (pid, patient_context_refresh_state.QUALITY_FAIL)).fetchall()
+    if not failures:
+        return False
+    if not valid_hash(input_key):
+        return True
+    max_fail = 0
+    for artifact_id, raw in failures:
+        meta = _strict_meta(raw)
+        if (meta is None or not valid_hash(meta.get("input_key"))
+                or (VERSION_KEY in meta and read_version(meta) is None)):
+            return True
+        if read_version(meta) != CURRENT_VERSION:
+            continue
+        if meta["input_key"] == input_key:
+            max_fail = max(max_fail, artifact_id)
+    if not max_fail:
+        return False
+    max_pass = 0
+    for artifact_id, raw in db.execute("SELECT artifact_id,meta FROM artifacts WHERE project_id=? AND kind=?",
+                                       (pid, patient_context_refresh_state.QUALITY_PASS)):
+        meta = _strict_meta(raw)
+        if (meta is not None and read_version(meta) == CURRENT_VERSION
+                and meta.get("input_key") == input_key):
+            max_pass = max(max_pass, artifact_id)
+    return max_fail > max_pass
+
+
+def _summary_quality_required(db, pid, snapshot, input_key=None):
+    """Keep substantive zero-fact sources and unresolved same-input failures subject to summary quality checks."""
+    prior = (_summary_prior_quality_failure(db, pid, input_key) if input_key is not None
+             else _summary_quality_failure_recorded(db, pid))
     return bool(snapshot['route']['provider']
         and any(context_plan.source_usable(source) for source in snapshot['sources'])
-        or _has_prior_quality_failure(db, pid))
+        or prior)
 
 
 def _profiled_summary_repair_exists(db, pid, input_key):
