@@ -172,6 +172,20 @@ API応答と再取得の両方で識別・公開状態を検査し、同期エ�
 標準のGitHub Actions用GITHUB_TOKENとcontents:writeを使う。追加のLLM API・API課金は不要。
 GitHubの通常のActions利用条件は適用される。repo権限やbranch保護は変更しない。
 旧tagのコードにはこの生成器がないため、過去版の変更はmainからの同期を使う。
+
+### 自動公開のActions設定
+
+`.github/workflows/release-publish.yml`による公開は、environment `mcs-release-publish`（Selected branchesはmainのみ）と、中央API・受入方針・検証closureのActions設定が揃っているときだけ開始する。次の値はrepositoryまたはenvironmentのvariableに設定する。secretへ設定した場合も同じ名前で読むが、これらは秘密値ではない。
+
+| 名前 | 値 |
+|---|---|
+| `MCS_PUBLISH_API_BASE` | 中央APIの`https://`で始まるURL |
+| `MCS_RELEASE_POLICY_SHA256` | 承認済みrollout policyのcanonical hash（64桁の小文字hex） |
+| `MCS_VERIFIER_CLOSURE_SHA256` | 承認済みverify-register closureのhash |
+| `MCS_PUBLISH_TOOLCHAIN_SHA256` | 承認済みpublisher toolchainのhash |
+
+`MCS_PUBLISH_OIDC_AUDIENCE`を設定しない場合は既定の`csdc-publisher`を使う。identifyは公開開始前に必須値を検査し、不足時はartifact取得や中央登録へ進まずに停止する。タグCIの成功・tag/SHA照合・下書きReleaseの検査はこの設定確認で免除しない。
+
 対応するCHANGELOGがない既存の安定版は、勝手に作文せずエラーとする。
 プレリリースtagと自動version決定は対象外。
 公開済みRelease本文を手動編集する場合も、先にCHANGELOGを修正する。
