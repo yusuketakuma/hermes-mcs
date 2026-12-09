@@ -28,7 +28,7 @@ def jobs_db(tmp_path):
     db.close()
 
 
-def _job(db, mid, pid=1, age=10, **flags):
+def _job(db, mid, pid=1, age=10, attempts=0, **flags):
     now = time.time() - age
     payload = {VERSION_KEY: CURRENT_VERSION, "targets": [mid],
                "generation": f"g{mid}", **flags}
@@ -36,8 +36,8 @@ def _job(db, mid, pid=1, age=10, **flags):
         return db.db.execute(
             "INSERT INTO fetch_jobs(kind,project_id,message_id,parent_id,"
             "payload,state,attempts,next_try,created_at,updated_at)"
-            " VALUES('semantic',?,?,NULL,?,'pending',0,?,?,?)",
-            (pid, mid, json.dumps(payload, sort_keys=True), now, now, now)).lastrowid
+            " VALUES('semantic',?,?,NULL,?,'pending',?,?,?,?)",
+            (pid, mid, json.dumps(payload, sort_keys=True), attempts, now, now, now)).lastrowid
 
 
 def _order(db, lane='backlog', prioritize=False):
@@ -55,6 +55,12 @@ def test_reprocess_follows_other_backlog_work(jobs_db, prioritize):
     order = _order(jobs_db, prioritize=prioritize)
     assert set(order) == {reprocess, history, arrival}
     assert order[-1] == reprocess
+
+
+def test_unattempted_reprocess_precedes_already_served_reprocess(jobs_db):
+    served_summary_only = _job(jobs_db, 100, attempts=1, **REPROCESS)
+    fresh_facts_needed = _job(jobs_db, 101, attempts=0, **REPROCESS)
+    assert _order(jobs_db) == [fresh_facts_needed, served_summary_only]
 
 
 def test_unreadable_payload_is_not_buried_behind_reprocess(jobs_db):

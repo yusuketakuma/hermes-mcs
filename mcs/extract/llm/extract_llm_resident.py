@@ -13,7 +13,6 @@ import time
 from collections import deque
 import semantic_runtime
 import semantic_policy
-import semantic_jev_window
 import writer_lock
 import inference_version as inference
 import cloud_backlog
@@ -275,35 +274,19 @@ def _extraction_pending(ledger, *, recent_only: bool, admitted_ids=None, shard=N
         terminal_cloud_loss=terminal_loss)
 
 
-def _semantic_pending(ledger, *, due_only: bool, include_qc: bool = False,
-                      ignore_waiting_qc: bool = False) -> bool:
-    """Whether semantic work the scan yields to is pending. Semantic jobs count only
-    while the drain runs them and only when they are user-facing arrivals; lane 2
-    additionally counts QC it can advance, except while the shared Jev preflight
-    says QC can only wait for the next quota or circuit window. ``due_only``
-    counts only jobs whose retry time has come."""
+def _semantic_pending(ledger, *, due_only: bool) -> bool:
+    """Whether user-facing semantic work the scan yields to is pending.
+
+    Semantic jobs count only while the drain runs them and only when they are
+    user-facing arrivals; QC and reprocess-only backlog do not hold back a
+    patient-context scan. ``due_only`` counts only jobs whose retry time has come."""
     from semantic_due_selection import _ARRIVAL_FIRST_SQL
     scfg = semantic_policy.runtime_config(load_config())[0]
-    kinds = semantic_policy.drain_kinds(scfg)
-    semantic_enabled = semantic_policy.JOB_KIND in kinds
-    qc_enabled = include_qc and semantic_policy.QC_JOB_KIND in kinds
-    if qc_enabled and ignore_waiting_qc:
-        skip = semantic_jev_window.jev_preflight_skip(ledger, scfg, lane="backlog")
-        if (skip in semantic_jev_window.JEV_WAIT_SKIPS
-                and semantic_policy.waits_for_jev_quota(
-                    scfg, "backlog", semantic_policy.QC_JOB_KIND)):
-            qc_enabled = False
-    if not semantic_enabled and not qc_enabled:
+    if semantic_policy.JOB_KIND not in semantic_policy.drain_kinds(scfg):
         return False
-    clauses = []
-    params = []
-    if semantic_enabled:
-        clauses.append(f"(kind=? AND ({_ARRIVAL_FIRST_SQL})=0)")
-        params.append(semantic_policy.JOB_KIND)
-    if qc_enabled:
-        clauses.append("kind=?")
-        params.append(semantic_policy.QC_JOB_KIND)
-    sql = "SELECT 1 FROM fetch_jobs WHERE state='pending' AND (" + " OR ".join(clauses) + ")"
+    sql = ("SELECT 1 FROM fetch_jobs WHERE state='pending' AND kind=? "
+           f"AND ({_ARRIVAL_FIRST_SQL})=0")
+    params = [semantic_policy.JOB_KIND]
     if due_only:
         sql += " AND next_try <= ?"
         params.append(time.time())
@@ -335,14 +318,6 @@ def _context_priority_pending(ledger, **selection) -> bool:
     ``selection`` is the lane's admission and shard (``_extraction_pending``)."""
     return _probe(ledger, lambda: (_extraction_pending(ledger, recent_only=True, **selection)
                                    or _semantic_pending(ledger, due_only=True)))
-
-
-def _lane2_context_eligible(ledger, **selection) -> bool:
-    """Lane 2 scans only after both semantic jobs it can advance and extraction backlog are empty."""
-    return _probe(ledger, lambda: not (_semantic_pending(ledger, due_only=True,
-                                                         include_qc=True,
-                                                         ignore_waiting_qc=True)
-                                       or _extraction_pending(ledger, recent_only=False, **selection)))
 
 
 def _context_scan_may_remain(result: dict) -> bool:
@@ -806,17 +781,16 @@ def _main() -> int:
                     total["stopped"] = "stop_after"
                     break
                 try:
-                    # Lane 3 serves patient context always; lanes 1/2 do at night. Lane 2 joins
-                    # only after extraction and semantic are empty. Extraction and due semantic
-                    # priority can defer a scan for one extraction/semantic turn, but not starve it.
+                    # Lane 3 serves patient context always; lanes 1/2 do at night. Lane 2
+                    # joins after its first extraction turn, then follows lane 1's share cap.
+                    # Extraction and due semantic priority can defer a scan for one turn, but not starve it.
                     scan_lane = context_lane_active()
                     slot = extract_llm_call_context._SLOT_OVERRIDE
                     lane2_context = scan_lane and slot == local_llm.LANES[2]
                     # The yield probes ask what this lane's own extraction turn could select.
                     selection = ({"admitted_ids": _admitted()[0], "shard": shard}
                                  if scan_lane else {})
-                    context_lane = scan_lane and (not lane2_context or (
-                        lane2_scan_ready and _lane2_context_eligible(led, **selection)))
+                    context_lane = scan_lane and (not lane2_context or lane2_scan_ready)
                     scan_now = context_lane
                     if not scan_now or not scan_share.allow_scan(time.monotonic()):
                         # A turn that could not scan anyway records no yield, so the first
@@ -824,7 +798,7 @@ def _main() -> int:
                         scan_now = False
                         scan_priority_yielded = False
                         context_scan_cycle = 0
-                    elif not lane2_context and not scan_priority_yielded:
+                    elif not scan_priority_yielded:
                         if _context_priority_pending(led, **selection):
                             scan_now = False
                             scan_priority_yielded = True
@@ -900,12 +874,6 @@ def _main() -> int:
                                                   **cloud_backlog_codes._exception_observation(error),
                                                   "pid": os.getpid(), "ts": time.time()}),
                                       file=sys.stderr, flush=True)
-                    if scan_now and lane2_context and sem is not None:
-                        # The Jev pass above may have seeded QC jobs it left pending, or
-                        # outlasted new arrivals: lane 2 joins only while both stay empty.
-                        if not _lane2_context_eligible(led, **selection):
-                            scan_now = False
-                            context_scan_cycle = 0
                     if scan_now:
                         # A context scan keeps going after an incomplete unit so the next pass can
                         # try a different patient, but yields when fresh extraction or due semantic
@@ -956,8 +924,7 @@ def _main() -> int:
                             scan_more = _context_scan_may_remain(context_refresh)
                         if (scan_more and context_scan_cycle < _CONTEXT_SCAN_CYCLE_MAX
                                 and scan_share.allow_scan(time.monotonic())
-                                and (_lane2_context_eligible(led, **selection) if lane2_context
-                                     else not _context_priority_pending(led, **selection))):
+                                and not _context_priority_pending(led, **selection)):
                             pause(1)
                             continue
                         context_turns = 0

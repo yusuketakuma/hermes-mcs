@@ -371,6 +371,8 @@ _ARRIVAL_FIRST_SQL = ("CASE WHEN NOT json_valid(payload) THEN 1 "
                       "WHEN COALESCE(json_extract(payload,'$.eligible'),0)=1 "
                       "AND COALESCE(json_extract(payload,'$.notification_free'),0)=0 "
                       "THEN 0 ELSE 1 END")
+_REPROCESS_ATTEMPTS_SQL = ("CASE WHEN (" + _REPROCESS_LAST_SQL + ")=1 "
+                             "THEN attempts ELSE 0 END")
 
 
 _MALFORMED_JOB_SQL = (
@@ -512,7 +514,7 @@ def _due_lanes(ledger, kinds: tuple, max_jobs: int,
         # max_jobs/deadline/request budget. Preserve contested-slot turns.
         if arrivals_due < max_jobs - share:
             share = min(backlog_due, max_jobs - arrivals_due)
-    order = f"CASE WHEN kind=? THEN 0 ELSE 1 END, {_REPROCESS_LAST_SQL}, job_id"
+    order = f"CASE WHEN kind=? THEN 0 ELSE 1 END, {_REPROCESS_LAST_SQL}, {_REPROCESS_ATTEMPTS_SQL}, job_id"
     arrivals = ledger.db.execute(f"""
       SELECT * FROM fetch_jobs
       WHERE state='pending' AND next_try <= ? AND kind IN ({kind_ph})
@@ -724,7 +726,7 @@ def _select_due_class(ledger, lane, kinds: tuple, qc_active: bool,
             by_kind = {kind: ledger.db.execute(
                         "SELECT * FROM fetch_jobs WHERE state='pending' "
                         f"AND next_try<=? AND kind=? AND {scope} ORDER BY "
-                        + ('' if kind == QC_JOB_KIND else _REPROCESS_LAST_SQL + ', ') + priority + f"{'next_try, job_id' if kind == QC_JOB_KIND else 'job_id'} LIMIT ?",
+                        + ('' if kind == QC_JOB_KIND else _REPROCESS_LAST_SQL + ', ') + priority + ('' if kind == QC_JOB_KIND else _REPROCESS_ATTEMPTS_SQL + ', ') + f"{'next_try, job_id' if kind == QC_JOB_KIND else 'job_id'} LIMIT ?",
                         (time.time(), kind, excluded_json, max_jobs + 8)).fetchall()
                        for kind in kinds}
             rows = _fair_backlog_order(by_kind.get(JOB_KIND, ()), by_kind.get(QC_JOB_KIND, ()))
