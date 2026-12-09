@@ -32,6 +32,7 @@ def test_validation_failure_record_waits_for_an_overlapping_writer(tmp_path):
 
     thread = threading.Thread(target=writer)
     thread.start()
+    assert started.wait(1)
     provider = SimpleNamespace(ledger=led, completed_reservations=[{
         "reservation_id": "a" * 32, "project_id": 1, "message_id": 1,
         "model": "synthetic-model", "request_fp": "b" * 64}])
