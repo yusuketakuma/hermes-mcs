@@ -560,6 +560,7 @@ def _empty_repair_candidate(db, pid, mid, fp, policy, revision, mode, facts, *, 
     current facts were written (a local model change redid them) and its
     candidate is not bound to them, when its candidate was made under
     another policy, summary mode or schema with nothing recorded on it,
+    when the repair left no candidate linked to its marker,
     or when the summary/audit pair it was
     reserved over was superseded without its result. The target then takes
     the ordinary path; the spent repair stays recorded on its marker, so it is neither
@@ -645,9 +646,11 @@ def _empty_repair_candidate(db, pid, mid, fp, policy, revision, mode, facts, *, 
             return ({'content': cand_content, 'meta': cand_meta, 'producer': producer,
                      'recorded_audit': recorded, 'superseded': superseded}, None)
 
-        # The consumed result and the producer belong to this marker's own
-        # empty-repair candidate, which a later (redone) pre-audit candidate
-        # may follow. An unreadable older row fails closed (validation_unavailable).
+        # The consumed result, the producer and every recovery gate belong to
+        # this marker's own empty-repair candidate, which a later (redone)
+        # pre-audit candidate may follow. An unreadable older row fails
+        # closed (validation_unavailable).
+        bound = None
         repair_checked = None
         for repair_row in itertools.chain([row] if row is not None else [], rows):
             repair_content, repair_meta = strict_json(repair_row['content']), strict_json(repair_row['meta'])
@@ -655,6 +658,7 @@ def _empty_repair_candidate(db, pid, mid, fp, policy, revision, mode, facts, *, 
                     and repair_meta.get('fingerprint') == fp
                     and type(repair_meta.get('repair_artifact_id')) is int
                     and repair_meta['repair_artifact_id'] == marker['artifact_id']):
+                bound = (repair_content, repair_meta, repair_row)
                 if (isinstance(repair_content, dict)
                         and _empty_repair_consumed(db, pid, mid, fp, policy, repair_row['artifact_id'],
                                                    repair_content)):
@@ -675,20 +679,28 @@ def _empty_repair_candidate(db, pid, mid, fp, policy, revision, mode, facts, *, 
                     validated, fail_reason = _validate_candidate(repair_content, repair_meta, repair_row)
                     if validated is not None and validated['recorded_audit'] is None:
                         return held('empty_repair_candidate_producer', False)
-                    if repair_row is row:
-                        repair_checked = fail_reason or 'empty_repair_audit_not_ready'
+                    repair_checked = fail_reason or 'empty_repair_audit_not_ready'
                 break
+        if bound is None and row is not None and (candidate_bound or not isinstance(meta, dict)):
+            # The latest candidate is of this stage and input but not linked
+            # to the marker, or unreadable: it is judged on its own first
+            # failed gate (fail closed).
+            bound = (content, meta, row)
         if (fact_kind is not None
                 and semantic_store.facts_rewritten_after(db, fact_kind, mid, fp, marker['artifact_id'])
-                and not (candidate_bound and isinstance(content, dict)
-                         and meta.get('claim_input_binding') == _claim_input_binding(
-                    pid, mid, fp, policy, revision, content, facts))):
+                and not (bound is not None and isinstance(bound[0], dict) and isinstance(bound[1], dict)
+                         and bound[1].get('claim_input_binding') == _claim_input_binding(
+                    pid, mid, fp, policy, revision, bound[0], facts))):
             return held('empty_repair_over_earlier_facts', False)
-        if row is None:
-            return held('empty_repair_candidate_missing')
+        if bound is None:
+            # The repair left no candidate (an empty or missing result, or a
+            # stop after dispatch): nothing is reserved. The spent repair
+            # stays recorded on its marker, so the summarizer runs once
+            # without a repair and an empty result again is NEEDS_REVIEW.
+            return held('empty_repair_result_missing', False)
         if repair_checked is not None:
             return held(repair_checked)
-        validated, fail_reason = _validate_candidate(content, meta, row)
+        validated, fail_reason = _validate_candidate(*bound)
         if fail_reason is not None:
             return held(fail_reason)
         # A superseded prior pair frees only a candidate the gates above
