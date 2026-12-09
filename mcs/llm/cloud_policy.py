@@ -108,8 +108,10 @@ import cloud_usage_tally
 # A byte-pair token never covers less than one UTF-8 byte, so a request's text
 # bytes plus the framing tokens bound its billable input; a reservation at the
 # 1M ceiling would hold ~$0.53 per attempt against a daily/monthly cap.
-DEFAULT_DAILY_COST_LIMIT_USD = 80
-DEFAULT_MONTHLY_COST_LIMIT_USD = 350
+DEFAULT_DAILY_COST_LIMIT_USD = 40
+DEFAULT_MONTHLY_COST_LIMIT_USD = 360
+DEFAULT_PROVIDER_DAILY_COST_LIMIT_USD = 20
+DEFAULT_PROVIDER_MONTHLY_COST_LIMIT_USD = 180
 
 
 def cloud_config(cfg, *, key_present=False, require_cost_limit=True):

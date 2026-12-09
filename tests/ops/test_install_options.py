@@ -380,10 +380,10 @@ def test_fresh_bootstrap_publishes_checked_split_before_services(tmp_path, monke
         state = provider_settings.read(root, model_owners=owners, jev_model=semantic_jev.JEV_MODEL)
         assert state['layout'] == 'single' and state['common']['runtime_mode'] == 'standalone'
         doc = json.loads(config.read_bytes())
-        assert doc['cloud_llm'] == {'daily_cost_limit_usd': 80, 'monthly_cost_limit_usd': 350}
+        assert doc['cloud_llm'] == {'daily_cost_limit_usd': 40, 'monthly_cost_limit_usd': 360}
         for name in ('anthropic', 'openai'):
             assert doc['provider_settings'][name]['budget'] == {
-                'daily_cost_limit_usd': 40, 'monthly_cost_limit_usd': 175}
+                'daily_cost_limit_usd': 20, 'monthly_cost_limit_usd': 180}
         assert not list((data / 'provider_settings').glob('*.json'))
         assert not (data / '.provider-settings-pending.json').exists()
         import external_transfer
