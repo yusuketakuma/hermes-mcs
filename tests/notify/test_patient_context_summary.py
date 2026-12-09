@@ -19,7 +19,7 @@ def test_background_summary_is_private_excerpt_and_rejects_edited_source(tmp_pat
         assert "投稿#1" in lines and "背景・療養情報" in lines
         led.save_messages([_message(body="既往歴：訂正した合成記載。")])
         lines = "\n".join(notify_patient_summary._patient_context_lines(led.db, 1, roll))
-        assert "合成疾患。" not in lines and "まとめに反映された情報なし" in lines
+        assert "合成疾患。" not in lines and "反映情報なし" in lines
     finally:
         led.close()
 
@@ -61,7 +61,7 @@ def test_unclassified_memo_is_not_reported_as_no_record(tmp_path):
         led.karte_summary_store(1, 100, {"comment": comment, "updated_at": "2026-10-08"})
         assert patient_context.extract_context(comment) == []
         _, text = notify_patient_summary.patient_summary_text(led.db, 1, cfg={})
-        assert "まとめに反映された情報なし" in text
+        assert "反映情報なし" in text
         assert "・記載なし" not in text
         assert comment in text
     finally:

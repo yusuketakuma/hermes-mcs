@@ -52,7 +52,7 @@ def test_source_coverage_gap_never_presents_medication_reports_as_a_complete_cur
         "medications": [{"name": "架空の報告薬", "dose": "5mg"}],
         "clinical_state": {"dependencies": {"complete": False, "gaps": 3}}})
     _, text = patient_summary_text(led.db, 1)
-    assert "薬（現在の状態は未確定）" in text and "変更前の根拠が未確認: 3件" in text
+    assert "薬（現在の状態は未確定）" in text and "変更前根拠 未確認: 3件" in text
     assert "架空の報告薬 5mg" in text
 
 

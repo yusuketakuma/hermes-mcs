@@ -47,8 +47,8 @@ def test_digest_scope_help_and_errors_use_japanese_keys():
     assert "project" not in notify_digest.SCOPE_HELP
     assert "all" not in notify_digest.SCOPE_HELP
     error = notify_digest.parse_scope("患者:合成")
-    assert error.startswith("患者の指定が不正です")
-    assert "患者IDは数字で指定してください" in error
+    assert error.startswith("患者指定が不正")
+    assert "患者IDは数字" in error
     assert "project" not in error
     assert notify_digest._scope_label(notify_digest.parse_scope("患者:1,2"),
                                       None) == "患者ID 1,2"
@@ -78,7 +78,7 @@ def test_addressed_window_sits_in_its_own_heading(led):
     _msg(led, 100, ts=int(T - 60))
     text = _digest(led, "日数:3")
     assert "直近3日" in text
-    assert "■ 自分宛で返信の記録なし（直近7日）\n0件（メンション未判定）" in text
+    assert "■ 自分宛返信記録なし（直近7日）\n0件（メンション未判定）" in text
 
 
 def test_unacked_head_says_unfetched_instead_of_zero(led):

@@ -143,7 +143,7 @@ def test_unreacted_own_posts_section_only_when_published(led):
     assert "・project 1 2日経過・観測" in sec and "・project 1 7日経過" in sec
     for mid in (101, 102, 104, 105, 106, 107, 108, 109):
         assert f"message {mid} " not in sec
-    assert "スタンプ未取得 1投稿・スタンプ記録を読み取れない 1" in sec
+    assert "スタンプ未取得 1投稿・スタンプ記録不明 1" in sec
     assert "合成同名" not in sec and "本文" not in sec
 
 
@@ -152,7 +152,7 @@ def test_unreacted_section_without_self_id_and_scope(led):
     _patient(led, 2)
     _post(led, 100, SELF, ts=NOW - 100)
     _meta(led, 100, reactions=[])
-    assert "本人の送信者IDが不明" in _section(_digest(led), "反応がない自分の投稿")
+    assert "本人ID不明" in _section(_digest(led), "反応がない自分の投稿")
     _self_known(led)
     _post(led, 200, SELF, ts=NOW - 100, pid=2)
     _meta(led, 200, reactions=[])
@@ -186,7 +186,7 @@ def test_addressed_to_me_requires_same_thread_reply_or_self_stamp(led):
     _meta(led, 160, mentions=[{"type": "station", "id": 5}], reactions=[])
     _meta(led, 170, mentions=[{"type": "user", "id": "7"}], reactions=[])
     _meta(led, 180, mentions=me)
-    sec = _section(_digest(led), "自分宛で返信の記録なし")
+    sec = _section(_digest(led), "自分宛返信記録なし")
     # 110, 130, 150 (自局の職員宛) and 180 only — rows name the room, never internal ids
     assert sec.count("・project 1 自分宛・") == 3 and "message " not in sec
     assert sec.count("・project 1 自事業所の職員宛・") == 1
@@ -198,7 +198,7 @@ def test_addressed_to_me_requires_same_thread_reply_or_self_stamp(led):
     assert "記録が見つからない≠対応がなかった" not in sec
     assert "合成同名" not in sec and "本文" not in sec
     # 同じ表示は publish 設定に依らない（capture の値を読むだけ）
-    assert _section(_digest(led, CFG), "自分宛で返信の記録なし") == sec
+    assert _section(_digest(led, CFG), "自分宛返信記録なし") == sec
 
 
 def test_own_station_and_staff_mentions_are_split_from_other_stations(led):
@@ -222,7 +222,7 @@ def test_own_station_and_staff_mentions_are_split_from_other_stations(led):
         _post(led, mid, 99, ts=NOW - 5000)
         _meta(led, mid, mentions=mentions, reactions=[])
     _post(led, 150, 99, ts=NOW - 5000)  # mentions never fetched
-    sec = _section(_digest(led), "自分宛で返信の記録なし")
+    sec = _section(_digest(led), "自分宛返信記録なし")
     for _mid, _mentions, label in fixtures[:3]:
         assert f"・project 1 {label}・" in sec
     assert "自事業所宛: 1投稿" in sec
@@ -241,29 +241,29 @@ def test_addressed_section_without_self_id_lists_no_mentions(led):
     _meta(led, 110, mentions=[{"type": "user", "id": SELF}], reactions=[])
     _signal_row(led, "pru:1:110", stype="pharmacist_request_unanswered", mids=[110])
     cfg = {**PUB, "signals": {"notify": True}}
-    sec = _section(_digest(led, cfg), "自分宛で返信の記録なし")
-    assert "本人の送信者IDが不明のためメンションは判定していません" in sec
+    sec = _section(_digest(led, cfg), "自分宛返信記録なし")
+    assert "本人ID不明のためメンションは未判定" in sec
     assert "本人宛メンション" not in sec
-    assert "薬剤師宛の依頼に返信の記録なし・本人ID不明" in sec
-    assert _section(_digest(led, cfg, allowed=[2]), "自分宛で返信の記録なし") is None
+    assert "薬剤師宛の依頼に返信記録なし・本人ID不明" in sec
+    assert _section(_digest(led, cfg, allowed=[2]), "自分宛返信記録なし") is None
 
 
 def test_addressed_section_keeps_unfetched_and_undetermined(led):
     _patient(led)
     _post(led, 110, OTHER, ts=NOW - 5000)          # mentions never fetched
     # (b) 本人ID不明・シグナル行なしでも、判定していない投稿があれば明示する
-    sec = _section(_digest(led), "自分宛で返信の記録なし")
-    assert sec is not None and "本人の送信者IDが不明のためメンションは判定していません" in sec
+    sec = _section(_digest(led), "自分宛返信記録なし")
+    assert sec is not None and "本人ID不明のためメンションは未判定" in sec
     # (a) 本人ID既知でも、宛先未取得だけなら0件で消さずに件数を出す
     _self_known(led)
-    sec = _section(_digest(led), "自分宛で返信の記録なし")
+    sec = _section(_digest(led), "自分宛返信記録なし")
     assert sec is not None and "0件" in sec and "宛先不明: 1投稿" in sec
     # 観測済みでも自局の職員以外への宛てなら従来どおり省略する
     _meta(led, 110, mentions=[{"type": "user", "id": 99}], reactions=[])
-    assert _section(_digest(led), "自分宛で返信の記録なし") is None
+    assert _section(_digest(led), "自分宛返信記録なし") is None
     # 自局の名簿にいる職員宛は自事業所宛てとして残す
     _meta(led, 110, mentions=[{"type": "user", "id": OTHER}], reactions=[])
-    sec = _section(_digest(led), "自分宛で返信の記録なし")
+    sec = _section(_digest(led), "自分宛返信記録なし")
     assert sec is not None and "自事業所の職員宛" in sec
 
 
@@ -276,20 +276,20 @@ def test_addressed_signal_rows_stay_in_window_and_count_a_post_once(led):
     _post(led, 100, OTHER, ts=NOW - 10 * DAY)
     _meta(led, 100, mentions=[{"type": "user", "id": OTHER}], reactions=[])
     _signal_row(led, "pru:1:100", stype="pharmacist_request_unanswered", mids=[100])
-    assert _section(_digest(led, cfg), "自分宛で返信の記録なし") is None
+    assert _section(_digest(led, cfg), "自分宛返信記録なし") is None
     _post(led, 110, OTHER, ts=NOW - 4 * DAY)
     _meta(led, 110, mentions=[{"type": "user", "id": SELF}], reactions=[])
     _signal_row(led, "pru:1:110", stype="pharmacist_request_unanswered", mids=[110])
-    sec = _section(_digest(led, cfg), "自分宛で返信の記録なし")
+    sec = _section(_digest(led, cfg), "自分宛返信記録なし")
     assert "（直近7日）\n1件\n" in sec and "2件" not in sec
     assert sec.count("・project 1 ") == 1
-    assert "薬剤師宛の依頼に返信の記録なし" in sec
+    assert "薬剤師宛の依頼に返信記録なし" in sec
 
 
 def test_addressed_header_marks_mentions_undetermined_without_self_id(led):
     _patient(led)
     _post(led, 110, OTHER, ts=NOW - 5000)
-    sec = _section(_digest(led), "自分宛で返信の記録なし")
+    sec = _section(_digest(led), "自分宛返信記録なし")
     assert "（直近7日）\n0件（メンション未判定）" in sec
 
 
@@ -329,7 +329,7 @@ def test_coverage_counts_stamp_gaps_in_window(led):
     _meta(led, 101, reactions=[])
     _meta(led, 102, reactions=["broken"])
     cov = _section(_digest(led), "取得状況")
-    assert "・スタンプ未取得 1投稿・スタンプ記録を読み取れない 1" in cov
+    assert "・スタンプ未取得 1投稿・スタンプ記録不明 1" in cov
 
 
 def test_fit_parts_folds_list_rows_not_disclosures(led):
@@ -369,13 +369,13 @@ def test_patient_summary_request_reply_states(led):
                    "created_at) VALUES('loop_candidate',1,101,?,'t','{}',?)",
                    (json.dumps({"origin": {"revision": f"{101:064x}"}}), NOW))
     _, text = notify_patient_summary.patient_summary_text(led.db, 1)
-    assert "集約の現行性を確認できません" in text
-    assert "■ 依頼候補の返信状況" not in text
+    assert "集約現行性 不明" in text
+    assert "■ 依頼候補・返信" not in text
     sec = "\n".join(notify_patient_summary._request_reply_lines(led.db, 1, {"recent_requests": reqs}))
-    assert "・09-30 残薬確認 — 返信: 完了と取消の記録あり" in sec
+    assert "・09-30 残薬確認 — 返信: 完了・取消あり" in sec
     assert "・09-29 処方変更 — 返信: 記録なし・未完了のやり取りの候補あり" in sec
     assert sec.count("\n・") == 5
-    assert sec.endswith("\n  他2件（すべては「連絡・返答の確認」で確認）")   # the rest are counted, not dropped
+    assert sec.endswith("\n  他2件（すべては「連絡・返答の確認」）")   # the rest are counted, not dropped
     assert "semantic" not in sec and "Loop" not in sec
     assert "返信記録が見つからないことは対応がなかったことを意味しません" not in sec
 
@@ -390,7 +390,7 @@ def test_request_reply_conflict_never_invents_event_order(led, events):
            "reply_state": "cancel", "reply_conflict": True,
            "reply_events": [{"reply_state": state, "posted_at_ts": at} for state, at in events]}
     lines = notify_patient_summary._request_reply_lines(led.db, 1, {"recent_requests": [req]})
-    assert lines[1] == "・09-30 合成依頼 — 返信: 完了と取消の記録あり"
+    assert lines[1] == "・09-30 合成依頼 — 返信: 完了・取消あり"
     assert "完了後" not in lines[1] and "取消後" not in lines[1]
 
 

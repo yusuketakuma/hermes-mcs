@@ -222,7 +222,7 @@ def test_replies_never_claim_untreated_or_formal_completion(ctx):
     _requests(ctx, [(2, "架空依頼"), (3, "架空依頼2")], planned=(5, "架空訪問"))
     _reply(ctx, 30, 3, "done")
     got = pcv.replies(ctx.db.db, 1)
-    assert [r["reply"] for r in got["items"]] == ["返信あり（完了・記録上）", "返信の記録なし"]  # newest first
+    assert [r["reply"] for r in got["items"]] == ["返信あり（完了・記録）", "返信記録なし"]  # newest first
     assert "未対応" not in json.dumps(got, ensure_ascii=False)
     note = pcv.previsit(ctx.db.db, pcv.evidence(ctx.db.db, 1), T0 + 7 * DAY)
     assert [r["message_id"] for r in note["unanswered"]] == [2]
@@ -258,7 +258,7 @@ def test_replies_conflict_does_not_choose_one_result(ctx):
     _reply(ctx, 31, 3, "cancel")
     item = pcv.replies(ctx.db.db, 1)["items"][0]
     assert item["reply_conflict"] is True
-    assert item["reply"] == "返信あり（完了と取消の記録あり）"
+    assert item["reply"] == "返信あり（完了・取消）"
 
 
 def test_previsit_lists_every_distinct_check_of_one_post_without_fixed_cap(ctx):
@@ -270,7 +270,7 @@ def test_previsit_lists_every_distinct_check_of_one_post_without_fixed_cap(ctx):
 
 
 def test_previsit_carries_coverage_like_handoff(ctx):
-    """A missing reply is only 返信の記録なし within what was fetched; previsit says how much that is."""
+    """A missing reply is only 返信記録なし within what was fetched; previsit says how much that is."""
     ev = pcv.evidence(ctx.db.db, 1)
     assert pcv.previsit(ctx.db.db, ev, T0 + 7 * DAY)["coverage"] == ev["coverage"] == pcv.handoff(ctx.db.db, ev)["coverage"]
 

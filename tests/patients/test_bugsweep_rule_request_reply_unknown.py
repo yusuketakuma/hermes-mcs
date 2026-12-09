@@ -13,7 +13,7 @@ __all__ = ["db"]
 
 
 @pytest.mark.parametrize(("replied", "evaluation", "shown"), [
-    (True, "unavailable", "返信: 確認できない（評価未取得）"),
+    (True, "unavailable", "返信: 不明（評価未取得）"),
     (False, None, "返信: 記録なし"),       # nobody else posted: the observed absence stays
 ])
 def test_saved_rollup_checks_replies_to_rule_requests(db, replied, evaluation, shown):

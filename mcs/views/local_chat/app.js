@@ -2,7 +2,7 @@
 // App shell: state, page frame, patient list and selection, the timeline and the post detail. Needs ui_kit.js; init runs in boot.js.
 const state = {startupHash: globalThis.location?.hash || "", patients: [], patientPage: {q: "", cursor: null}, patientListError: "", project: null, lastProject: null, sections: [["", "タイムライン"]], cursor: null, query: "", panel: "", panelPage: 0, generation: null, mainRequest: 0, detailRequest: 0, navRequest: 0, patientRequest: 0, contextRequest: 0, sideRequest: 0, sideProject: null, countRequest: 0, countBox: null, openPatient: null, listOpener: null, detailOpener: null, onSelect: null, onSearch: null};
 const subjectLabels = {patient: "本人", family: "家族", other: "他者", unspecified: "対象未確認"};
-const followupKindFallback = {urgent: "緊急", request: "依頼", unanswered: "返信の記録なし", silence: "沈黙", unusual: "いつもと違う", handoff: "伝達の確認", unknown_resident: "入居者不明", rx_deadline: "処方の期限", acceptance: "受け入れ待ち", work: "作業"};
+const followupKindFallback = {urgent: "緊急", request: "依頼", unanswered: "返信記録なし", silence: "沈黙", unusual: "いつもと違う", handoff: "伝達の確認", unknown_resident: "入居者不明", rx_deadline: "処方の期限", acceptance: "受け入れ待ち", work: "作業"};
 function followupKindLabel(kind) {
   return (typeof hc === "undefined" ? null : hc.vocabulary)?.followup_kinds?.[kind] || followupKindFallback[kind] || kind;
 }
@@ -98,7 +98,7 @@ function signalBadge(signals) {
   if (status !== "partial" || count == null) {const badge = chip(`シグナル ${acquisitionLabel("fetch_failed")}`, "muted"); badge.title = "未解消のシグナルを取得できません"; return badge;}
   const unreadable = signals.reason === "unreadable";
   const badge = count ? chip(`シグナル ${count}+`, "warn") : chip(unreadable ? "シグナル 一部読み取れません" : `シグナル ${acquisitionLabel("pending")}`, "muted");
-  badge.title = `${unreadable ? "一部のシグナルの状態を読み取れません" : "判定は終わっていません"}。判定済みの範囲で未解消のシグナル ${count} 件`;
+  badge.title = `${unreadable ? "一部状態不明" : "判定未完了"}。判定済み範囲で未解消のシグナル ${count} 件`;
   return badge;
 }
 function replyBreakdown(replies, lowerBound = false) {
@@ -122,7 +122,7 @@ function replyBadge(replies) {
   }
   else badges = [chip(`${followupKindLabel("request")} ${acquisitionLabel("fetch_failed")}`, "muted")];
   const title = replies.requests == null ? "依頼の返信確認を取得できません"
-    : `依頼 ${replies.requests} 件のうち、返信の記録なし ${replies.not_found ?? "?"} 件・確認できない ${replies.unknown ?? "?"} 件${replies.state === "partial" ? "（解析が終わっていない投稿があります）" : ""}`;
+    : `依頼 ${replies.requests} 件のうち、返信記録なし ${replies.not_found ?? "?"} 件・確認できない ${replies.unknown ?? "?"} 件${replies.state === "partial" ? "（解析未完了の投稿あり）" : ""}`;
   for (const badge of badges) badge.title = title;
   return badges;
 }
@@ -277,14 +277,14 @@ function countChips({open_signals: signals = {}, replies = {}}) {
     // Partial is never 0件: either still being judged, or partly unreadable.
     const unreadable = signals.reason === "unreadable";
     signal = countChip(signals.count ? `未解消シグナル ${signals.count}以上（${unreadable ? "一部読み取れません" : acquisitionLabel("pending")}）` : unreadable ? "未解消シグナル 一部読み取れません" : `未解消シグナル ${acquisitionLabel("pending")}`, signals.count ? "warn" : "muted", "signals");
-    signal.title = `${unreadable ? "一部のシグナルの状態を読み取れません" : "判定が終わっていない投稿があります"}。判定済みの範囲で ${signals.count} 件`;
+    signal.title = `${unreadable ? "一部状態不明" : "判定未完了の投稿あり"}。判定済み範囲で ${signals.count} 件`;
   } else signal = countChip(`未解消シグナル ${acquisitionLabel("fetch_failed")}`, "muted", "signals");
   let reply;
   const open = replyBreakdown(replies);
   if (replies.state === "observed" && replies.requests != null) reply = countChip(`${followupKindLabel("request")} ${replies.requests}${open.length ? `（${open.join("・")}）` : ""}`, open.length ? "warn" : "muted", "replies");
   else if (replies.state === "partial" && replies.requests != null) {
     reply = countChip(`${followupKindLabel("request")} ${replies.requests}以上・${acquisitionLabel("pending")}${open.length ? `（${open.join("・")}）` : ""}`, open.length ? "warn" : "muted", "replies");
-    reply.title = "解析が終わっていない投稿があります。数は解析済みの範囲です。";
+    reply.title = "解析未完了の投稿あり。数は解析済みの範囲です。";
   } else reply = countChip(`${followupKindLabel("request")} ${acquisitionLabel("fetch_failed")}`, "muted", "replies");
   return [signal, reply];
 }

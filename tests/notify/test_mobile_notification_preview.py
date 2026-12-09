@@ -128,3 +128,26 @@ def test_long_attachment_caption_keeps_five_fields_within_wire_limit(led, monkey
         else:
             assert len(visible_name) <= remaining and visible_name.endswith("….png")
     contract.validate(spec)
+
+
+def test_concise_preview_follows_the_card_layout_without_changing_legacy_cards(led, monkeypatch):
+    _seed_thread(led)
+    seen = []
+
+    def block(*_args, **kwargs):
+        seen.append(bool(kwargs.get("concise")))
+        label = "依頼候補・未確認" if kwargs.get("concise") else "依頼候補（未確認）"
+        return {"type": "text", "text": f"📋 要約\n・{label}: 朝の薬の変更確認"}
+
+    monkeypatch.setattr(notify_preview, "structured_block", block)
+    assert _dispatch(led, _intent(led))["dispatched"]
+    card = dict(led.db.execute("SELECT * FROM notification_cards WHERE card_id=1").fetchone())
+    assert card["layout"] == 13
+    spec = json.loads(_latest_render(led)["spec_json"])
+    assert "依頼候補・未確認" in spec["parts"]["preview_text"]
+    assert "依頼候補（未確認）" not in spec["parts"]["preview_text"]
+    content = notify_render.card_content(led.db, card, cfg=CFG)
+    legacy = notify_preview.notification_preview(led.db, {**card, "layout": 11}, content)
+    assert "依頼候補（未確認）" in legacy
+    assert "依頼候補・未確認" not in legacy
+    assert seen[:1] == [True] and False in seen

@@ -54,5 +54,5 @@ def test_unknown_patient_is_refused(snapshot):
 def test_signals_without_a_completed_run_do_not_claim_none(snapshot):
     signals = _brief(snapshot)["signals"]
     assert signals["items"] == []
-    assert signals["empty"] == "判定済みの範囲に未解消のシグナルは見つかりませんでした。"
-    assert any("判定済みの分だけ" in note for note in signals["notes"])
+    assert signals["empty"] == "判定済み範囲: 未解消シグナルなし。"
+    assert any("判定済み分のみ表示" in note for note in signals["notes"])

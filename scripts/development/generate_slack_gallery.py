@@ -28,13 +28,13 @@ HEADING = "{icon} 山田 花子（あおぞら）"
 # layout 2: the line under the title — start date, then counts
 META = "10-01〜 · {n}投稿 · 📎 2 · @自分宛て"
 SENDER = "佐藤さん（訪問看護・あおぞら）"
-# layouts 8 and 9: each post's summary reads its summary sentence, then the 📌 request
+# layouts 12 and 13: each post's summary reads its summary sentence, then the 📌 request
 # (mcs/views/post_summary_tiers.py); the lines carry their own marks, so they take no bullet
 POSTS = (
     (f"10-01 09:40 {SENDER}",
      ("残薬の確認を依頼。服薬カレンダーの写真を共有",
       "📌 次回訪問時に残薬を確認(期限:次回訪問時)",
-      "🔎 本文で確認が必要 1件: 受診の記載")),
+      "🔎 要確認 1件: 受診/検査")),
     ("10-01 10:05 鈴木さん（ケアマネ・ひなた）",
      ("残薬の確認結果を担当者会議で共有してほしいとの連絡",
       "📌 確認結果を担当者会議で共有")),

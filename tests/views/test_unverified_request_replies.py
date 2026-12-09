@@ -50,7 +50,7 @@ def test_undated_request_with_dated_thread_reply_reads_unknown_not_unanswered(tm
         item = pcv.replies(db.db, 1)["items"][0]
         assert item["reply_state"] is None
         assert item["reply_evaluation"] == "unavailable"
-        assert "返信の記録を確認できない" in item["reply"]
+        assert "返信不明" in item["reply"]
     finally:
         db.close()
 
@@ -71,7 +71,7 @@ def test_undated_request_reply_does_not_mistake_the_thread_root_for_an_answer(tm
         item = pcv.replies(db.db, 1)["items"][0]
         assert item["reply_state"] is None
         assert item["reply_evaluation"] != "unavailable"
-        assert "返信の記録なし" in item["reply"]
+        assert "返信記録なし" in item["reply"]
     finally:
         db.close()
 
@@ -91,6 +91,6 @@ def test_dated_request_with_undated_thread_reply_reads_unknown_not_unanswered(tm
         item = pcv.replies(db.db, 1)["items"][0]
         assert item["reply_state"] is None
         assert item["reply_evaluation"] == "unavailable"
-        assert "返信の記録を確認できない" in item["reply"]
+        assert "返信不明" in item["reply"]
     finally:
         db.close()

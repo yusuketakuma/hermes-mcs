@@ -35,12 +35,12 @@ def patient_summary_text(db, project_id, *, cfg=None, now=None) -> tuple:
     except (ValueError, TypeError, RecursionError):
         roll = None
     if not isinstance(roll, dict):
-        lines.append("■ 薬・バイタル・予定: 集約資料なし（未抽出・未集約）")
+        lines.append("■ 薬・バイタル・予定: 集約なし（未抽出・未集約）")
         roll = {}
     else:
         roll = current_cached_refs(db, project_id, roll, row["meta"], cfg=cfg)
         if roll.get("rollup_freshness") == "unknown":
-            lines.append("■ 薬・バイタル・予定: 集約の現行性を確認できません")
+            lines.append("■ 薬・バイタル・予定: 集約現行性 不明")
         else:
             period = roll.get("med_period_candidate")
             meds = [m for m in roll.get("medications") or []
@@ -53,8 +53,8 @@ def patient_summary_text(db, project_id, *, cfg=None, now=None) -> tuple:
             lines.append("■ 薬（現在の状態は未確定）" if source_gap else "■ 薬")
             if source_gap:
                 gaps = dependencies.get("gaps")
-                lines.append(f"変更前の根拠が未確認: {gaps}件" if type(gaps) is int and gaps > 0
-                             else "変更前の根拠を確認できません")
+                lines.append(f"変更前根拠 未確認: {gaps}件" if type(gaps) is int and gaps > 0
+                             else "変更前根拠: 未確認")
             if isinstance(period, dict) and period.get("start"):
                 lines.append(f"処方期間の候補: {period.get('start')}"
                              f"〜{period.get('end') or '?'}")
@@ -139,7 +139,7 @@ def _patient_context_lines(db, project_id, roll, summary=_UNREAD) -> list[str]:
         for item in memo.get(category, [])[:1]:
             lines.append(f"・{labels[0]}（連携サマリー）: {inline_text(item['text'], 80)}")
         if len(memo.get(category, [])) > 1:
-            lines.append(f"  この分類は他{len(memo[category]) - 1}項目（原記録で全文確認）")
+            lines.append(f"  他{len(memo[category]) - 1}項目（原文確認）")
         items = chat.get(category)
         if not isinstance(items, list):
             continue
@@ -164,9 +164,9 @@ def _patient_context_lines(db, project_id, roll, summary=_UNREAD) -> list[str]:
                 "・他者の記載" if item.get("subject") == "other" else ""
             lines.append(f"・{labels[0]}（投稿#{mid}{subject}）: {inline_text(item['text'], 80)}")
         if len(valid) > 1:
-            lines.append(f"  この分類は他{len(valid) - 1}項目（原記録で全文確認）")
+            lines.append(f"  他{len(valid) - 1}項目（原文確認）")
     if len(lines) == 1:
-        lines.append("・まとめに反映された情報なし")
+        lines.append("・反映情報なし")
     return lines
 
 
@@ -233,11 +233,11 @@ def _pharmacy_state_lines(db, project_id, roll, *, cfg=None) -> list[str]:
         lines.append(f"・{title}: {inline_text(report['value'], 80)} — {inline_text(text, 200)}"
                      + reference_text(report.get("_reference")))
     if not valid:
-        lines.append("・現在の原文と照合できる報告なし")
+        lines.append("・原文照合済み報告なし")
     if len(valid) > 8:
-        lines.append(f"  他{len(valid) - 8}報告（原記録で全文確認）")
+        lines.append(f"  他{len(valid) - 8}報告（原文確認）")
     if isinstance(state, dict) and state.get("truncated") is True:
-        lines.append("  集約は最新100報告まで（原記録で全文確認）")
+        lines.append("  集約は最新100報告まで（原文確認）")
     return lines
 
 
@@ -295,14 +295,14 @@ def _request_reply_lines(db, project_id, roll) -> list:
     """#25: rollupの依頼候補ごとのスレッド内返信状況（記録上）とLoop候補の有無。"""
     found = [r for r in roll.get("recent_requests") or [] if isinstance(r, dict)]
     reqs = found[:5]
-    lines = ["■ 依頼候補の返信状況" + ("" if reqs else ": なし")]
+    lines = ["■ 依頼候補・返信" + ("" if reqs else ": なし")]
     for r in reqs:
         state = REPLY_LABELS.get(r.get("reply_state"))
         if r.get("reply_conflict") is True:
-            state = "完了と取消の記録あり"
+            state = "完了・取消あり"
         line = (f"・{mmdd(r.get('at'))} "
                 f"{inline_text(r.get('ctx'), 40) or '内容不明'} — 返信: "
-                + (state or ("確認できない（評価未取得）" if r.get("reply_evaluation") == "unavailable"
+                + (state or ("不明（評価未取得）" if r.get("reply_evaluation") == "unavailable"
                              else "記録なし")))
         mid = r.get("mid")
         # only a candidate of the message's current revision counts —
@@ -320,7 +320,7 @@ def _request_reply_lines(db, project_id, roll) -> list:
         from rollup_builder import REQUEST_LIMIT
         # the cached rollup keeps REQUEST_LIMIT requests, so a full list may hide more
         more = f"{len(found) - len(reqs)}件" + ("以上" if len(found) >= REQUEST_LIMIT else "")
-        lines.append(f"  他{more}（すべては「連絡・返答の確認」で確認）")
+        lines.append(f"  他{more}（すべては「連絡・返答の確認」）")
     return lines
 
 

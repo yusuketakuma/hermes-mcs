@@ -124,7 +124,7 @@ def test_unanswered_requests_name_who_asked_and_their_last_post(tmp_path):
         rows = replies(db.db, 1)["items"]
     finally:
         db.close()
-    assert rows[0]["reply"] == "返信の記録なし"
+    assert rows[0]["reply"] == "返信記録なし"
     assert rows[0]["sender"] == "看護師 合成看護師／合成訪問看護ステーション（最終投稿 2026-10-03 09:00）"
 
 

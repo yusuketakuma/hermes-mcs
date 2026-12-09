@@ -334,7 +334,7 @@ def _digest_counts(text):
     rx = text.split("■ 処方期限の記録", 1)[1].split("\n■", 1)[0] if "■ 処方期限の記録" in text else ""
     return {
         "urgent": number(r"■ 緊急度高 (\d+)件"),
-        "mention": number(r"■ 自分宛で返信の記録なし[^\n]*\n(\d+)件"),
+        "mention": number(r"■ 自分宛返信記録なし[^\n]*\n(\d+)件"),
         "task": number(r"・期限切れタスク (\d+)件") + number(r"・本日期限タスク (\d+)件"),
         "signal": number(r"・アラート (\d+)件"),
         "rx_period": sum(line.startswith("・") for line in rx.splitlines()),
