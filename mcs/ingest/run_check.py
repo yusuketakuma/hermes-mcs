@@ -716,12 +716,15 @@ def _housekeeping(result):
     """Daily backups (ledger, then home-care records), attachment and
     pre-operation copy pruning and the daily database upkeep — each
     failure lands in errors without failing the run. Backup and upkeep
-    start only when the watchdog leaves them time (M7); a skipped backup
-    is recorded, not silently dropped."""
-    hard = _hard_deadline()
+    start only when the watchdog leaves them time (M7), keeping the finish
+    snapshot's reserve; a skipped backup is recorded, not silently dropped."""
+    deadline = _snapshot_deadline()
+    if deadline is not None:
+        import snapshots
+        deadline = snapshots.snapshot_work_deadline(deadline, DB)
     try:
-        skipped = (local_backup.daily_backup(DB) if hard is None
-                   else local_backup.daily_backup(DB, deadline=hard))
+        skipped = (local_backup.daily_backup(DB) if deadline is None
+                   else local_backup.daily_backup(DB, deadline=deadline))
         if skipped == "skipped_disk_low":
             result["backup_skipped"] = "disk_low"
         elif skipped == "skipped_deadline":
@@ -731,7 +734,7 @@ def _housekeeping(result):
     except Exception as e:
         result["errors"].append(f"backup: {type(e).__name__}")
     try:
-        skipped = local_backup.daily_homecare_backup(deadline=hard)
+        skipped = local_backup.daily_homecare_backup(deadline=deadline)
         if skipped:
             result["homecare_backup_skipped"] = skipped.removeprefix("skipped_")
     except maintenance.MaintenanceError as e:
@@ -739,7 +742,7 @@ def _housekeeping(result):
     except Exception as e:
         result["errors"].append(f"homecare_backup: {type(e).__name__}")
     try:
-        upkeep = maintenance.db_maintenance(DB, deadline=hard)
+        upkeep = maintenance.db_maintenance(DB, deadline=deadline)
         if upkeep:
             result["db_maintenance"] = upkeep
     except maintenance.MaintenanceError as e:
@@ -755,7 +758,7 @@ def _housekeeping(result):
     try:
         # every housekeeping pass, not only after a published daily copy:
         # a low disk skips that copy, and these old copies are what fills it
-        pruned = local_backup.prune_operation_backups(DB, deadline=hard)
+        pruned = local_backup.prune_operation_backups(DB, deadline=deadline)
         if pruned:
             result["operation_backups_pruned"] = pruned
     except Exception as e:
