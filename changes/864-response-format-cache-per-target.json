@@ -1,17 +1,12 @@
 {
-  "type": "fix",
-  "scope": "extract-llm",
-  "risk": "medium",
-  "fact_source": "code",
-  "summary": "response_format の probe 結果を endpoint/model ごとに保持し、対象切替時の誤用と他対象への降格波及を防ぐ。",
-  "evidence": [
-    "mcs/extract/llm/extract_llm_provider.py: response_format verdict は (endpoint, model) キーの _FMT_CACHE に保存し、probe 命中・TTL・降格を対象ごとに解決する。",
-    "mcs/semantic/semantic_candidate.py: mutable な _FMT_CACHE/_FMT_TARGET を runtime state として candidate fingerprint から外す。",
-    "tests/extract/llm/test_extract_llm_transport.py: target ごとの probe cache と、一方の降格が他方へ波及しないことを固定する。",
-    "tests/extract/test_attachment_contract_generation.py: 保存結果が変わらない transport-only 修正として _probe_format/_llm_call の PINNED digest を更新する。"
+  "category": "fixed",
+  "title": "ローカルLLMの出力形式の判定を接続先とモデルごとに保持",
+  "summary": "ローカルLLMの接続先やモデルを切り替えても、別の接続先で調べた出力形式の判定を使い回さなくなりました。一方で形式を落とした判定が、もう一方へ波及することもなくなります。",
+  "upgrade": "追加の操作は不要です。抽出ワーカーの再起動で反映されます。意味解析の fact_source が shadow・canonical の場合は、候補指紋が変わるので承認の再確認が要ります（legacy は不要です）。",
+  "details": [
+    "response_format の判定（schema・object・plain）を (endpoint, model) ごとに保存し、判定の再利用・期限・格下げを対象ごとに解決する。",
+    "schema は従来どおり期限なく再利用し、object・plain は対象ごとに600秒の待ちの後で上位の形式を確かめ直す。",
+    "実行中に変わる判定の保存先を、意味解析の候補指紋から外した。"
   ],
-  "notes": [
-    "schema は従来どおり期限なく再利用し、object/plain は target ごとの 600 秒 cooldown で upward re-probe する。",
-    "_FMT_MODE/_FMT_TS は既存テスト・呼出し側との互換 mirror であり、実際の判定には target-keyed cache を使う。"
-  ]
+  "refs": ["mcs/extract/llm/extract_llm_provider.py", "mcs/semantic/semantic_candidate.py"]
 }
