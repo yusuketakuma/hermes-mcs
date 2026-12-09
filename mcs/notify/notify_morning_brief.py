@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 import sqlite3
 import time
+from datetime import datetime
 
 import attachment_ocr_ack
 import followup_queue
@@ -80,10 +81,12 @@ def _ocr_counts(db, cfg):
     if counts is None:
         return {"state": "unreadable", "unacknowledged_failed": 0,
                 "pending_failed": 0, "exhausted_failed": 0, "queue_status": "partial"}
-    return {"state": "ok", "unacknowledged_failed": counts.get("unacknowledged_pending_failed", 0),
+    queue_status = counts.get("queue_status", "partial")
+    return {"state": "partial" if queue_status == "partial" else "ok",
+            "unacknowledged_failed": counts.get("unacknowledged_pending_failed", 0),
             "pending_failed": counts.get("pending_failed", 0),
             "exhausted_failed": counts.get("exhausted_failed", 0),
-            "queue_status": counts.get("queue_status", "partial")}
+            "queue_status": queue_status}
 
 
 def _visit_rows(day):
@@ -115,7 +118,7 @@ def _clinical_counts(db, cfg, since, until, ok):
     sig_cfg = (cfg or {}).get("signals")
     own_names = self_identity.self_sets(sig_cfg, db)[0]
     target_words = own_target_words(sig_cfg, db)
-    counts = {}
+    counts, projects = {}, set()
     for row in rows:
         if not ok(row["project_id"]):
             continue
@@ -126,7 +129,8 @@ def _clinical_counts(db, cfg, since, until, ok):
         section = clinical_section(facts, row, own_names, summary, target_words)
         if section != "other":
             counts[section] = counts.get(section, 0) + 1
-    return counts
+            projects.add(row["project_id"])
+    return counts, projects
 
 
 def snapshot(db, cfg, since: float, until: float, *, ok=None, latest=None,
@@ -135,7 +139,7 @@ def snapshot(db, cfg, since: float, until: float, *, ok=None, latest=None,
     ok = (lambda _pid: True) if ok is None else ok
     rows = followup_queue.new_message_rows(db, since, until, ok)
     urgent = followup_queue.urgent_rows(db, since, until, ok, rows=rows)
-    today = time.strftime("%Y-%m-%d", time.localtime(until))
+    today = datetime.fromtimestamp(until, mcs_queries.JST).date().isoformat()
     tasks = followup_queue.task_due_rows(db, today, ok)
     late = [t["project_id"] for t in tasks if t["due_date"] and t["due_date"] < today]
     due = [t["project_id"] for t in tasks if t["due_date"] == today]
@@ -150,9 +154,11 @@ def snapshot(db, cfg, since: float, until: float, *, ok=None, latest=None,
     rx_today = 0
     if signals_on:
         import signal_policy
-        rx_today = len(followup_queue.rx_period_rows(
-            latest, ok, set(), time.strftime("%Y-%m-%d", time.localtime(until)),
-            signal_policy.resolved_thresholds(db)["expiry_ahead_days"]))
+        today_date = datetime.fromtimestamp(until, mcs_queries.JST).date()
+        rx_rows = followup_queue.rx_period_rows(
+            latest, ok, set(), today_date,
+            signal_policy.resolved_thresholds(db)["expiry_ahead_days"])
+        rx_today = sum(1 for _archived, end_day, _pid in rx_rows if end_day <= today_date)
     ocr = _ocr_counts(db, cfg)
     visits, visit_state = _visit_rows(today)
     gaps = mcs_queries.coverage_gaps(db)
@@ -164,8 +170,7 @@ def snapshot(db, cfg, since: float, until: float, *, ok=None, latest=None,
         delta = {key: metrics[key] - previous_metrics[key]
                  for key in metrics if type(previous_metrics.get(key)) is int
                  and metrics[key] != previous_metrics[key]}
-    clinical = _clinical_counts(db, cfg, since, until, ok)
-    clinical_pids = set()
+    clinical, clinical_pids = _clinical_counts(db, cfg, since, until, ok)
     flags_by_pid = {}
     for pid in late:
         flags_by_pid.setdefault(pid, set()).add("late_task")

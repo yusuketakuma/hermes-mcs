@@ -171,7 +171,7 @@ def test_sealed_slack_intent_reseats_with_kill_switch_off(led):
 
 
 def test_profile_change_reissues_queued_slack_notice(led):
-    cfg = {**SLACK, "daily_digest": {"enabled": True, "hour_jst": 0}}
+    cfg = {**SLACK, "daily_digest": {"enabled": True, "hour_jst": 0, "skip_when_quiet": False}}
     _patient(led, 1, name="患者A")
     led.db.commit()
     assert notify_digest.maybe_enqueue(led, cfg, now=NOW) == 1
