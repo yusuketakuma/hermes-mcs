@@ -7,8 +7,8 @@ import inference_version as inference
 import bounded_http
 import provider_registry
 import cloud_policy
-import cloud_profile_contract
 import cloud_inference
+import cloud_mode
 import extract_schema
 import extract_quality
 from extraction_provenance import (
@@ -54,10 +54,10 @@ _FMT_CACHE = {}
 _FMT_TARGET = None
 
 
-_PROBE_RETRY_S = 600
+_PROBE_RETRY_S = local_llm.FORMAT_PROBE_RETRY_S
 
 
-_NEXT_FMT = {"schema": "object", "object": "plain"}
+_NEXT_FMT = local_llm.NEXT_FORMAT
 
 
 def resolved_model(cfg: dict | None) -> str:
@@ -117,29 +117,23 @@ def _probe_format(deadline: float | None = None,
     only downgrades the mode — it never raises into the extraction
     path."""
     endpoint, model = _resolved_llm()
-    cached = _cached_format((endpoint, model))
+    key = (endpoint, model)
+    cached = _cached_format(key)
     if cached is not None:
         return cached
-    err_out: dict = error_out if error_out is not None else {}
-    if local_llm.admission_enabled():
-        # T20: the probe sends real inference POSTs — it passes the
-        # same admission gate and consumes its class budget
-        mode = local_llm.admitted_probe_format(
-            "mcs.extract", endpoint, model, extract_schema.SCHEMA, timeout=10,
-            deadline=deadline, request_fn=_opener_request,
-            slot=_choose_slot(), error_out=err_out,
-            verify=lambda text: json_object(text) is not None)
-    else:
-        mode = local_llm.probe_format(
-            endpoint, model, extract_schema.SCHEMA, timeout=10,
-            deadline=deadline, request_fn=_opener_request,
-            slot=_choose_slot(), error_out=err_out,
-            verify=lambda text: json_object(text) is not None)
-    if mode is None or (mode == "plain" and err_out.get("kind") == "transport"):
+    seeded = _format_cache_entry(key)
+    if seeded is not None and key not in _FMT_CACHE:
+        _FMT_CACHE[key] = seeded
+    mode = local_llm.probe_format_cached(
+        endpoint, model, extract_schema.SCHEMA, memory=_FMT_CACHE,
+        client_route="mcs.extract", timeout=10, deadline=deadline,
+        request_fn=_opener_request, slot=_choose_slot(), error_out=error_out,
+        verify=lambda text: json_object(text) is not None)
+    if mode is None:
         # a probe run that ended unobserved/unconfirmed is not a verdict —
         # defer the body even when a stale mode is still cached
         return None
-    _store_format_cache((endpoint, model), mode, time.monotonic())
+    _store_format_cache(key, mode, _FMT_CACHE[key][1])
     return mode
 
 
@@ -308,63 +302,22 @@ def _cloud_origin_for_checkpoint(provider, prompt, answer_text, *, finish_reason
 
 
 def _cloud_route_state(cfg, route, project_id, *, send_open=None):
-    """``(mode, stop)``: the mode a unit runs under and, when that is off, the check that decided it."""
-    if send_open is None:
-        send_open = cloud_policy.route_open(route, cfg if isinstance(cfg, dict) else {})
-    if not send_open:
-        # A closed send route can never need provider settings — resolving
-        # them here would read provider keys for work that cannot send.
-        return "off", "route_closed"
-    settings = cloud_inference.resolve_cloud_settings(cfg)
-    if not cloud_policy.in_scope(settings, route, project_id):
-        return "off", "scope"
-    mode = settings["mode"]
-    purpose = "patient_context" if route == "patient_context" else "backlog"
-    selection, errors = cloud_profile_contract.resolve_profile(
-        cfg, route=route, purpose=purpose, root=HOME, ordered=True)
-    if selection is None:
-        selection, errors = cloud_profile_contract.resolve_profile(
-            cfg, route=route, purpose=purpose, root=HOME)
-        if errors or selection is None:
-            return "off", "profile_invalid"
-    # Quota/circuit denial is decided after recovering/checking this input's
-    # prior attempt. Turning the route off here could send an unknown unit locally.
-    # The key's problem is named now, with the mode: a key that the next read finds usable
-    # was a temporary read failure, which waits, never an unknown stop.
-    stop = cloud_policy.key_stop(cfg, HOME) if mode in ("on", "shadow") else None
-    return ("off", stop) if stop else (mode, None)
+    """Compatibility wrapper bound to this module's configured home."""
+    return cloud_mode._cloud_route_state(cfg, route, project_id,
+                                         send_open=send_open, root=HOME)
 
 
 def _cloud_mode(ledger, cfg, route, project_id, *, send_open=None):
-    return _cloud_route_state(cfg, route, project_id, send_open=send_open)[0]
-
-
-def _off_code(cfg, stop, route, project_id):
-    """The ``cloud_send_admission.classify_refusal`` code of one :func:`_cloud_route_state` stop."""
-    if stop == "scope":
-        return cloud_policy.refusal_code(cfg if isinstance(cfg, dict) else {}, "scope", model=None, root=HOME,
-                                         route=route, project_id=project_id)
-    if type(stop) is str and stop.startswith("key:"):
-        return stop[len("key:"):]
-    return stop
+    return cloud_mode._cloud_mode(ledger, cfg, route, project_id,
+                                  send_open=send_open, root=HOME)
 
 
 def cloud_route_mode(ledger, cfg, route, project_id):
-    """``(mode, off_reason)`` from one reading of the route, the scope and the key.
-
-    ``off_reason`` is :func:`cloud_off_reason` of that same reading, so a key read that fails
-    and then succeeds cannot pair an off mode with no reason. None unless the mode is off."""
-    mode, stop = _cloud_route_state(cfg, route, project_id)
-    return mode, (_off_code(cfg, stop, route, project_id) if mode == "off" else None)
+    return cloud_mode.cloud_route_mode(ledger, cfg, route, project_id, root=HOME)
 
 
 def cloud_off_reason(ledger, cfg, route, project_id):
-    """Why :func:`_cloud_mode` answers off, as a code for ``cloud_send_admission.classify_refusal``.
-
-    An explicit off, the patient's scope, a provider the facility review has not approved and a
-    closed route are named as such; a key that cannot be used is named by its own problem. None
-    while this configuration leaves the cloud available, which a caller reads as unknown."""
-    return _off_code(cfg, _cloud_route_state(cfg, route, project_id)[1], route, project_id)
+    return cloud_mode.cloud_off_reason(ledger, cfg, route, project_id, root=HOME)
 
 
 def _comparison_fact(source, kind, assertion, evidence=None, *, evidence_span=None):
@@ -475,7 +428,7 @@ def _llm_call(prompt: str, deadline: float | None = None,
     None on transport/parse failure. Applies the probed
     response_format; a format rejected mid-run (server restart/model
     swap) degrades ONE rung on the schema->object->plain ladder and
-    retries — the global mode follows the degrade so later calls stop
+    retries — the endpoint/model verdict follows the degrade so later calls stop
     paying the rejected round-trip, and _probe_format's cooldown
     re-probes upward again.  `schema` overrides the single-message
     contract (the batch path pins _SCHEMA_BATCH).  `need_s` is the
@@ -545,166 +498,166 @@ def _llm_call(prompt: str, deadline: float | None = None,
                             probe_err, probe_only=True)
             probe_unaccounted = 0
 
-    first = True
-    while True:
-        with (local_llm.call_turn(turn_deadline, floor + margin,
-                                  slot=_choose_slot())
-              if first and probe_due else contextlib.nullcontext()
-              ) as held:
-            if first:
-                if probe_due:
-                    if held is None or (
-                            deadline is not None
-                            and deadline - time.monotonic() < floor + margin):
-                        # the turn never fit the probe+body minimum, or
-                        # the body floor + probe margin is already gone:
-                        # a finite busy refusal — inner sends never
-                        # re-acquire behind the caller's back
-                        _CALL_NOTES.defer_reason = "busy"
-                        return _DEFERRED
-                    fmt = _probe_format(
-                        deadline=(deadline - floor) if deadline is not None
-                        else None, error_out=probe_err)
-                    # one format-check run may send multiple requests;
-                    # err_out's per-call send evidence proves this call's
-                    # probe reached the wire even when it died before
-                    # caching a verdict — a sibling worker moving the
-                    # shared timestamp can neither fake nor double it
-                    probe = int(bool(probe_err.get("sent")))
-                    probe_unaccounted = probe
-                else:
-                    fmt, probe, probe_err = cached, 0, {}
-                first = False
-                if fmt is None:
-                    pkind = probe_err.get("kind")
-                    pstatus = probe_err.get("status")
-                    expired = (deadline is not None
-                               and time.monotonic() >= deadline)
-                    if pkind == "transport":
-                        # the probe left and died in transport — work was
-                        # consumed; record endpoint evidence and fail like
-                        # a sent body timeout, never a not-sent defer
-                        _CALL_NOTES.transport = ("expired" if expired
-                                                 else "transport")
-                        _CALL_NOTES.transport_at = time.monotonic()
-                        _note_probe_only()
-                        return None
-                    if pkind == "unreachable" or pstatus == 503:
-                        _CALL_NOTES.transport = ("unreachable"
-                                                 if pkind == "unreachable"
-                                                 else "unavailable")
-                        _CALL_NOTES.transport_at = time.monotonic()
-                        _CALL_NOTES.defer_reason = "endpoint_down"
-                        _note_probe_only()
-                        return _DEFERRED
-                    _CALL_NOTES.defer_reason = ("currentness_unverified" if getattr(
-                        _CALL_NOTES, "medication_source_changed", False) else "probe_unobserved")
-                    _note_probe_only()
-                    return _DEFERRED   # no idle slot to probe on — nothing sent
-            # the same floor gates retries: a format degrade (4xx) loops
-            # back here and would otherwise re-fire a full call that can
-            # no longer finish before the deadline
-            if deadline is not None \
-                    and deadline - time.monotonic() < (need_s or 0):
-                _CALL_NOTES.defer_reason = "deadline"
-                _note_probe_only()
-                return _DEFERRED
-            rf = None
-            if fmt == "schema":
-                rf = {"type": "json_schema",
-                      "json_schema": schema or extract_schema.SCHEMA}
-            elif fmt == "object":
-                rf = {"type": "json_object"}
-            err_out: dict = {}
-            if local_llm.admission_enabled():
-                # T20: every backend request holds a class permit through
-                # confirmed terminal retirement — a held/deferred verdict
-                # parks the message, it never becomes a silent failure
-                response = local_llm.admitted_chat(
-                    "mcs.extract", prompt, endpoint=endpoint, model=model,
-                    max_tokens=max_tokens, timeout=TIMEOUT,
-                    deadline=deadline, response_format=rf,
-                    request_fn=_opener_request, error_out=err_out,
-                    turn_min_s=need_s or 0)
-                if response is not None and response.get("admission"):
-                    _CALL_NOTES.defer_reason = "admission"
-                    _note_probe_only()   # the body slot was refused pre-send
-                    return _DEFERRED
-            else:
-                response = local_llm.chat(
-                    prompt, endpoint=endpoint, model=model,
-                    max_tokens=max_tokens, timeout=TIMEOUT, deadline=deadline,
-                    response_format=rf,
-                    extra_payload={"id_slot": _choose_slot()},
-                    request_fn=_opener_request, error_out=err_out,
-                    turn_min_s=need_s or 0)
-            if getattr(_CALL_NOTES, "medication_source_changed", False):
-                _CALL_NOTES.transport = None
-                _CALL_NOTES.defer_reason = "currentness_unverified"
-                _note_probe_only()
-                return _DEFERRED
-            # Endpoint health of this call for run_pending's breaker: refused /
-            # not sent and 503 are outages, a pre-deadline transport failure
-            # (timeout, reset) is a slow or stuck server, a 2xx answer (or a 200
-            # whose body is unusable) proves the endpoint alive;
-            # budget expiry says nothing about the endpoint.
-            expired = deadline is not None and time.monotonic() >= deadline
-            status = response.get("status") if response else None
-            _CALL_NOTES.transport = (
-                "unreachable" if response is None
-                and err_out.get("kind") in ("unreachable", "not_sent")
-                else "busy" if response is None and err_out.get("kind") == "busy"
-                else "unavailable" if status == 503
-                else "transport" if response is None and not expired
-                and err_out.get("kind") == "transport"
-                else "expired" if response is None and expired
-                and err_out.get("kind") == "transport"
-                else "answered" if type(status) is int and 200 <= status < 300
-                or response is None and err_out.get("kind") == "protocol"
-                else None)
+    probe = 0
+
+    def _run_probe(probe_error):
+        nonlocal probe, probe_unaccounted
+        mode = _probe_format(
+            deadline=(deadline - floor) if deadline is not None else None,
+            error_out=probe_error)
+        # one format-check run may send multiple requests; err_out's
+        # per-call send evidence proves this call's probe reached the wire
+        probe = int(bool(probe_error.get("sent")))
+        probe_unaccounted = probe
+        return mode
+
+    def _probe_turn_fit(held):
+        return held is not None and (
+            deadline is None or deadline - time.monotonic() >= floor + margin)
+
+    def _send_floor_open(_fmt, _sends, _downgrades):
+        if deadline is not None and deadline - time.monotonic() < (need_s or 0):
+            return "deadline"
+        return None
+
+    def _send_kwargs(_fmt, _response_format, _sends, _downgrades):
+        # admitted_chat pins the permit's slot itself; the direct path selects
+        # its wire slot at each send exactly as the pre-consolidation loop did
+        return ({"extra_payload": None} if local_llm.admission_enabled()
+                else {"extra_payload": {"id_slot": _choose_slot()}})
+
+    def _format_downgraded(next_fmt, _response, _err, count):
+        nonlocal downgrades
+        entry = _format_cache_entry((endpoint, model))
+        _store_format_cache((endpoint, model), next_fmt,
+                            entry[1] if entry is not None else time.monotonic())
+        downgrades = count
+
+    def _currentness_stop(_response, _err, _sends):
+        return ("currentness_unverified"
+                if getattr(_CALL_NOTES, "medication_source_changed", False) else None)
+
+    def _send(text, **kw):
+        # The pre-consolidation loop chose the admission branch at each send,
+        # after the probe rather than when the invocation began.
+        if local_llm.admission_enabled():
+            return local_llm.admitted_chat("mcs.extract", text, **kw)
+        return local_llm.chat(text, **kw)
+
+    wire_schema = schema or extract_schema.SCHEMA
+    schema_body = wire_schema.get("schema") if isinstance(wire_schema, dict) else wire_schema
+    schema_name = wire_schema.get("name") if isinstance(wire_schema, dict) else None
+    err_out: dict = {}
+    result = local_llm.formatted_chat(
+        prompt, endpoint=endpoint, model=model, fmt=cached,
+        client_route="mcs.extract", schema=schema_body, schema_name=schema_name,
+        timeout=TIMEOUT, deadline=deadline, max_tokens=max_tokens,
+        request_fn=_opener_request,
+        error_out=err_out, turn_min_s=need_s or 0,
+        probe=_run_probe, probe_due=probe_due, probe_error=probe_err,
+        hold_probe_turn=True, turn_deadline=turn_deadline,
+        floor_s=floor, probe_margin_s=margin,
+        turn_slot=_choose_slot() if probe_due else None,
+        turn_fit=_probe_turn_fit, sender=_send, prepare_send=_send_kwargs,
+        before_send=_send_floor_open, interrupt_response=_currentness_stop,
+        on_downgrade=_format_downgraded, reset_error_each_send=True)
+    response = result.response
+    err_out = result.error
+    downgrades = result.downgrades
+
+    if result.outcome == "turn_unfit":
+        # the turn never fit the probe+body minimum, or the body floor +
+        # probe margin was already gone: a finite busy refusal
+        _CALL_NOTES.defer_reason = "busy"
+        return _DEFERRED
+    if result.outcome == "probe_unobserved":
+        pkind = probe_err.get("kind")
+        pstatus = probe_err.get("status")
+        expired = (deadline is not None and time.monotonic() >= deadline)
+        if pkind == "transport":
+            # the probe left and died in transport — work was consumed;
+            # record endpoint evidence and fail like a sent body timeout
+            _CALL_NOTES.transport = "expired" if expired else "transport"
             _CALL_NOTES.transport_at = time.monotonic()
-            if _CALL_NOTES.transport == "expired":
-                _integrity_note(response, kind, probe, downgrades, err_out)
-                probe_unaccounted = 0
-                return None  # a sent timeout consumes an attempt, not endpoint health
-            if response is None and (err_out.get("kind") in ("unreachable", "busy", "not_sent")
-                                     or expired) \
-                    or response is not None and response.get("status") == 503:
-                # Connection refused or 503 (still loading the model) — the
-                # server is down/starting, so the call did no work and
-                # consumed nothing. Defer like a deadline expiry instead of
-                # burning a retry attempt on every selected message (a llama
-                # restart or reboot used to stampede attempts on whole batches).
-                _CALL_NOTES.defer_reason = ("busy" if err_out.get("kind") == "busy" else
-                    "not_sent" if err_out.get("kind") == "not_sent" else
-                    "endpoint_down" if err_out.get("kind") == "unreachable" or status == 503 else
-                    "deadline")
-                _note_probe_only()
-                return _DEFERRED
-            # 4xx rejects THE REQUEST — walk down one rung and retry; the
-            # ladder ends at "plain" (no format to blame), and a plain-mode
-            # rejection is the message's own failure.
-            if status in (400, 404, 422) and fmt != "plain":
-                fmt = _NEXT_FMT[fmt]
-                entry = _format_cache_entry((endpoint, model))
-                _store_format_cache((endpoint, model), fmt,
-                                    entry[1] if entry is not None else time.monotonic())
-                downgrades += 1
-                continue
-            _integrity_note(response, kind, probe, downgrades, err_out)
-            probe_unaccounted = 0
-            # a length stop is truncated JSON: json_object would salvage an
-            # inner complete object (one med dict) that validates to {} and
-            # gets saved as the message's extraction — reject it as failed
-            if local_llm.acceptance_error(response) is not None:
-                return None
-            text = response.get("text")
-            if not isinstance(text, str):
-                return None
-            answer = json_object(text)
-            if isinstance(answer, dict):
-                _CALL_NOTES.provider_response = "local"
-            return answer
+            _note_probe_only()
+            return None
+        if pkind == "unreachable" or pstatus == 503:
+            _CALL_NOTES.transport = ("unreachable" if pkind == "unreachable"
+                                     else "unavailable")
+            _CALL_NOTES.transport_at = time.monotonic()
+            _CALL_NOTES.defer_reason = "endpoint_down"
+            _note_probe_only()
+            return _DEFERRED
+        _CALL_NOTES.defer_reason = ("currentness_unverified" if getattr(
+            _CALL_NOTES, "medication_source_changed", False) else "probe_unobserved")
+        _note_probe_only()
+        return _DEFERRED   # no idle slot to probe on — nothing sent
+    if result.outcome == "send_blocked" and result.detail == "deadline":
+        _CALL_NOTES.defer_reason = "deadline"
+        _note_probe_only()
+        return _DEFERRED
+    if result.outcome == "admission":
+        _CALL_NOTES.defer_reason = "admission"
+        _note_probe_only()   # the body slot was refused pre-send
+        return _DEFERRED
+    if result.outcome == "send_interrupted" and result.detail == "currentness_unverified":
+        _CALL_NOTES.transport = None
+        _CALL_NOTES.defer_reason = "currentness_unverified"
+        _note_probe_only()
+        return _DEFERRED
+
+    # Endpoint health of this call for run_pending's breaker: refused /
+    # not sent and 503 are outages, a pre-deadline transport failure
+    # (timeout, reset) is a slow or stuck server, a 2xx answer (or a 200
+    # whose body is unusable) proves the endpoint alive;
+    # budget expiry says nothing about the endpoint.
+    expired = deadline is not None and time.monotonic() >= deadline
+    status = response.get("status") if response else None
+    _CALL_NOTES.transport = (
+        "unreachable" if response is None
+        and err_out.get("kind") in ("unreachable", "not_sent")
+        else "busy" if response is None and err_out.get("kind") == "busy"
+        else "unavailable" if status == 503
+        else "transport" if response is None and not expired
+        and err_out.get("kind") == "transport"
+        else "expired" if response is None and expired
+        and err_out.get("kind") == "transport"
+        else "answered" if type(status) is int and 200 <= status < 300
+        or response is None and err_out.get("kind") == "protocol"
+        else None)
+    _CALL_NOTES.transport_at = time.monotonic()
+    if _CALL_NOTES.transport == "expired":
+        _integrity_note(response, kind, probe, downgrades, err_out)
+        probe_unaccounted = 0
+        return None  # a sent timeout consumes an attempt, not endpoint health
+    if response is None and (err_out.get("kind") in ("unreachable", "busy", "not_sent")
+                             or expired) \
+            or response is not None and response.get("status") == 503:
+        # Connection refused or 503 (still loading the model) — the
+        # server is down/starting, so the call did no work and
+        # consumed nothing. Defer like a deadline expiry instead of
+        # burning a retry attempt on every selected message (a llama
+        # restart or reboot used to stampede attempts on whole batches).
+        _CALL_NOTES.defer_reason = ("busy" if err_out.get("kind") == "busy" else
+            "not_sent" if err_out.get("kind") == "not_sent" else
+            "endpoint_down" if err_out.get("kind") == "unreachable" or status == 503 else
+            "deadline")
+        _note_probe_only()
+        return _DEFERRED
+    _integrity_note(response, kind, probe, downgrades, err_out)
+    probe_unaccounted = 0
+    # a length stop is truncated JSON: json_object would salvage an
+    # inner complete object (one med dict) that validates to {} and
+    # gets saved as the message's extraction — reject it as failed
+    if result.acceptance is not None:
+        return None
+    text = response.get("text")
+    if not isinstance(text, str):
+        return None
+    answer = json_object(text)
+    if isinstance(answer, dict):
+        _CALL_NOTES.provider_response = "local"
+    return answer
 
 
 def _slots_busy(deadline: float | None) -> dict | None:

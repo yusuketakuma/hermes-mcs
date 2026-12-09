@@ -758,16 +758,12 @@ def _open_unit(ledger, cfg, claim, *, now, workday_id, deadline, admit, complete
     cloud_settings = cloud_inference.resolve_cloud_settings(cfg) if mode in ("on", "shadow", "dry_run") else None
     cloud_selection = None
     if cloud_settings is not None:
-        cloud_selection, errors = cloud_profile_contract.resolve_profile(
+        cloud_selection, errors = cloud_profile_contract.resolve_runtime_profile(
             cfg, route="patient_context", purpose="patient_context",
-            root=extract_llm.HOME, ledger=ledger, ordered=True)
-        if cloud_selection is None:
-            cloud_selection, errors = cloud_profile_contract.resolve_profile(
-                cfg, route="patient_context", purpose="patient_context",
-                root=extract_llm.HOME)
-            if errors or cloud_selection is None:
-                return None, {"status": "deferred", "done": 0,
-                              "reason": "patient_context_cloud_deferred:profile_invalid", **stats}
+            root=extract_llm.HOME, ledger=ledger)
+        if errors or cloud_selection is None:
+            return None, {"status": "deferred", "done": 0,
+                          "reason": "patient_context_cloud_deferred:profile_invalid", **stats}
         # A stand-in provider's selection is judged under that provider's own settings.
         cloud_settings = cloud_profile_contract.selection_settings(
             cfg, cloud_settings, cloud_selection, route="patient_context", purpose="patient_context",

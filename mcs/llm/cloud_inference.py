@@ -325,13 +325,10 @@ class CloudInferenceUnit:
                     now, live_key, chosen = pinned(live)
                 else:
                     now = resolve_cloud_settings(live)
-                    chosen, errors = cloud_profile_contract.resolve_profile(
-                        live, route=route, purpose=purpose, root=HOME, ledger=ledger, ordered=True)
-                    if chosen is None:
-                        chosen, errors = cloud_profile_contract.resolve_profile(
-                            live, route=route, purpose=purpose, root=HOME)
-                        if errors or chosen is None:
-                            raise CloudObservationIncomplete('cloud_profile_unverified')
+                    chosen, errors = cloud_profile_contract.resolve_runtime_profile(
+                        live, route=route, purpose=purpose, root=HOME, ledger=ledger)
+                    if errors or chosen is None:
+                        raise CloudObservationIncomplete('cloud_profile_unverified')
                     live_key = cloud_policy.selected_key(HOME, {"cloud_llm": now})
                 if not live_key:
                     raise CloudObservationIncomplete('cloud_key_unverified')
