@@ -433,12 +433,26 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
         return _local_source_repair_step(ledger, pid, cfg, workday_id, captured, claim, current, deadline, admit,
                                          local_admit, origin=origin, binding=binding, header=header,
                                          protected=protected, codes=codes, other_spent=other_spent)
-    if header is not None and cloud_mode != 'on' and header['phase'] not in ('ready', 'sealing'):
-        # Only the cloud continues a repair it began; a ready or sealing one needs no answer.
-        if header['phase'] in ('held', 'unknown'):
-            return 'held', None
-        _note('cloud_off')
-        return 'cloud_off', None
+    def bind_answers(repair_provider):
+        """Bind the origin to the provider that answers the repair and to its audit."""
+        origin.update(repair_provider=repair_provider, quality_assessment=repair_identity['assessment'], quality_threshold=threshold)
+        if not legacy:
+            origin['source_question_format'] = semantic_audit.PATIENT_SOURCE_QUESTION_FORMAT
+        elif 'source_question_format' in header['meta']:
+            origin['source_question_format'] = header['meta']['source_question_format']
+    if header is not None and cloud_mode != 'on':
+        # Only the cloud continues a repair it began. A sealing or ready one has no answer left
+        # to ask for: it keeps the provider its answers came from, which the parts' reservations
+        # prove, and no profile is read.
+        if header['phase'] not in ('ready', 'sealing'):
+            if header['phase'] in ('held', 'unknown'):
+                return 'held', None
+            _note('cloud_off')
+            return 'cloud_off', None
+        if 'repair_provider' in header['meta']:
+            bind_answers(header['meta']['repair_provider'])
+        return _source_repair_settled(ledger, pid, source, binding, protected, header, origin, identity,
+                                      claim, current, deadline)
     selection, errors = cloud_profile_contract.resolve_profile(
         cfg, route='patient_context', purpose='quality_repair',
         root=extract_llm.HOME, ledger=ledger, ordered=True)
@@ -452,11 +466,7 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
     repair_provider = cloud_inference.cloud_provider_contract(selection=selection)
     needs_response_proof = selection['profile'] is not None or repair_provider != origin.get('provider')
     if needs_response_proof:
-        origin.update(repair_provider=repair_provider, quality_assessment=repair_identity['assessment'], quality_threshold=threshold)
-        if not legacy:
-            origin['source_question_format'] = semantic_audit.PATIENT_SOURCE_QUESTION_FORMAT
-        elif 'source_question_format' in header['meta']:
-            origin['source_question_format'] = header['meta']['source_question_format']
+        bind_answers(repair_provider)
     if header:
         settled = _source_repair_settled(ledger, pid, source, binding, protected, header, origin, identity,
                                          claim, current, deadline)

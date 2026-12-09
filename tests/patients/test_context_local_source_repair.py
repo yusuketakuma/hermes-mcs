@@ -301,3 +301,19 @@ def test_the_unit_names_who_repairs_by_the_scans_reading_of_the_cloud_stop(
     answer[:] = ['cloud_off', None]
     assert refresh_unit._Unit.quality_step(unit, 'synthetic') == ('deferred', None)
     assert unit.repair_waits is takeover
+
+
+def test_a_local_repair_without_a_local_slot_writes_nothing_and_resumes(runtime, cloud, source_repair, monkeypatch):
+    """Without a local slot the repair asks nothing and writes no header; once a slot is free it
+    repairs and is adopted as before."""
+    led, _, _ = runtime
+    _until_failed(runtime)
+    _local_model(monkeypatch, runtime, [_REPAIR_HOME, _REPAIR_BED])
+    _cloud_off(monkeypatch, cloud, 'mode_off')
+    for _ in range(4):
+        runtime[1].wall += 3600
+        step(runtime, local_admit=lambda: False)
+    assert not _repair_calls(runtime) and not _rows(led, state.SOURCE_REPAIR)
+    _run(runtime, lambda: _scan(led).get('accepted_candidate_ref'), wall=3600)
+    assert _local_header(led)['phase'] == 'ready'
+    assert _adopted_texts(led) == {_REPAIR_HOME, _REPAIR_BED}
