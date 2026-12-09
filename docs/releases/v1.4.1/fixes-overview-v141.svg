@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="430" viewBox="0 0 800 430">
+  <rect width="800" height="430" fill="#f7fbff"/>
+  <text x="400" y="34" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="24" font-weight="700" fill="#17324d">v1.4.1で直した3つの問題</text>
+  <text x="400" y="57" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="13" fill="#526476">通知の不達、患者情報が見える経路、ローカルLLMでの処理の停滞を修正しました（合成図）</text>
+
+  <defs>
+    <filter id="shadow"><feDropShadow dx="0" dy="2" stdDeviation="3" flood-opacity="0.13"/></filter>
+  </defs>
+
+  <text x="300" y="90" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="15" font-weight="700" fill="#8a3430">以前</text>
+  <text x="635" y="90" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="15" font-weight="700" fill="#1e5e3f">v1.4.1</text>
+
+  <!-- row 1 -->
+  <rect x="20" y="102" width="115" height="84" rx="10" fill="#ffffff" stroke="#6b8ba1" stroke-width="2" filter="url(#shadow)"/>
+  <text x="77" y="140" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="15" font-weight="700" fill="#183b55">通知が</text>
+  <text x="77" y="161" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="15" font-weight="700" fill="#183b55">届かない</text>
+  <rect x="150" y="102" width="300" height="84" rx="10" fill="#fff5f4" stroke="#c45d56" stroke-width="2" filter="url(#shadow)"/>
+  <text x="300" y="137" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="13" fill="#8a4a45">✕ LINE WORKSはv1.3.4から通知が届かない</text>
+  <text x="300" y="160" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="13" fill="#8a4a45">✕ 独立実行のDiscordはまとめ配信が届かない</text>
+  <rect x="490" y="102" width="290" height="84" rx="10" fill="#eaf7ef" stroke="#3c8d62" stroke-width="2" filter="url(#shadow)"/>
+  <text x="635" y="137" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="13" fill="#3d6c55">✓ 通信の子プロセスと送信の受付を修正</text>
+  <text x="635" y="160" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="13" fill="#3d6c55">✓ 更新後の次回の送信から届く</text>
+  <line x1="452" y1="144" x2="478" y2="144" stroke="#42677f" stroke-width="3"/>
+  <path d="M476,138 L487,144 L476,150 z" fill="#42677f"/>
+
+  <!-- row 2 -->
+  <rect x="20" y="202" width="115" height="84" rx="10" fill="#ffffff" stroke="#6b8ba1" stroke-width="2" filter="url(#shadow)"/>
+  <text x="77" y="240" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="15" font-weight="700" fill="#183b55">患者情報が</text>
+  <text x="77" y="261" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="15" font-weight="700" fill="#183b55">見える経路</text>
+  <rect x="150" y="202" width="300" height="84" rx="10" fill="#fff5f4" stroke="#c45d56" stroke-width="2" filter="url(#shadow)"/>
+  <text x="300" y="237" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="13" fill="#8a4a45">✕ 停止中・経路切替後も閲覧ボタンが応答</text>
+  <text x="300" y="260" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="13" fill="#8a4a45">✕ 外部共有のSlackチャンネルへも送信</text>
+  <rect x="490" y="202" width="290" height="84" rx="10" fill="#eaf7ef" stroke="#3c8d62" stroke-width="2" filter="url(#shadow)"/>
+  <text x="635" y="237" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="13" fill="#3d6c55">✓ 停止中・切替後は閲覧ボタンを止める</text>
+  <text x="635" y="260" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="13" fill="#3d6c55">✓ 外部共有のチャンネルへの送信は保留</text>
+  <line x1="452" y1="244" x2="478" y2="244" stroke="#42677f" stroke-width="3"/>
+  <path d="M476,238 L487,244 L476,250 z" fill="#42677f"/>
+
+  <!-- row 3 -->
+  <rect x="20" y="302" width="115" height="84" rx="10" fill="#ffffff" stroke="#6b8ba1" stroke-width="2" filter="url(#shadow)"/>
+  <text x="77" y="340" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="15" font-weight="700" fill="#183b55">処理が</text>
+  <text x="77" y="361" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="15" font-weight="700" fill="#183b55">止まる</text>
+  <rect x="150" y="302" width="300" height="84" rx="10" fill="#fff5f4" stroke="#c45d56" stroke-width="2" filter="url(#shadow)"/>
+  <text x="300" y="337" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="13" fill="#8a4a45">✕ ローカルLLMだけでは患者コンテキストの</text>
+  <text x="300" y="360" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="13" fill="#8a4a45">走査や再抽出が止まり続けることがある</text>
+  <rect x="490" y="302" width="290" height="84" rx="10" fill="#eaf7ef" stroke="#3c8d62" stroke-width="2" filter="url(#shadow)"/>
+  <text x="635" y="337" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="13" fill="#3d6c55">✓ 回答の形式を指定して走査を完了</text>
+  <text x="635" y="360" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="13" fill="#3d6c55">✓ 失敗した分は自動で作り直す</text>
+  <line x1="452" y1="344" x2="478" y2="344" stroke="#42677f" stroke-width="3"/>
+  <path d="M476,338 L487,344 L476,350 z" fill="#42677f"/>
+
+  <text x="400" y="416" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="12" fill="#526476">更新後は Hermes gateway・常駐処理・LINE WORKS アダプターの再起動で反映されます</text>
+</svg>

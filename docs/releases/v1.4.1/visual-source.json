@@ -1,0 +1,25 @@
+{
+  "artifacts": [
+    {
+      "path": "docs/releases/v1.4.1/fixes-overview-v141.svg",
+      "sha256": "46f1d72ec81803d090bacf909fc75082407a06338df4aa215cb35647e634fdc1"
+    },
+    {
+      "path": "docs/releases/v1.4.1/fixes-overview-v141.png",
+      "sha256": "6a32ce5cf0ad9bd88d9e5250c694b095e511729dd6905bff8dc287a2ea60842a"
+    }
+  ],
+  "kind": "synthetic explanatory diagram",
+  "source": "docs/releases/v1.4.1/fixes-overview-v141.svg",
+  "code": [
+    "adapters/lineworks/client.py",
+    "adapters/discord/standalone.py",
+    "adapters/slack/actions.py",
+    "adapters/slack/delivery.py",
+    "mcs/patients/patient_context_quality_controller.py",
+    "mcs/patients/patient_context_refresh_work.py"
+  ],
+  "renderer": "macOS sips, 800x430",
+  "visual_check": "Generated at 800x430; full-size labels and arrows checked. A 390x210 render was inspected separately: the row headings and column headers stay legible, while the 13px box text becomes small and is easier to read at full size.",
+  "publication": "tag公開前のため releases/download/v1.4.1/ への到達・表示は未確認。公開後に確認する"
+}
