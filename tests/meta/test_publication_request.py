@@ -288,8 +288,20 @@ def test_release_acceptance_collector_is_inside_trusted_publish_identify_job():
     assert "id-token: write" in identify
     assert "collect_release_acceptance.py" in fetch
     assert "--register" in fetch
-    assert "MCS_RELEASE_POLICY_SHA256" in fetch
+    assert "check_release_publish_config.py" in fetch
+    assert fetch.index("check_release_publish_config.py") < fetch.index("gh run download")
+    assert "vars.MCS_RELEASE_POLICY_SHA256 || secrets.MCS_RELEASE_POLICY_SHA256" in fetch
+    assert "vars.MCS_PUBLISH_API_BASE || secrets.MCS_PUBLISH_API_BASE" in fetch
     assert "UPSTREAM_RUN_ATTEMPT" in fetch
     assert "release-acceptance.yml" not in publish
     assert "fetch_release_acceptance.py" in publish
     assert "--pins deployment/release-publisher/pins.json" in publish
+
+
+def test_central_publication_jobs_accept_variable_or_secret_configuration():
+    publish = (ROOT / ".github/workflows/release-publish.yml").read_text()
+    for name in ("MCS_PUBLISH_API_BASE", "MCS_PUBLISH_OIDC_AUDIENCE",
+                 "MCS_RELEASE_POLICY_SHA256", "MCS_VERIFIER_CLOSURE_SHA256",
+                 "MCS_PUBLISH_TOOLCHAIN_SHA256"):
+        assert f"vars.{name} || secrets.{name}" in publish
+        assert f"vars.{name} }}}}" not in publish

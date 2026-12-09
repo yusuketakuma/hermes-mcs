@@ -64,14 +64,15 @@ jobs:
           MCS_PUBLISH_GITHUB_REPO: ${{ github.repository }}
           INPUT_REQUEST_ID: ${{ inputs.request_id }}
           INPUT_ACCEPTANCE_ID: ${{ inputs.acceptance_id }}
-          MCS_PUBLISH_API_BASE: ${{ vars.MCS_PUBLISH_API_BASE }}
-          MCS_PUBLISH_OIDC_AUDIENCE: ${{ vars.MCS_PUBLISH_OIDC_AUDIENCE }}
-          MCS_RELEASE_POLICY_SHA256: ${{ vars.MCS_RELEASE_POLICY_SHA256 }}
+          MCS_PUBLISH_API_BASE: ${{ vars.MCS_PUBLISH_API_BASE || secrets.MCS_PUBLISH_API_BASE }}
+          MCS_PUBLISH_OIDC_AUDIENCE: ${{ vars.MCS_PUBLISH_OIDC_AUDIENCE || secrets.MCS_PUBLISH_OIDC_AUDIENCE }}
+          MCS_RELEASE_POLICY_SHA256: ${{ vars.MCS_RELEASE_POLICY_SHA256 || secrets.MCS_RELEASE_POLICY_SHA256 }}
           UPSTREAM_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           REPOSITORY_ID: ${{ github.repository_id }}
           REPOSITORY_OWNER_ID: ${{ github.event.repository.owner.id }}
         run: |
           set -euo pipefail
+          python3 scripts/development/check_release_publish_config.py
           if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
             python3 scripts/development/fetch_release_acceptance.py \
               --acceptance-id "${INPUT_ACCEPTANCE_ID}" \
@@ -287,8 +288,8 @@ jobs:
       - name: central reserve + objects + finalize
         env:
           MCS_PUBLISH_EXECUTE: "1"
-          MCS_PUBLISH_API_BASE: ${{ vars.MCS_PUBLISH_API_BASE }}
-          MCS_PUBLISH_OIDC_AUDIENCE: ${{ vars.MCS_PUBLISH_OIDC_AUDIENCE }}
+          MCS_PUBLISH_API_BASE: ${{ vars.MCS_PUBLISH_API_BASE || secrets.MCS_PUBLISH_API_BASE }}
+          MCS_PUBLISH_OIDC_AUDIENCE: ${{ vars.MCS_PUBLISH_OIDC_AUDIENCE || secrets.MCS_PUBLISH_OIDC_AUDIENCE }}
           MCS_PUBLISH_GITHUB_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
@@ -418,11 +419,11 @@ jobs:
       - name: central register
         env:
           MCS_PUBLISH_EXECUTE: "1"
-          MCS_PUBLISH_API_BASE: ${{ vars.MCS_PUBLISH_API_BASE }}
-          MCS_PUBLISH_OIDC_AUDIENCE: ${{ vars.MCS_PUBLISH_OIDC_AUDIENCE }}
+          MCS_PUBLISH_API_BASE: ${{ vars.MCS_PUBLISH_API_BASE || secrets.MCS_PUBLISH_API_BASE }}
+          MCS_PUBLISH_OIDC_AUDIENCE: ${{ vars.MCS_PUBLISH_OIDC_AUDIENCE || secrets.MCS_PUBLISH_OIDC_AUDIENCE }}
           MCS_PUBLISH_GITHUB_REPO: ${{ github.repository }}
-          MCS_VERIFIER_CLOSURE_SHA256: ${{ vars.MCS_VERIFIER_CLOSURE_SHA256 }}
-          MCS_PUBLISH_TOOLCHAIN_SHA256: ${{ vars.MCS_PUBLISH_TOOLCHAIN_SHA256 }}
+          MCS_VERIFIER_CLOSURE_SHA256: ${{ vars.MCS_VERIFIER_CLOSURE_SHA256 || secrets.MCS_VERIFIER_CLOSURE_SHA256 }}
+          MCS_PUBLISH_TOOLCHAIN_SHA256: ${{ vars.MCS_PUBLISH_TOOLCHAIN_SHA256 || secrets.MCS_PUBLISH_TOOLCHAIN_SHA256 }}
         run: |
           set -euo pipefail
           python3 scripts/development/release_publish.py verify-register \
