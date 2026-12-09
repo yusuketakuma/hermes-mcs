@@ -302,6 +302,16 @@ def test_discord_escape_is_literal_and_length_preserving():
     assert "＜t:1:R>" in out
 
 
+@pytest.mark.parametrize("raw,expected", [
+    ("https://e.invalid/a[x]", "https://e.invalid/a［x］"),
+    ("https://e.invalid/a|x", "https://e.invalid/a｜x"),
+])
+def test_discord_escape_stops_url_before_markup_delimiter(raw, expected):
+    out = discord_cards.escape_md(raw)
+    assert out == expected
+    assert len(out) == len(raw)
+
+
 def test_discord_card_text_is_escaped_but_prefixes_are_not(monkeypatch):
     monkeypatch.setitem(sys.modules, "discord", _fake_discord())
     inner = discord_cards.build_view(_layout_spec()).items[0].children
