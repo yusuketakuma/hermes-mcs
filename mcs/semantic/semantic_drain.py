@@ -796,6 +796,10 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                                          + str(_repair_status))
                                 continue
                         else:
+                            if _repair_status in ('paused', 'excluded'):
+                                runtime.transition(
+                                    ledger, runtime.JobToken.from_row(job),
+                                    'defer', retry_in=300)
                             hold_job(job, mutation,
                                      'semantic: execution_repair_'
                                      + str(_repair_status))
@@ -1089,7 +1093,7 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                     out["long_output_capped"] = \
                         out.get("long_output_capped", 0) + 1
                     status = "retry"
-            elif reservation is not None and status is not None:
+            elif reservation is not None:
                 try:
                     _refund_long_defer(ledger, token, reservation)
                 except Exception:

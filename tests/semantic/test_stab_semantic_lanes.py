@@ -441,6 +441,24 @@ def test_no_long_defer_refunds_reservation(jobs_db, monkeypatch):
     assert semantic_drain._long_defers(jobs_db)[str(job_id)] == original
 
 
+def test_exception_refunds_long_defer_reservation(jobs_db, monkeypatch):
+    now = time.time()
+    job_id = _job(jobs_db, 40, created=now, updated=now, next_try=now)
+
+    def interrupted(*args, **kwargs):
+        raise RuntimeError('synthetic processor failure')
+
+    monkeypatch.setattr(semantic_drain, '_process_job', interrupted)
+    _run(jobs_db, None, lane='backlog', max_jobs=1)
+    assert semantic_drain._long_defers(jobs_db) == {}
+    row = jobs_db.db.execute(
+        'SELECT state,attempts,next_try FROM fetch_jobs WHERE job_id=?',
+        (job_id,)).fetchone()
+    assert row['state'] == 'pending'
+    assert row['attempts'] == 1
+    assert row['next_try'] > now
+
+
 def test_full_map_allows_existing_generation_but_holds_new(jobs_db, monkeypatch):
     now = time.time()
     held_id = _job(jobs_db, 40, created=now, updated=now, next_try=now)
