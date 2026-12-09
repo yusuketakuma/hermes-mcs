@@ -66,7 +66,7 @@ def test_an_audit_hold_does_not_keep_the_scan_failure(monkeypatch):
     u = SimpleNamespace(ledger=SimpleNamespace(db=None), cfg={}, pid=1, saved=saved, source={'message_id': 1},
                         snapshot={'route': {}}, deferred_reason='source_quality_deferred',
                         source_quality_unknown_held=False, source_quality_reask_at=None,
-                        now=1000.0, meta={})
+                        now=1000.0, meta={}, rescan=False)
     save._save_audit_hold(u)
     row = written[-1]
     assert not {'failure', 'held', 'attempts', 'failure_at'} & set(row)

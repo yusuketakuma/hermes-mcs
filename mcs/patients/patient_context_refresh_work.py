@@ -227,15 +227,16 @@ def _work_sources(u):
         meta["source_sig"] = context_plan.source_signature(candidate)
         meta["original_source_sig"] = context_plan.original_source_signature(candidate)
         meta["source_key"] = context_plan.source_key(candidate)
+        # Bind the candidate and its stored row before the hydrate: a failure
+        # reading the body still backs off this source (the save needs both).
+        u.saved, u.source = patient_context_refresh_readiness._reopened(stored, cfg), candidate
         u.source = next(context_queries.patient_context_sources(
             ledger.db, pid, mid=context_plan.source_key(candidate), cfg=cfg), None)
         if u.source is None:
             return {"status": "source_changed", "done": 0}
         u.selected_source = u.source
         u.selected_occurrence = patient_context_refresh_sources._source_occurrence(ledger.db, pid, u.source)
-        if due is None:
-            u.saved = patient_context_refresh_readiness._reopened(stored, cfg)
-        else:
+        if due is not None:
             hidden = due.get("hidden")
             u.rescan = True
             u.rescan_restart = due.get("restart") is True
