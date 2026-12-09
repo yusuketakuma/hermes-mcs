@@ -101,8 +101,8 @@ def _reservation_sched(ledger):
     if (not isinstance(holds, dict) or any(
             not isinstance(key, str) or not key.isascii() or not key.isdigit()
             or len(key) > 19 or str(int(key)) != key or int(key) >= 2**63
-            or not isinstance(value, dict) or set(value) != {'g', 'd', 't', 'n'}
-            or not isinstance(value['g'], str) or not value['g']
+            or not isinstance(value, dict) or set(value) != {'p', 'd', 't', 'n'}
+            or not isinstance(value['p'], str) or len(value['p']) != 64
             or not isinstance(value['d'], str) or len(value['d']) != 64
             or type(value['t']) not in (int, float)
             or not math.isfinite(value['t']) or not 0 <= value['t'] < 1e12

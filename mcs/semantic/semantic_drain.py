@@ -171,7 +171,7 @@ from semantic_drain_accounting import (
     _apply_job_status as _apply_job_status,
     _free_hold as _free_hold,
     _hold_waits_for_input as _hold_waits_for_input,
-    _EMPTY_REPAIR_HOLD_CODES as _EMPTY_REPAIR_HOLD_CODES,
+    _input_hold_recordable as _input_hold_recordable,
     _observation as _observation,
     _persist_drain_accounting as _persist_drain_accounting,
 )
@@ -1141,15 +1141,17 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
             free_hold = _free_hold(job, lane, status, diagnostics,
                                    used, llm_acc["dispatched"], job_progressed)
             input_wait = free_hold and _hold_waits_for_input(job, diagnostics)
-            if input_wait and diagnostics.get("code") in (
-                    *_EMPTY_REPAIR_HOLD_CODES, "audit_empty_unverified"):
+            if input_wait and _input_hold_recordable(diagnostics):
                 try:
-                    generation = runtime.payload_generation(runtime.parse_payload(job))
                     digest = _input_hold_digest(ledger, job, scfg, policy)
                     if digest is not None:
-                        _record_input_hold(ledger, token, generation, digest)
-                except Exception:
-                    result["errors"].append("semantic: input_hold_state_unsaved")
+                        _record_input_hold(ledger, token, digest)
+                except Exception as error:
+                    note = ("semantic: input_hold_capacity" if type(error) is ValueError
+                            and str(error) == "semantic_input_holds_capacity"
+                            else "semantic: input_hold_state_unsaved")
+                    if note not in result["errors"]:
+                        result["errors"].append(note)
             # Only a hold known to wait on an input change takes the hourly
             # wait; a multi-target one needs every target's own cause.
             if _apply_job_status(ledger, token, limit, status, budget_short, out,

@@ -61,13 +61,18 @@ def _input_holds(ledger) -> dict:
         return {}
     return {k: v for k, v in raw.items()
             if isinstance(k, str) and k.isdigit() and isinstance(v, dict)
-            and isinstance(v.get('g'), str) and isinstance(v.get('d'), str)
+            and isinstance(v.get('p'), str) and isinstance(v.get('d'), str)
             and type(v.get('t')) in (int, float) and type(v.get('n')) is int}
 
 
 def _input_hold_digest(ledger, job, scfg, policy) -> str | None:
-    """Digest the artifact state a deterministic semantic input hold re-reads.
+    """Digest the input state a deterministic semantic input hold re-reads.
 
+    The header names what the empty-summary verdicts compare besides stored
+    rows: the execution generation (local model, policy, registry), the
+    summary mode and, through an empty bundle fingerprint, the prompt,
+    schema, policy, chunk-plan and Jev-model constants of the source
+    fingerprint. The job payload is compared on its own (``p``).
     Artifacts are insert-mostly and every candidate/audit gate reads rows of
     these kinds for the job targets. Hashing their ids, metas and models is a
     conservative input identity: an inserted row or an in-place invalidation
@@ -85,8 +90,9 @@ def _input_hold_digest(ledger, job, scfg, policy) -> str | None:
         h.update(len(raw).to_bytes(4, 'big'))
         h.update(raw)
 
-    feed(['semantic-input-hold-v1', job['project_id'], job['message_id'],
-          runtime.payload_generation(payload), runtime.execution_generation(scfg), policy])
+    feed(['semantic-input-hold-v2', job['project_id'], job['message_id'],
+          runtime.execution_generation(scfg), policy, scfg.get('summary_mode'),
+          semantic_store.bundle_fingerprint([])])
     kind_ph = ','.join('?' * len(_INPUT_HOLD_KINDS))
     try:
         for mid in sorted(set(targets)):
@@ -103,20 +109,23 @@ def _input_hold_digest(ledger, job, scfg, policy) -> str | None:
     return h.hexdigest()
 
 
-def _record_input_hold(ledger, token, generation, digest) -> None:
-    """Remember one deterministic input hold; entries are an optimization, not ownership."""
+def _record_input_hold(ledger, token, digest) -> None:
+    """Remember one deterministic input hold; entries are an optimization, not ownership.
+
+    ``p`` is the whole payload digest, so a re-seed, a person's retry or an
+    attempt-limit change all release the entry like an input change."""
     key = str(token.job_id)
     with _sched_update(ledger) as sched:
         entries = dict(sched.get('input_holds') or {})
         prior = entries.get(key)
         if prior is None and len(entries) >= _INPUT_HOLD_MAX:
-            raise ValueError('semantic_scheduler_invalid')
+            raise ValueError('semantic_input_holds_capacity')
         now = time.time()
-        if prior is not None and prior['g'] == generation and prior['d'] == digest:
+        if prior is not None and prior['p'] == token.payload_digest and prior['d'] == digest:
             first, count = prior['t'], prior['n'] + 1
         else:
             first, count = now, 1
-        entries[key] = {'g': generation, 'd': digest, 't': first, 'n': count}
+        entries[key] = {'p': token.payload_digest, 'd': digest, 't': first, 'n': count}
         sched['input_holds'] = entries
 
 
@@ -124,9 +133,12 @@ def _sweep_input_holds(ledger, scfg, policy) -> dict:
     """Re-defer unchanged deterministic input holds before due selection.
 
     The row remains on the ordinary hourly check cadence, but the actual job
-    pipeline is not started again until the artifact input digest changes or
-    the six-hour outer bound is reached. Suppression uses the complete job
-    token CAS, so a concurrent reseed invalidates the entry instead."""
+    pipeline is not started again until the payload or the input digest
+    changes or the six-hour outer bound is reached. Suppression uses the
+    complete job token CAS, so a concurrent reseed invalidates the entry
+    instead. A row that carries a ``reason_code`` (a cloud worker wait, a
+    parked hand-over, a charged retry) is never re-deferred here: the defer
+    would erase the reason other lanes select by, so its entry is dropped."""
     entries = _input_holds(ledger)
     if not entries:
         return {}
@@ -139,27 +151,26 @@ def _sweep_input_holds(ledger, scfg, policy) -> dict:
     planned = []
     for key in entries:
         row = by_id.get(int(key))
-        if row is None or row['state'] != 'pending' or row['next_try'] > now:
-            planned.append((key, row, 'keep' if row is not None and row['state'] == 'pending' else 'drop', None))
+        if row is None or row['state'] != 'pending' or row['reason_code'] is not None:
+            planned.append((key, 'drop', None))
+            continue
+        if row['next_try'] > now:
             continue
         token = runtime.JobToken.from_row(row)
-        generation = runtime.payload_generation(runtime.parse_payload(row))
-        digest = _input_hold_digest(ledger, row, scfg, policy)
-        planned.append((key, row, 'check', (token, generation, digest)))
+        planned.append((key, 'check', (token, _input_hold_digest(ledger, row, scfg, policy))))
     suppressed = released = 0
     with _sched_update(ledger) as sched:
         current = dict(sched.get('input_holds') or {})
-        for key, row, action, evidence in planned:
+        for key, action, evidence in planned:
             entry = current.get(key)
             if entry is None:
                 continue
             if action == 'drop':
                 current.pop(key, None)
                 continue
-            if action != 'check':
-                continue
-            token, generation, digest = evidence
-            if entry['g'] != generation or digest != entry['d'] or now >= entry['t'] + INPUT_HOLD_MAX_S:
+            token, digest = evidence
+            if (entry['p'] != token.payload_digest or digest != entry['d']
+                    or now >= entry['t'] + INPUT_HOLD_MAX_S):
                 current.pop(key, None)
                 released += 1
                 continue
