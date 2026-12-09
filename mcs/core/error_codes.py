@@ -86,7 +86,7 @@ KNOWN_ERROR_CODES = frozenset({
     "jev_preflight_invalid", "job_id_invalid",
     "job_invalid", "job_limit_invalid", "job_not_found", "key", "key_guard_invalid", "ledger_unavailable", "legacy_changed", "legacy_install_unverified",
     "legacy_invalid", "legacy_rollback_conflict", "lifecycle_deadline_invalid", "lifecycle_operation_pending", "lineworks_button_budget", "lineworks_button_label", "lineworks_display_overflow_mismatch", "lineworks_display_overflow_missing",
-    "lineworks_face_budget", "lineworks_flex_budget", "lineworks_service_paths_invalid", "lineworks_service_platform_unsupported", "lineworks_text_budget", "local_endpoint_not_allowed", "loop_candidate_mismatch", "loop_candidate_origin_invalid",
+    "lineworks_face_budget", "lineworks_flex_budget", "lineworks_service_paths_invalid", "lineworks_service_platform_unsupported", "lineworks_text_budget", "llm_metric_route_invalid", "local_endpoint_not_allowed", "loop_candidate_mismatch", "loop_candidate_origin_invalid",
     "loop_candidate_scope_mismatch", "loop_candidate_stale", "loop_evidence_invalid", "loop_fingerprint_invalid", "loop_identity_invalid", "loop_policy_missing", "loop_policy_stale", "loop_source_incomplete",
     "loop_source_missing", "loop_source_stale", "loop_thread_mismatch", "loop_thread_missing", "manual_jev_operation_invalid", "master_pin_required", "max_tokens_invalid", "measurement_cursor_changed",
     "measurement_cursor_hash_unavailable", "measurement_cursor_invalid", "measurement_cursor_revision_unavailable", "measurement_database_changed", "measurement_snapshot_required", "measurement_time_invalid", "medication_batch_scope_invalid", "medication_reference_input_invalid",
