@@ -2,11 +2,11 @@
   "artifacts": [
     {
       "path": "docs/releases/v1.4.2/fixes-overview-v142.svg",
-      "sha256": "b57346b17d4051aefddb8be1cdcd718ded2cc2a3f933655bc01e5d707a536f2a"
+      "sha256": "5f4e6d40f9f3a5ab104ef88712591e41559dc0f26255c1bf6f0d94cda21192da"
     },
     {
       "path": "docs/releases/v1.4.2/fixes-overview-v142.png",
-      "sha256": "0380197a7ce4ea6b9f551880ae8185dbac71b557290804bb0a9841d23168e25c"
+      "sha256": "5d9bc26673f4c8f64a8975da3e5b1ef3b33b0545c457a9f8c011038b5e7354ad"
     }
   ],
   "kind": "synthetic explanatory diagram",

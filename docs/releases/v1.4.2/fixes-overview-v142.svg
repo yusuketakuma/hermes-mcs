@@ -45,8 +45,8 @@
   <text x="303" y="337" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="13" fill="#8a4a45">✕ 人承認の操作ごとの台帳全体の複製が</text>
   <text x="303" y="360" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="13" fill="#8a4a45">消されずに残り続ける</text>
   <rect x="490" y="302" width="290" height="84" rx="10" fill="#eaf7ef" stroke="#3c8d62" stroke-width="2" filter="url(#shadow)"/>
-  <text x="635" y="337" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="13" fill="#3d6c55">✓ data/backups/ に作り、7日で自動削除</text>
-  <text x="635" y="360" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="13" fill="#3d6c55">✓ ログの控えは新しい順に100本まで</text>
+  <text x="635" y="337" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="13" fill="#3d6c55">✓ 適用済みの操作の複製は7日で自動削除</text>
+  <text x="635" y="360" text-anchor="middle" font-family="Hiragino Sans, sans-serif" font-size="13" fill="#3d6c55">✓ ログの控えは参照中を除き100本まで</text>
   <line x1="451" y1="344" x2="478" y2="344" stroke="#42677f" stroke-width="3"/>
   <path d="M476,338 L487,344 L476,350 z" fill="#42677f"/>
 
