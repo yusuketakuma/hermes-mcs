@@ -1,5 +1,6 @@
 """Synthetic-only checks for fixed telemetry collectors and the report envelope."""
 import json
+from types import SimpleNamespace
 
 from adapters.sdc.telemetry import (LOG_WINDOW_SECONDS, MAX_LOG_ENTRIES, MAX_REPORT_BYTES,
                                     SECTIONS, build_report, collect_errors, collect_hardware, collect_logs,
@@ -170,6 +171,8 @@ def test_log_collection_skips_only_overflowing_timestamps(tmp_path):
     path = tmp_path / 'mcs.log'
     error_at = NOW - 60
     lines = [json.dumps({'event': 'extract_loop_error', 'ts': 1e308}).encode(),
+             json.dumps({'event': 'extract_loop_error', 'ts': 10 ** 307}).encode(),
+             b'{"event": "extract_loop_error", "ts": ' + b'9' * 310 + b'}',
              json.dumps({'event': 'extract_loop_error', 'ts': error_at}).encode()]
     path.write_bytes(b'\n'.join(lines) + b'\n')
     logs = collect_logs(str(path), now=NOW)
@@ -187,7 +190,30 @@ def test_json_recursion_is_treated_as_malformed_input(tmp_path, monkeypatch):
     def deep(*args, **kwargs):
         raise RecursionError('maximum recursion depth exceeded')
 
-    monkeypatch.setattr('adapters.sdc.telemetry.json.loads', deep)
+    monkeypatch.setattr('adapters.sdc.telemetry.json', SimpleNamespace(loads=deep, dumps=json.dumps))
     assert collect_logs(str(log), now=NOW)['entries'] == []
     assert collect_mcs(str(health), now=NOW) is None
     assert collect_performance(str(health)) is None
+
+
+def test_log_entry_in_the_current_millisecond_is_kept(tmp_path):
+    path = tmp_path / 'mcs.log'
+    path.write_bytes(json.dumps({'event': 'extract_loop_error', 'ts': NOW + 0.0008}).encode() + b'\n')
+    assert [entry['at'] for entry in collect_logs(str(path), now=NOW)['entries']] == [int(NOW * 1000)]
+
+
+def test_huge_integers_never_break_other_sections(tmp_path, monkeypatch):
+    monkeypatch.setattr('adapters.sdc.telemetry._sysctl', lambda *args, **kwargs: None)
+    data = tmp_path / 'data'
+    data.mkdir()
+    huge = '9' * 310
+    (data / 'mcs.log').write_bytes(b'{"event": "extract_loop_error", "ts": ' + huge.encode() + b'}\n')
+    (data / 'health.json').write_text('{"overall": "ok", "last_ok_at": ' + huge + ', "disk_free_mb": ' + huge
+                                      + ', "ledger_bytes": 10}', encoding='utf-8')
+    sections = collect_sections({'mode': 'hermes', 'mcs_process': 'running'}, {'state': 'active'},
+                                data_dir=str(data), clock=lambda: NOW)
+    assert sections['logs']['entries'] == [] and sections['errors']['total'] == 0
+    assert sections['mcs']['health_overall'] == 'ok' and 'last_ok_age_seconds' not in sections['mcs']
+    assert sections['performance'] == {'schema_version': 'sdc.telemetry.performance.v1', 'ledger_bytes': 10}
+    assert sections['operations']['services'] == [{'name': 'mcs', 'state': 'running'}, {'name': 'sdc', 'state': 'running'}]
+    assert collect_operations({}, {}, boot_time=10 ** 310) is None
