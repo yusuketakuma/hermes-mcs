@@ -12,6 +12,7 @@ import rollup_source_pages
 from drug_map import KIND as REF_KIND, generation_signature
 from mcs_queries import JST
 from mcs_util import payload_hash, strict_json
+from patient_read_scope import read_snapshot
 from rollup_builder import build_rollup
 from rollup_source_signature import _REF_SIG_SQL, _has_projection, _message_source_signature, _newest_source_ts
 from semantic_projection import PROJECTION_VERSION
@@ -92,14 +93,8 @@ def completion_coverage(db, project_id: int, cfg) -> dict:
         config = config_generation(cfg)
         version = db.execute('PRAGMA data_version').fetchone()[0]
         changes = db.total_changes
-        db.execute('SAVEPOINT rollup_completion_read')
-        try:
+        with read_snapshot(db, 'rollup_completion_read', 'rollup_completion_read_changed'):
             result = _completion_coverage_snapshot(db, project_id, cfg, config)
-        finally:
-            # A future helper must not accidentally publish from this proof.
-            if db.total_changes != changes:
-                db.execute('ROLLBACK TO rollup_completion_read')
-            db.execute('RELEASE rollup_completion_read')
         # data_version advances only after an owned read snapshot is released.
         if db.total_changes != changes or db.execute('PRAGMA data_version').fetchone()[0] != version:
             return {**result, 'current': False, 'status': 'unverified'}
