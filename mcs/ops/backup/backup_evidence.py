@@ -978,7 +978,11 @@ def load_policy(path: str | Path, *, require_scheduled: bool = False) -> tuple[B
 
 def periodic_drill_fingerprint(policy: BackupPolicy) -> str:
     """Bind periodic proof to the full owner policy, including the scratch slot."""
-    return hashlib.sha256(json.dumps(asdict(policy), sort_keys=True,
+    document = asdict(policy)
+    for key in ("generation_retention", "ssd_prune", "cloud", "independent_escrow_interval_seconds"):
+        if document.get(key) is None:
+            document.pop(key, None)
+    return hashlib.sha256(json.dumps(document, sort_keys=True,
                                      allow_nan=False).encode()).hexdigest()
 
 

@@ -163,6 +163,22 @@ def test_unauthenticated_external_transport_requires_exact_opt_in(monkeypatch):
             bounded_http.bounded_http_request(url, "GET", None, 1, **kwargs)
 
 
+def test_unauthenticated_external_transport_is_https_get_without_body(monkeypatch):
+    url = "https://monitor.example/ping"
+
+    def forbidden_spawn(*args, **kwargs):
+        pytest.fail("parent validation must stop the worker before spawn")
+
+    monkeypatch.setattr(bounded_http.subprocess, "Popen", forbidden_spawn)
+    for endpoint, method, body in (
+            (url, "POST", None), (url, "GET", {"x": 1}),
+            ("http://monitor.example/ping", "GET", None)):
+        with pytest.raises(ValueError):
+            bounded_http.bounded_http_request(
+                endpoint, method, body, 1, allowed_endpoints=(endpoint,),
+                allow_unauthenticated=True)
+
+
 def test_worker_endpoint_policy_accepts_only_exact_unauthenticated_opt_in():
     url = "https://monitor.example/ping"
     assert bounded_http._worker_endpoint_allowed(url, [url], None, True)
