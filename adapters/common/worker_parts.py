@@ -338,13 +338,15 @@ class PartsMixin:
                 "attachment_id": part["attachment_id"],
                 "sha256": part["sha256"], "bytes": part["bytes"],
                 "thread_id": ctx.get("thread_id")}
+        preflight = ({"preflight_reason": outcome["preflight_reason"]}
+                     if isinstance(outcome.get("preflight_reason"), str) else {})
         self._journal("result", attempt_id=aid,
                       delivery_id=spec["delivery_id"],
                       part_id=part["part_id"], kind=part["kind"],
                       result=outcome["result"],
                       remote_id=outcome.get("remote_id"),
                       error_code=outcome.get("error_code"),
-                      receipt_envelope=env, **origin)
+                      receipt_envelope=env, **preflight, **origin)
         await asyncio.to_thread(
             envelopes.publish_command, self._dirs["cmd_int"], env)
         self._journal("receipt", attempt_id=aid,

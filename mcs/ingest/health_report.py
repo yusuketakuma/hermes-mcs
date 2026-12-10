@@ -31,6 +31,7 @@ HEALTH_FILE = os.path.join(HOME, HEALTH_REL)
 ATTACH_DISK_MARGIN_MB = 2048
 DISK_WARN_MARGIN_MB = 2 * ATTACH_DISK_MARGIN_MB   # warn before disk_low
 WAL_WARN_BYTES = 256 * 1024 * 1024
+PREUPDATE_BACKUP_WARN_BYTES = 512 * 1024 * 1024
 SNAPSHOT_VERIFY_WARN_RATIO = 0.6
 # the hourly forced republish plus two ticks of slack: an older published
 # copy means publishing is failing, not merely waiting out the interval
@@ -155,6 +156,8 @@ def early_warnings(db, result: dict, free_mb: float | None) -> dict:
         backups = None
     out["manual_backup_bytes"] = None if backups is None else backups["manual"]
     out["backup_bytes_by_class"] = backups
+    if backups is not None and backups.get("preupdate", 0) > PREUPDATE_BACKUP_WARN_BYTES:
+        out["warnings"].append("preupdate_backups_large")
     out.update(ledger_capacity(db))
     try:
         import extract_llm_local_rebuild
@@ -820,7 +823,18 @@ def _notification_section(db, result: dict, cfg, now: float, remaining) -> dict:
             held_pins = {"count": None, "bytes": None}
     if parts_incomplete or parts_unmeasured or cards_unknown:
         notify_state = "incomplete"
-    return {"result": notify_res, "state": notify_state, "cards": cards_health,
+    # the worker's crash-safety witness: an unclean journal stops new sends
+    # silently, so its state is observed here even though health never gates them
+    import notify_journal
+    import notify_spool
+    journal_state, _attempts = notify_journal.scan_state(
+        notify_spool.notify_dirs(os.path.join(HOME, "data")), missing_ok=True,
+        deadline=time.monotonic() + min(5.0, remaining()))
+    journal_unhealthy = journal_state in ("incomplete", "unreadable", "read_limited")
+    if journal_unhealthy:
+        notify_state = "incomplete"
+    return {"result": notify_res, "state": notify_state, "journal_state": journal_state,
+            "journal_unhealthy": journal_unhealthy, "cards": cards_health,
             "cards_unknown": cards_unknown, "incomplete_parts": incomplete_parts,
             "active_part_rows": active_part_rows, "parts_unmeasured": parts_unmeasured,
             "parts_incomplete": parts_incomplete, "part_holds": part_holds, "outbox": outbox,
@@ -1110,6 +1124,7 @@ def _state_reasons(status: str, errors: list, real_errors: list, coll: dict, not
             ("notification_parts_incomplete", notify["parts_incomplete"]),
             ("notification_parts_unavailable", notify["parts_unmeasured"]),
             ("notification_cards_unavailable", notify["cards_unknown"]),
+            ("notification_journal_incomplete", bool(notify.get("journal_unhealthy"))),
             ("disk_low", disk_low),
             ("backup_deferred_deadline", backup_deferred),
             ("backup_local_overdue", backup_local_overdue),
