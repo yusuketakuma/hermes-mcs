@@ -43,6 +43,31 @@ def test_prior_audit_of_another_policy_does_not_hold_current_empty_audit(tmp_pat
         db.close()
 
 
+def test_invalidated_prior_audit_does_not_hold_current_empty_audit(tmp_path):
+    """An invalidated row is not the prior audit of this pass; unreadable rows still fail closed."""
+    from types import SimpleNamespace
+    from inference_version import CURRENT_VERSION, VERSION_KEY
+    from semantic_testkit import _ledger, _message
+
+    db = _ledger(tmp_path)
+    try:
+        db.save_messages([_message()])
+        fp, policy = 'fp-current', 'policy-current'
+        run = SimpleNamespace(ledger=db, pid=1, fp=fp, policy=policy)
+        target = SimpleNamespace(mid=1, prev_audit=None)
+        meta = {VERSION_KEY: CURRENT_VERSION, 'fingerprint': fp, 'policy_fingerprint': policy,
+                'invalidated': True}
+        db.artifact_add('semantic_audit', '{"status":"PENDING","findings":[]}',
+                        project_id=1, message_id=1, meta=meta)
+        assert semantic_job_audit._prior_audit_bound(run, target) is True
+        meta['invalidated'] = 'yes'
+        db.artifact_add('semantic_audit', '{"status":"PENDING","findings":[]}',
+                        project_id=1, message_id=1, meta=meta)
+        assert semantic_job_audit._prior_audit_bound(run, target) is False
+    finally:
+        db.close()
+
+
 def test_first_empty_candidate_gets_one_repair_and_real_audit(tmp_path, monkeypatch):
     from semantic_testkit import _FakeJev
 

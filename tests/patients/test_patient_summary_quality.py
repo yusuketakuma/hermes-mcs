@@ -1392,3 +1392,50 @@ def test_reservation_reaching_the_commit_margin_is_rolled_back_and_asked_next_ru
 def test_quality_detail_field_only_reports_a_quality_deferral(code, reason, failure, child_wait, expected):
     # the early deadline return and the final return share this rule
     assert refresh._quality_detail_field(code, reason, failure=failure, child_wait=child_wait) == expected
+
+
+def test_summary_pass_for_another_candidate_does_not_clear_failed_candidate(tmp_path):
+    from extract_testkit import _ledger
+    from inference_version import CURRENT_VERSION
+    ledger = _ledger(tmp_path)
+    try:
+        input_key = 'a' * 64
+        fail_candidate, pass_candidate = 'b' * 64, 'c' * 64
+        audit = 'd' * 64
+        base = {VERSION_KEY: CURRENT_VERSION, 'input_key': input_key, 'audit_key': audit}
+        ledger.artifact_add(patient_context_refresh_state.QUALITY_FAIL, '{}', project_id=1,
+                            meta={**base, 'candidate_key': fail_candidate})
+        assert patient_context_quality_receipts._summary_prior_quality_failure(ledger.db, 1, input_key)
+        ledger.artifact_add(patient_context_refresh_state.QUALITY_PASS, '{}', project_id=1,
+                            meta={**base, 'candidate_key': pass_candidate})
+        assert patient_context_quality_receipts._summary_prior_quality_failure(ledger.db, 1, input_key)
+        ledger.artifact_add(patient_context_refresh_state.QUALITY_PASS, '{}', project_id=1,
+                            meta={**base, 'candidate_key': fail_candidate})
+        assert not patient_context_quality_receipts._summary_prior_quality_failure(ledger.db, 1, input_key)
+        other_candidate = '9' * 64
+        ledger.artifact_add(patient_context_refresh_state.QUALITY_FAIL, '{}', project_id=1,
+                            meta={**base, 'candidate_key': other_candidate})
+        assert patient_context_quality_receipts._summary_prior_quality_failure(ledger.db, 1, input_key)
+        ledger.artifact_add(patient_context_refresh_state.QUALITY_PASS, '{}', project_id=1,
+                            meta={**base, 'candidate_key': other_candidate})
+        assert not patient_context_quality_receipts._summary_prior_quality_failure(ledger.db, 1, input_key)
+    finally:
+        ledger.close()
+
+
+def test_summary_skip_evidence_ignores_failure_from_another_input(tmp_path):
+    from extract_testkit import _ledger
+    from inference_version import CURRENT_VERSION
+    ledger = _ledger(tmp_path)
+    try:
+        old_input, current_input = 'a' * 64, 'e' * 64
+        candidate, audit = 'b' * 64, 'f' * 64
+        ledger.artifact_add(patient_context_refresh_state.QUALITY_FAIL, '{}', project_id=1,
+                            meta={VERSION_KEY: CURRENT_VERSION, 'input_key': old_input,
+                                  'candidate_key': candidate, 'audit_key': audit})
+        identity = {'input_key': current_input, 'candidate_key': candidate, 'audit_key': audit,
+                    'fact_ids': [], 'purpose': 'summary', 'failure_key': '0' * 64}
+        assert not patient_context_quality_receipts._summary_prior_quality_failure(ledger.db, 1, current_input)
+        assert patient_context_quality_receipts._quality_skip_evidence(ledger.db, 1, identity, set(), 0.5)
+    finally:
+        ledger.close()
