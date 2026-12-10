@@ -209,7 +209,7 @@ def test_tail_command_failure_marks_run_partial(tmp_path, monkeypatch, capsys):
 
     def fail_tail(*args, **kwargs):
         calls.append(None)
-        if len(calls) == 2:
+        if kwargs.get("limit") == 16:
             raise RuntimeError("synthetic tail failure")
 
     monkeypatch.setattr(notify_cmds, "drain_int_commands", fail_tail)
