@@ -181,6 +181,42 @@ def test_a_code_change_under_the_loaded_sources_reloads_the_resident_agent(tmp_p
     assert converged == ["ai.mcs.local-chat"] * 3
 
 
+def test_a_symlinked_source_file_does_not_rehash_or_follow_its_target(tmp_path, monkeypatch):
+    import service_management
+
+    checkout = tmp_path / "checkout"
+    (checkout / "deployment/launchagents").mkdir(parents=True)
+    shutil.copy(REPO / "deployment/launchagents" / f"{service_contract.REMOTE_ACCESS_LABEL}.plist",
+                checkout / "deployment/launchagents")
+    module_dir = checkout / "mcs/ops"
+    module_dir.mkdir(parents=True)
+    outside = tmp_path / "outside.py"
+    outside.write_text("VERSION = 1\n")
+    (module_dir / "mcs_local_chat.py").symlink_to(outside)
+    agents = tmp_path / "agents"
+    agents.mkdir()
+    paths = SimpleNamespace(platform="darwin", agents_dir=str(agents), checkout=str(checkout), uid=501)
+    converged = []
+    monkeypatch.setattr(service_launchd, "agent_loaded", lambda label, *, paths: True)
+    monkeypatch.setattr(service_launchd, "agent_reconcile",
+                        lambda label, dst, note, dry, *, paths: converged.append(label) or True)
+    monkeypatch.setattr(service_management, "loaded_remote_settings",
+                        lambda *, paths: (agents / "ai.mcs.local-chat.plist").exists() and plistlib.loads(
+                            (agents / "ai.mcs.local-chat.plist").read_bytes())["EnvironmentVariables"][
+                            "MCS_REMOTE_ACCESS_SETTINGS"] or None)
+    subs = {"PYTHON": "/venv/python3", "REPO": str(checkout), "DATA": str(tmp_path / "data"), "RUN_LOG_HELPER": "/h.py"}
+    cfg = {"runtime_mode": "hermes", "remote_access": {"tailnet_host": HOST}}
+
+    def sync():
+        assert service_management.sync_remote_access(subs, cfg, {"agents": []}, lambda _m: None, False,
+                                                     paths=paths) == 0
+
+    sync()
+    outside.write_text("VERSION = 2\n")
+    sync()
+    assert converged == ["ai.mcs.local-chat"]
+
+
 def test_a_reload_left_to_the_waiter_stays_pending_until_the_loaded_job_runs_the_saved_settings(tmp_path, monkeypatch):
     import service_management
 
