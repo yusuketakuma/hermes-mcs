@@ -47,14 +47,14 @@ def _fact_kinds(document):
         kinds.add("urgent")
     requests = document.get("requests")
     if isinstance(requests, list) and any(
-            isinstance(request, dict) and request.get("kind") != "self_plan"
+            isinstance(request, dict) and request.get("kind") == "request"
             and isinstance(request.get("action"), str) and request["action"].strip()
             for request in requests):
         kinds.add("task")
     meds = document.get("meds")
     if isinstance(meds, list) and any(
             isinstance(med, dict) and med.get("action") in MED_CHANGE_ACTIONS
-            and med.get("subject") in (None, "patient")
+            and med.get("subject") in (None, "patient") and med.get("status") != "planned"
             and med.get("negated") is not True and not med.get("unverified")
             for med in meds):
         kinds.add("rx_change")

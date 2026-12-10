@@ -1790,6 +1790,22 @@ function checkResidencyDisplay() {
     address: "合成市1-2-3", residence: "旧入力 101", current_residency: null});
   assert.match(content(homeCard), /合成市1-2-3　旧入力 101/);
 }
+async function checkPatientBoard() {
+  const day = "2026-11-03";
+  sandbox.api = async kind => {
+    assert.equal(kind, "board");
+    return {computed: true, days: [day], items: [{project_id: 1, patient_name: "合成 花子", status: "緊急1・次回訪問 11/4",
+      days: [{date: day, state: "unverified", marks: [{kind: "urgent", label: "緊", count: 1, refs: [{message_id: 100}]}]}]}]}};
+  await vm.runInContext("showPatientBoard()", sandbox);
+  const board = document.getElementById("panel-view").querySelector(".patient-board");
+  assert.ok(board, "patient board renders");
+  assert.match(content(board), /緊急1・次回訪問 11\/4/);
+  assert.match(content(board), /未/);
+  const cell = board.querySelectorAll("td")[0];
+  assert.equal(cell.tabIndex, 0);
+  assert.equal(typeof cell.onclick, "function");
+  assert.notEqual(button(board, "緊").disabled, true);
+}
 async function checkModulePatientTab() {
   const run = code => vm.runInContext(code, sandbox), main = document.getElementById("panel-view");
   run(`hc.enabled = true; hc.meta.modules = [{name: "synthetic"}];
@@ -1809,7 +1825,7 @@ async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); aw
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkOpenMcsMissingKeepsTarget(); await checkSummaryScreen(); await checkTodayScreen();
   await checkGroupLinkScreens();
-  await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); checkResidencyDisplay(); await checkModulePatientTab();
+  await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); checkResidencyDisplay(); await checkPatientBoard(); await checkModulePatientTab();
   assert.deepEqual(storageUses, [], "browser storage used");
   console.log("local chat DOM contracts passed");}
 main().catch(error => {console.error(error); process.exitCode = 1;});

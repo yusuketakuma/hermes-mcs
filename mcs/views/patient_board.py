@@ -29,7 +29,17 @@ def board(view, allowed, *, homecare_db=None, now=None):
         sql += " AND project_id IN (SELECT project_id FROM " + scope_temp.project_table(view.db, sorted(allowed)) + ")"
     patients = [dict(row) for row in view.db.execute(sql + " ORDER BY patient_name,project_id", params)]
     marks = {}
-    if patients and table_exists(view.db, "patient_day_marks"):
+    open_counts = {}
+    marks_computed = table_exists(view.db, "patient_day_marks")
+    if patients and table_exists(view.db, "followup_items"):
+        ids = [row["project_id"] for row in patients]
+        rows = view.db.execute(
+            "SELECT project_id,kind,count(*) AS count FROM followup_items WHERE closed_at IS NULL"
+            " AND project_id IN (" + ",".join("?" for _ in ids) + ") GROUP BY project_id,kind",
+            ids).fetchall()
+        for row in rows:
+            open_counts.setdefault(row["project_id"], {})[row["kind"]] = row["count"]
+    if patients and marks_computed:
         ids = [row["project_id"] for row in patients]
         rows = view.db.execute(
             "SELECT project_id,day,kind,count,source_refs FROM patient_day_marks WHERE day>=? AND day<=?"
@@ -57,11 +67,31 @@ def board(view, allowed, *, homecare_db=None, now=None):
             """SELECT patient_id,visit_date,visit_id FROM visits
                WHERE visit_date BETWEEN ? AND ? AND status='planned'""", (days[0], days[-1])).fetchall()
         patient_ids = {patient["project_id"] for patient in patients}
+        next_visits = {}
         for row in rows:
             for project_id in links.get(row["patient_id"], set()) & patient_ids:
                 marks.setdefault(project_id, {}).setdefault(row["visit_date"], []).append(
                     {"kind": "visit", "label": KIND_LABELS["visit"], "count": 1,
                      "refs": [{"visit_id": row["visit_id"]}]})
+                if row["visit_date"] >= today.isoformat():
+                    next_visits[project_id] = min(row["visit_date"], next_visits.get(project_id, row["visit_date"]))
+    else:
+        next_visits = {}
+    def status_for(project_id):
+        parts = []
+        counts = open_counts.get(project_id, {})
+        for kind, label in (("urgent", "緊急"), ("task", "作業"), ("mention", "宛先確認"),
+                            ("own_unreacted", "返答待ち"), ("rx_period", "処方期限"),
+                            ("signal", "シグナル"), ("notify_review", "通知確認")):
+            count = counts.get(kind, 0)
+            if count:
+                parts.append(f"{label}{count}")
+        visit = next_visits.get(project_id)
+        if visit:
+            month, day = int(visit[5:7]), int(visit[8:10])
+            parts.append(f"次回訪問 {month}/{day}")
+        return "・".join(parts)
+
     items = []
     for patient in patients:
         cells = []
@@ -80,5 +110,6 @@ def board(view, allowed, *, homecare_db=None, now=None):
             cells.append({"date": day, "marks": by_day.get(day, []), "state": state})
         items.append({"project_id": patient["project_id"], "patient_name": patient["patient_name"],
                       "is_archived": bool(patient["is_archived"]), "fetch_state": patient["fetch_state"],
-                      "fetch_reason": patient["fetch_reason"], "days": cells})
-    return {"snapshot": view.meta, "days": days, "items": items, "computed": table_exists(view.db, "patient_day_marks")}
+                      "fetch_reason": patient["fetch_reason"], "status": status_for(patient["project_id"]),
+                      "days": cells})
+    return {"snapshot": view.meta, "days": days, "items": items, "computed": marks_computed}

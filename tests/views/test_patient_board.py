@@ -45,6 +45,8 @@ def test_board_reads_ingestion_marks_and_distinguishes_incomplete_patients(tmp_p
             assert all(row["state"] == "incomplete" for row in second["days"])
             assert [row["state"] for row in first["days"]][:-1] == ["unverified"] * 6
             assert first["days"][-1]["state"] == "open"
+            assert first["status"] == "緊急1"
+            assert second["status"] == ""
             assert "合成記録" not in str(found)
         finally:
             view.close()
@@ -65,7 +67,7 @@ def test_board_two_hundred_patients_is_one_bounded_read(tmp_path):
             elapsed = time.monotonic() - started
             view.db.set_trace_callback(None)
             assert len(found["items"]) == 200
-            assert len(queries) == 4
+            assert len(queries) == 5
             assert elapsed < 1.0
         finally:
             view.close()
@@ -79,7 +81,7 @@ def test_extraction_marks_rebuild_only_the_changed_post_day(tmp_path):
     store = _store(tmp_path)
     try:
         content = {"urgency": "high",
-                   "requests": [{"action": "合成の確認"}],
+                   "requests": [{"kind": "request", "action": "合成の確認"}],
                    "meds": [{"name": "合成薬", "action": "start", "subject": "patient"}],
                    "events": ["admission"]}
         meta = {"hash": "a" * 64, "inference_engine_version": "1.0"}
@@ -127,6 +129,7 @@ def test_board_marks_planned_homecare_visits_for_linked_patients(tmp_path):
             marks = found["items"][0]["days"][-1]["marks"]
             visit = next(row for row in marks if row["kind"] == "visit")
             assert visit["count"] == 1 and list(visit["refs"][0]) == ["visit_id"]
+            assert found["items"][0]["status"] == "緊急1・次回訪問 11/3"
         finally:
             view.close()
     finally:
@@ -159,3 +162,13 @@ def test_sync_rebuilds_only_the_day_of_a_reextracted_post(tmp_path, monkeypatch)
         assert rebuilt == [patient_day_marks._day(JST_DAY + 3600)]
     finally:
         store.close()
+
+
+def test_fact_marks_ignore_questions_planned_negated_and_unverified_meds():
+    assert patient_day_marks._fact_kinds({
+        "requests": [{"kind": "question", "action": "合成の質問"},
+                     {"kind": "self_plan", "action": "合成の自分の対応"}],
+        "meds": [{"name": "合成薬", "action": "start", "status": "planned", "subject": "patient"},
+                 {"name": "合成薬", "action": "stop", "status": "current", "subject": "patient", "negated": True},
+                 {"name": "合成薬", "action": "change", "status": "current", "subject": "patient", "unverified": True}],
+        "events": ["visit"]}) == set()

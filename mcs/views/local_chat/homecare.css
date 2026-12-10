@@ -337,6 +337,8 @@ button.summary-count[aria-pressed="true"] { border-color: var(--accent); box-sha
 .board-mark { display: inline-block; margin: 0 2px 2px 0; padding: 1px 5px; border: 1px solid var(--line-strong); border-radius: 8px; font-size: var(--fs-xs); font-weight: 650; }
 .board-urgent { border-color: var(--warn); }
 .board-missing { display: inline-block; padding: 1px 5px; border-radius: 8px; background: var(--bg-hover); color: var(--muted); }
+.board-status { margin-top: 2px; color: var(--muted); font-size: var(--fs-xs); font-weight: 400; }
+.board-cell-linked { cursor: pointer; }
 
 /* 下の5か所とバッジ。件数は色だけでなく語つきで示す。 */
 .nav-badge { display: block; margin-top: 1px; font-size: 10px; line-height: 1.1; color: var(--warn-ink); font-weight: 650; }

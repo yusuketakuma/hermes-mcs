@@ -2379,29 +2379,6 @@ async function showPatientBoard() {
   let data;
   try {data = await api("board");}
   catch (error) {host.replaceChildren(el("p", error.message || "患者ボードを読み込めませんでした。", "empty")); return;}
-  if (hc.enabled) {
-    try {
-      const register = await api("hc/patients");
-      const projects = new Map((register.items || []).map(row => [row.patient_id, row.project_id]).filter(([, project]) => project));
-      const visitDays = await Promise.all((data.days || []).map(day => api("hc/visits", {date: day}).catch(() => ({items: []}))));
-      const visits = new Map();
-      for (const [dayIndex, answer] of visitDays.entries()) {
-        for (const visit of answer.items || []) {
-          if (visit.status === "cancelled") continue;
-          const project = projects.get(visit.patient_id);
-          if (!project) continue;
-          const key = `${project}:${data.days[dayIndex]}`;
-          visits.set(key, (visits.get(key) || 0) + 1);
-        }
-      }
-      for (const patient of data.items || []) {
-        for (const day of patient.days || []) {
-          const count = visits.get(`${patient.project_id}:${day.date}`) || 0;
-          if (count) day.marks.push({kind: "visit", label: "訪", count, refs: []});
-        }
-      }
-    } catch { /* the MCS board still stands; the ledger's visits are an optional overlay */ }
-  }
   host.replaceChildren();
   if (data.computed === false) {
     host.append(el("p", "日ごとの変化はまだ集計されていません。次の更新の後に表示されます。", "empty"));
@@ -2416,7 +2393,9 @@ async function showPatientBoard() {
     const row = el("tr", null, patient.days.every(day => !day.marks.length) ? "board-quiet" : null);
     const name = el("th"), button = el("button", patient.patient_name || `患者ID ${patient.project_id}`, "text-button");
     button.onclick = () => openLinkedPatient(patient.project_id);
-    name.append(button); row.append(name);
+    name.append(button);
+    if (patient.status) name.append(el("div", patient.status, "board-status"));
+    row.append(name);
     for (const day of patient.days || []) {
       const cell = el("td");
       if (day.state === "incomplete") cell.append(el("span", "？", "board-missing"));
@@ -2428,6 +2407,18 @@ async function showPatientBoard() {
         if (ref) chipNode.onclick = () => openLinkedMessage(patient.project_id, ref.message_id);
         else chipNode.disabled = true;
         cell.append(chipNode);
+      }
+      const first = (day.marks || []).flatMap(mark => mark.refs || []).find(item => item.message_id);
+      if (first) {
+        cell.tabIndex = 0;
+        cell.classList.add("board-cell-linked");
+        const open = () => openLinkedMessage(patient.project_id, first.message_id);
+        cell.onclick = event => {if (event.target === cell) open();};
+        cell.onkeydown = event => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault(); open();
+          }
+        };
       }
       row.append(cell);
     }
