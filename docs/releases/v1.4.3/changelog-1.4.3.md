@@ -39,11 +39,11 @@
 
 - 追加操作は不要です。延期された通知は次回以降の定期処理で送信されます。
 
-- 追加の操作は不要です。lane2のログでは extraction_share、extraction_floor、semantic_extraction_floor を確認できます。
+- fact_source=legacyでは追加の操作は不要です。fact_source=shadowまたはcanonicalの環境では候補指紋が変わります。canonicalでは承認を更新するまで意味解析が止まります。shadowでは保存済みの結果と品質確認の合格記録が現行として再利用されないため、新しい候補で再確認してください。lane2のログでは extraction_share、extraction_floor、semantic_extraction_floor を確認できます。
 
-- 追加操作は不要です。既存の要約は再生成されません。出力過長になった対象は従来どおり監査で要確認になり、自動公開されません。
+- 既定のfact_source=legacyでは追加操作は不要です。既存の要約は再生成されません。fact_source=shadowまたはcanonicalの環境では候補指紋が変わります。canonicalでは承認を更新するまで意味解析が止まります。shadowでは保存済みの結果と品質確認の合格記録が現行として再利用されないため、新しい候補で再確認してください。出力過長になった対象は従来どおり監査で要確認になり、自動公開されません。
 
-- Hermes gatewayとworker、standaloneの常駐処理の再起動で適用され、朝の合流・単独の日次サマリーの抑止・静かな朝の省略は更新直後から既定で有効です。日次サマリーとまとめ配信の重複を残す場合はdaily_digest.compact_with_periodic=false、静かな朝も送る場合はdaily_digest.skip_when_quiet=false、朝スロットへ要対応を載せない場合はperiodic_summary.morning_brief=false、両方を送る場合はperiodic_summary.morning_brief_suppress_digest=falseを設定してください。
+- Hermes gatewayとworker、standaloneの常駐処理の再起動で適用され、朝の合流・単独の日次サマリーの抑止・静かな朝の省略は更新直後から既定で有効です。日次サマリー内の重複項目を省略しない場合はdaily_digest.compact_with_periodic=false、静かな朝も送る場合はdaily_digest.skip_when_quiet=false、朝スロットへ要対応を載せない場合はperiodic_summary.morning_brief=false、日次サマリーと朝ブリーフの両方を送る場合はperiodic_summary.morning_brief_suppress_digest=falseを設定してください。
 
 ### 技術詳細
 
@@ -78,7 +78,7 @@
 - 成功した要約の本番の集計では predicted_n の中央値147.5・p95 1000で、2048を超えた成功例は2/56件（約3.6%）でした。この尾部を部分要約として採用せず、安全側の output_overlong に倒します。
 - facts抽出の4096から8192への1回だけの長文retryは変更していません。summaryだけが専用の2048上限と終端判定を使います。
 - schema非対応または拒否のserverでは既存のjson object/plainへの降格を使い、意味検証自体は従来どおり残します。schemaは品質保証ではなく形の強制です。
-- 形式修復の指示は固定コードだけを使い、モデルの生の出力・本文・宛先を保存または再送信しません。合成テストはtests/semantic/test_summary_output_contract.pyと関連既存テストに残しています。
+- 形式修復では、元の入力本文とスレッド文脈を再送信し、失敗理由に対応する固定指示を追加します。前回のモデル出力は再送信しません。合成テストはtests/semantic/test_summary_output_contract.pyと関連既存テストに残しています。
 - 根拠: mcs/semantic/semantic_transport.py、mcs/semantic/semantic_llm.py、mcs/semantic/semantic_job_summary.py、mcs/semantic/semantic_job_processor.py、mcs/semantic/semantic_candidate.py、tests/semantic/test_summary_output_contract.py、tests/semantic/test_semantic_cloud_supersede.py
 
 #### 朝の配信を1通のブリーフへ統合

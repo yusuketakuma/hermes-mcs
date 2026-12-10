@@ -40,7 +40,7 @@
 <text x="478" y="524.0" font-size="15" fill="#66716f">対象はこのカードの投稿だけ</text>
 <rect x="240" y="561.0" width="330" height="213" rx="8" fill="#fff" stroke="#aebbb2"/>
 <text x="258" y="595.0" font-size="18" fill="#202124">👀 見ました</text>
-<text x="258" y="634.0" font-size="18" fill="#087f5b">🙆 承知 ✓（取消）</text>
+<text x="258" y="634.0" font-size="18" fill="#087f5b">🙆 承知</text>
 <text x="258" y="673.0" font-size="18" fill="#202124">🙏 感謝</text>
 <text x="258" y="712.0" font-size="18" fill="#202124">👍 いいね</text>
 <text x="258" y="751.0" font-size="18" fill="#202124">✅ 完了</text>

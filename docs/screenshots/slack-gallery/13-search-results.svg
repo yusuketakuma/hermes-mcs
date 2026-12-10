@@ -26,11 +26,7 @@
 <text x="343" y="244" font-size="14" fill="#66716f">10:02</text>
 <text x="240" y="270" font-size="15" fill="#66716f">操作した本人にだけ表示</text>
 <text x="240" y="304" font-size="23" fill="#202124" font-weight="bold">山田 花子 — 「残薬」の検索結果</text>
-<rect x="240" y="344" width="500" height="42" rx="7" fill="#f8faf9" stroke="#a9b5ae"/>
-<text x="254" y="372" font-size="18" fill="#202124">残薬</text>
-<text x="695" y="372" font-size="18" fill="#66716f">×</text>
-<rect x="756" y="344" width="104" height="40" rx="6" fill="#087f5b"/>
-<text x="770" y="371" font-size="18" fill="#fff" font-weight="bold">検索</text>
+<text x="240" y="372" font-size="18" fill="#202124">検索語: 残薬（変更は「条件を変える」から）</text>
 <text x="240" y="408" font-size="18" fill="#202124">表示2件（続きあり）（取得済み原資料・新しい投稿順）</text>
 <text x="240" y="438.8" font-size="17" fill="#1264a3">MCSで患者ルームを開く</text>
 <rect x="232" y="474.8" width="786" height="150" rx="8" fill="#f8faf9" stroke="#dce2dd"/>
@@ -40,8 +36,6 @@
 <text x="274" y="530.8" font-size="18" fill="#202124">次回訪問時に残薬を確認してください。服薬カレンダーの写真を共有します。</text>
 <rect x="274" y="578.8" width="176" height="40" rx="6" fill="#fff" stroke="#a9b5ae"/>
 <text x="288" y="605.8" font-size="18" fill="#202124">原資料を開く</text>
-<rect x="464" y="578.8" width="150" height="40" rx="6" fill="#fff" stroke="#a9b5ae"/>
-<text x="478" y="605.8" font-size="18" fill="#202124">スレッドへ</text>
 <rect x="232" y="642.8" width="786" height="150" rx="8" fill="#f8faf9" stroke="#dce2dd"/>
 <text x="240" y="668.8" font-size="18" fill="#087f5b" font-weight="bold">2</text>
 <text x="274" y="668.8" font-size="16" fill="#66716f">09-28 14:20 投稿#697の添付OCR 1ページ</text>
@@ -49,8 +43,6 @@
 <text x="274" y="698.8" font-size="18" fill="#202124">残薬の確認結果を共有します。アムロジピンは残り3日分です。</text>
 <rect x="274" y="746.8" width="176" height="40" rx="6" fill="#fff" stroke="#a9b5ae"/>
 <text x="288" y="773.8" font-size="18" fill="#202124">原資料を開く</text>
-<rect x="464" y="746.8" width="150" height="40" rx="6" fill="#fff" stroke="#a9b5ae"/>
-<text x="478" y="773.8" font-size="18" fill="#202124">スレッドへ</text>
 <text x="240" y="822.8" font-size="17" fill="#66716f">まだ調べていない範囲があります。「続きを検索」で進めます。</text>
 <text x="240" y="848.0" font-size="17" fill="#087f5b">この範囲にOCR未完了・確認不能の添付が1件あります。</text>
 <rect x="240" y="883.2" width="162" height="40" rx="6" fill="#fff" stroke="#a9b5ae"/>

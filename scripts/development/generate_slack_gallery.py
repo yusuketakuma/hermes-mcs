@@ -479,7 +479,7 @@ def morning_brief():
             ("・", "静かな朝", "要対応も新着もない朝は送信しません")]
     _panel_lines(s, 500, 265, 510, "🗒 MCS 朝のまとめ　12/10（木）08:00", rows, "#f8fcfb", "#9fd7c7", 54)
     s.text(192, 620, "朝に見る場所を1つに絞り、確認が必要な日だけ通知します。", 18, INK, True)
-    s.paragraph(192, 656, "件数だけを保存し、患者名や本文は通知を描く時点で既存の表示権限に従います。", 760, 16, MUTED)
+    s.paragraph(192, 656, "要対応のスナップショットはID・件数等を保存します。新着要約と描画済み通知文も保存します。", 760, 16, MUTED)
     return s.finish()
 
 
@@ -525,10 +525,7 @@ def search_results():
     x, y = s.app(private=True)
     s.text(x, y, "山田 花子 — 「残薬」の検索結果", 23, INK, True)
     y += 40
-    s.rect(x, y, 500, 42, "#f8faf9", 7, "#a9b5ae")
-    s.text(x + 14, y + 28, "残薬", 18, INK)
-    s.text(x + 455, y + 28, "×", 18, MUTED)
-    s.button(x + 516, y, "検索", 104, True)
+    s.text(x, y + 28, "検索語: 残薬（変更は「条件を変える」から）", 18, INK)
     y += 64
     y = s.paragraph(x, y, "表示2件（続きあり）（取得済み原資料・新しい投稿順）", 770, 18)
     s.text(x, y + 2, "MCSで患者ルームを開く", 17, "#1264a3")
@@ -546,7 +543,6 @@ def search_results():
         s.text(x + 600, y + 18, who, 16, MUTED)
         s.paragraph(x + 34, y + 48, text, 700, 18)
         s.button(x + 34, y + 96, "原資料を開く", 176)
-        s.button(x + 224, y + 96, "スレッドへ", 150)
         y += 168
     y = s.paragraph(x, y + 4, "まだ調べていない範囲があります。「続きを検索」で進めます。", 770, 17, MUTED)
     y = s.paragraph(x, y - 2, "この範囲にOCR未完了・確認不能の添付が1件あります。", 770, 17, GREEN)
@@ -576,7 +572,7 @@ def stamp_actions():
     s.button(x, y, "スタンプを押す… ▾", 220)
     s.text(x + 238, y + 27, "対象はこのカードの投稿だけ", 15, MUTED)
     y += 64
-    labels = ("👀 見ました", "🙆 承知 ✓（取消）", "🙏 感謝", "👍 いいね", "✅ 完了")
+    labels = ("👀 見ました", "🙆 承知", "🙏 感謝", "👍 いいね", "✅ 完了")
     s.rect(x, y, 330, 18 + 39 * len(labels), "#fff", 8, "#aebbb2")
     for i, label in enumerate(labels):
         s.text(x + 18, y + 34 + i * 39, label, 18, GREEN if i == 1 else INK)

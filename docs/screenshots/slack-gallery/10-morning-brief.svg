@@ -42,5 +42,5 @@
 <text x="518" y="549" font-size="17" fill="#202124" font-weight="bold">・ 静かな朝</text>
 <text x="546" y="572" font-size="15" fill="#66716f">要対応も新着もない朝は送信しません</text>
 <text x="192" y="620" font-size="18" fill="#202124" font-weight="bold">朝に見る場所を1つに絞り、確認が必要な日だけ通知します。</text>
-<text x="192" y="656" font-size="16" fill="#66716f">件数だけを保存し、患者名や本文は通知を描く時点で既存の表示権限に従います。</text>
+<text x="192" y="656" font-size="16" fill="#66716f">要対応のスナップショットはID・件数等を保存します。新着要約と描画済み通知文も保存します。</text>
 </svg>
