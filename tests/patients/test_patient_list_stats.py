@@ -307,6 +307,9 @@ def test_input_writes_invalidates_stats_before_the_next_rebuild(tmp_path):
         store.close()
 
 
+JST_NOON_BASE = 1796698800
+
+
 def _future_reply_case(store, base, future):
     """One request whose only later post carries a timestamp still ahead of ``base``."""
     from extract_testkit import _hash
@@ -326,7 +329,7 @@ def test_reply_stats_expire_with_the_rollup_that_proved_them(tmp_path, monkeypat
 
     store = _seeded(tmp_path)
     try:
-        base = int(time.time()) - 1000
+        base = JST_NOON_BASE
         future = base + 200
         _future_reply_case(store, base, future)
         monkeypatch.setattr(time, "time", lambda: base)
@@ -362,7 +365,7 @@ def test_materialized_reply_rows_expire_when_a_future_reply_arrives(tmp_path, mo
 
     store = _seeded(tmp_path)
     try:
-        base = int(time.time()) - 1000
+        base = JST_NOON_BASE
         future = base + 200
         _future_reply_case(store, base, future)
         monkeypatch.setattr(time, "time", lambda: base)

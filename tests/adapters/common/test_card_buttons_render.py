@@ -336,4 +336,6 @@ def test_discord_card_text_is_escaped_but_prefixes_are_not(monkeypatch):
 def test_masked_link_brackets_do_not_join_the_url(raw):
     out = discord_cards.escape_md(raw)
     assert "](https://evil.invalid" not in out
+    if raw == "https://a.invalid/x]tail":
+        assert "x］tail" in out
     assert len(out) == len(raw)
