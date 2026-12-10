@@ -157,6 +157,8 @@ def test_extract_llm_valid_empty_object_still_empty(monkeypatch):
 def test_extract_llm_format_degrade_still_walks_ladder(monkeypatch):
     monkeypatch.setattr(extract_llm, "_FMT_MODE", "schema")
     monkeypatch.setattr(extract_llm_provider, '_FMT_MODE', extract_llm._FMT_MODE)
+    monkeypatch.setattr(extract_llm_provider, "_FMT_CACHE", {})
+    monkeypatch.setattr(extract_llm_provider, "_FMT_TARGET", None)
     calls = []
 
     def reject(endpoint, method, body, timeout, deadline=None):
