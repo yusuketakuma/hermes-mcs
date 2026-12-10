@@ -6,7 +6,6 @@ hands these results to its own ephemeral-reply path.
 """
 from __future__ import annotations
 
-import re
 
 from . import forms
 
