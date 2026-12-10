@@ -32,10 +32,8 @@ def data_root(ledger) -> str:
 
 
 def notify_dirs(root: str) -> dict:
-    return {name: os.path.join(root, name) for name in
-            ("discord_render", "discord_state", "slack_render", "slack_state",
-             "lineworks_render", "lineworks_state", "flags",
-             "cmd_int", "cmd_results", "restore_specs")}
+    from adapters.common.paths import runner_notify_dirs
+    return runner_notify_dirs(root)
 
 
 def ensure_dirs(root: str) -> None:
