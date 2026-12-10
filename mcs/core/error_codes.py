@@ -169,6 +169,7 @@ KNOWN_ERROR_CODES = frozenset({
     "birth_mismatch", "database_identity", "launchd_pid_mismatch", "marker_present",
     "witness_missing", "witness_reason", "witness_started_unknown", "witness_version", "retirable_bounds_invalid",
     "item_not_found", "unsupported_target", "local_llm_format_unprobed", "ops_aggregation_transaction_active", "patient_context_chunk_proof_invalid", "local_judge_model_invalid", "local_judge_attempts_invalid",
+    "backup_receipt_invalid", "backup_receipt_handoff_not_private", "bad_item", "bad_channel", "bad_target", "signal_not_found", "signal_changed", "request_changed", "loop_not_current",
 })
 
 
