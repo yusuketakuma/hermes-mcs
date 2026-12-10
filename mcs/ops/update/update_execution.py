@@ -205,18 +205,31 @@ def _live_ledger_compatible(path: str) -> bool:
 
 def _postcheck(state: dict, expect_sha: str) -> list[str]:
     """Positive verification — 'no new error' alone is never success."""
-    try:
-        db = ledger.Ledger(LEDGER)
-        db.db.close()
+    errors = _postcheck_core(state, expect_sha, lambda: [])
+    if "ledger_missing" not in errors and "ledger_invalid" not in errors:
+        # the write-mode open happens only after the ledger's stat checks pass,
+        # exactly as before: a missing or zero-byte ledger is never adopted
         write_err = []
-    except Exception:
-        write_err = ["ledger_open_failed"]
-    return _postcheck_core(state, expect_sha, write_err)
+        try:
+            db = ledger.Ledger(LEDGER)
+            db.db.close()
+        except Exception:
+            write_err = ["ledger_open_failed"]
+        if write_err:
+            idx = 0
+            for entry in errors:
+                if entry in ("head_mismatch", "tree_dirty_after_merge"):
+                    idx += 1
+                else:
+                    break
+            errors[idx:idx] = write_err
+    return errors
 
 
-def _postcheck_core(state: dict, expect_sha: str, ledger_open_errors: list | None) -> list[str]:
-    """Shared postcheck body. ``ledger_open_errors`` None means the update-time
-    write-mode open; the recovery path passes its own read-only probe instead."""
+def _postcheck_core(state: dict, expect_sha: str, open_ledger) -> list[str]:
+    """Shared postcheck body. ``open_ledger`` is the zero-argument open probe the
+    caller chooses: the update path passes the write-mode open, the recovery
+    path a read-only one. It runs only after the ledger's stat checks pass."""
     errors = []
     if _head_sha() != expect_sha:
         errors.append("head_mismatch")
@@ -234,7 +247,7 @@ def _postcheck_core(state: dict, expect_sha: str, ledger_open_errors: list | Non
         elif not _live_ledger_compatible(LEDGER):
             errors.append("ledger_invalid")
         else:
-            errors.extend(ledger_open_errors or [])
+            errors.extend(open_ledger())
     try:
         cfg = mcs_util.load_config()
         errs, _ = _check_environment(cfg)

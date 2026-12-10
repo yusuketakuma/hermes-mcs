@@ -71,7 +71,7 @@ def verify_pending(now: float | None = None) -> dict | None:
         return _record(cid, at, now, failed=["postcheck_sha_unknown"])
     try:
         import update_execution
-        raw = update_execution._postcheck_core(state, sha, _ledger_readonly_errors())
+        raw = update_execution._postcheck_core(state, sha, _ledger_readonly_errors)
     except Exception:
         # the check itself could not start: carry over to the next pass
         return {"deferred": cid}
@@ -129,11 +129,29 @@ def _record(cid: str, applied_at: float, now: float, *, failed: list, info: list
 
 
 def last_failed() -> dict | None:
-    """The newest verification when it failed — health reads this."""
+    """The newest verification when it failed — health reads this.
+
+    A failure stops being current when update_state.json records a newer
+    applied entry that is not an unverified recovery: a normal update only
+    reaches 'applied' after its own postcheck passed, so the broken state the
+    failure describes has been superseded."""
     recorded = json_state.read_dict(RESULT_FILE)
     if not isinstance(recorded, dict):
         return None
     last = recorded.get("last")
-    if isinstance(last, dict) and last.get("result") == "failed":
-        return last
-    return None
+    if not (isinstance(last, dict) and last.get("result") == "failed"):
+        return None
+    applied_at = last.get("applied_at")
+    state = json_state.read_dict(UPDATE_STATE)
+    if isinstance(state, dict) and isinstance(applied_at, (int, float)):
+        executed = state.get("executed")
+        if isinstance(executed, dict):
+            for record in executed.values():
+                if not isinstance(record, dict) or record.get("result") != "applied":
+                    continue
+                if record.get("postcheck") == "pending":
+                    continue  # an unverified recovery proves nothing yet
+                at = record.get("at")
+                if isinstance(at, (int, float)) and at > applied_at:
+                    return None
+    return last
