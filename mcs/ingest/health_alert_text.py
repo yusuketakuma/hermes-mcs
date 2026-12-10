@@ -32,6 +32,7 @@ _STANDALONE_RESTART = ("hostを再起動（macOS: launchctl kickstart -k gui/$(i
                        "Linux: systemctl --user restart mcs-standalone.service）")
 
 _REASON_JA = {
+    "recovery_postcheck_failed": "復旧ツールが適用済みと記録した更新の事後検証に失敗しています。mcs_update.py status で状態を確認してください",
     "run_lock_starved": ("収集が実行ロックを繰り返し取得できていません", "収集と同時に実行中の台帳処理を確認してください"),
     'attachment_ocr_acknowledged_gap': ('過去のOCR警報は受付済みですが、本文は未回収です',
         '原本の確認状況は未確認です。必要な情報は元の添付で確認してください'),

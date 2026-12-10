@@ -1,0 +1,13 @@
+{
+  "category": "ops",
+  "title": "doctor の点検に端末の BCP 設定（FileVault・自動起動・スリープ）を足す（#814）",
+  "summary": "mcs_setup.py check（doctor）が macOS の FileVault・停電後の自動起動・スリープを読取りだけで点検し、オフ・不明は要確認として案内するようになりました。設定は変わりません。Linux では対象外と表示します。",
+  "upgrade": "gateway の再起動で反映されます。追加の操作は不要です。",
+  "details": [
+    "読取りは /usr/bin/fdesetup status と /usr/bin/pmset -g を shell なし・短い timeout で行い、読めない・timeout は不明＝要確認として扱います。",
+    "FileVault と自動ログインが両立しない旨を案内に含めています。"
+  ],
+  "refs": {
+    "issue": "#814"
+  }
+}
