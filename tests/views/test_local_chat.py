@@ -99,6 +99,15 @@ def test_every_detail_route_rejects_foreign_patient(snapshot, kind):
         chat.response(snapshot, {1}, kind, "project=2&message=123&q=合成")
 
 
+def test_item_route_resolves_message_without_project_argument(snapshot):
+    got = chat.response(snapshot, {1}, "item", "message=1")
+    assert got == {"snapshot": got["snapshot"], "project_id": 1, "message_id": 1}
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        chat.response(snapshot, {1}, "item", "message=123")
+    with pytest.raises(ValueError, match="bad_arguments"):
+        chat.response(snapshot, {1}, "item", "project=1&message=1")
+
+
 @pytest.mark.parametrize("kind", ["thread", "attachments", "evidence"])
 def test_message_must_belong_to_patient(snapshot, kind):
     with pytest.raises(ValueError):

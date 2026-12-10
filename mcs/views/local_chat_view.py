@@ -389,7 +389,7 @@ def _open_signals(signals, project):
 
 def patient_names(view, allowed):
     """Every MCS room in the launch scope by name, for suggesting links to pharmacy patients."""
-    rows = view.db.execute("SELECT project_id,patient_name,project_type FROM patients ORDER BY project_id")
+    rows = view.db.execute("SELECT project_id,patient_name,project_type,fetch_state FROM patients ORDER BY project_id")
     return [dict(row) for row in rows if allowed is None or row["project_id"] in allowed]
 
 

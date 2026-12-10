@@ -806,8 +806,10 @@ async function checkScreenRegistryAndHash() {
   assert.equal(params().get("screen"), "visits");
   assert.equal(params().get("date"), "2026-12-01");
   assert.equal(document.body.dataset.view, "");
-  const expectedModes = Array.from(run('hcScreens.items["pharmacy.episode"] ? ["今日", "患者", "施設", "訪問", "訪問記録", "事業所"] : ["今日", "患者", "施設", "訪問", "事業所"]'));
-  assert.deepEqual(byId("hc-modes").children.map(node => node.textContent), expectedModes);
+  const expectedModes = ["今日", "患者", "施設", "訪問", "事業所"];
+  assert.deepEqual(byId("hc-modes").children.filter(node => node.tagName === "button").map(node => node.textContent), expectedModes);
+  const overflow = byId("hc-modes").children.find(node => node.tagName === "details");
+  assert.ok(!run('hcScreens.items["pharmacy.episode"]') || overflow, "module screens stay under その他");
   assert.equal(byId("hc-patient-view").hidden, true);
 
   sandbox.location.hash = "#screen=missing";

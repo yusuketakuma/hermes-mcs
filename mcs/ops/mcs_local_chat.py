@@ -130,7 +130,7 @@ def _prepare_unix_socket(path):
     path.unlink()
 
 
-def response(snapshot, allowed, route, query):
+def response(snapshot, allowed, route, query, *, homecare_path=None):
     params = parse_qs(query, keep_blank_values=True, max_num_fields=10)
     cursor = hc.one_param(params, "cursor") or None
     text = hc.one_param(params, "q", "")
@@ -157,6 +157,12 @@ def response(snapshot, allowed, route, query):
     if route in ("summaries", "followups", "board"):
         if project is not None or message is not None or text:
             raise ValueError("bad_arguments")
+    elif route == "item":
+        if project is not None or text or cursor:
+            raise ValueError("bad_arguments")
+    elif route == "people":
+        if project is not None or message is not None:
+            raise ValueError("bad_arguments")
     elif route != "patients":
         if route not in ROOM_ROUTES:
             raise ValueError("unknown_view")    # before the room check, so a refusal is recorded under a real view
@@ -177,6 +183,23 @@ def response(snapshot, allowed, route, query):
         if route == "board":
             import patient_board
             return patient_board.board(view, allowed)
+        if route == "item":
+            if not (message and message.isascii() and message.isdigit()):
+                raise ValueError("bad_arguments")
+            row = view.db.execute("SELECT project_id FROM messages WHERE message_id=?", (int(message),)).fetchone()
+            if row is None:
+                raise ValueError("bad_request")
+            local_chat_view.require_project(row["project_id"], allowed)
+            return {"snapshot": view.meta, "project_id": row["project_id"], "message_id": int(message)}
+        if route == "people":
+            if homecare_path is None:
+                raise ValueError("bad_request")
+            db = homecare_store.connect_readonly(homecare_path)
+            try:
+                import patient_directory
+                return patient_directory.people(view, allowed, db, query=text)
+            finally:
+                db.close()
         if route in ("counts", "registered"):
             if text or cursor or message:
                 raise ValueError("bad_arguments")
@@ -209,10 +232,12 @@ def read_subject(route, query, result=None):
         return None, [row["project_id"] for row in (result or {}).get("items", ())], searched
     if route == "summaries":
         return None, periodic_summary_view.listed_projects(result), searched
-    if route in ("followups", "board"):
+    if route in ("followups", "board", "people"):
         result = result or {}
         rows = [*result.get("items", ()), *result.get("not_counted", ())]
         return None, list(dict.fromkeys(row["project_id"] for row in rows)), searched
+    if route == "item" and result:
+        return result.get("project_id"), [result.get("project_id")], searched
     asked = params.get("project", [])
     project = int(asked[0]) if len(asked) == 1 and asked[0].isascii() and asked[0].isdigit() else None
     return project, [] if project is None else [project], searched
@@ -497,7 +522,8 @@ class ChatHandler(BaseHTTPRequestHandler):
 
     def _mcs(self, route, query):
         try:
-            result = response(self.server.snapshot, self.server.allowed, route, query)
+            result = response(self.server.snapshot, self.server.allowed, route, query,
+                              homecare_path=self.server.homecare)
         except ValueError as exc:
             code = str(exc)
             if code in {"snapshot_upgrade_required", "published_snapshot_required"}:

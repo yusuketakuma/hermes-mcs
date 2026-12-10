@@ -833,7 +833,7 @@ def _card_content(db, card, *, cfg=None, waiting=frozenset(), visible_providers=
             shown = [key for i in indices for key in item_shown[i]]
             key = tuple(shown)
             if key not in footer_memo:
-                footer_memo[key] = _footer(db, card, shown, generation, stamp_details=stamp_details,
+                footer_memo[key] = _footer(db, card, shown, generation, stamp_details=stamp_details, cfg=cfg,
                                            **({"legacy_scope": True} if legacy_scope else {}))
             footer, toggles = footer_memo[key]
             page_states.append((shown, footer, toggles))

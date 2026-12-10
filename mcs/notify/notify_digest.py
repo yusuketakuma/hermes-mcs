@@ -51,7 +51,7 @@ NOTICE_BUDGET = 1900     # relayed text notice (one chat message)
 # candidate count's (design #13: 期限・予定・依頼は含めない)
 EXCLUDED_SIGNALS = frozenset({"request_overdue", "request_aging",
                               "rx_period_expiry", "rx_period_lapsed"})
-SCOPE_HELP = "全体 / 担当 / 施設:名前 / facility:ID / unit:ID / home / 患者:ID,ID / 日数:1-7（空白区切りで組合せ）"
+SCOPE_HELP = "全体 / 担当 / 職員:ID / 施設:名前 / facility:ID / unit:ID / home / 患者:ID,ID / 日数:1-7（空白区切りで組合せ）"
 
 
 def settings(cfg) -> dict | None:
@@ -99,6 +99,8 @@ def parse_scope(text) -> dict | str:
         elif (key in ("facility", "unit") and num.isascii() and num.isdigit()
                 and len(num) <= 15 and int(num) > 0):
             out["homecare"].append(f"{key}:{int(num)}")
+        elif key in ("staff", "職員") and num.isascii() and num.isdigit() and len(num) <= 15 and int(num) > 0:
+            out["staff"] = int(num)
         elif key in ("project", "患者") and val:
             try:
                 ids = [int(v) for v in num.split(",")
@@ -128,6 +130,8 @@ def _scope_label(flt, name, meta=None) -> str:
     if flt["mine"]:
         kind = "受け持ち" if (meta or {}).get("mine_authoritative") else "記録上"
         parts.append(f"担当（{kind}: {plain_notice(name, 30) or '不明'}）")
+    if flt.get("staff"):
+        parts.append(f"職員ID {flt['staff']}の受け持ち")
     if flt["stations"]:
         parts.append("施設 " + "・".join(plain_notice(s, 30)
                                          for s in flt["stations"]))
@@ -210,6 +214,31 @@ def scope_projects(db, flt, name=None, allowed=None, *, scope_meta=None, actor=N
                 # an unread ledger is not "no patients of mine": say so, as the home-care scope does
                 scope_meta["homecare_state"] = state
         narrow(mine)
+    if flt.get("staff"):
+        candidates = keep if keep is not None else {
+            row[0] for row in db.execute("SELECT project_id FROM patients")}
+        hc, state = notify_homecare.open_readonly()
+        if hc is None:
+            narrow([])
+            if scope_meta is not None:
+                scope_meta["homecare_state"] = state
+        else:
+            try:
+                import homecare_scope
+                try:
+                    resolved = homecare_scope.scope_projects(
+                        hc, "mine", actor=flt["staff"], mcs_projects=candidates)
+                except notify_homecare.READ_ERRORS:
+                    narrow([])
+                    if scope_meta is not None:
+                        scope_meta["homecare_state"] = "unreadable"
+                else:
+                    narrow(resolved["projects"])
+                    if scope_meta is not None:
+                        scope_meta["unlinked_mcs"] = resolved["unlinked_mcs"]
+                        scope_meta.setdefault("homecare_state", "ok")
+            finally:
+                hc.close()
     if flt["stations"]:
         narrow(r["project_id"] for r in db.execute(
             "SELECT project_id, station_name FROM patients")
@@ -696,6 +725,45 @@ def daily_parts(db, cfg, since: float, until: float, *, scope_state: dict | None
                  previous_metrics=previous_metrics)
 
 
+def _actor_refs_for_staff(staff_id):
+    """Canonical actor strings that a home-care staff member may have written confirmations as."""
+    refs = {f"homecare:{staff_id}"}
+    hc, state = notify_homecare.open_readonly()
+    if hc is not None:
+        try:
+            for row in hc.execute(
+                    "SELECT kind,external_id FROM staff_identities WHERE staff_id=? AND ended_at IS NULL",
+                    (staff_id,)):
+                prefix = {"slack_user": "slack", "discord_user": "discord",
+                          "lineworks_user": "lineworks"}.get(row["kind"])
+                if prefix:
+                    refs.add(f"{prefix}:{row['external_id']}")
+        except notify_homecare.READ_ERRORS:
+            pass
+        finally:
+            hc.close()
+    return sorted(refs)
+
+
+def _shift_since(db, staff_id, now):
+    """The newest attributable confirmation or office closing before ``now``; absent records use one day."""
+    refs = _actor_refs_for_staff(staff_id)
+    marks = ",".join("?" for _ in refs)
+    latest = 0.0
+    for sql, column in (
+            ("SELECT max(at) FROM round_confirmations WHERE withdrawn_at IS NULL AND actor IN (" + marks + ")", None),
+            ("SELECT max(at) FROM daily_closings WHERE actor IN (" + marks + ")", None),
+            ("SELECT max(created_at) FROM notification_acknowledgements WHERE withdrawn_at IS NULL AND actor IN (" + marks + ")", None),
+            ("SELECT max(updated_at) FROM notification_triage WHERE state='assigned' AND owner IN (" + marks + ")", None)):
+        try:
+            row = db.execute(sql, refs).fetchone()
+        except sqlite3.OperationalError:
+            continue
+        if row and isinstance(row[0], (int, float)) and 0 < row[0] < now:
+            latest = max(latest, row[0])
+    return latest or now - DAY_S
+
+
 def view(db, cfg, scope_text, *, name=None, allowed=None, now=None,
          names: bool = True, actor=None) -> dict:
     """The clicker-only 📊 view: the scope's window ending now, patient
@@ -710,7 +778,9 @@ def view(db, cfg, scope_text, *, name=None, allowed=None, now=None,
         return {"error": "担当絞込みには名前が必要。"}
     now = time.time() if now is None else now
     shown: set = set()
-    parts = build(db, cfg, now - flt["days"] * DAY_S, now, flt, names=names,
+    since = (_shift_since(db, flt["staff"], now) if flt.get("staff")
+             else now - flt["days"] * DAY_S)
+    parts = build(db, cfg, since, now, flt, names=names,
                   name=effective_name, allowed=allowed, private=True, shown=shown, actor=actor)
     return {"parts": parts, "project_ids": sorted(shown)}
 

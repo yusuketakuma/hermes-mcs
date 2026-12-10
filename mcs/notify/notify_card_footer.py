@@ -224,7 +224,7 @@ def feedback_pending(db, card, *, legacy_scope=False) -> bool:
                          card["root_message_id"], own, own)).fetchone() is not None
 
 
-def _footer(db, card, shown, generation, *, stamp_details, legacy_scope=False) -> tuple:
+def _footer(db, card, shown, generation, *, stamp_details, legacy_scope=False, cfg=None) -> tuple:
     """(footer items, toggles) — ``toggles`` is the same card state the
     button faces show (acked / assigned / has_tasks), handed to
     notify_cards._action_rows so a render queries it once. Not part of
@@ -270,6 +270,12 @@ def _footer(db, card, shown, generation, *, stamp_details, legacy_scope=False) -
         lines.append("⚠ 履歴取得未完了")
     if card["delivery_state"] == "revoked":
         lines.append("⛔ 取り下げ済み")
+    if card["kind"] == "thread" and positive(card["root_message_id"]):
+        import mcs_config
+        notify = cfg.get("notify") if isinstance(cfg, dict) and isinstance(cfg.get("notify"), dict) else {}
+        remote = mcs_config.remote_access(cfg or {})
+        if notify.get("card_local_link") is True and remote:
+            lines.append(f"画面で開く: https://{remote['tailnet_host']}/#item={card['root_message_id']}")
     # one footer item: every item costs a component slot on Discord
     out = [{"type": "text", "text": "\n".join(lines)}] if lines else []
     return out, {"acked": bool(ackers), "has_tasks": bool(tasks),

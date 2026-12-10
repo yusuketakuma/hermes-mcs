@@ -740,3 +740,45 @@ def test_private_digest_view_keeps_new_posts_when_compact(led):
         led.db, ON, T - 100, T, notify_digest.parse_scope(""), private=False,
         snapshot_data=snapshot), "plain")
     assert "新着（患者別" in private and "新着（患者別" not in public
+
+
+def test_staff_scope_uses_care_team_and_latest_confirmation_as_shift_baseline(led, tmp_path, monkeypatch):
+    import homecare_catalog
+    import homecare_records
+    import homecare_store
+    registry = homecare_catalog.registry(["pharmacy"])
+    hc = homecare_store.connect(tmp_path / "homecare.db", registry.modules)
+    admin = homecare_records.create(hc, "staff", {"name": "合成 職員", "qualifications": ["pharmacy.pharmacist"]},
+                                    actor=None, registry=registry)
+    own = homecare_records.create(hc, "patient", {"name": "合成 受持", "phone": "000-0000-0000"},
+                                  actor=admin["staff_id"], registry=registry)
+    other = homecare_records.create(hc, "patient", {"name": "合成 他患者", "phone": "000-0000-0000"},
+                                    actor=admin["staff_id"], registry=registry)
+    with hc:
+        hc.execute("INSERT INTO care_team(patient_id,staff_id,role,started_at,started_by) VALUES(?,?,?,?,?)",
+                   (own["patient_id"], admin["staff_id"], "core.clerk", 1000.0, admin["staff_id"]))
+        hc.execute("INSERT INTO patient_mcs_links(patient_id,project_id,action,actor_staff_id,at) VALUES(?,?,?,?,?)",
+                   (own["patient_id"], 2, "link", admin["staff_id"], 1000.0))
+        hc.execute("INSERT INTO patient_mcs_links(patient_id,project_id,action,actor_staff_id,at) VALUES(?,?,?,?,?)",
+                   (other["patient_id"], 3, "link", admin["staff_id"], 1000.0))
+    hc.close()
+    monkeypatch.setattr(notify_homecare, "open_readonly", lambda: (homecare_store.connect_readonly(tmp_path / "homecare.db"), "ok"))
+    _patient(led, pid=2)
+    _patient(led, pid=3)
+    _seen(led, 100, T - 7200, pid=2)
+    _seen(led, 101, T - 1800, pid=2)
+    _seen(led, 102, T - 1800, pid=3)
+    led.db.execute(
+        """INSERT INTO round_confirmations(message_id,project_id,actor,state,command_id,at)
+           VALUES(100,2,?,?,?,?)""",
+        (f"homecare:{admin['staff_id']}", "confirmed", "shift-test", T - 3600))
+    led.db.commit()
+    flt = notify_digest.parse_scope(f"staff:{admin['staff_id']}")
+    assert flt["staff"] == admin["staff_id"]
+    assert notify_digest.scope_projects(led.db, flt) == {2}
+    got = notify_digest.view(led.db, {}, f"staff:{admin['staff_id']}", now=T)
+    assert "error" not in got
+    text = notify_digest.parts_text(got["parts"], "plain")
+    assert "職員ID" in text and "新着 1件" in text
+    assert "合成 他患者" not in text
+    assert "前回" not in text or "確認" in text
