@@ -107,13 +107,13 @@ def _candidates(db, ledger, root, limit, scope, counts):
     probes = _probe_candidates(db, limit, scope, tried_cache=tried_cache)
     if not parts and not probes:
         return None
-    try:
-        evidence = notify_journal.scan_journals(
-            notify_spool.notify_dirs(root), deadline=time.monotonic() + JOURNAL_DEADLINE_S,
-            max_bytes=JOURNAL_MAX_BYTES, max_rows=JOURNAL_MAX_ROWS)
-    except (OSError, notify_journal.JournalReadLimit):
+    journal_state, scanned = notify_journal.scan_state(
+        notify_spool.notify_dirs(root), deadline=time.monotonic() + JOURNAL_DEADLINE_S,
+        max_bytes=JOURNAL_MAX_BYTES, max_rows=JOURNAL_MAX_ROWS)
+    if journal_state in ("unreadable", "read_limited"):
         counts["held_back"] = 1  # too large or unreadable: nothing is concluded from it
         return None
+    evidence = (scanned, journal_state == "incomplete")
     if evidence[1]:
         counts["held_back"] = 1  # a torn journal line anywhere is retried, never a rejection
         return None

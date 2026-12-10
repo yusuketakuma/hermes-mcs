@@ -1,6 +1,7 @@
 """通知パート単位の配送受領を検証し、決着させる。"""
 from __future__ import annotations
 
+import sqlite3
 import time
 import notify_cards as cards
 import notify_parts
@@ -84,13 +85,63 @@ def _discord_group_part_error(db, render, part, req) -> str | None:
     return None
 
 
-def apply_part_receipt(ledger, req, cfg, now=None) -> dict:
-    """Settle one sealed part receipt in an owned transaction on the borrowed connection."""
+def apply_part_receipt(ledger, req, cfg, now=None, *, issue_successor=True) -> dict:
+    """Settle one sealed part receipt in an owned transaction on the borrowed connection.
+
+    When the settlement is the part's first state transition and no part of
+    its card is in flight any more, the successor render is issued inside a
+    savepoint like the card-attempt receipt, and its effects publish only
+    after the commit. Restore reconcile passes ``issue_successor=False``:
+    the rebuild sweep owns planning there, never one receipt."""
     db = cards.connection(ledger)
     now = time.time() if now is None else now
+    specs = []
     with db:
         db.execute("BEGIN IMMEDIATE")
-        return settle_part_receipt(db, req, now)
+        before = db.execute(
+            "SELECT state FROM notification_render_parts WHERE delivery_id=? AND part_id=?",
+            (req["delivery_id"], req["part_id"])).fetchone()
+        prior_state = before["state"] if before is not None else None
+        receipt = settle_part_receipt(db, req, now)
+        if receipt.get("applied") and issue_successor:
+            after = db.execute(
+                "SELECT state FROM notification_render_parts WHERE delivery_id=? AND part_id=?",
+                (req["delivery_id"], req["part_id"])).fetchone()
+            render = render_row(db, req["delivery_id"])
+            # only the first state transition renders: an idempotent resend
+            # settles 'applied' without changing anything
+            if (after is not None and after["state"] != prior_state
+                    and render is not None and render["card_id"] is not None):
+                import notify_card_state
+                held = db.execute(
+                    "SELECT 1 FROM notification_renders r JOIN notification_render_parts p "
+                    "ON p.delivery_id=r.delivery_id WHERE r.card_id=? AND p.state='held' LIMIT 1",
+                    (render["card_id"],)).fetchone() is not None
+                # 'held' is not in flight, but an unproven/operator-held part must
+                # never replan from a receipt — the sweep owns that decision
+                if not held and not notify_card_state._card_parts_in_flight(db, render["card_id"]):
+                    import notify_card_renders
+                    kept = len(specs)
+                    db.execute("SAVEPOINT receipt_successor")
+                    try:
+                        notify_card_renders.issue_render(db, render["card_id"], cfg, now, specs)
+                    except sqlite3.Error as exc:
+                        if not isinstance(exc, (sqlite3.IntegrityError, sqlite3.DataError)):
+                            raise  # transient storage failure: retry the whole receipt
+                        failed = exc
+                    except Exception as exc:
+                        failed = exc
+                    else:
+                        failed = None
+                    if failed is not None:
+                        db.execute("ROLLBACK TO receipt_successor")
+                        del specs[kept:]
+                        receipt["successor_error"] = f"crash:{type(failed).__name__}"
+                    db.execute("RELEASE receipt_successor")
+    if specs:
+        import notify_transport
+        notify_transport.publish_transport_effects(ledger, specs, [], now)
+    return receipt
 
 
 def settle_part_receipt(db, req, now) -> dict:
