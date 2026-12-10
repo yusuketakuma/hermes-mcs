@@ -4,10 +4,10 @@
   "summary": "ローカル意味要約の出力上限を2048 tokenに絞り、上限に達した要約は8192 tokenへ増やして再実行せず、原文確認が必要な output_overlong として終了します。あわせて要約JSONの骨格をllama-serverのJSON schemaで強制し、形式修復には失敗理由ごとの固定指示だけを追加します。",
   "upgrade": "追加操作は不要です。既存の要約は再生成されません。出力過長になった対象は従来どおり監査で要確認になり、自動公開されません。",
   "details": [
-    "成功した要約の本 production 集計では predicted_n の中央値147.5・p95 1000で、2048を超えた成功例は2/56件（約3.6%）でした。この尾部を部分要約として採用せず、安全側の output_overlong に倒します。",
+    "成功した要約の本番の集計では predicted_n の中央値147.5・p95 1000で、2048を超えた成功例は2/56件（約3.6%）でした。この尾部を部分要約として採用せず、安全側の output_overlong に倒します。",
     "facts抽出の4096から8192への1回だけの長文retryは変更していません。summaryだけが専用の2048上限と終端判定を使います。",
     "schema非対応または拒否のserverでは既存のjson object/plainへの降格を使い、意味検証自体は従来どおり残します。schemaは品質保証ではなく形の強制です。",
-    "形式修復の指示は固定コードだけを使い、模型の生出力・本文・宛先を保存または再送信しません。合成テストはtests/semantic/test_summary_output_contract.pyと関連既存テストに残しています。"
+    "形式修復の指示は固定コードだけを使い、モデルの生の出力・本文・宛先を保存または再送信しません。合成テストはtests/semantic/test_summary_output_contract.pyと関連既存テストに残しています。"
   ],
   "refs": [
     "mcs/semantic/semantic_transport.py",
