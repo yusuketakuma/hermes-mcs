@@ -48,6 +48,7 @@ _MODULES += (
     'semantic_fact_stages',
     'semantic_job_processor',
     'semantic_reprocess',
+    'semantic_patient_gate',
     'semantic_scheduler_state',
     'semantic_due_selection',
     'semantic_drain_accounting',
