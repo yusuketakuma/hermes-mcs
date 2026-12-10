@@ -1,0 +1,19 @@
+{
+  "category": "changed",
+  "title": "運用通知の重複判定を通知種別に合わせ、患者経路との重複も診断する",
+  "summary": "v1.4.2で入れた運用通知の日次集約を、同じnotice_codeの繰り返しだけに絞りました。認証切れ・認証復旧・収集失敗・監視記録の保存失敗・監視停止など、状況確認が必要な通知は個別のままです。また、運用通知先が患者向けの本文通知だけでなく、まとめ配信・カード・追加経路と重なる場合も診断で案内します。",
+  "upgrade": "運用通知の次回登録から自動で適用されます。既に送信済み・抑制済みの履歴は変わりません。LINE WORKSだけの構成で運用通知を分ける場合は、運用通知に別サービスの通知先を設定してください。",
+  "details": [
+    "日次要約の対象はupdate_noticeのavailable・applied・recovery_completedで、notice_codeが同じものだけです。本文や対象版が違う通知は別の通知として扱います。",
+    "認証切れ・認証復旧・収集失敗・監視記録の保存失敗・監視停止は保守的に個別通知のままです。health_watchの全理由も日次要約にせず、既存のepisode dedupと一時的理由の連続観測を使います。",
+    "カードのお知らせのdaily_digest・urgent_noticeは患者向けなので運用集約の対象外です。",
+    "運用通知先の診断は、患者の文章通知、まとめ配信、カード、追加経路の送り先との重複を対象にします。LINE WORKSだけの構成では運用通知だけを別ルームに分けられないため、分ける場合は運用通知に別サービスの通知先を使います。"
+  ],
+  "refs": [
+    "#530",
+    "mcs/notify/notify_ops_aggregation.py",
+    "mcs/ops/diagnostics/environment_diagnostics.py",
+    "tests/notify/test_ops_aggregation.py",
+    "tests/ops/test_bcp_power_diagnostics.py"
+  ]
+}
