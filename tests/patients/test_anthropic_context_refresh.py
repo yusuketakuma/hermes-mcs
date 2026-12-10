@@ -202,13 +202,12 @@ def test_failed_cloud_does_not_bypass_local_admission(runtime, cloud):
 
 def test_local_fallback_does_not_skip_a_preexisting_negative_quality_result(runtime, cloud, monkeypatch):
     import semantic_jev
-    from inference_version import CURRENT_VERSION, VERSION_KEY
 
-    led, _, local_calls = runtime
+    led, clock, local_calls = runtime
     seed(led, body="見出しのない完全合成の居住記録。")
+    _complete_first_scan(runtime)
     failure_id = led.artifact_add(patient_context_refresh_state.QUALITY_FAIL, '{}', project_id=1,
-        meta={VERSION_KEY: CURRENT_VERSION, 'input_key': '1' * 64, 'candidate_key': '2' * 64,
-              'failure_key': '3' * 64, 'audit_key': '4' * 64})
+        meta=_summary_failure_meta(led, clock))
     cloud[2][0] = True
     monkeypatch.setattr(semantic_jev, 'api_key', lambda *_: None)
     for _ in range(20):
@@ -218,6 +217,19 @@ def test_local_fallback_does_not_skip_a_preexisting_negative_quality_result(runt
     assert result.get('reason') in ('source_quality_deferred', 'summary_quality_deferred')
     assert local_calls and patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG) is None
     assert led.db.execute('SELECT 1 FROM artifacts WHERE artifact_id=?', (failure_id,)).fetchone()
+
+
+def test_unrelated_quality_failure_does_not_block_local_fallback(runtime, cloud):
+    from inference_version import CURRENT_VERSION, VERSION_KEY
+
+    led, _, _ = runtime
+    seed(led, body="見出しのない完全合成の居住記録。")
+    led.artifact_add(patient_context_refresh_state.QUALITY_FAIL, '{}', project_id=1,
+        meta={VERSION_KEY: CURRENT_VERSION, 'input_key': '1' * 64, 'candidate_key': '2' * 64,
+              'failure_key': '3' * 64, 'audit_key': '4' * 64})
+    cloud[2][0] = True
+    drain(runtime)
+    assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
 
 
 @pytest.mark.parametrize('failure_kind', ['summary', 'source'])
@@ -312,7 +324,7 @@ def test_mid_audit_budget_skip_cannot_override_prior_negative(runtime, cloud, mo
     name = 'audit_patient_quality_page' if purpose == 'source' else 'audit_patient_summary_chunk'
     real = getattr(semantic_audit, name)
     monkeypatch.setattr(semantic_audit, name, _budget_exhausted_audit)
-    if purpose == 'summary' and mode == 'off':
+    if purpose == 'summary':
         _complete_first_scan(runtime)
         meta = _summary_failure_meta(led, clock)
     else:
