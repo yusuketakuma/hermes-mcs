@@ -256,16 +256,19 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
         except (ValueError, TypeError):
             pass
     progress_current = _bound_signature_matches(db, pid, cfg, progress, snapshot, snapshots)
-    current = (meta.get("summary_checked") is True and meta.get("source_sig") == snapshot["source_sig"]
-               and patient_context_refresh_state.route_accepts(snapshot["route"], meta)
+    overview_bound = (_overview_input_matches(db, pid, cfg, meta, snapshot)
+                      or meta.get("source_sig") == snapshot["source_sig"])
+    quality_snapshot = _overview_quality_snapshot(cfg, meta, snapshot, overview_bound)
+    current = (meta.get("summary_checked") is True and overview_bound
+               and _publication_route(cfg, meta) is not None
                and (source_keys is None or len(sources) == len(source_keys))
                and _scans_unchanged(db, pid, meta, sources, scans,
                     [context_plan.source_key(s) for s in sources] if "publication_cutoff" in snapshot else source_keys)
                and patient_context_refresh_sources._summary_valid(db, pid, doc, {context_plan.source_key(s): s for s in sources},
                                   allow_historical=bool(meta.get("quality_audit_key")))
                and (not patient_context_quality_receipts._summary_quality_required(
-                        db, pid, snapshot, _summary_quality_input_keys(
-                            db, pid, cfg, snapshot, meta.get("workday_id") or meta.get("night_id"),
+                        db, pid, quality_snapshot, _summary_quality_input_keys(
+                            db, pid, cfg, quality_snapshot, meta.get("workday_id") or meta.get("night_id"),
                             read_proof=read_proof))
                     or _quality_publication_allowed(db, pid, cfg, doc, meta, read_proof=read_proof,
                         cutoff=snapshot.get("publication_cutoff"))))
@@ -377,12 +380,64 @@ def _publication_route(cfg, meta):
     if context_artifacts.provenance(meta) is None or meta.get("contract") != contract:
         return None
     provider = meta.get("provider") if meta.get("provider") is not None else meta.get("route_provider")
-    if provider is not None and _saved_cloud_contract(provider) != provider:
-        return None
+    if provider is not None:
+        if _saved_cloud_contract(provider) != provider:
+            return None
+        cloud_cfg = cfg.get("cloud_llm") if isinstance(cfg, dict) else None
+        if (isinstance(cloud_cfg, dict) and any(key in cloud_cfg for key in
+                ("provider", "model", "effort", "profile", "provider_order", "profiles"))):
+            try:
+                if cloud_inference.cloud_provider_contract(
+                        cfg, route="patient_context", purpose="patient_context") != provider:
+                    return None
+            except (cloud_inference.CloudFallback, ValueError, TypeError, KeyError):
+                return None
     route = {"contract": contract, "provider": provider, "local_model": None, "local_model_pinned": False}
     if cfg is not None:
         route.update(local_model=local_llm.resolve(cfg)[1], local_model_pinned=True)
     return route if context_artifacts.route_accepts(route, meta) else None
+
+
+def _overview_input_matches(db, pid, cfg, meta, snapshot, *, read=None):
+    """Whether a stored overview still names this clinical input, across a cloud-mode switch."""
+    input_sig = meta.get('input_sig')
+    if valid_hash(input_sig):
+        if input_sig == snapshot.get('input_sig'):
+            return True
+        recorded_scope = patient_context_refresh_sources._source_scope(meta.get('source_scope'))
+        keys = tuple(context_plan.source_key(source) for source in snapshot['sources'])
+        if recorded_scope is not None and tuple(recorded_scope) == keys:
+            try:
+                selected = patient_context_refresh_sources._snapshot(
+                    db, pid, cfg or {}, hydrate=False, route=snapshot['route'],
+                    source_keys=recorded_scope, read=read)
+            except (ValueError, TypeError, KeyError, sqlite3.Error, RuntimeError):
+                return False
+            return selected.get('input_sig') == input_sig
+        return False
+    if meta.get('source_sig') == snapshot['source_sig']:
+        return True
+    if meta.get('source_scope') is not None or snapshot.get('source_scope') is not None:
+        return False
+    route = _publication_route(cfg, meta)
+    if route is None or not valid_hash(meta.get('source_sig')):
+        return False
+    try:
+        pinned = patient_context_refresh_sources._snapshot(
+            db, pid, cfg or {}, hydrate=False, route=route, read=read)
+    except (ValueError, TypeError, KeyError, sqlite3.Error, RuntimeError):
+        return False
+    return pinned['source_sig'] == meta.get('source_sig') and pinned.get('input_sig') == snapshot.get('input_sig')
+
+
+def _overview_quality_snapshot(cfg, meta, snapshot, overview_bound):
+    """The artifact's own quality route when it is reused, else the live generation route."""
+    if not overview_bound:
+        return snapshot
+    route = _publication_route(cfg, meta)
+    if route is None:
+        return snapshot
+    return {**snapshot, 'route': route, 'source_sig': meta.get('source_sig') or snapshot['source_sig']}
 
 
 def context_view_input(db, pid, *, cfg=None):
@@ -577,6 +632,8 @@ def _bound_signature_matches(db, pid, cfg, record, snapshot, snapshots, *, read=
     selected_scope = patient_context_refresh_sources._source_scope(snapshot.get('source_scope'))
     if not valid_hash(record.get('source_sig')):
         return False
+    if recorded_scope == selected_scope and valid_hash(record.get('input_sig')):
+        return record.get('input_sig') == snapshot.get('input_sig')
     if recorded_scope == selected_scope:
         return record.get('source_sig') == snapshot['source_sig']
     keys = tuple(context_plan.source_key(source) for source in snapshot['sources'])
@@ -591,8 +648,10 @@ def _bound_signature_matches(db, pid, cfg, record, snapshot, snapshots, *, read=
         snapshots[recorded_scope] = patient_context_refresh_sources._snapshot(
             db, pid, cfg, hydrate=False, route=snapshot['route'], source_keys=recorded_scope, read=read)
     bound = snapshots[recorded_scope]
-    return (tuple(context_plan.source_key(source) for source in bound['sources']) == keys
-            and record.get('source_sig') == bound['source_sig'])
+    same_sources = tuple(context_plan.source_key(source) for source in bound['sources']) == keys
+    if valid_hash(record.get('input_sig')):
+        return same_sources and record.get('input_sig') == bound.get('input_sig')
+    return same_sources and record.get('source_sig') == bound['source_sig']
 
 
 def _summary_quality_wait(progress, cfg, snapshot, scans, overview, now):
@@ -685,13 +744,15 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
             scans.append(scan)
             # Local audits and summaries may advance while raw cloud inspection remains due.
             required_scans.append({} if _needs_cloud_scan(scan, cloud_scan) else scan)
-    overview_bound = _bound_signature_matches(db, pid, cfg, meta, snapshot, snapshots, read=read)
+    overview_bound = (_overview_input_matches(db, pid, cfg, meta, snapshot, read=read)
+                      or _bound_signature_matches(db, pid, cfg, meta, snapshot, snapshots, read=read))
     scans_unchanged = _scans_unchanged(db, pid, meta, snapshot["sources"], stored, source_keys)
+    quality_snapshot = _overview_quality_snapshot(cfg, meta, snapshot, overview_bound)
     quality_input_key = _summary_quality_input_keys(
-        db, pid, cfg, snapshot,
+        db, pid, cfg, quality_snapshot,
         patient_context_refresh_state.workday_window(
             now if now is not None else patient_context_refresh_state.time.time())[0])
-    quality_required = patient_context_quality_receipts._summary_quality_required(db, pid, snapshot, quality_input_key)
+    quality_required = patient_context_quality_receipts._summary_quality_required(db, pid, quality_snapshot, quality_input_key)
     summary_skipped = meta.get("quality_audit_status") == "SKIPPED"
     source_skipped = any(scan.get("_audit_skipped") for scan in scans)
     # A source question left without an answer may be asked once more only while Jev can take it.
@@ -731,7 +792,7 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
             [cfg, patient_context_refresh_state._quality_assessment_code_for_config(cfg)])
     summary_needed = (not old or not overview_bound
                     # Same route test as the display (`current` above): A->B->A must rebuild, not stay hidden.
-                    or not patient_context_refresh_state.route_accepts(snapshot["route"], meta)
+                    or _publication_route(cfg, meta) is None
                     or meta.get("publication_requested", meta.get("published")) != patient_context_refresh_state.options(cfg)["publication"]
                     or meta.get("summary_checked") is not True
                     or bool(quality_required and not meta.get("quality_audit_key"))
@@ -741,21 +802,17 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
                     # made from (`current` above), so a change to those scans makes it due here.
                     or not scans_unchanged
                     or progress.get("summary_pending", False))
-    cloud_summary_needed = (cloud_scan and bool(old.get('facts'))
-                            and meta.get("provider") != snapshot["route"]["provider"]
-                            and meta.get("local_fallback") is not True)
     scan_evidence_ready = not scans or any(patient_context_refresh_sources._scan_usable(scan) for scan in scans)
     local_ready = (scan_evidence_ready
                    and (not quality_required
                         or (source_keys is not None or snapshot["acquisition"]["complete"]) and snapshot["dependencies"]["complete"]
                         and patient_context_refresh_state._sources_intact(snapshot["sources"]) and snapshot["attachment_coverage"]["complete"]
                         and all(patient_context_refresh_sources._scan_publishable(scan) for scan in scans)))
-    cloud_ready = local_ready and all(patient_context_refresh_sources._scan_publishable(scan) for scan in required_scans)
-    snapshot["unfinished"] = bool(summary_needed or cloud_summary_needed or not snapshot["acquisition"]["complete"]
+    snapshot["unfinished"] = bool(summary_needed or not snapshot["acquisition"]["complete"]
         or snapshot.get('source_coverage', {}).get('unreflected')
         or not snapshot["dependencies"]["complete"] or not patient_context_refresh_state._sources_intact(snapshot["sources"])
         or not snapshot["attachment_coverage"]["complete"] or any(not patient_context_refresh_sources._scan_ready(scan) for scan in required_scans))
-    pending = {"A": (summary_needed or cloud_summary_needed and cloud_ready) and local_ready and _ready(summary_wait, now, cfg),
+    pending = {"A": summary_needed and local_ready and _ready(summary_wait, now, cfg),
                "B": any(not scan.get("complete") and _ready(scan, now, cfg) for scan in required_scans),
                "C": any(scan.get("complete") and _ready(scan, now, cfg)
                         and (not patient_context_refresh_sources._scan_ready(scan)

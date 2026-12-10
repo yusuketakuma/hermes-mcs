@@ -121,10 +121,23 @@ def _generation_plan(db, pid, cfg, snapshot, now, *, cohort=False):
     else:
         facts, _ = patient_context_refresh_sources._all_facts(db, pid, hydrated, workday_id, cfg=cfg)
     old, meta = patient_context_refresh_state._latest(db, patient_context_refresh_state.KIND, pid)
+    overview_bound = patient_context_refresh_readiness._overview_input_matches(db, pid, cfg, meta, hydrated)
+    quality_snapshot = patient_context_refresh_readiness._overview_quality_snapshot(cfg, meta, hydrated, overview_bound)
     same = (bool(old) and old.get('facts_sig') == patient_context_refresh_state._facts_sig(facts)
-        and meta.get('source_sig') == snapshot['source_sig']
-        and patient_context_refresh_state.route_accepts(snapshot['route'], meta))
-    quality = patient_context_quality_receipts._summary_quality_required(db, pid, hydrated, quality_input_key)
+        and overview_bound
+        and patient_context_refresh_readiness._publication_route(cfg, meta) is not None)
+    if quality_snapshot is not hydrated:
+        if patient_context_quality_receipts._summary_quality_failure_recorded(db, pid):
+            owns_read = not db.in_transaction
+            if owns_read:
+                db.execute('BEGIN')
+            try:
+                _, _, _, quality_input_key = patient_context_refresh_sources._summary_quality_input_keys(
+                    db, pid, cfg, quality_snapshot, workday_id)
+            finally:
+                if owns_read:
+                    db.rollback()
+    quality = patient_context_quality_receipts._summary_quality_required(db, pid, quality_snapshot, quality_input_key)
     key = _generation_input(snapshot, facts)
     prior_coverage = meta.get('source_coverage')
     if prior_coverage is not None and not isinstance(prior_coverage, dict):

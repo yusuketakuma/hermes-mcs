@@ -107,12 +107,18 @@ def _snapshot(db, pid, cfg, *, cutoff=None, hydrate=True, route=None, source_key
         if attachment_coverage["mode"] != "off":
             signature_parts.append(attachment_coverage["signature"])
         scan_source_sig = patient_context_refresh_state._digest(signature_parts)
+        input_parts = [signed_scope, contract, None, signed, dependencies["signature"],
+                       acquisition["signature"] if source_keys is None else ['source_scope_v1', list(source_keys)]]
+        if attachment_coverage["mode"] != "off":
+            input_parts.append(attachment_coverage["signature"])
+        scan_input_sig = patient_context_refresh_state._digest(input_parts)
         result = {"scope": scope, "sources": sources, "_signed": signed,
                 "contract": contract, "summary_contract": summary_contract,
                 "route": route, "dependencies": dependencies,
                 "acquisition": acquisition, "attachment_coverage": attachment_coverage,
-                "scan_source_sig": scan_source_sig,
-                "source_sig": patient_context_refresh_state._digest([scan_source_sig, summary_contract])}
+                "scan_source_sig": scan_source_sig, "scan_input_sig": scan_input_sig,
+                "source_sig": patient_context_refresh_state._digest([scan_source_sig, summary_contract]),
+                "input_sig": patient_context_refresh_state._digest([scan_input_sig, summary_contract])}
         if cutoff is not None:
             result['publication_cutoff'] = cutoff
         if source_keys is not None:

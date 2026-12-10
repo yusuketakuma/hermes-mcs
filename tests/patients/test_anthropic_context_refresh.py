@@ -396,6 +396,46 @@ def test_crossing_midnight_preserves_cloud_publication_and_progress(runtime, clo
     assert step(runtime)["status"] == "complete" and len(cloud[0]) == after
 
 
+def test_cloud_mode_off_to_on_reuses_finished_local_overview(runtime, cloud):
+    led, clock, local_calls = runtime
+    cloud[1][0] = 'off'
+    seed(led, body="見出しのない完全合成の居住記録。")
+    drain(runtime)
+    assert local_calls and not cloud[0]
+    before = patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
+    assert before
+    rows_before = led.artifacts(patient_context_refresh_state.KIND, project_id=1)
+    cloud[1][0] = 'on'
+    assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG) == before
+    _, _, pending = patient_context_refresh_readiness._pending(led.db, 1, CFG)
+    assert not pending['A']
+    clock.wall += 3 * 60 * 60
+    clock.mono += 3 * 60 * 60
+    drain(runtime)
+    assert led.artifacts(patient_context_refresh_state.KIND, project_id=1) == rows_before
+    assert not cloud[0]
+
+
+@pytest.mark.parametrize("mode", ["off", "shadow"])
+def test_cloud_mode_on_to_local_mode_reuses_finished_cloud_overview(runtime, cloud, mode):
+    led, clock, local_calls = runtime
+    seed(led, body="見出しのない完全合成の居住記録。")
+    drain(runtime)
+    assert cloud[0] and not local_calls
+    before = patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
+    assert before
+    rows_before = led.artifacts(patient_context_refresh_state.KIND, project_id=1)
+    cloud[1][0] = mode
+    assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG) == before
+    _, _, pending = patient_context_refresh_readiness._pending(led.db, 1, CFG)
+    assert not pending['A']
+    clock.wall += 3 * 60 * 60
+    clock.mono += 3 * 60 * 60
+    drain(runtime)
+    assert led.artifacts(patient_context_refresh_state.KIND, project_id=1) == rows_before
+    assert not local_calls
+
+
 @pytest.mark.parametrize("mode", ["off", "shadow"])
 def test_cloud_completed_scan_is_reused_after_route_change(runtime, cloud, mode):
     led, clock, local_calls = runtime
