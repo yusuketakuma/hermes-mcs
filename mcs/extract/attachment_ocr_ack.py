@@ -221,7 +221,8 @@ def _acknowledgeable_reason(doc):
     if reason == 'output_schema_table_overlap':
         return True
     return (reason == 'input_limits'
-            and doc.get('input_limits_version') == attachment_ocr.INPUT_LIMITS_VERSION)
+            and type(doc.get('input_limits_version')) is int
+            and doc['input_limits_version'] == attachment_ocr.INPUT_LIMITS_VERSION)
 
 
 def exhausted_acknowledgeable(prior):

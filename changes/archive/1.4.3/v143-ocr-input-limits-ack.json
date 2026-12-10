@@ -11,6 +11,7 @@
   "refs": [
     "mcs/extract/attachment_ocr_ack.py",
     "mcs/ops/ocr_failure_ack.py",
+    "mcs/ingest/ocr_health.py",
     "tests/ops/test_ocr_failure_ack.py",
     "docs/guides/ATTACHMENT_OCR.md",
     "docs/guides/NOTIFICATION_RECOVERY.md"
