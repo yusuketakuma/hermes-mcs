@@ -756,12 +756,11 @@ def _cached_format(endpoint: str, model: str, memory: dict | None = None) -> str
 
 def _probe_format(endpoint: str, model: str, timeout: float = 10,
                   deadline: float | None = None,
-                  error_out: dict | None = None, *, schema: dict | None = None,
-                  schema_name: str | None = None, memory: dict | None = None) -> str | None:
+                  error_out: dict | None = None) -> str | None:
     global _FMT_MODE, _FMT_TS
-    memory = _format_memory(endpoint, model) if memory is None else memory
+    memory = _format_memory(endpoint, model)
     mode = local_llm.probe_format_cached(
-        endpoint, model, schema, memory=memory, client_route="mcs.semantic",
+        endpoint, model, None, memory=memory, client_route="mcs.semantic",
         retry_s=_PROBE_RETRY_S, durable_path=_FMT_PATH,
         timeout=min(10, timeout), deadline=deadline,
         request_fn=local_llm.bounded_request, slot=local_llm.request_slot(),
@@ -769,15 +768,12 @@ def _probe_format(endpoint: str, model: str, timeout: float = 10,
         catch_exceptions=True)
     if mode is None:
         return None
-    entry = memory.get((endpoint, model))
-    if schema is None and entry is not None:
+    entry = _FMT_CACHE.get((endpoint, model))
+    if entry is not None:
         _mirror_format(*entry)
     return mode
 
 
-# Summary answers have a fixed machine-checked envelope. Keeping their schema
-# probe cache separate prevents a schema verdict for summaries from changing the
-# object/plain path of fact extraction on the same endpoint/model.
 _SUMMARY_FMT_CACHE = {}
 _SUMMARY_SCHEMA_NAME = "semantic_summary"
 _SUMMARY_RESPONSE_SCHEMA = {
@@ -986,20 +982,15 @@ def llm_chat(prompt: str, timeout: int = LLM_TIMEOUT,
     schema = _SUMMARY_RESPONSE_SCHEMA if summary_target else None
     schema_name = _SUMMARY_SCHEMA_NAME if summary_target else None
     cached = _cached_format(endpoint, model, format_memory)
-    probe_due = cached is None
+    probe_due = cached is None and not summary_target
     margin = local_llm.PROBE_TURN_MIN_S if probe_due else 0.0
-    fmt = cached
+    fmt = cached if cached is not None or not summary_target else "schema"
     long_ceiling = LLM_LONG_MAX_TOKENS
     probe_err: dict = {}
     first_send = True
     first_call = True
 
     def _probe(probe_error):
-        if summary_target:
-            return _probe_format(endpoint, model, timeout,
-                                 call_deadline - floor, probe_error,
-                                 schema=schema, schema_name=schema_name,
-                                 memory=format_memory)
         return _probe_format(endpoint, model, timeout,
                              call_deadline - floor, probe_error)
 

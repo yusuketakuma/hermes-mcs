@@ -179,7 +179,6 @@ _SUMMARY_PROMPT = """あなたは在宅医療チャット記録の要約器で�
 %s
 
 {"claims":[...], "limitations":[...]} のみ出力。
-claims は必ず配列（0件なら []）、limitations は文字列だけの配列（補足なしなら []）にする。
 JSON:"""
 
 _FORMAT_REPAIR_SUFFIX = """
