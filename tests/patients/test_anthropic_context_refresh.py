@@ -90,6 +90,7 @@ def test_patient_request_precheck_uses_selected_repair_limit_and_never_sends_whe
     clock.mono = time.monotonic()
     monkeypatch.setattr(cloud_inference, 'load_config', lambda: cfg)
     monkeypatch.setattr(worker.cloud_policy, 'selected_key', lambda *a: 'synthetic-key')
+    monkeypatch.setattr(worker.cloud_policy, 'provider_key', lambda *a: 'synthetic-key')
     monkeypatch.setattr(worker.cloud_policy, 'pricing_valid', lambda *a, **kw: True)
     monkeypatch.setattr(cloud_inference.writer_lock, 'updater_state', lambda: (False, 1))
     provider = cloud_inference.CloudInferenceUnit(ledger, cfg, route='patient_context',

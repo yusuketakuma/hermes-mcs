@@ -511,6 +511,25 @@ def test_summary_prior_failure_matches_input_and_newer_pass_resolves_it(tmp_path
         led.close()
 
 
+def test_summary_prior_failure_resolves_across_input_representations(tmp_path):
+    led = _ledger(tmp_path)
+    try:
+        led.ensure_patient(1)
+        input_key, alias_key = 'a' * 64, 'b' * 64
+        led.artifact_add(patient_context_refresh_state.QUALITY_FAIL, '{}', project_id=1,
+                         meta=_quality_receipt_meta(input_key))
+        assert patient_context_quality_receipts._summary_prior_quality_failure(led.db, 1, (alias_key, input_key))
+        led.artifact_add(patient_context_refresh_state.QUALITY_PASS, '{}', project_id=1,
+                         meta={key: value for key, value in _quality_receipt_meta(alias_key).items()
+                               if key != 'failure_key'})
+        assert not patient_context_quality_receipts._summary_prior_quality_failure(led.db, 1, (alias_key, input_key))
+        led.artifact_add(patient_context_refresh_state.QUALITY_FAIL, '{}', project_id=1,
+                         meta=_quality_receipt_meta(input_key))
+        assert patient_context_quality_receipts._summary_prior_quality_failure(led.db, 1, (alias_key, input_key))
+    finally:
+        led.close()
+
+
 def test_summary_prior_failure_row_without_provable_input_fails_closed(tmp_path):
     led = _ledger(tmp_path)
     try:
@@ -661,6 +680,32 @@ def test_cloud_stop_defers_quality_step_and_resume_reevaluates(quality_owner, mo
         led, 1, cfg, '2026-10-17', doc, clock.mono + 600, lambda: True,
         cloud_mode=worker._cloud_mode(led, cfg, 'patient_context', 1))
     assert status == 'pending' and len(sends) == 1
+
+
+def test_retry_hold_is_reported_separately_from_a_timed_retry(quality_owner):
+    import semantic_policy
+    led, clock, cfg, doc, sends, _ = quality_owner
+    scfg, errors = semantic_policy.semantic_config(cfg, key_present=True)
+    assert not errors
+    assessment = patient_context_refresh_state._quality_assessment(scfg)
+    led.db.execute('BEGIN')
+    try:
+        captured = patient_context_refresh_sources._quality_capture(
+            led.db, 1, cfg, '2026-10-17', doc['summary'], assessment, doc['temporal_view'])
+    finally:
+        led.db.rollback()
+    identity = captured['identity']
+    page_key = patient_context_refresh_state._digest(identity['fact_ids'])
+    led.artifact_add(patient_context_refresh_state.QUALITY_RETRY,
+        json.dumps({'attempts': 6, 'next_try': 0, 'held': True}, separators=(',', ':')),
+        project_id=1, meta={VERSION_KEY: patient_context_refresh_state.CURRENT_VERSION,
+                            'input_key': identity['input_key'], 'audit_key': identity['audit_key'],
+                            'page_key': page_key})
+    with patient_context_refresh_state.capture_quality_detail() as detail:
+        status, _ = patient_context_quality_controller._quality_step(
+            led, 1, cfg, '2026-10-17', doc, clock.mono + 600, lambda: True,
+            cloud_mode=worker._cloud_mode(led, cfg, 'patient_context', 1))
+    assert status == 'deferred' and detail['code'] == 'retry_held' and not sends
 
 
 # The unit pass and the modules its stages were split into.

@@ -6,7 +6,7 @@ MCS本体の個人設定は、導入先の `config.json` に集約する。こ�
 
 Hermes固有の設定はHermes側で管理する。認証情報は、Hermes版とスタンドアロン版それぞれの既存の仕組みを維持する。接続先ごとの私有credential保存先や `.env` に加え、MCSログイン用に両方式が共通で利用するKeychain・環境変数などの参照順も変えない。Hermes profileの設定や資格情報を `config.json` へ移す必要はない。
 
-新規導入では `config.json` の `provider_settings` にAnthropic・OpenAI・Jevの設定を保存する。費用上限はAnthropicとOpenAIの合計で1日80ドル・1か月350ドル、各社1日40ドル・1か月175ドル。更新時は、未選択の提供元も含めて設定済みの予算とモデルを引き継ぐ。確定記録 `data/.provider-settings-authority.json` には照合用のハッシュを保存する。旧版の復旧監視が入っているMacで保存形式を移行する手順は、[更新ガイド §3-A](../guides/UPGRADE_AGENT.md#3-a-提供元設定の保存形式が変わるときの復旧監視)を参照。
+新規導入では `config.json` の `provider_settings` にAnthropic・OpenAI・Jevの設定を保存する。費用上限はAnthropicとOpenAIの合計で1日40ドル・1か月360ドル、各社1日20ドル・1か月180ドル。更新時は、未選択の提供元も含めて設定済みの予算とモデルを引き継ぐ。確定記録 `data/.provider-settings-authority.json` には照合用のハッシュを保存する。旧版の復旧監視が入っているMacで保存形式を移行する手順は、[更新ガイド §3-A](../guides/UPGRADE_AGENT.md#3-a-提供元設定の保存形式が変わるときの復旧監視)を参照。
 
 導入時の省略オプションは `config.json` の `install_args` から読む。移行前に限り `data/install_options.json` と照合する。記録がない・不正である状態と、省略なしの空配列を区別し、移行前の記録が競合する場合は再導入を停止する。
 

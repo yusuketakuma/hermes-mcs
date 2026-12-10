@@ -50,7 +50,7 @@ import types
 import linecache
 
 # The entrypoint and each retained .prev select only their own complete generation.
-SUPPORT_FILES = {'mcs_recovery_gateway.py': 'abbddd513727eab14aa37e0719e9d39c25baabb31db8926c50d748b18dfbfe59', 'mcs_recovery_core.py': '20b5f63da2e896de2d954ccb2340833b44de5efb31da7be92b56ca9747656595', 'mcs_recovery_services.py': 'ea7c8d198c928f7b2699ce452d08dd519cbbb4ac76b33251141f6cc83c9d6eb2', 'mcs_recovery_database.py': '10db4c452233806944496a527c66b92c7fcec61390c3979d4f18255a11b04a0b'}
+SUPPORT_FILES = {'mcs_recovery_gateway.py': 'abbddd513727eab14aa37e0719e9d39c25baabb31db8926c50d748b18dfbfe59', 'mcs_recovery_core.py': 'c021719e79cd04f45499a773999cea6cdc247f5277e6a939916432294e124b2a', 'mcs_recovery_services.py': 'f189231dab82640cc2263937867d96045f8830b0d195f206f5e968e59aaf0d13', 'mcs_recovery_database.py': '24649d5c034b17411e1b4d4806719f457e9f1f23cbed9529851ede176947abcd'}
 
 
 class _PinnedSourceLoader(importlib.abc.SourceLoader):
@@ -496,7 +496,14 @@ def _strict_json(raw):
     def constant(_name):
         raise ValueError("provider_json_invalid")
 
-    return json.loads(raw.decode("utf-8"), object_pairs_hook=unique, parse_constant=constant)
+    def finite(value):
+        result = float(value)
+        if not math.isfinite(result):
+            raise ValueError("provider_json_invalid")
+        return result
+
+    return json.loads(raw.decode("utf-8"), object_pairs_hook=unique,
+                      parse_constant=constant, parse_float=finite)
 
 
 def _common_policy_digest(common):

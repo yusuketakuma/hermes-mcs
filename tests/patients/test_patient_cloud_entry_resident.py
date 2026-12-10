@@ -51,6 +51,7 @@ def test_patient_resident_next_pass_checks_old_input(runtime, monkeypatch, prior
     monkeypatch.setattr(extract_llm_store, 'load_config', extract_llm.load_config)
     monkeypatch.setattr(cloud_inference, 'load_config', lambda: cfg)
     monkeypatch.setattr(cloud_policy, 'selected_key', lambda *a: 'synthetic-key')
+    monkeypatch.setattr(cloud_policy, 'provider_key', lambda *a: 'synthetic-key')
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *a, **kw: True)
     monkeypatch.setattr(cloud_inference.writer_lock, 'updater_state', lambda: (False, 1))
     monkeypatch.setattr(extract_llm, '_WRITER_STATE', (False, 1))

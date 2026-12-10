@@ -11,6 +11,7 @@ import cloud_policy as policy
 import cloud_request_guard
 import cloud_usage_record
 import cloud_usage_tally
+import openai_client
 from semantic_testkit import _ledger, _message, _patient
 
 CFG = {"cloud_llm": {"mode": "on", "project_ids": [1], "provider": "anthropic"}}
@@ -114,15 +115,19 @@ def test_supersede_rejects_other_routes(ledger, monkeypatch):
     with pytest.raises(ValueError, match="^cloud_supersede_scope_invalid$"):
         cloud_request_guard.guard_local_fallback(ledger, route="synthetic_route", project_id=1, message_id=1,
             unit_key="synthetic-unit", request_factory=_factory(route="reextract"), allow_supersede=True)
-    # a reextract unit without a message (an attachment page) is refused before any history is read
+    # LP4: a reextract unit without a message (an attachment page) uses the
+    # same replacement guard; semantic member units still require theirs.
+    ledger.db.execute("BEGIN IMMEDIATE")
+    assert cloud_request_guard.supersede_local_tx(ledger, route="reextract", project_id=1, message_id=None,
+        unit_key="synthetic-unit", request_factory=_factory(route="reextract")) == []
+    ledger.db.rollback()
+    assert cloud_request_guard.guard_local_fallback(ledger, route="reextract", project_id=1, message_id=None,
+        unit_key="synthetic-unit", request_factory=_factory(route="reextract"), allow_supersede=True) == []
     ledger.db.execute("BEGIN IMMEDIATE")
     with pytest.raises(ValueError, match="^cloud_supersede_route_invalid$"):
-        cloud_request_guard.supersede_local_tx(ledger, route="reextract", project_id=1, message_id=None,
-            unit_key="synthetic-unit", request_factory=_factory(route="reextract"))
+        cloud_request_guard.supersede_local_tx(ledger, route="semantic_backlog", project_id=1, message_id=None,
+            unit_key="synthetic-unit", request_factory=_factory(route="semantic_backlog"))
     ledger.db.rollback()
-    with pytest.raises(ValueError, match="^cloud_supersede_scope_invalid$"):
-        cloud_request_guard.guard_local_fallback(ledger, route="reextract", project_id=1, message_id=None,
-            unit_key="synthetic-unit", request_factory=_factory(route="reextract"), allow_supersede=True)
     candidate, body = _factory()()
     for kwargs in ({"local_fallback": False, "supersede": []}, {"local_fallback": True, "supersede": ()}):
         with pytest.raises(ValueError, match="^cloud_supersede_scope_invalid$"):
@@ -497,6 +502,22 @@ def test_never_sent_request_counts_unless_its_rows_prove_it(ledger, fault):
     assert _sent(ledger) is True and _any(ledger) is True
 
 
+def test_terminal_loss_code_only_proves_absence_or_expiry(tmp_path):
+    root = str(tmp_path)
+    cfg = {"cloud_llm": {"mode": "on", "provider": "anthropic", "project_ids": [1]}}
+    assert cloud_request_guard.terminal_loss_code(cfg, root=root) == "env_file_missing"
+    env = tmp_path / ".env"
+    env.write_text("OTHER=1\n")
+    os.chmod(env, 0o600)
+    assert cloud_request_guard.terminal_loss_code(cfg, root=root) == "key_missing"
+    env.write_text(f"{anthropic_client.KEY_ENV}=synthetic-key\n")
+    assert cloud_request_guard.terminal_loss_code(cfg, root=root) is None
+    os.chmod(env, 0o644)
+    assert cloud_request_guard.terminal_loss_code(cfg, root=root) is None, "an unreadable-for-policy file is not proof of loss"
+    expired = {"cloud_llm": {**cfg["cloud_llm"], "until": "2000-01-01T00:00:00+00:00"}}
+    assert cloud_request_guard.terminal_loss_code(expired, root=root) == "expired"
+
+
 def test_selected_key_problem_names_the_fixed_code(tmp_path):
     root = str(tmp_path)
     cfg = {"cloud_llm": {"mode": "on", "provider": "anthropic", "project_ids": [1]}}
@@ -748,6 +769,86 @@ def test_strict_success_and_young_unsettled_requests_are_never_ended(ledger, str
     refused = _refusal(lambda: _supersede(ledger, route=route, prompt="synthetic young",
                                           now=_created(ledger, young) + 1))
     assert refused.history_refusal == "repeat_unsettled"
+    assert _dispositions(ledger) == []
+
+
+def _supersede_cloud_lost(ledger, route, **factory_kwargs):
+    now = factory_kwargs.pop("now", None)
+    ledger.db.execute("BEGIN IMMEDIATE")
+    try:
+        written = cloud_request_guard.supersede_local_tx(
+            ledger, route=route, project_id=1, message_id=1, unit_key="synthetic-unit",
+            request_factory=_factory(route=route, **factory_kwargs), now=now, cloud_lost=True)
+    except BaseException:
+        ledger.db.rollback()
+        raise
+    ledger.db.commit()
+    return written
+
+
+@pytest.mark.parametrize("route", STRICT_ROUTES)
+def test_cloud_loss_ends_a_settled_success_but_not_an_unknown_missing_result(ledger, strict, route):
+    reservation = _reserve(ledger, route=route)
+    _settle(ledger, reservation, "http_200", None, USAGE)
+    assert len(_supersede_cloud_lost(ledger, route)) == 1
+    assert _reasons(ledger) == [("superseded_local", "cloud_lost")]
+
+
+@pytest.mark.parametrize("route", STRICT_ROUTES)
+def test_cloud_loss_ends_another_prompt_of_the_same_input_binding(ledger, strict, route):
+    """A chunked unit's earlier prompt is part of the same cloud-owned input."""
+    reservation = _reserve(ledger, "synthetic earlier chunk", route=route, binding=BINDING)
+    _settle(ledger, reservation, "http_200", None, USAGE)
+    assert len(_supersede_cloud_lost(ledger, route, prompt="synthetic current chunk", binding=BINDING)) == 1
+    assert _reasons(ledger) == [("superseded_local", "cloud_lost")]
+
+
+@pytest.mark.parametrize("route", STRICT_ROUTES)
+def test_cloud_loss_never_ends_another_providers_answer(ledger, strict, route):
+    cfg = {"cloud_llm": {**CFG["cloud_llm"], "provider": "openai"}}
+    reservation = policy.usage_reserver(ledger, cfg, route=route, project_id=1, message_id=1,
+        unit_key="synthetic-unit", owner=OWNER)(openai_client.OpenAIClient("synthetic").body(
+            "synthetic prompt", 100, None), 2)
+    _settle(ledger, reservation, "http_200", None, {
+        "input_tokens": 10, "output_tokens": 2, "total_tokens": 12,
+        "input_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0},
+        "output_tokens_details": {"reasoning_tokens": 0}})
+    refused = _refusal(lambda: _supersede_cloud_lost(ledger, route))
+    assert refused.history_refusal == "repeat_success"
+    assert _dispositions(ledger) == []
+
+
+@pytest.mark.parametrize("route", STRICT_ROUTES)
+def test_cloud_loss_never_ends_another_input_binding(ledger, strict, route):
+    reservation = _reserve(ledger, "synthetic earlier input", route=route, binding="a" * 64)
+    _settle(ledger, reservation, "http_200", None, USAGE)
+    assert _supersede_cloud_lost(ledger, route, prompt="synthetic current input", binding=BINDING) == []
+    assert _dispositions(ledger) == []
+
+
+@pytest.mark.parametrize("route", STRICT_ROUTES)
+def test_cloud_loss_ends_a_stale_missing_result_across_chunk_prompts(ledger, strict, route):
+    reservation = _reserve(ledger, "synthetic earlier chunk", route=route, binding=BINDING)
+    created = _created(ledger, reservation)
+    assert len(_supersede_cloud_lost(ledger, route, prompt="synthetic current chunk", binding=BINDING,
+                                     now=created + STALE)) == 1
+    assert _reasons(ledger) == [("superseded_local", "result_missing_stale")]
+
+
+@pytest.mark.parametrize("route", STRICT_ROUTES)
+def test_cloud_loss_keeps_a_missing_result_held_across_chunk_prompts(ledger, strict, route):
+    _reserve(ledger, "synthetic earlier chunk", route=route, binding=BINDING)
+    refused = _refusal(lambda: _supersede_cloud_lost(
+        ledger, route, prompt="synthetic current chunk", binding=BINDING))
+    assert refused.history_refusal == "result_missing"
+    assert _dispositions(ledger) == []
+
+
+@pytest.mark.parametrize("route", STRICT_ROUTES)
+def test_cloud_loss_keeps_a_young_missing_result_held(ledger, strict, route):
+    _reserve(ledger, route=route)
+    refused = _refusal(lambda: _supersede_cloud_lost(ledger, route))
+    assert refused.history_refusal == "result_missing"
     assert _dispositions(ledger) == []
 
 

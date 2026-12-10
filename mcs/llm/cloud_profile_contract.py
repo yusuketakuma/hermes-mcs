@@ -42,6 +42,29 @@ def resolve_profile(cfg, *, route, purpose, root=None, ledger=None, ordered=Fals
     return selection, [reason] if reason else []
 
 
+def resolve_runtime_profile(cfg, *, route, purpose, root=None, ledger=None, fallback_on_ordered_block=False):
+    """Resolve a running unit's profile with the ordered read's plain fallback.
+
+    The ordered read keeps new work on one provider and may fail over an
+    account-stopped provider. When it cannot produce a selection — or, with
+    ``fallback_on_ordered_block``, produces one already carrying a block
+    reason — the plain read decides whether the profile itself is still
+    valid without budget state. Returns ``(selection, errors)`` from the
+    read the caller must use. Unless fallback is requested, a usable ordered
+    selection reports no errors: its block reason is a waiting state the
+    existing callers judge in the send path, not a profile failure."""
+    selection, errors = resolve_profile(cfg, route=route, purpose=purpose, root=root,
+                                        ledger=ledger, ordered=True)
+    if selection is not None and not fallback_on_ordered_block:
+        return selection, []
+    if selection is not None and not errors:
+        return selection, errors
+    fallback, fallback_errors = resolve_profile(cfg, route=route, purpose=purpose, root=root)
+    if fallback is not None:
+        return fallback, fallback_errors
+    return None, fallback_errors or errors
+
+
 # Only a provider's own account or key stop (ACCOUNT_STOPS), latched or suspected for a while,
 # moves new work to another provider: caps, cooldowns, prices and the owner's stop switch hold
 # every provider alike.
@@ -258,8 +281,10 @@ def resolve_contract(cfg, pin, *, route, purpose, root=None, ledger=None, wait=T
     if pinned_errors and not cap_missing:
         return judged("gone", "contract_invalid")
     if not key:
-        absent = cloud_policy.private_env_problem(provider_registry.PROVIDER_MODULES[provider].KEY_ENV, root) == "key_missing"
-        return judged("gone" if absent else "waiting", "key_missing" if absent else "key_unverified")
+        import cloud_request_guard
+        problem = cloud_policy.private_env_problem(provider_registry.PROVIDER_MODULES[provider].KEY_ENV, root)
+        absent = problem in cloud_request_guard.TERMINAL_KEY_LOSS_CODES
+        return judged("gone" if absent else "waiting", problem if absent else "key_unverified")
     import external_transfer
     review = external_transfer.status(root)
     if not external_transfer.service_allowed(review, provider):

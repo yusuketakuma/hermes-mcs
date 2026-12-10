@@ -61,10 +61,27 @@ def _drain(ledger, cfg, generation, deadline, *, live_config, retry_failed_befor
     return result
 
 
+def _reconcile_terminal_cloud_loss(ledger, cfg, deadline):
+    """Let the independent OCR job end cloud-owned pages whose cloud key is permanently gone."""
+    try:
+        import attachment_extraction
+        import attachment_inference
+        import cloud_request_guard
+        if (cloud_request_guard.terminal_loss_code(cfg) is None
+                or not attachment_extraction.any_owned_cloud_unit(ledger.db, cfg)):
+            return None
+        return attachment_inference.run_pending(ledger, cfg, stage='cloud',
+            deadline=min(deadline - 5, time.monotonic() + 120), limit=30)
+    except Exception:
+        # Reconciliation must never take the independent local OCR drain down with it.
+        return None
+
+
 def _drain_stages(ledger, cfg, generation, deadline, reasons, observed, *, live_config,
                   retry_failed_before=None):
     import attachment_inference
 
+    _reconcile_terminal_cloud_loss(ledger, cfg, deadline)
     result = {'local_done': 0, 'local_deferred': 0}
     active = {'local': True, 'ocr': True}
     local_blocked = False

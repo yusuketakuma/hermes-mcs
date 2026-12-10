@@ -27,6 +27,7 @@ import time
 
 import mcs_util
 import notify_sender
+import notify_ops_aggregation
 import signal_notices
 import signal_store
 import summary_markup
@@ -1015,6 +1016,25 @@ def flush(ledger, limit: int = 10, deadline: float | None = None, *, arrivals_af
             ledger.outbox_mark(ev["event_id"], "failed", retry_in=3600)
             res["failed"] += 1
             continue
+        try:
+            aggregate_action, aggregate_event, aggregated_count = notify_ops_aggregation.prepare_update_notice(ledger, ev)
+        except sqlite3.OperationalError as exc:
+            if "locked" not in str(exc).lower():
+                raise
+            res["skipped"] += 1
+            continue
+        if aggregate_action == "ignore":
+            continue
+        if aggregate_action == "suppressed":
+            res["suppressed"] += 1
+            continue
+        if aggregate_action == "skip":
+            res["skipped"] += 1
+            continue
+        if aggregate_action == "send":
+            res["suppressed"] += aggregated_count
+        if aggregate_event is not None:
+            ev = aggregate_event
         try:
             argv = notify_sender.send_argv(cfg, target, CONF_PATH, kind=ev['kind'])
             _send_text(ledger, ev, cfg, argv, target, res, deadline)

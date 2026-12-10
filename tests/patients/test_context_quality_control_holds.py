@@ -39,13 +39,11 @@ def _unresolved(*_args, **_kwargs):
     raise ValueError('patient_context_source_repair_unresolved')
 
 
-@pytest.mark.parametrize('gate', ['repair_other_spent', 'repair_evidence_unresolved', 'repair_headerless_work'])
+@pytest.mark.parametrize('gate', ['repair_evidence_unresolved', 'repair_headerless_work'])
 def test_a_held_source_repair_names_the_gate_that_held_it(runtime, cloud, source_repair, monkeypatch, gate):
     led, _, _ = runtime
     _until_failed(runtime)
-    if gate == 'repair_other_spent':
-        _spend_another_source_repair(led)
-    elif gate == 'repair_evidence_unresolved':
+    if gate == 'repair_evidence_unresolved':
         # The audit evidence of the repair stays uncertain.
         monkeypatch.setattr(sources, '_source_repair_inputs', _unresolved)
     else:
@@ -56,6 +54,31 @@ def test_a_held_source_repair_names_the_gate_that_held_it(runtime, cloud, source
     outcomes = _run(runtime, lambda: _scan(led).get('quality_state') == 'held')
     assert (outcomes[-1].get('lane'), outcomes[-1].get('quality_detail')) == ('C', gate), outcomes[-1]
     assert not _repair_calls(runtime) and not _rows(led, state.SOURCE_REPAIR_CANDIDATE)
+
+
+def test_a_paid_source_repair_holds_when_another_input_spent_the_repair(runtime, source_repair):
+    """A new paid cloud repair does not spend the one repair another input already used."""
+    led, _, _ = runtime
+    _until_failed(runtime)
+    _spend_another_source_repair(led)
+    sent, reserves = len(source_repair['sent']), len(led.artifacts('cloud_usage_reserve'))
+    outcomes = _run(runtime, lambda: _scan(led).get('quality_state') == 'held')
+    assert (outcomes[-1].get('lane'), outcomes[-1].get('quality_detail')) == ('C', 'repair_other_spent'), outcomes[-1]
+    assert len(source_repair['sent']) == sent and len(led.artifacts('cloud_usage_reserve')) == reserves
+    assert not _rows(led, state.SOURCE_REPAIR_CANDIDATE)
+
+
+def test_a_local_source_repair_is_not_held_by_another_inputs_spent_repair(runtime, cloud, source_repair, monkeypatch):
+    """The same spent marker does not stop the free local repair with the cloud off."""
+    led, _, _ = runtime
+    _until_failed(runtime)
+    _spend_another_source_repair(led)
+    _local_model(monkeypatch, runtime, [_REPAIR_HOME, _REPAIR_BED])
+    _cloud_off(monkeypatch, cloud, 'mode_off')
+    reserves = len(led.artifacts('cloud_usage_reserve'))
+    _run(runtime, lambda: len(_rows(led, state.SOURCE_REPAIR)) == 2)
+    assert _repair_calls(runtime) and len(_rows(led, state.SOURCE_REPAIR)) == 2
+    assert len(led.artifacts('cloud_usage_reserve')) == reserves
 
 
 def _spend_another_summary_repair(led):

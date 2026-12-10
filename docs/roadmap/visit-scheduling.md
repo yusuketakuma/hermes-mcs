@@ -155,6 +155,10 @@ v1.5.0〜v1.10.0 は、前からある issue と合わせると1版 24〜26件�
 2026-12-02 に、書き手と別のエージェント6つ（下調べと処方、取込と患者の情報、予定と地図、ローカル推論、出力と外への共有、全体の整合と版）が、コードと既存の issue に照らしてレビューしました。
 初めの59件は全件に直しが入り、大きすぎる issue を分け、足りない機能を足して、49件を追加しました。分けた元の issue は、本文の先頭に範囲の変更を書いてあります。
 
+## v1.5.0 の設計・資料
+
+段0の決定版は次です。モジュール契約は [../specs/homecare-module-contract.md](../specs/homecare-module-contract.md)、見込み日は [../specs/visit-outlook-dates.md](../specs/visit-outlook-dates.md)、ローカル推論は [../specs/homecare-local-inference.md](../specs/homecare-local-inference.md)、NSIPS の調査と停止条件は [nsips-import-research.md](nsips-import-research.md)、MCS 投稿の照会は [../guides/compliance/MCS_WRITE_INQUIRY.md](../guides/compliance/MCS_WRITE_INQUIRY.md)、聞き取り票は [../guides/HOMECARE_PILOT_INTERVIEW.md](../guides/HOMECARE_PILOT_INTERVIEW.md)、完全合成データは `evaluation/v150_homecare/` と `evaluation/v150_import_files/` です。
+
 ## タスク一覧
 
 優先順位は版の順、版の中は「版の中の順」に従います。GitHub は親1つにつき子を100件までしか持てないので、#721 は #667、#723・#722 は #669、#724 は #642、#726 は #674 の子にしてあり、#719・#720・#725 は親の本文の一覧だけに載せています。

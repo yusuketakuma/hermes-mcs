@@ -1,7 +1,9 @@
 """Slack presentation choices for MCS cards and clicker-only answers.
 
-The runner-side half of Slack's layout; Block Kit itself is built by
-adapters/slack/cards.py. Shared safety stays in notify_cards/adapters.
+The runner-side half of Slack's layout; the card blocks are composed by
+adapters/slack/cards.py over the part rendering of
+adapters/slack/presentation.py's render_parts. Shared safety stays in
+notify_cards/adapters.
 """
 from __future__ import annotations
 
@@ -87,10 +89,10 @@ def face_block_count(parts, face_posts=(), *, slots=0) -> int:
             n += 1                                   # divider
         if version in (2, 3, 4) and item.get("provider_scope") == "header" and kind == "text":
             import processing_route
-            fallback = processing_route.provider_text(
-                item["provider_states"], item.get("visible_providers") if version in (3, 4) else None,
+            prefix = processing_route.provider_text_prefix(
+                item["text"], item["provider_states"],
+                item.get("visible_providers") if version in (3, 4) else None,
                 item.get("provider_sequence") if version == 4 else None)
-            prefix = item["text"][:-len(fallback)].removesuffix(" · ")
             n += _count(prefix, _CONTEXT_MAX)
         elif item.get("rule") and kind == "text":
             if item.get("provider_states") is not None and version not in (2, 3, 4):

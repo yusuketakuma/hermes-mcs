@@ -148,6 +148,10 @@ class _Unit:
         self.validation_failures = []
         self.selected_source = None
         self.selected_occurrence = None
+        self.rescan = False
+        self.rescan_restart = False
+        self.rescan_signal_key = None
+        self.frozen_rescan_sig = None
         # What a paid answer may be taken up for. The overview and the audit read every source of
         # the patient. A scan reads one source and binds to it once it is chosen (scan_input), so
         # that another message of the patient leaves its paid answer usable.
@@ -526,18 +530,16 @@ class _Unit:
         return cloud_request_guard.unit_reserved(self.ledger, route="patient_context", project_id=self.pid,
             message_id=mid, unit_key=unit_key, source_sig=self.unit_sig(), sent_only=True)
 
-    def cloud_stop(self, stop, progress, history):
+    def cloud_stop(self, stop, progress, history, *, cloud_requested=True):
         """Classify one ``(stage, code)`` stop: the verdict, its bounded code and whether local
         work may replace paid requests. An unnamed stop holds, which is the earlier path.
 
         ``progress`` (cloud work for the current input) decides between waiting and the other
         verdicts; ``history`` (any paid request of the unit key) is what there is to replace."""
-        import cloud_send_admission
-        stage, code = stop if stop is not None else ("pre_send", "unknown")
-        code = code if code in cloud_send_admission.REFUSAL_CODES else "unknown"
-        verdict = cloud_send_admission.classify_refusal(stage, code, progress=progress)
+        import cloud_request_guard
         # Before a send, only a unit key the cloud was asked for has anything to replace.
-        return verdict, code, verdict == "local" and (history or stage != "pre_send")
+        return cloud_request_guard.classify_unit_stop(stop, progress=progress, history=history,
+                                                      cloud_requested=cloud_requested)
 
     def cloud_off(self, progress, history, *, pinned=False):
         """Classify the stop of a unit the cloud is not attempted for: a source that already
@@ -547,17 +549,14 @@ class _Unit:
         for this patient, nothing would come back, whatever the cloud did for the patient
         before: such a unit keeps the earlier local path, and a local-only installation never
         waits."""
-        verdict, code, replace = self.cloud_stop(("pre_send", "local_pinned" if pinned else self.off_reason),
-                                                 progress, history)
         # ``progress`` does not enter this rule. The route's provider is part of every unit's
         # input, so without one no cloud cursor is loaded and no request the cloud route made
         # belongs to the current input. A shadow comparison is the exception: it also runs
         # without a route provider, and its request carries the same input a later pass has
         # with the cloud off. That answer was only ever compared, so nothing would come back
-        # for such a unit either, and it holds like the rest.
-        if verdict == "defer" and not self.cloud_requested:
-            verdict = "hold"
-        return verdict, code, replace
+        # for such a unit either; the shared judgment holds it rather than waits.
+        return self.cloud_stop(("pre_send", "local_pinned" if pinned else self.off_reason),
+                               progress, history, cloud_requested=self.cloud_requested)
 
     def cloud_wait(self):
         """Defer a new overview before it claims a generation slot when the cloud stopped for
@@ -613,6 +612,7 @@ class _Unit:
         history = progress or self.cloud_history(unit_key, mid, saved)
         # Whether the local check may replace this unit's paid requests (a definitive stop).
         allow = False
+        verdict = None
 
         def stopped(unit):
             # A send made in this pass is cloud work for a stop before the next send; a
@@ -705,6 +705,10 @@ class _Unit:
             saved.update(local_saved)
             if saved.get("complete"):
                 raise patient_context_refresh_state.Deferred("patient_context_cloud_pending")
+        if self.rescan and not ((pinned or mode == "off") and verdict == "local"):
+            # While the cloud may still serve the active scan, an unpromoted rescan never
+            # supersedes the paid receipts it cites. A definitive local migration may.
+            allow = False
         if not self.local_admit():
             raise patient_context_refresh_state.Deferred("patient_context_local_capacity")
         def guard_local(prompt):
@@ -758,16 +762,12 @@ def _open_unit(ledger, cfg, claim, *, now, workday_id, deadline, admit, complete
     cloud_settings = cloud_inference.resolve_cloud_settings(cfg) if mode in ("on", "shadow", "dry_run") else None
     cloud_selection = None
     if cloud_settings is not None:
-        cloud_selection, errors = cloud_profile_contract.resolve_profile(
+        cloud_selection, errors = cloud_profile_contract.resolve_runtime_profile(
             cfg, route="patient_context", purpose="patient_context",
-            root=extract_llm.HOME, ledger=ledger, ordered=True)
-        if cloud_selection is None:
-            cloud_selection, errors = cloud_profile_contract.resolve_profile(
-                cfg, route="patient_context", purpose="patient_context",
-                root=extract_llm.HOME)
-            if errors or cloud_selection is None:
-                return None, {"status": "deferred", "done": 0,
-                              "reason": "patient_context_cloud_deferred:profile_invalid", **stats}
+            root=extract_llm.HOME, ledger=ledger)
+        if errors or cloud_selection is None:
+            return None, {"status": "deferred", "done": 0,
+                          "reason": "patient_context_cloud_deferred:profile_invalid", **stats}
         # A stand-in provider's selection is judged under that provider's own settings.
         cloud_settings = cloud_profile_contract.selection_settings(
             cfg, cloud_settings, cloud_selection, route="patient_context", purpose="patient_context",

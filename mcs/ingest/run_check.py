@@ -1231,6 +1231,14 @@ def _main() -> int:
     lock_fd = _acquire_or_refuse(args, deadline, collecting)
     if lock_fd is None:
         return 3
+    if not args.commands_only and writer_lock.gateway_restart_pause(os.path.join(HOME, "data")):
+        # A tick that started before the updater published the restart receipt
+        # can win the lock only after that publication. Recheck here: the first
+        # check above cannot cover the lock-wait window, and notification sends
+        # must not begin while the gateway is being replaced.
+        os.close(lock_fd)
+        print(json.dumps({"ok": False, "error": "gateway_restart_pending"}))
+        return 3
     code_current, consent_only = _entry_gate(lock_fd)
     if consent_only:
         return run_command_modes._consent_only(lock_fd, args.commands_only)

@@ -13,6 +13,36 @@ import semantic_drain
 from semantic_testkit import _cfg, _llm, _seeded
 
 
+def test_prior_audit_of_another_policy_does_not_hold_current_empty_audit(tmp_path):
+    """A same-source audit written under another policy is not the prior audit of this pass;
+    a row whose policy cannot be read still fails closed."""
+    from types import SimpleNamespace
+    from inference_version import CURRENT_VERSION, VERSION_KEY
+    from semantic_testkit import _ledger
+
+    db = _ledger(tmp_path)
+    try:
+        from semantic_testkit import _message
+        db.save_messages([_message()])
+        fp, policy, other = 'fp-current', 'policy-current', 'policy-other'
+        run = SimpleNamespace(ledger=db, pid=1, fp=fp, policy=policy)
+        target = SimpleNamespace(mid=1, prev_audit=None)
+        meta = {VERSION_KEY: CURRENT_VERSION, 'fingerprint': fp, 'policy_fingerprint': other}
+        db.artifact_add('semantic_audit', '{"status":"PENDING","findings":[]}',
+                        project_id=1, message_id=1, meta=meta)
+        assert semantic_job_audit._prior_audit_bound(run, target) is True
+        meta['policy_fingerprint'] = policy
+        db.artifact_add('semantic_audit', '{"status":"PENDING","findings":[]}',
+                        project_id=1, message_id=1, meta=meta)
+        assert semantic_job_audit._prior_audit_bound(run, target) is False
+        meta.pop('policy_fingerprint')
+        db.artifact_add('semantic_audit', '{"status":"PENDING","findings":[]}',
+                        project_id=1, message_id=1, meta=meta)
+        assert semantic_job_audit._prior_audit_bound(run, target) is False
+    finally:
+        db.close()
+
+
 def test_first_empty_candidate_gets_one_repair_and_real_audit(tmp_path, monkeypatch):
     from semantic_testkit import _FakeJev
 

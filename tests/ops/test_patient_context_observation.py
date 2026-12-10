@@ -8,6 +8,7 @@ import pytest
 import extract_llm
 import patient_context_refresh as context
 from extract_testkit import _hash, _ledger, _message
+import inference_version
 from inference_version import CURRENT_VERSION, VERSION_KEY
 
 
@@ -408,3 +409,144 @@ def test_unusable_previous_counts_stay_unknown(monkeypatch, previous):
     result, _ = _context_health(monkeypatch, block, now, fail=RuntimeError('observation_limit'))
     assert result == {'status': 'unknown', 'observed_at': now, 'reason': 'observation_limit',
                       'publication': None}
+
+
+def _reference_pending_pred(db):
+    """pending_pred as composed before the observation-cost fix: the exact-version
+    test on top of full source validity (canonical version syntax and object
+    gates), and the exact thin fact count instead of the capped one."""
+    import extract_llm_qc
+    import extraction_predicates
+
+    def reference_current(art="a", msg="m", *, content=True, error_check=True,
+                          inference_target=CURRENT_VERSION):
+        newer = extraction_predicates._newer_marked_extract(art, msg, inference_target)
+        return (extraction_predicates.source_extract_pred(art, msg, content=content, error_check=error_check)
+                + " AND " + inference_version.current_meta_pred(f"{art}.meta", target=inference_target)
+                + f" AND ({art}.kind!='extract_llm' OR NOT EXISTS ({newer}))")
+
+    original = extract_llm_qc.current_extract_pred
+    extract_llm_qc.current_extract_pred = reference_current
+    try:
+        pred = extract_llm_qc.pending_pred(db)
+    finally:
+        extract_llm_qc.current_extract_pred = original
+    return pred.replace("mcs_thin_fact_count(t.content, 2)", "mcs_thin_fact_count(t.content)")
+
+
+def _counts_for_pending(db, pending):
+    """patient_progress_counts with the pending predicate substituted by the caller."""
+    active = db.execute("SELECT COUNT(*) FROM patients WHERE COALESCE(is_archived,0)=0").fetchone()[0]
+    remaining, focus = db.execute(
+        f"SELECT COUNT(*), COALESCE(SUM(EXISTS(SELECT 1 FROM messages m WHERE m.project_id=p.project_id "
+        f"AND {pending} AND NOT {extract_llm._FRESH_SQL} AND NOT {extract_llm._rehold_sql()} AND ({extract_llm._retry_budget_sql()}) "
+        f"AND COALESCE((SELECT MAX(json_extract(e.meta,'$.next_try')) {extract_llm._ERROR_ROWS_SQL}), 0) <= ?)), 0) "
+        "FROM patients p WHERE COALESCE(p.is_archived,0)=0 "
+        f"AND EXISTS(SELECT 1 FROM messages m WHERE m.project_id=p.project_id AND {pending})",
+        (time.time(),)).fetchone()
+    return {"active_patients": active, "extraction_complete": max(0, active - remaining),
+            "focus_eligible": focus, "focus_targets": min(focus, extract_llm._FOCUS_PATIENTS)}
+
+
+def _seed_mixed_extraction_corpus(db, patients, per, *, long_body):
+    """A mature synthetic ledger: every patient has many long posts whose current
+    extraction must be re-evaluated for thinness, plus a spread of edge shapes
+    (malformed meta/content, legacy versions, settled retries, deleted bodies)."""
+    current = {VERSION_KEY: CURRENT_VERSION, 'extract_version': extract_llm.EXTRACT_VERSION}
+    rich = json.dumps({'meds': [{'name': '合成薬A', 'action': 'continue'},
+                                {'name': '合成薬B', 'action': 'continue'}],
+                       'symptoms': [{'text': '咳', 'status': 'ongoing'}]},
+                      ensure_ascii=False, separators=(',', ':'))
+    thin = json.dumps({'urgency': 'routine'}, separators=(',', ':'))
+    body = ('合成の経過観察の本文です。' * (40 if long_body else 1))
+    now = time.time()
+    messages, artifacts = [], []
+    for pid in range(1, patients + 1):
+        for i in range(per):
+            mid = pid * 100000 + i
+            messages.append((mid, pid, body, 'full', f'h{mid}'))
+            content, meta = rich, {**current, 'hash': f'h{mid}'}
+            if i % 97 == 3:
+                content = thin  # thin current rows: pending for their one retry
+            elif i % 89 == 5:
+                meta = {**current, 'hash': f'h{mid}', 'thin_retried': True}   # settled, never re-pends
+            elif i % 83 == 7:
+                meta = {'hash': f'h{mid}', 'extract_version': extract_llm.EXTRACT_VERSION}  # no public version key
+            elif i % 79 == 11:
+                meta = {**current, 'hash': f'h{mid}', 'invalidated': 1}
+            elif i % 73 == 13:
+                meta = 'not json'
+            elif i % 71 == 17:
+                meta = json.dumps([])  # valid JSON, wrong shape
+            elif i % 67 == 19:
+                meta = {**current, 'hash': 'wrong'}
+            elif i % 61 == 23:
+                meta = {**current, 'hash': f'h{mid}', 'extract_version': extract_llm.EXTRACT_VERSION - 1}
+            elif i % 59 == 29:
+                content = '{broken'
+            artifacts.append((extract_llm.KIND, pid, mid, content,
+                              json.dumps(meta, separators=(',', ':')) if isinstance(meta, dict) else meta, now))
+    # A patient whose posts are all extracted must count as complete; a deleted
+    # body and an archived patient must not count anywhere.
+    complete_pid, deleted_pid, archived_pid = patients + 1, patients + 2, patients + 3
+    messages.append((complete_pid * 100000, complete_pid, body, 'full', f'h{complete_pid}'))
+    artifacts.append((extract_llm.KIND, complete_pid, complete_pid * 100000, rich,
+                      json.dumps({**current, 'hash': f'h{complete_pid}'}, separators=(',', ':')), now))
+    messages.append((deleted_pid * 100000, deleted_pid, body, 'deleted', f'h{deleted_pid}'))
+    messages.append((archived_pid * 100000, archived_pid, body, 'full', f'h{archived_pid}'))
+    with db:
+        db.executemany("INSERT INTO patients(project_id,patient_name,is_archived) VALUES (?,'synthetic',?)",
+                       [(pid, int(pid == archived_pid)) for pid in range(1, archived_pid + 1)])
+        db.executemany("INSERT INTO messages(message_id,project_id,body_text,body_state,content_hash) VALUES (?,?,?,?,?)",
+                       messages)
+        db.executemany("INSERT INTO artifacts(kind,project_id,message_id,content,meta,created_at) VALUES (?,?,?,?,?,?)",
+                       artifacts)
+
+
+@pytest.mark.parametrize('long_body', [False, True])
+def test_large_extraction_corpus_counts_match_reference_within_observation_limit(tmp_path, long_body):
+    """Pre/post outputs agree on a mature mixed corpus, and the count stays well
+    inside the observation bound that the tick enforces.
+
+    The reference is the pre-fix predicate composition: full canonical-version
+    validity under the exact-version test, exact thin fact counts. Long bodies
+    force the thin decision on every current row — the production hot path."""
+    import health_report
+    (tmp_path / 'db').mkdir()
+    ledger = _ledger(tmp_path / 'db')
+    db = ledger.db
+    _seed_mixed_extraction_corpus(db, patients=25, per=400, long_body=long_body)
+    reference = _counts_for_pending(db, _reference_pending_pred(db))
+    start = time.monotonic()
+    counts, new_steps = _steps(db, extract_llm.patient_progress_counts)
+    elapsed = time.monotonic() - start
+    assert counts == reference
+    _, reference_steps = _steps(db, lambda d: _counts_for_pending(d, _reference_pending_pred(d)))
+    assert new_steps < reference_steps, (reference_steps, new_steps)
+    assert elapsed < health_report.PATIENT_CONTEXT_S / 2, elapsed
+    ledger.close()
+
+
+def test_thin_capped_count_matches_exact_below_threshold(tmp_path):
+    """The two-argument capped count is exact below the thinness threshold."""
+    ledger = _ledger(tmp_path)
+    db = ledger.db
+    extract_llm._register_thin_fact_count(db)
+    documents = [
+        {'meds': [{'name': 'a'}, {'name': 'b'}, {'name': 'c'}]},
+        {'meds': [{'name': 'a'}, {'name': 'a'}]},
+        {'meds': [{'name': 'a'}], 'symptoms': [{'text': 'x'}]},
+        {'symptoms': [{'text': 'x'}]},
+        {'vitals': {'bt': 37.0}, 'reply': {'kind': 'ack'}},
+        {'event_records': [{'kind': 'visit', 'span': [0, 2]}, {'span': [10, 12], 'kind': 'visit'}]},
+        {'summary': 'だけ'},
+        {'labs': [{'name': 't', 'subject': 'patient'}], 'allergies': [{'allergen': 'a'}]},
+        {},
+    ]
+    for document in documents:
+        raw = json.dumps(document, ensure_ascii=False)
+        exact = db.execute('SELECT mcs_thin_fact_count(?)', (raw,)).fetchone()[0]
+        capped = db.execute('SELECT mcs_thin_fact_count(?,2)', (raw,)).fetchone()[0]
+        assert capped == min(exact, 2)
+        assert (capped < 2) == (exact < 2)
+    ledger.close()

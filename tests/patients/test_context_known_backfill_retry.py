@@ -37,6 +37,7 @@ def test_verified_local_scan_does_not_rearm_overview_retry_when_cloud_returns(
     configured = json.dumps(cfg, sort_keys=True)
     key = [None]
     monkeypatch.setattr(cloud_policy, 'api_key', lambda *_args: key[0])
+    monkeypatch.setattr(cloud_policy, 'provider_key', lambda *_args: key[0])
     # The wire fixture pins mode to on. Restore real availability selection so
     # only the credential changes; the configured source contract stays fixed.
     monkeypatch.setattr(worker, '_cloud_mode', _REAL_MODE)

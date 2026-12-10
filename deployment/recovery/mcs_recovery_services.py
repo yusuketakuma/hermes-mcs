@@ -93,7 +93,7 @@ def _agent_pid(label, unknown=None):
 
 
 def _bootstrap_agent(label, plist):
-    """Standalone copy of mcs_util.launchd_bootstrap (this file runs
+    """Standalone copy of service_launchd.launchd_bootstrap (this file runs
     outside the repo under the install-verified recovery_python — keep
     the semantics in sync): retry any failed bootstrap up to 3x (launchd may still be
     tearing down a just-booted-out job, "5: Input/output error"); an
@@ -449,7 +449,13 @@ def _notify(text):
                 return
             if patient == 'off':
                 patient = ''
-            patients = [patient]
+            summary_block = cfg.get('periodic_summary')
+            summary = summary_block.get('target') \
+                if isinstance(summary_block, dict) and summary_block.get('enabled') is True else None
+            # notify_sender uses the validated summary target; the raw
+            # configured value here errs conservative — a slack-valued
+            # summary channel counts as patient-side even when invalid.
+            patients = [patient, summary.strip() if isinstance(summary, str) else '']
             notify = cfg.get('notify')
             if isinstance(notify, dict) and notify.get('interactive') in ('slack', 'discord', 'lineworks'):
                 transport = notify['interactive']

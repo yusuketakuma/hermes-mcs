@@ -73,6 +73,9 @@ PRE_SEND_LOCAL = frozenset({
     "provider_not_approved", "window_cap", "price_expired", "window_history_aged",
     # a source that already continues locally after a verified replacement
     "local_pinned",
+    # owner decision LP4: an absent key file or absent key does not return by itself,
+    # so cloud-owned progress is replaced locally instead of waiting forever
+    "env_file_missing", "key_missing",
 }) | ACCOUNT_STOPS
 # These codes clear by themselves: paid progress waits for them, while a fresh unit keeps
 # today's path.
@@ -87,8 +90,8 @@ PRE_SEND_HOLD = frozenset({
     # the facility review record cannot be read: not a review decision, so nothing is replaced
     "transfer_review_unreadable",
     # mcs_util._private_env_lookup codes other than a temporary read failure
-    "env_file_missing", "env_file_not_regular", "env_file_owner", "env_file_mode_not_0600",
-    "env_file_too_large", "env_file_not_utf8", "key_missing", "key_export_prefix", "key_duplicate",
+    "env_file_not_regular", "env_file_owner", "env_file_mode_not_0600",
+    "env_file_too_large", "env_file_not_utf8", "key_export_prefix", "key_duplicate",
     "key_quote_invalid", "key_empty", "key_whitespace_or_control",
 })
 PRE_SEND_VERDICTS = {

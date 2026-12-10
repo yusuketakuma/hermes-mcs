@@ -657,7 +657,8 @@ def derived_summaries_signature(summaries):
 
 
 def extraction_input_signature(content, meta, model="") -> str:
-    """Bind adopted content and its contract without retry or observation bookkeeping."""
+    """Bind adopted content and its contract without retry bookkeeping;
+    the ``integrity`` record stays inside the signed input."""
     document = loads_dict(content) if isinstance(content, str) else content
     metadata = loads_dict(meta) if isinstance(meta, str) else meta
     if not isinstance(document, dict) or not isinstance(metadata, dict):

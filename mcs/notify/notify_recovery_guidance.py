@@ -125,12 +125,15 @@ def part_hold_report(ledger) -> dict:
     by_state["pending"][BEYOND_HORIZON] = db.execute(
         "SELECT COUNT(*) FROM notification_render_parts WHERE kind='file_group' "
         "AND state='pending' AND attempt_id IS NULL AND error_code=?", (BEYOND_HORIZON,)).fetchone()[0]
-    spec = db.execute(
-        "SELECT COALESCE(SUM(spec_json IS NOT NULL),0), COALESCE(SUM(spec_published=1),0), "
-        "COALESCE(SUM(EXISTS(SELECT 1 FROM notification_render_parts p WHERE p.delivery_id=r.delivery_id "
+    stored_json = db.execute(
+        "SELECT COUNT(*) FROM notification_renders WHERE spec_json IS NOT NULL").fetchone()[0]
+    published_files = db.execute(
+        "SELECT COUNT(*) FROM notification_renders WHERE spec_published=1").fetchone()[0]
+    kept_for_edit_check = db.execute(
+        "SELECT COUNT(*) FROM notification_renders r WHERE r.spec_published=1 "
+        "AND EXISTS(SELECT 1 FROM notification_render_parts p WHERE p.delivery_id=r.delivery_id "
         "AND r.transport='slack' AND p.kind='attachment_part' AND p.state='unknown' "
-        f"AND p.error_code IN ({','.join('?' * len(PREFLIGHT_ERRORS))}))),0) "
-        "FROM notification_renders r", PREFLIGHT_ERRORS).fetchone()
+        f"AND p.error_code IN ({','.join('?' * len(PREFLIGHT_ERRORS))}))", PREFLIGHT_ERRORS).fetchone()[0]
     return {"parts": by_state, "resolvable": resolvable,
-            "specs": {"stored_json": spec[0], "published_files": spec[1],
-                      "kept_for_edit_check": spec[2]}}
+            "specs": {"stored_json": stored_json, "published_files": published_files,
+                      "kept_for_edit_check": kept_for_edit_check}}

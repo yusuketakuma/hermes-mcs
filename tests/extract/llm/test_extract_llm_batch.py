@@ -221,8 +221,9 @@ def test_batch_default_off_and_zero_disables(tmp_path, monkeypatch):
 
 
 def test_prompt_head_is_byte_stable_and_batch_shares_spec():
-    """_PROMPT_HEAD must stay byte-identical (chunk checkpoints hash
-    it) while _BATCH_HEAD reuses the spec prefix for cache sharing."""
+    """_PROMPT_HEAD feeds chunk-checkpoint hashes, so its composition
+    and key markers are pinned here; _BATCH_HEAD reuses the spec
+    prefix for cache sharing."""
     assert extract_llm._PROMPT_HEAD == (
         extract_llm._PROMPT_SPEC + extract_llm._PROMPT_EXAMPLES)
     assert extract_llm._PROMPT_HEAD.startswith("あなたは在宅医療")

@@ -33,9 +33,9 @@ def test_init_heals_nondict_semantic(monkeypatch, tmp_path):
     assert cfg["signals"] == {"notify": True}
 
 
-def test_init_project_ids_without_mode_narrow_the_key_default(monkeypatch, tmp_path):
-    """--project-ids alone must reach config: with a key and no semantic block
-    the runtime default is every project."""
+def test_init_project_ids_without_mode_narrow_the_default(monkeypatch, tmp_path):
+    """--project-ids alone must reach config: without them, an omitted mode
+    covers every project."""
     import semantic_policy
     _init_env(monkeypatch, tmp_path, {"mcs_login_id": "u1", "notify_target": "local"})
     monkeypatch.setattr(mcs_setup.sys, "argv",
@@ -210,13 +210,13 @@ def test_wizard_defaults_and_gates(monkeypatch, tmp_path):
     assert cfg["notify"] == {"interactive": "off"}
     # signals.notify off -> digest items gated out
     assert "signals" not in cfg
-    # Auto keeps mode/scope unspecified; without a key the effective mode stays off.
+    # Auto keeps mode/scope unspecified; LP6 makes an unspecified install local-first assist.
     assert "semantic" not in cfg
     from semantic_policy import semantic_config
     effective, errors = semantic_config(cfg)
     assert not errors
-    assert effective["mode"] == "off"
-    assert effective["project_ids"] == []
+    assert effective["mode"] == "assist"
+    assert effective["project_ids"] is None
     assert effective["daily_request_budget"] == 10000
 
 

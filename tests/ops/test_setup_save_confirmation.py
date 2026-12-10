@@ -13,8 +13,8 @@ from test_mcs_setup import _init_env
 @pytest.mark.parametrize("answer,expected", [("", False), ("2", False), ("いいえ", False),
                                            ("1", True), ("はい", True)])
 def test_save_requires_explicit_consent(monkeypatch, capsys, answer, expected):
-    cfg = {"runtime_mode": "hermes", "notify_target": "slack:C123", "notify_system_target": "slack:C456",
-           "notify": {"interactive": "slack", "slack": {"profile": "cards", "channel_id": "C789"}},
+    cfg = {"runtime_mode": "hermes", "notify_target": "slack:C12345678", "notify_system_target": "slack:C87654321",
+           "notify": {"interactive": "slack", "slack": {"profile": "cards", "channel_id": "C11111111"}},
            "daily_digest": {"enabled": True, "include_names": False},
            "semantic": {"mode": "shadow", "project_ids": [101]},
            "unrelated_secret": "synthetic-secret-must-not-print"}
@@ -22,7 +22,7 @@ def test_save_requires_explicit_consent(monkeypatch, capsys, answer, expected):
     monkeypatch.setattr("builtins.input", lambda prompt: answer)
     assert setup_wizard.confirm_save(cfg, plugin_profile="serving-profile") is expected
     output = capsys.readouterr().out
-    for value in ("slack:C123", "slack:C456", "cards", "C789", "serving-profile", "Jev", "101",
+    for value in ("slack:C12345678", "slack:C87654321", "cards", "C11111111", "serving-profile", "Jev", "101",
                   "Keychain", ".env", "患者名", "投稿本文", "添付", "既読", "スタンプ", "空欄"):
         assert value in output
     assert "synthetic-secret-must-not-print" not in output
@@ -38,6 +38,19 @@ def test_profile_unknown_is_distinct_from_explicit_default(monkeypatch, capsys, 
     assert "Hermesへの接続設定・認証情報の保存先: " + label in capsys.readouterr().out
 
 
+def test_slack_summary_without_system_target_shows_no_operational_target(monkeypatch, capsys):
+    import environment_diagnostics
+    cfg = {"notify_target": "discord:123456789012345678",
+           "periodic_summary": {"enabled": True, "target": "slack:C12345678"}}
+    monkeypatch.setattr("builtins.input", lambda prompt: "2")
+    setup_wizard.confirm_save(cfg, plugin_profile=None)
+    assert "動作状況・エラー通知先: なし" in capsys.readouterr().out
+    assert any("運用通知は送られません" in warning
+               for warning in environment_diagnostics.system_alert_target_warnings(cfg))
+    assert environment_diagnostics.system_alert_target_warnings(
+        {**cfg, "notify_system_target": "slack:C87654321"}) == []
+
+
 def test_disabled_features_and_stamp_conditions_are_not_invented(monkeypatch, capsys):
     cfg = {"runtime_mode": "standalone", "notify_target": "slack:C123",
            "notify": {"interactive": "off"}, "drug_info_watch": False,
@@ -45,9 +58,9 @@ def test_disabled_features_and_stamp_conditions_are_not_invented(monkeypatch, ca
     monkeypatch.setattr("builtins.input", lambda prompt: "2")
     setup_wizard.confirm_save(cfg, plugin_profile="unused")
     output = capsys.readouterr().out
-    # 意味解析の summary/loop は未設定でも assist が既定（e407e2eac）。Jev の表示は
-    # 無効ではなく、許可条件がそろった場合の条件付き送信として示される
-    for value in ("朝のまとめ通知: 無効", "外部Jev追加解析: 対象プロジェクト 全対象", "機能ごとの許可条件がそろった場合にJev APIへ送ります", "定期的な薬情報更新確認: 無効",
+    # 意味解析の summary/loop は未設定でも assist が既定。Jev のキーがない
+    # 新規導入でもローカル解析は有効で、外部Jevは未導入と正直に示す。
+    for value in ("朝のまとめ通知: 無効", "意味解析: 対象プロジェクト 全対象", "外部Jev追加解析: 未導入", "意味解析はこのMacで継続します", "定期的な薬情報更新確認: 無効",
                   "MCSスタンプ送信: 現在の設定では無効", "独立接続"):
         assert value in output
     assert "Hermesへの接続設定" not in output
@@ -77,7 +90,7 @@ def test_jev_display_includes_qc_only_mode_and_budget(monkeypatch, capsys, budge
     cfg = {"notify_target": "slack:C123", "semantic": {
         "mode": "assist", "extract_qc": "annotate", "daily_request_budget": budget, "project_ids": [101]}}
     monkeypatch.setattr("builtins.input", lambda prompt: "2")
-    setup_wizard.confirm_save(cfg, plugin_profile=None)
+    setup_wizard.confirm_save(cfg, plugin_profile=None, key_presence={"jev": True})
     assert expected in capsys.readouterr().out
 
 
@@ -90,7 +103,7 @@ def test_jev_display_stays_disabled_when_semantic_mode_is_off(monkeypatch, capsy
 
 
 @pytest.mark.parametrize("block,daily,monthly", [
-    ({}, "80 USD", "350 USD"),
+    ({}, "40 USD", "360 USD"),
     ({"mode": "off", "daily_cost_limit_usd": 0, "monthly_cost_limit_usd": 2}, "0 USD", "2 USD"),
     ({"daily_cost_limit_usd": None, "monthly_cost_limit_usd": None}, "上限なし", "上限なし"),
 ])
@@ -102,7 +115,7 @@ def test_save_confirmation_shows_effective_provider_defaults_without_pinning(mon
                                      key_presence={"jev": True, "anthropic": True}) is False
     output = capsys.readouterr().out
     assert f"外部AI合計費用上限: 1日 {daily} / 1か月 {monthly}" in output
-    assert "Jev設定: mode=assist" in output and "1日の要求上限 10000" in output
+    assert "Jev設定: mode=assist" in output and "1日の外部Jev要求上限 10000" in output
     assert cfg == before
 
 

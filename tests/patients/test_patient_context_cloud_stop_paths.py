@@ -539,12 +539,21 @@ def test_latched_circuit_goes_local_even_with_cloud_work(runtime, real_cloud, mo
 
 
 @pytest.mark.parametrize('code', ['key_missing', 'env_file_missing', 'env_file_mode_not_0600'])
-def test_missing_key_with_partial_cloud_cursor_holds(runtime, real_cloud, monkeypatch, code):
+def test_missing_key_with_partial_cloud_cursor_ends_or_holds(runtime, real_cloud, monkeypatch, code):
     ledger, clock, local_calls = runtime
     cfg, _ = real_cloud
     sent = _partial_cloud_scan(runtime, cfg, monkeypatch)
-    paid, scans = _usage(ledger), _scan_rows(ledger)
+    paid_rows, scans = _usage(ledger), _scan_rows(ledger)
+    paid = _reservations(ledger, 'scan:1')
     _key_problem(monkeypatch, code)
+    if code in ('key_missing', 'env_file_missing'):
+        # LP4: permanent key absence is a definitive stop. The scan continues
+        # locally and the paid request is receipted as replaced, not silently erased.
+        outcome = step(runtime, cfg=cfg)
+        assert outcome['status'] == 'progressed', outcome
+        assert _local_sources(local_calls) and len(sent) == 1
+        assert sorted(_dispositions(ledger)) == sorted((rid, 'superseded_local') for rid in paid)
+        return
     for _ in range(4):
         outcome = step(runtime, cfg=cfg)
         assert (outcome['status'], outcome['reason']) == ('deferred', 'patient_context_cloud_not_sent'), outcome
@@ -552,7 +561,7 @@ def test_missing_key_with_partial_cloud_cursor_holds(runtime, real_cloud, monkey
         clock.wall += 61
         clock.mono += 61
     assert not local_calls and len(sent) == 1
-    assert _usage(ledger) == paid and _scan_rows(ledger) == scans and not _dispositions(ledger)
+    assert _usage(ledger) == paid_rows and _scan_rows(ledger) == scans and not _dispositions(ledger)
 
 
 def _progress(ledger, pid=1):

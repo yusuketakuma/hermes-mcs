@@ -1,5 +1,4 @@
-"""Candidate identity covers cloud interpretation code and the send contract, never mode, keys or scope."""
-import json
+"""Candidate identity covers cloud interpretation code, never the cloud send contract, mode, keys or scope."""
 
 import pytest
 
@@ -7,7 +6,6 @@ import cloud_policy
 import mcs_util
 import semantic_candidate as candidate
 from candidate_testkit import approved_config
-from test_cloud_response_recovery import legacy_cloud_routes
 
 
 def test_cloud_sources_cover_client_methods_and_real_modules():
@@ -28,16 +26,7 @@ def test_candidate_source_witness_includes_immutable_price_snapshot(monkeypatch)
     assert candidate._sources()["openai_client"] != before
 
 
-def test_explicit_off_and_dry_run_never_read_credentials(monkeypatch):
-    monkeypatch.setattr(cloud_policy, "provider_key",
-                        lambda *_args, **_kwargs: pytest.fail("inactive route read credentials"))
-    for mode in ("off", "dry_run"):
-        for provider in ("auto", "anthropic", "openai"):
-            assert candidate._cloud_contract({"cloud_llm": {
-                "mode": mode, "project_ids": [1], "provider": provider}}) is None
-
-
-# Declares the semantic cloud contract (an explicit null keeps it) without opening a send window.
+# Declares a semantic cloud route without opening a send window.
 PLANNED = {"project_ids": [1], "semantic_backlog_until": None}
 
 
@@ -45,37 +34,24 @@ def _forbid_keys_and_review(monkeypatch):
     import external_transfer
 
     def forbidden(*_args, **_kwargs):
-        pytest.fail("the candidate contract read a key or the facility review")
+        pytest.fail("the candidate fingerprint read a key or the facility review")
     for name in ("provider_key", "api_key", "selected_key", "resolve_settings", "resolve_selection"):
         monkeypatch.setattr(cloud_policy, name, forbidden)
     monkeypatch.setattr(external_transfer, "status", forbidden)
 
 
 @pytest.mark.parametrize("provider", ["auto", "anthropic", "openai"])
-def test_mode_scope_and_caps_never_change_the_contract_or_read_keys(monkeypatch, provider):
+def test_cloud_mode_scope_caps_and_send_windows_never_change_the_fingerprint(monkeypatch, provider):
     _forbid_keys_and_review(monkeypatch)
-    omitted = candidate._cloud_contract({"cloud_llm": {**PLANNED, "provider": provider}})
-    assert omitted and all(pin.keys() == {"backlog", "quality_repair"} for _name, pin in omitted)
-    for mode in ("off", "dry_run", "shadow", "on"):
-        block = {**PLANNED, "provider": provider, "mode": mode}
-        assert candidate._cloud_contract({"cloud_llm": block}) == omitted
-        for change in ({"project_ids": [2]}, {"exclude_project_ids": [1]},
-                       {"daily_cost_limit_usd": None, "monthly_cost_limit_usd": None}):
-            assert candidate._cloud_contract({"cloud_llm": {**block, **change}}) == omitted
-
-
-@pytest.mark.parametrize("mode", [None, "off", "dry_run", "shadow", "on"])
-def test_fingerprint_is_the_same_for_every_mode_with_or_without_a_key(monkeypatch, mode):
-    key = [None]
-    monkeypatch.setattr(cloud_policy, "provider_key", lambda *_a, **_kw: key[0])
-    base = {**PLANNED, "provider": "openai", "model": "gpt-6-luna"}
-    expected = candidate.candidate_fingerprint({"cloud_llm": base})   # mode left out, no key
-    cfg = {"cloud_llm": base if mode is None else {**base, "mode": mode}}
-    assert candidate._cloud_contract(cfg) is not None
-    assert candidate.candidate_fingerprint(cfg) == expected
-    key[0] = "synthetic-key"
-    assert candidate.candidate_fingerprint(cfg) == expected
-    assert "synthetic-key" not in json.dumps(candidate._cloud_contract(cfg))
+    expected = candidate.candidate_fingerprint({})
+    for mode in (None, "off", "dry_run", "shadow", "on"):
+        block = {**PLANNED, "provider": provider}
+        if mode is not None:
+            block["mode"] = mode
+        for change in ({}, {"project_ids": [2]}, {"exclude_project_ids": [1]},
+                       {"daily_cost_limit_usd": None, "monthly_cost_limit_usd": None},
+                       {"semantic_backlog_until": "2999-01-01T00:00:00+09:00"}):
+            assert candidate.candidate_fingerprint({"cloud_llm": {**block, **change}}) == expected
 
 
 @pytest.mark.parametrize("change", [
@@ -84,15 +60,15 @@ def test_fingerprint_is_the_same_for_every_mode_with_or_without_a_key(monkeypatc
     {"profiles": {"backlog": "sol-high"}},
     {"provider": "anthropic", "model": "claude-haiku-5-5"},
 ])
-def test_a_changed_model_profile_or_provider_changes_the_fingerprint(monkeypatch, change):
-    monkeypatch.setattr(cloud_policy, "provider_key", lambda *_a, **_kw: "synthetic-key")
+def test_a_changed_cloud_model_profile_or_provider_does_not_change_the_fingerprint(monkeypatch, change):
+    _forbid_keys_and_review(monkeypatch)
     base = {**PLANNED, "mode": "on", "provider": "openai", "model": "gpt-6-luna"}
     before = candidate.candidate_fingerprint({"cloud_llm": base})
     for mode in ("on", "off"):
-        assert candidate.candidate_fingerprint({"cloud_llm": {**base, **change, "mode": mode}}) != before
+        assert candidate.candidate_fingerprint({"cloud_llm": {**base, **change, "mode": mode}}) == before
 
 
-def test_canonical_approval_survives_mode_and_key_changes_but_not_a_model_change(tmp_path, monkeypatch):
+def test_canonical_approval_survives_cloud_mode_key_and_contract_changes(tmp_path, monkeypatch):
     monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
     key = [None]
     monkeypatch.setattr(cloud_policy, "provider_key", lambda *_a, **_kw: key[0])
@@ -109,35 +85,42 @@ def test_canonical_approval_survives_mode_and_key_changes_but_not_a_model_change
         cfg["cloud_llm"]["mode"] = mode
         assert candidate.promotion_problem(cfg, report) is None
         assert candidate.approval_matches(cfg, report, identity)
-    cfg["cloud_llm"]["model"] = "gpt-6.1-sol"
+    for change in ({"model": "gpt-6.1-sol"},
+                   {"provider_profiles": {"openai": {"quality_repair": "sol-medium"}}},
+                   {"provider": "anthropic", "model": "claude-haiku-5-5"},
+                   {"semantic_backlog_until": "2999-01-01T00:00:00+09:00"}):
+        cfg["cloud_llm"].update(change)
+        assert candidate.promotion_problem(cfg, report) is None
+        assert candidate.approval_matches(cfg, report, identity)
+    cfg["local_llm"] = {"model": "synthetic-changed-local-model"}
     assert candidate.promotion_problem(cfg, report) == "candidate_mismatch"
     assert not candidate.approval_matches(cfg, report, identity)
     assert receipt.read_bytes() == before
 
 
-def test_contract_lists_only_the_providers_that_may_send(monkeypatch):
-    _forbid_keys_and_review(monkeypatch)
+def test_split_provider_key_choice_does_not_revoke_canonical_approval(tmp_path, monkeypatch):
+    """A key changing the selected provider rewrites the split execution view, never the candidate."""
+    import provider_settings
 
-    def providers(**block):
-        return [name for name, _pin in candidate._cloud_contract({"cloud_llm": {**PLANNED, **block}})]
-    assert providers() == ["anthropic", "openai"]
-    assert providers(provider_order=["openai", "anthropic"]) == ["openai", "anthropic"]
-    assert providers(provider="openai") == ["openai"]
-    assert providers(model="gpt-6-luna") == ["openai"]
-
-
-@legacy_cloud_routes()
-def test_semantic_profiles_are_part_of_candidate_contract(monkeypatch):
-    monkeypatch.setattr(cloud_policy, 'provider_key', lambda *_a, **_kw: 'synthetic-key')
-    cfg = {'cloud_llm': {'mode': 'on', 'project_ids': [1], 'provider': 'openai',
-                         'profiles': {'backlog': 'luna-medium', 'quality_repair': 'sol-high'}}}
-    first = dict(candidate._cloud_contract(cfg))
-    assert first['openai']['backlog']['effort'] == 'medium'
-    assert first['openai']['quality_repair']['effort'] == 'high'
-    before = candidate.candidate_fingerprint(cfg)
-    cfg['cloud_llm']['profiles']['quality_repair'] = 'sol-medium'
-    assert candidate.candidate_fingerprint(cfg) != before
-    assert 'synthetic-key' not in json.dumps(candidate._cloud_contract(cfg))
+    monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
+    cfg = approved_config({"semantic": {"mode": "assist", "project_ids": [1],
+                                       "fact_source": "canonical"},
+                           "cloud_llm": {**PLANNED, "mode": "off", "provider": "auto"}})
+    report = cfg["semantic"]["fact_source_evidence"]
+    identity = cfg["semantic"]["fact_source_approval"]
+    owners = {model: name for name, model in cloud_policy.PROVIDERS.items()}
+    providers = {name: {"model": model} for name, model in cloud_policy.PROVIDERS.items()}
+    providers["jev"] = {}
+    views = [
+        provider_settings.execution_view(
+            cfg, providers, selected_provider=selected, model_owners=owners)
+        for selected in ("anthropic", "openai")
+    ]
+    assert views[0]["cloud_llm"]["model"] != views[1]["cloud_llm"]["model"]
+    assert candidate.candidate_fingerprint(views[0]) == candidate.candidate_fingerprint(views[1])
+    for view in views:
+        assert candidate.promotion_problem(view, report) is None
+        assert candidate.approval_matches(view, report, identity)
 
 
 def test_loaded_code_contract_never_reads_credentials_and_does_not_lend_mutable_state(monkeypatch):
@@ -156,26 +139,9 @@ def test_loaded_code_contract_never_reads_credentials_and_does_not_lend_mutable_
     assert captures == [True]
 
 
-@pytest.mark.parametrize('provider', ['auto', 'anthropic', 'openai'])
-@pytest.mark.parametrize('mode', [None, 'off', 'dry_run', 'shadow', 'on'])
-def test_closed_semantic_route_never_resolves_credentials(monkeypatch, provider, mode):
-    def forbidden(*args, **kwargs):
-        pytest.fail('closed semantic route resolved credentials')
-    monkeypatch.setattr(cloud_policy, 'resolve_settings', forbidden)
-    monkeypatch.setattr(cloud_policy, 'provider_key', forbidden)
-    monkeypatch.setattr(cloud_policy, 'selected_key', forbidden)
-    block = {'provider': provider, 'project_ids': [1]}
-    if mode is not None:
-        block['mode'] = mode
-    assert not cloud_policy.send_route('semantic_backlog')
-    assert candidate._cloud_contract({'cloud_llm': block}) is None
-
-
 def test_closed_cloud_settings_do_not_change_local_candidate_or_weaken_approval(tmp_path, monkeypatch):
     monkeypatch.setattr(mcs_util, 'HOME', str(tmp_path))
-    def forbidden(*args, **kwargs):
-        pytest.fail('local candidate resolved cloud credentials')
-    monkeypatch.setattr(cloud_policy, 'resolve_settings', forbidden)
+    _forbid_keys_and_review(monkeypatch)
     cfg = approved_config({'semantic': {'mode': 'assist', 'project_ids': [1],
                                        'fact_source': 'canonical'}})
     report = cfg['semantic']['fact_source_evidence']

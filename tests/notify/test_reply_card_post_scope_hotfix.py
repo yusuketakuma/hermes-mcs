@@ -57,7 +57,7 @@ def test_root_fetch_gap_counts_saved_replies_outside_its_face(led, reported, mis
     _patient(led, 2, name="合成患者B")
     _msg(led, 200, pid=2, parent=100)
     text = _text(led, cards[100])
-    assert "↳ 返信 2件を保存済み" in text
+    assert "↳ 返信 2件保存" in text
     assert "はスレッド内" not in text
     if missing is None:
         assert "返信未取得" not in text
@@ -69,13 +69,13 @@ def test_root_fetch_gap_counts_saved_replies_outside_its_face(led, reported, mis
 def test_saved_count_never_claims_waiting_cards_have_been_delivered(led):
     cards = _post_cards(led)
     assert all(cards[mid]["message_id"] is None for mid in (101, 102))
-    assert "↳ 返信 2件を保存済み" in _text(led, cards[100])
+    assert "↳ 返信 2件保存" in _text(led, cards[100])
     led.db.execute("UPDATE messages SET body_state='deleted' WHERE message_id=102")
     led.db.execute("UPDATE messages SET reply_count=2 WHERE message_id=100")
     # A known deletion is not an uncollected reply; the live saved count omits it.
     text = _text(led, cards[100], waiting=frozenset({101}))
     assert "返信未取得" not in text
-    assert "↳ 返信 1件を保存済み" in text
+    assert "↳ 返信 1件保存" in text
 
 
 def test_reply_face_does_not_repeat_the_root_fetch_gap(led):

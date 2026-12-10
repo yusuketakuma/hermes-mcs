@@ -650,7 +650,8 @@ def refresh_snapshot(db_path: str, *, force: bool = False, dirty: bool = False,
     urgent change (more than appended rows since the success marker, or no
     published copy younger than SNAPSHOT_MAX_AGE_S) or, with or without the
     flag, any change once the last publish is SNAPSHOT_MIN_INTERVAL_S old (a
-    large ledger's tick has no window for its own publish); any other change is
+    ledger whose copy+verify budget eats the window, or any tick that
+    reaches finish late, has no window for its own publish); any other change is
     'deferred'. ``force`` and every
     other caller publish as before."""
     snapshots._reset_status()

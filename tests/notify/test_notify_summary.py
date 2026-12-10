@@ -199,7 +199,7 @@ def test_card_click_opens_scope_modal_then_answers_in_card_dialect(led):
         "SELECT receipt_json FROM command_receipts")]
     assert stored and not any("parts" in s or "text" in s for s in stored)
     bad = _click(led, spec, "digest", {"query": "days:99"})
-    assert "絞込みを解釈できません" in bad["text"]
+    assert "絞込み不明" in bad["text"]
 
 
 def test_daily_scope_is_validated_in_setup():

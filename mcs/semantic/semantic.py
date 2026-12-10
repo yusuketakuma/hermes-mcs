@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
-"""MCS semantic layer — Jev-assisted meaning evaluation (Phase J).
+"""MCS semantic layer — Jev-shaped meaning evaluation (Phase J).
 
-Jev is enabled from this MCS dotenv when mode is omitted; explicit modes remain authoritative:
+An omitted mode runs the semantic pipeline locally. The external Jev judge is
+an optional quality check from this MCS dotenv's key, honestly SKIPPED while
+unavailable; `semantic.judge=local` is an opt-in local implementation.
+Explicit modes remain authoritative:
 
 - off:     no job seeding, no drain, no external communication — pending
            state and raw data are preserved untouched (INV-22, AT-053)
@@ -23,10 +26,10 @@ Storage reuses artifacts/fetch_jobs/notify_outbox — no schema change, so
 snapshot readers (mcs_view v5-7 gate) keep working unchanged (AT-065).
 
 Pipeline per durable job (kind='semantic', keyed by thread root):
-  bundle snapshot -> per-target primary propositions (Jev noul)
-  -> conditional med-detail (Jev choice) -> LLM fact candidates
+  bundle snapshot -> per-target primary propositions (noul)
+  -> conditional med-detail (choice) -> LLM fact candidates
   with verified evidence spans -> LLM summary with common Claim
-  schema -> code audit + per-claim Jev support choice + coverage check
+  schema -> code audit + per-claim support choice + coverage check
   -> at most ONE repair -> artifacts persisted in one transaction.
 
 Invariants honored: evaluation never changes ACK eligibility (INV-03),

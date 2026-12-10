@@ -73,7 +73,7 @@ _OTHER_SUBJECT_WORD = re.compile(r'本人以外|ほかの方|他人')
 _UNKNOWN_SUBJECT_WORD = re.compile(r'対象不明|未確認|誰か')
 
 
-def _zone_labels(clarity=False):
+def _zone_labels(clarity=False, concise=False):
     """Every zone's label, in reading order."""
     labels = {_ACTION: '📌', _CONDITIONAL: '⏳', **{key: label for key, label, _ in _CHANGE_ZONES},
               **dict(_ASIDE_ZONES)}
@@ -81,6 +81,8 @@ def _zone_labels(clarity=False):
         # ⚠ already means the card's whole state in its heading; the check section gets
         # the inspect mark instead, so one mark never carries both meanings.
         labels['unverified'] = _CLARITY_UNVERIFIED_LABEL
+    if concise:
+        labels.update({'services': '📅 予定/記録', 'others': '👪 家族・他者', 'unverified': '🔎 要確認'})
     return labels
 
 
@@ -272,7 +274,7 @@ def _filtered_point_headline(headline, zones, point_items=None):
     return ([_POINT_HEADING + _POINT_SEPARATOR.join(kept)] if kept else []) + list(headline[1:])
 
 
-def _consolidate_label_only_events(items, zone):
+def _consolidate_label_only_events(items, zone, concise=False):
     """Order content rows, status-marked bare event rows, then one aggregate.
 
     Returns ``(visible_items, hidden_detail_count)``; one slot is reserved for
@@ -299,7 +301,8 @@ def _consolidate_label_only_events(items, zone):
     if count == 1:
         aggregate = label_only[0]
     else:
-        text = f"ほか: {'・'.join(sorted(labels))}の記載 {count}件"
+        text = (f"ほか: {'・'.join(sorted(labels))} {count}件" if concise
+                else f"ほか: {'・'.join(sorted(labels))}の記載 {count}件")
         aggregate = ((text, False), tuple(rows))
     visible_details = detailed + marked
     detail_cap = ASIDE_CAP - 1 if len(visible_details) + 1 > ASIDE_CAP else len(visible_details)
@@ -307,7 +310,7 @@ def _consolidate_label_only_events(items, zone):
     return visible, len(visible_details) - detail_cap
 
 
-def tiers(frame, carried=None, clarity=False):
+def tiers(frame, carried=None, clarity=False, concise=False):
     """Sort the frame's rows into zones; rows that read the same in a zone are one item.
 
     ``carried`` maps a zone to detail lines the frame cannot represent; they close that zone unchanged."""
@@ -336,7 +339,7 @@ def tiers(frame, carried=None, clarity=False):
     shown = {(_field_text(row), row.subject) for zone, items in placed.items() if zone != 'unverified'
              for found in items.values() for row in found}
     zones = []
-    labels = _zone_labels(clarity)
+    labels = _zone_labels(clarity, concise)
     for key in labels:
         items = placed.get(key, {})
         if key == 'unverified':
@@ -359,10 +362,12 @@ def tiers(frame, carried=None, clarity=False):
         ordered = list(items.items())
         hidden_details = 0
         if clarity and key in ('unverified', 'others'):
-            ordered, hidden_details = _consolidate_label_only_events(ordered, key)
+            ordered, hidden_details = _consolidate_label_only_events(ordered, key, concise)
         listed = ordered[:ASIDE_CAP] if capped else ordered
         zones.append(TierZone(key, label, tuple(
-            TierItem(text + (_SUBJECT_MARK if unknown and not unnamed else ''), tuple(found),
+            TierItem((text.replace('(対象:未確認)', '(対象不明)').replace('(対象:家族)', '(家族)')
+                      .replace('(対象:本人以外)', '(本人以外)') if concise else text)
+                     + (('(対象不明)' if concise else _SUBJECT_MARK) if unknown and not unnamed else ''), tuple(found),
                      inline=(found[0].kind in _INLINE_KINDS and len(text) <= _INLINE_MAX
                              and not text.startswith('ほか: ')
                              and not (clarity and key in ('unverified', 'others') and _label_only_event(found, key))))
@@ -395,13 +400,13 @@ def zone_lines(zones, clarity=False):
 
 
 def render_tiered(frame, headline=(), *, carried=None, max_chars=None, max_bytes=None, clarity=False, point_items=None,
-                  point_headline=True):
+                  point_headline=True, concise=False):
     """``(lines, zones)`` of the tiered summary: the headline, then the zones' lines.
 
     Returns the frame's legacy lines and no zones when it holds no rows or a line exceeds the budget."""
     if not frame.fits or not frame.groups:
         return list(frame.legacy_lines), ()
-    zones = tiers(frame, carried, clarity)
+    zones = tiers(frame, carried, clarity, concise)
     if clarity and point_headline:
         headline = _filtered_point_headline(headline, zones, point_items)
     lines = [*headline, *zone_lines(zones, clarity)]

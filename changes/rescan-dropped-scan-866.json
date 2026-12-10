@@ -1,0 +1,20 @@
+{
+  "category": "added",
+  "title": "一部の項目を捨てて完了した原文走査を、試し直しの合図が変わったとき自動で作り直す",
+  "summary": "患者コンテキストの原文走査で、検査に落ちて捨てた項目がある完了済みの走査は、走査契約・再試行世代・ローカルモデルのいずれかが変わると、通常より低い優先度で自動的に作り直されます。作り直し中や失敗中は現在使える走査をそのまま使い、監査を通り捨てた項目数が現在より減った作り直しだけを新しい走査に入れ替えます。入れ替えなかった作り直しは、その作り直しの合図が変わるまで繰り返しません。",
+  "upgrade": "患者コンテキストを処理する常駐処理（Hermes の gateway、または standalone の抽出 worker）の再起動後に有効になります。設定変更や追加操作は不要です。既存の走査と概況は残り、入れ替わる場合も古い行は履歴として残ります。今回変更した patient_context_refresh 系と patient_context_artifacts.py は semantic_candidate._MODULES の対象なので候補指紋が変わります。semantic.fact_source が shadow または canonical の環境では、保存済み semantic 結果と品質確認承認の再確認が必要です。legacy では不要です。",
+  "details": [
+    "作り直しの途中の行は専用の artifact kind に置き、通常の走査選択・監査・概況生成からは見えません。完了して引用検査と必要な品質確認を通り、捨てた項目数が現在の走査より厳密に減った場合だけ、1つのトランザクションで新しい通常行へ昇格します。",
+    "昇格では古い active の走査とチャンクを物理削除せず invalidated の履歴として残し、隠し行のチャンク内容・unit_key・chunk_key を保ったまま通常行へ写します。品質確認の PASS レシートが同じ入力に対応付く形を維持します。",
+    "作り直しは失敗走査の再試行と未走査の原文より低い優先度です。患者をまたいだ選択では、通常作業のある患者を先に選び、通常作業がない場合だけ作り直し専用の患者へ戻ります。",
+    "クラウド履歴のある入力では、作り直しにも通常走査と同じ unit_key を使います。昇格前のローカル実行は active が参照する有料レシートを supersede せず、同じ有料入力を再送しない既存の保護をそのまま通ります。"
+  ],
+  "refs": [
+    "#866",
+    "mcs/patients/patient_context_refresh_state.py",
+    "mcs/patients/patient_context_refresh_sources.py",
+    "mcs/patients/patient_context_refresh_readiness.py",
+    "mcs/patients/patient_context_refresh_work.py",
+    "mcs/patients/patient_context_refresh_save.py"
+  ]
+}

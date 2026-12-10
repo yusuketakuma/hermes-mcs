@@ -1914,20 +1914,369 @@ def _mark_latest_scan_dropped(led, *, old_generation=True):
     return row['artifact_id']
 
 
+def _rescan_docs(led, kind):
+    return [(row['artifact_id'], json.loads(row['content']), json.loads(row['meta'] or '{}'))
+            for row in led.db.execute('SELECT artifact_id,content,meta FROM artifacts WHERE kind=? AND project_id=1 ORDER BY artifact_id', (kind,))]
+
+
+def _scan_artifacts(led):
+    return _rescan_docs(led, patient_context_refresh_state.SCAN)
+
+
+def _advance_scan_clock(runtime):
+    import patient_context_quota as quota
+    clock = runtime[1]
+    clock.wall += quota.INTERVAL
+    clock.mono += quota.INTERVAL
+
+
+def _rescan_completed(runtime, led):
+    for _ in range(10):
+        step(runtime)
+        rows = _rescan_docs(led, patient_context_refresh_state.SCAN_RESCAN)
+        if any(doc.get('rescan_state') == 'complete' and not meta.get('invalidated') for _, doc, meta in rows):
+            return
+    pytest.fail('the dropped scan was not rescanned')
+
+
 def test_dropped_completed_scan_uses_passed_facts_and_counts_unreflected(runtime, monkeypatch):
     led, _, _ = runtime
     seed(led)
     finish(runtime)
     _mark_latest_scan_dropped(led, old_generation=False)
-    monkeypatch.setattr(context_refresh.local_llm, 'resolve', lambda cfg: ('http://invalid.test', 'synthetic-next'))
-    import patient_context_quota as quota
-    clock = runtime[1]
-    clock.wall += quota.INTERVAL
-    clock.mono += quota.INTERVAL
+    # An unchanged retry signal keeps the completed scan's passed facts usable and starts no rescan.
+    _advance_scan_clock(runtime)
     finish(runtime)
     view = patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
     assert view is not None and view['facts']
     assert view['coverage']['unreflected'] == 1 and view['coverage']['partial']
+    assert not _rescan_docs(led, patient_context_refresh_state.SCAN_RESCAN)
+
+
+def test_dropped_completed_scan_rescans_and_promotes_only_when_retry_signal_changes(runtime, monkeypatch):
+    led, _, _ = runtime
+    seed(led)
+    finish(runtime)
+    original_id = _mark_latest_scan_dropped(led, old_generation=False)
+    monkeypatch.setattr(context_refresh.local_llm, 'resolve', lambda cfg: ('http://invalid.test', 'synthetic-next'))
+    _advance_scan_clock(runtime)
+    finish(runtime)
+    hidden = _rescan_docs(led, patient_context_refresh_state.SCAN_RESCAN)
+    assert any(doc.get('rescan_state') == 'promoted' for _, doc, _ in hidden)
+    scans = _scan_artifacts(led)
+    assert len(scans) == 2
+    assert scans[0][0] == original_id and scans[0][2].get('invalidated') is True
+    assert scans[1][2].get('invalidated') is not True
+    assert 'dropped' not in scans[1][1]
+    hidden_scan = next(meta for _, doc, meta in hidden if doc.get('rescan_state') == 'promoted')
+    assert scans[1][2]['backend_slot'] == hidden_scan['backend_slot']
+    hidden_chunks = _rescan_docs(led, patient_context_refresh_state.CHUNK_RESCAN)
+    active_chunks = _rescan_docs(led, patient_context_refresh_state.CHUNK)
+    live_active_chunks = [(doc, meta) for _, doc, meta in active_chunks if meta.get('invalidated') is not True]
+    assert {meta['unit_key'] for _, _, meta in hidden_chunks} == {meta['unit_key'] for _, meta in live_active_chunks}
+    assert len(hidden_chunks) == len(live_active_chunks)
+    for (_, hidden_doc, hidden_meta), (active_doc, active_meta) in zip(hidden_chunks, live_active_chunks):
+        assert hidden_doc == active_doc and hidden_meta['chunk_key'] == active_meta['chunk_key']
+    assert all('rescan_signal_key' not in meta for _, _, meta in active_chunks)
+    view = patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
+    assert view is not None and view['facts']
+    assert view['coverage']['unreflected'] == 0 and not view['coverage']['partial']
+
+
+def test_retry_generation_increase_starts_dropped_scan_rescan(runtime, monkeypatch):
+    led, _, _ = runtime
+    seed(led)
+    finish(runtime)
+    _mark_latest_scan_dropped(led, old_generation=False)
+    monkeypatch.setattr(patient_context_refresh_state, 'RETRY_GENERATION',
+                        patient_context_refresh_state.RETRY_GENERATION + 1)
+    _advance_scan_clock(runtime)
+    finish(runtime)
+    hidden = _rescan_docs(led, patient_context_refresh_state.SCAN_RESCAN)
+    assert any(doc.get('rescan_state') == 'promoted' for _, doc, _ in hidden)
+
+
+def test_active_overview_stays_usable_while_a_dropped_scan_is_rescanned(runtime, monkeypatch):
+    led, _, _ = runtime
+    seed(led, body='生活環境: 合成の居住記録。' + '合成の長い記録。' * 400)
+    finish(runtime)
+    original_id = _mark_latest_scan_dropped(led, old_generation=False)
+    _advance_scan_clock(runtime)
+    finish(runtime)   # settle the overview changed by the marker before the retry signal changes
+    monkeypatch.setattr(context_refresh.local_llm, 'resolve', lambda cfg: ('http://invalid.test', 'synthetic-next'))
+    scan_sig_before = patient_context_refresh_state._scan_sig(led.db, 1)
+    _advance_scan_clock(runtime)
+    assert step(runtime)['lane'] == 'A'   # rebuild the overview itself under the changed local model first
+    led.db.execute("INSERT OR REPLACE INTO fetch_jobs(kind,project_id,message_id,payload,state) "
+                   "VALUES('semantic_sched',0,0,?,'done')", (json.dumps({'analysis_epoch': 7}),))
+    led.db.commit()
+    for _ in range(4):
+        step(runtime)
+        if any(doc.get('rescan_state') == 'scanning' and not meta.get('invalidated')
+               for _, doc, meta in _rescan_docs(led, patient_context_refresh_state.SCAN_RESCAN)):
+            break
+    else:
+        pytest.fail('the multi-chunk rescan did not expose an in-progress hidden checkpoint')
+    assert patient_context_refresh_state._scan_sig(led.db, 1) == scan_sig_before
+    scan = next(doc for artifact_id, doc, _ in _scan_artifacts(led) if artifact_id == original_id)
+    assert scan['dropped'] == {'unsupported': 1, 'invalid': 0}
+    view = patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
+    assert view is not None and view['facts']
+    assert view['coverage']['unreflected'] == 1 and view['coverage']['partial']
+    _rescan_completed(runtime, led)
+    assert patient_context_refresh_state._scan_sig(led.db, 1) == scan_sig_before
+    epoch = led.db.execute("SELECT payload FROM fetch_jobs WHERE kind='semantic_sched' AND project_id=0").fetchone()[0]
+    assert json.loads(epoch)['analysis_epoch'] == 7
+    scan = next(doc for artifact_id, doc, _ in _scan_artifacts(led) if artifact_id == original_id)
+    assert scan['dropped'] == {'unsupported': 1, 'invalid': 0}
+    view = patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
+    assert view is not None and view['facts']
+    assert view['coverage']['unreflected'] == 1 and view['coverage']['partial']
+
+
+def test_quality_checked_rescan_promotion_counts_exact_adoption_writes(runtime, monkeypatch):
+    led, _, _ = runtime
+    seed(led)
+    finish(runtime)
+    _mark_latest_scan_dropped(led, old_generation=False)
+    monkeypatch.setattr(context_refresh.local_llm, 'resolve', lambda cfg: ('http://invalid.test', 'synthetic-next'))
+    import semantic_runtime
+    monkeypatch.setattr(patient_context_quality_receipts, '_has_prior_quality_failure', lambda *a, **k: True)
+    monkeypatch.setattr(patient_context_quality_receipts, '_quality_pass_present', lambda *a, **k: True)
+    monkeypatch.setattr(patient_context_quality_receipts, '_quality_mark_pass', lambda *a, **k: True)
+    monkeypatch.setattr(patient_context_quality_receipts, '_quality_passed', lambda *a, **k: True)
+    monkeypatch.setattr(patient_context_quality_receipts, '_quality_pass_content', lambda *a, **k: {})
+    monkeypatch.setattr(semantic_runtime, 'patient_source_pass_verified', lambda *a, **k: True)
+    _advance_scan_clock(runtime)
+    finish(runtime)
+    hidden = _rescan_docs(led, patient_context_refresh_state.SCAN_RESCAN)
+    assert any(doc.get('rescan_state') == 'promoted' for _, doc, _ in hidden)
+    scans = _scan_artifacts(led)
+    assert len(scans) == 2 and scans[-1][1].get('audited') is True
+    assert scans[-1][1].get('source_quality_audit_key')
+
+
+def test_quality_skipped_rescan_is_held_and_not_promoted(runtime, monkeypatch):
+    led, _, _ = runtime
+    seed(led)
+    finish(runtime)
+    original_id = _mark_latest_scan_dropped(led, old_generation=False)
+    monkeypatch.setattr(context_refresh.local_llm, 'resolve', lambda cfg: ('http://invalid.test', 'synthetic-next'))
+    import semantic_runtime
+    monkeypatch.setattr(patient_context_quality_receipts, '_has_prior_quality_failure', lambda *a, **k: True)
+    monkeypatch.setattr(patient_context_quality_receipts, '_quality_pass_present', lambda *a, **k: True)
+    monkeypatch.setattr(patient_context_quality_receipts, '_quality_mark_pass', lambda *a, **k: True)
+    monkeypatch.setattr(patient_context_quality_receipts, '_quality_passed', lambda *a, **k: True)
+    monkeypatch.setattr(patient_context_quality_receipts, '_quality_pass_content', lambda *a, **k: {})
+    monkeypatch.setattr(patient_context_quality_receipts, '_quality_skip_receipt', lambda *a, **k: {'skipped': True})
+    monkeypatch.setattr(semantic_runtime, 'patient_source_pass_verified', lambda *a, **k: True)
+    original_step = patient_context_quality_controller._quality_step
+    def skipped_step(*args, **kwargs):
+        status, identity = original_step(*args, **kwargs)
+        assert status == 'passed' and identity is not None
+        return 'skipped', identity
+    monkeypatch.setattr(patient_context_quality_controller, '_quality_step', skipped_step)
+    _advance_scan_clock(runtime)
+    finish(runtime)
+    hidden = _rescan_docs(led, patient_context_refresh_state.SCAN_RESCAN)
+    assert any(doc.get('rescan_state') == 'held' and doc.get('source_quality_state') == 'skipped'
+               for _, doc, meta in hidden if not meta.get('invalidated'))
+    scans = _scan_artifacts(led)
+    assert len(scans) == 1 and scans[0][0] == original_id
+
+
+def test_failed_rescan_keeps_the_active_overview_usable(runtime, monkeypatch):
+    led, _, _ = runtime
+    seed(led)
+    finish(runtime)
+    original_id = _mark_latest_scan_dropped(led, old_generation=False)
+    monkeypatch.setattr(context_refresh.local_llm, 'resolve', lambda cfg: ('http://invalid.test', 'synthetic-next'))
+    original = context_refresh.local_llm.admitted_chat
+    failed = []
+    def fail_rescan(*args, **kwargs):
+        payload = json.loads(args[1])
+        if 'source' in payload and not failed:
+            failed.append(True)
+            raise TimeoutError('synthetic rescan failure')
+        return original(*args, **kwargs)
+    monkeypatch.setattr(context_refresh.local_llm, 'admitted_chat', fail_rescan)
+    _advance_scan_clock(runtime)
+    for _ in range(10):
+        step(runtime)
+        if any(doc.get('rescan_state') == 'failed' for _, doc, meta in _rescan_docs(led, patient_context_refresh_state.SCAN_RESCAN)
+               if not meta.get('invalidated')):
+            break
+    else:
+        pytest.fail('the rescan failure was not recorded')
+    scan = next(doc for artifact_id, doc, _ in _scan_artifacts(led) if artifact_id == original_id)
+    assert scan['dropped'] == {'unsupported': 1, 'invalid': 0}
+    view = patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
+    assert view is not None and view['facts']
+    assert view['coverage']['unreflected'] == 1 and view['coverage']['partial']
+
+
+def test_equal_dropped_rescan_is_not_promoted_and_does_not_repeat(runtime, monkeypatch):
+    led, _, _ = runtime
+    seed(led)
+    finish(runtime)
+    original_id = _mark_latest_scan_dropped(led, old_generation=False)
+    model = {'name': 'synthetic-next'}
+    monkeypatch.setattr(context_refresh.local_llm, 'resolve', lambda cfg: ('http://invalid.test', model['name']))
+    import semantic_runtime
+    monkeypatch.setattr(patient_context_quality_receipts, '_has_prior_quality_failure', lambda *a, **k: True)
+    monkeypatch.setattr(patient_context_quality_receipts, '_quality_pass_present', lambda *a, **k: True)
+    monkeypatch.setattr(patient_context_quality_receipts, '_quality_mark_pass', lambda *a, **k: True)
+    monkeypatch.setattr(patient_context_quality_receipts, '_quality_passed', lambda *a, **k: True)
+    monkeypatch.setattr(patient_context_quality_receipts, '_quality_pass_content', lambda *a, **k: {})
+    monkeypatch.setattr(semantic_runtime, 'patient_source_pass_verified', lambda *a, **k: True)
+    _advance_scan_clock(runtime)
+    _rescan_completed(runtime, led)
+    row = next(row for row in led.db.execute(
+        'SELECT artifact_id,content FROM artifacts WHERE kind=? AND project_id=1 ORDER BY artifact_id DESC LIMIT 1',
+        (patient_context_refresh_state.SCAN_RESCAN,)))
+    doc = json.loads(row['content'])
+    doc['dropped'] = {'unsupported': 1, 'invalid': 0}
+    led.db.execute('UPDATE artifacts SET content=? WHERE artifact_id=?', (json.dumps(doc), row['artifact_id']))
+    led.db.commit()
+    finish(runtime)
+    hidden = _rescan_docs(led, patient_context_refresh_state.SCAN_RESCAN)
+    assert any(doc.get('rescan_state') == 'not_promoted' for _, doc, _ in hidden)
+    scans = _scan_artifacts(led)
+    assert len(scans) == 1 and scans[0][0] == original_id
+    assert scans[0][1]['dropped'] == {'unsupported': 1, 'invalid': 0}
+    hidden_count = len(hidden)
+    result = step(runtime)
+    assert result['status'] != 'progressed' or result.get('lane') != 'B' or not result.get('rescan')
+    assert len(_rescan_docs(led, patient_context_refresh_state.SCAN_RESCAN)) == hidden_count
+    model['name'] = 'synthetic-next-2'
+    _advance_scan_clock(runtime)
+    finish(runtime)
+    hidden = _rescan_docs(led, patient_context_refresh_state.SCAN_RESCAN)
+    assert any(doc.get('rescan_state') == 'promoted' for _, doc, _ in hidden)
+    assert len(_scan_artifacts(led)) == 2
+
+
+def test_second_rescan_invalidates_but_never_deletes_adopted_scan_history(runtime, monkeypatch):
+    led, _, _ = runtime
+    seed(led)
+    finish(runtime)
+    first_id = _mark_latest_scan_dropped(led, old_generation=False)
+    model = {'name': 'synthetic-next'}
+    monkeypatch.setattr(context_refresh.local_llm, 'resolve', lambda cfg: ('http://invalid.test', model['name']))
+    _advance_scan_clock(runtime)
+    finish(runtime)
+    second_id = _mark_latest_scan_dropped(led, old_generation=False)
+    assert second_id != first_id
+    model['name'] = 'synthetic-next-2'
+    _advance_scan_clock(runtime)
+    finish(runtime)
+    scans = _scan_artifacts(led)
+    chunks = _rescan_docs(led, patient_context_refresh_state.CHUNK)
+    assert len(scans) == 3 and len(chunks) == 3
+    assert scans[0][0] == first_id and scans[1][0] == second_id and len({row[0] for row in scans}) == 3
+    assert scans[0][2].get('invalidated') is True and scans[1][2].get('invalidated') is True
+    assert scans[-1][2].get('invalidated') is not True and 'dropped' not in scans[-1][1]
+    hidden = _rescan_docs(led, patient_context_refresh_state.SCAN_RESCAN)
+    assert sum(doc.get('rescan_state') == 'promoted' for _, doc, _ in hidden) == 2
+
+
+def test_new_patient_finish_before_fallback_rescan_starts(runtime, monkeypatch):
+    led, _, _ = runtime
+    seed(led, pid=1)
+    finish(runtime)
+    _mark_latest_scan_dropped(led, old_generation=False)
+    monkeypatch.setattr(context_refresh.local_llm, 'resolve', lambda cfg: ('http://invalid.test', 'synthetic-next'))
+    _advance_scan_clock(runtime)
+    assert step(runtime)['lane'] == 'A'   # settle the overview changed by the dropped marker
+    seed(led, mid=2, pid=2, body='生活環境: 合成の二人目の記録。')
+    first_rescan = None
+    for index in range(10):
+        hidden_before = len(_rescan_docs(led, patient_context_refresh_state.SCAN_RESCAN))
+        result = step(runtime)
+        if result.get('rescan'):
+            first_rescan = (index, hidden_before)
+            break
+    assert first_rescan is not None
+    assert first_rescan[0] >= 3 and first_rescan[1] == 0
+    assert document(led, patient_context_refresh_state.KIND, pid=2)
+
+
+def test_reopened_failure_is_retried_before_a_dropped_scan_rescan(runtime, monkeypatch):
+    led, _, calls = runtime
+    seed(led, body='生活環境: 合成の成功する記録。')
+    finish(runtime)
+    success_id = _mark_latest_scan_dropped(led)
+    seed(led, 2, body='生活環境: 合成の再試行する記録。')
+    original = context_refresh.local_llm.admitted_chat
+    retry_failed = []
+    def fail_retry_source(*args, **kwargs):
+        payload = json.loads(args[1])
+        if '再試行する' in payload.get('source', '') and not retry_failed:
+            retry_failed.append(True)
+            raise TimeoutError('synthetic retry failure')
+        return original(*args, **kwargs)
+    monkeypatch.setattr(context_refresh.local_llm, 'admitted_chat', fail_retry_source)
+    for _ in range(20):
+        step(runtime)
+        failure_row = led.db.execute(
+            'SELECT content FROM artifacts WHERE kind=? AND project_id=1 '
+            "AND json_extract(meta,'$.source_key')=2 ORDER BY artifact_id DESC LIMIT 1",
+            (patient_context_refresh_state.SCAN,)).fetchone()
+        if failure_row is not None and json.loads(failure_row['content']).get('failure'):
+            break
+    else:
+        pytest.fail('synthetic scan failure was not recorded')
+    monkeypatch.setattr(patient_context_refresh_state, 'RETRY_GENERATION',
+                        patient_context_refresh_state.RETRY_GENERATION + 1)
+    calls.clear()
+    scan_bodies = []
+    for _ in range(30):
+        step(runtime)
+        scan_bodies.extend(payload['source'] for payload in calls if 'source' in payload)
+        if scan_bodies:
+            break
+    assert scan_bodies and '再試行する' in scan_bodies[0]
+    assert '成功する' not in scan_bodies[0]
+    row = led.db.execute('SELECT content FROM artifacts WHERE artifact_id=?', (success_id,)).fetchone()
+    assert json.loads(row['content'])['dropped']['unsupported'] == 1
+
+
+def test_rescan_scan_unit_key_is_unchanged_and_never_supersedes_paid_history(runtime, monkeypatch):
+    led, _, _ = runtime
+    seed(led)
+    finish(runtime)
+    _mark_latest_scan_dropped(led, old_generation=False)
+    monkeypatch.setattr(context_refresh.local_llm, 'resolve', lambda cfg: ('http://invalid.test', 'synthetic-next'))
+    import patient_context_refresh_unit
+    seen = []
+    original = patient_context_refresh_unit._Unit.guard_local_input
+    def spy(self, unit_key, mid, prompt, *, allow, **kwargs):
+        seen.append((unit_key, mid, allow))
+        return original(self, unit_key, mid, prompt, allow=allow, **kwargs)
+    monkeypatch.setattr(patient_context_refresh_unit._Unit, 'guard_local_input', spy)
+    _advance_scan_clock(runtime)
+    finish(runtime)
+    scan_guards = [row for row in seen if row[0] == 'scan:1']
+    assert scan_guards and all(row[1] == 1 and row[2] is False for row in scan_guards)
+
+
+def test_unscanned_source_is_scanned_before_a_dropped_scan_rescan(runtime, monkeypatch):
+    led, _, calls = runtime
+    seed(led)
+    finish(runtime)
+    _mark_latest_scan_dropped(led, old_generation=False)
+    monkeypatch.setattr(context_refresh.local_llm, 'resolve', lambda cfg: ('http://invalid.test', 'synthetic-next'))
+    seed(led, 2, body='生活環境: 合成の新しい未走査の記録。')
+    _advance_scan_clock(runtime)
+    for _ in range(20):
+        result = step(runtime)
+        if result['status'] == 'progressed' and result.get('lane') == 'B':
+            break
+    else:
+        pytest.fail('lane B did not run')
+    assert not result.get('rescan')
+    scan_payloads = [payload['source'] for payload in calls if 'source' in payload]
+    assert any('新しい未走査' in body for body in scan_payloads)
 
 
 def test_quality_held_scan_reopens_once_but_does_not_publish_without_quality_pass(runtime, monkeypatch):

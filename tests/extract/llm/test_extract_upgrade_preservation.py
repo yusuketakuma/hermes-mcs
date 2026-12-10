@@ -469,18 +469,15 @@ def _restamp(db, contract):
                       (json.dumps({**json.loads(artifact["content"]), "contract": contract}), artifact["artifact_id"]))
 
 
-def test_a_hold_stored_under_a_source_hash_token_stays_valid_until_the_epoch_is_raised(tmp_path, monkeypatch):
-    # The stored holds carry one token per earlier production update.
+def test_the_raised_hold_epoch_ends_every_source_hash_token_hold(tmp_path):
+    # HOLD_EPOCH 2 ended the era whose receipts carried one source hash per production update.
     db, _, row = seed(tmp_path)
     try:
         assert not llm._replace_current(db, row, '{"summary":"合成の候補"}')
         _restamp(db, "0123456789abcdef" * 4)
-        assert not db.db.execute("SELECT 1 FROM messages m WHERE " + llm.pending_pred(db.db)).fetchone()
-        assert not db.db.execute("SELECT 1 FROM messages m WHERE " + llm._rehold_sql()).fetchone()
-        assert llm.patient_extraction_complete(db, 1)
-        monkeypatch.setattr(extract_llm_qc, "HOLD_EPOCH", extract_llm_qc.HOLD_EPOCH + 1)
         assert db.db.execute("SELECT 1 FROM messages m WHERE " + llm.pending_pred(db.db)).fetchone()
         assert db.db.execute("SELECT 1 FROM messages m WHERE " + llm._rehold_sql()).fetchone()
+        assert not llm.patient_extraction_complete(db, 1)
     finally:
         db.close()
 

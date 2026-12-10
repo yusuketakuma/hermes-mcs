@@ -524,8 +524,8 @@ def test_empty_signal_list_is_definite_only_after_a_complete_readable_run(monkey
     monkeypatch.setattr(mcs_signals, "current_open", lambda *_args, **_kw: {
         "items": [], "pipeline_last_run_at": last_run, "truncated": False, "returned": 0, "total": 0, "errors": errors})
     view = local_chat_view._signals(SimpleNamespace(db=None), 1)
-    assert (view["empty"] == "未解消のシグナルはありません。") is definite
-    assert definite or "見つかりませんでした" in view["empty"]
+    assert (view["empty"] == "未解消シグナルなし。") is definite
+    assert definite or view["empty"] == "判定済み範囲: 未解消シグナルなし。"
 
 
 def test_drug_search_reads_only_the_approved_dictionary(monkeypatch, tmp_path):

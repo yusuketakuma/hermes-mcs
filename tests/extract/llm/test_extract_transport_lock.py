@@ -3,6 +3,8 @@ import extract_llm_runner
 import extract_llm_source_contract
 from contextlib import closing
 import os
+import threading
+import time
 
 import pytest
 
@@ -61,6 +63,39 @@ def test_only_transport_yields_and_source_changes_cannot_be_published(locked, mo
     assert outcome["done"] == (0 if changed else 1)
     assert bool(ledger.artifacts(extract_llm.KIND, message_id=1)) is not changed
     assert writer_lock.acquire_run_lock(path) is None
+
+
+def test_lock_reacquire_can_outlive_the_inference_budget(locked, monkeypatch):
+    ledger, fd, path, _ = locked
+    monkeypatch.setattr(writer_lock, "RUN_LOCK_REACQUIRE_S", 2.0)
+    timers = []
+
+    def request(_endpoint, _method, _body, _timeout, _deadline):
+        other = writer_lock.acquire_run_lock(path)
+        assert other is not None, "the borrowed lock is released for transport"
+        timer = threading.Timer(0.5, os.close, args=(other,))
+        timer.start()
+        timers.append(timer)
+        time.sleep(0.12)
+        return 200, {}, b"{}"
+
+    def infer(_body, **kw):
+        extract_llm._opener_request("http://localhost", "POST", {}, 1, kw["deadline"])
+        return {"summary": "完全合成の経過記録。"}
+
+    monkeypatch.setattr(extract_llm.local_llm, "bounded_request", request)
+    monkeypatch.setattr(extract_llm, "llm_extract", infer)
+    monkeypatch.setattr(extract_llm_runner, 'llm_extract', extract_llm.llm_extract)
+    try:
+        outcome = extract_llm.run_pending(
+            ledger, limit=1, budget_s=0.05, admitted_ids={1}, allow_cloud=False,
+            run_lock_fd=fd, lock_deadline=time.monotonic() + 2.0)
+        assert outcome["done"] == 1
+        assert ledger.artifacts(extract_llm.KIND, message_id=1)
+        assert writer_lock.acquire_run_lock(path) is None
+    finally:
+        for timer in timers:
+            timer.cancel()
 
 
 @pytest.mark.parametrize("updated", [False, True])

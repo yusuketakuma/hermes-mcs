@@ -96,11 +96,12 @@ def _zones(spec: dict, esc, *, face=False) -> tuple:
         if t == "meta":
             continue                       # correlation — not displayed
         if spec["parts"].get("processing_display_version") in (1, 2, 3, 4) and c.get("provider_scope") == "header":
-            from processing_route import compact_header, compact_header_parts, quiet_header
+            from processing_route import compact_header_view, quiet_header
             quiet = quiet_header(spec["parts"])
             display_version = spec["parts"].get("processing_display_version")
-            ordered = compact_header_parts(c, quiet, display_version)[1]
-            text = compact_header(c, quiet, display_version)
+            view = compact_header_view(c, quiet, display_version)
+            ordered = view.ordered
+            text = view.text
             if not text:
                 continue                 # a quiet header without its own prefix
             c = {**c, "text": text,
@@ -322,13 +323,12 @@ def build_view(spec: dict):
 
     def face(groups):
         from processing_route import STATE_LABELS, compact_marks
-        from adapters.common.provider_assets import PROVIDER_ASSETS
+        from adapters.common.provider_assets import provider_logo_url
         try:
             thumbnail = discord.ui.Thumbnail
         except AttributeError:
             thumbnail = None
-        jev_url = next((url for key, _name, url in PROVIDER_ASSETS
-                        if key == "jev"), None) if thumbnail else None
+        jev_url = provider_logo_url("jev") if thumbnail else None
         out = []
         for lines in groups:
             if out:

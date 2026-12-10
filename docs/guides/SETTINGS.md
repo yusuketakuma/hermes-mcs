@@ -13,12 +13,12 @@ mcs settings doctor
 `list` は、ローカルAI・Jev・Anthropic/OpenAIの設定を、実際に使われる値と出所の組で表示します。出所は設定に書かれた値なら「設定」、書かれていなければ「既定」、環境変数で決まる値なら「環境変数」です。`list` は設定を書き換えません。
 
 - ローカルAI: 接続先（ホストとポートだけ）・モデル・admission・ディスク残量の下限を表示します。
-- Jev: mode を表示します。設定に誤りがあれば、その誤りのコードも表示します。施設の確認で止めている場合や、キーがなくて off の場合は、その理由も表示します。
+- Jev: mode と判定者（`judge`）を表示します。設定に誤りがあれば、その誤りのコードも表示します。施設の確認で外部Jevを止めている場合は、その理由も表示します。キーがなくてもローカル意味解析は off になりません（外部確認は SKIPPED として記録されます）。`judge=local` は `--set 'semantic.judge="local"'` で指定する opt-in です。
 - Anthropic/OpenAI: `cloud_llm` の全項目を表示します。対象患者と除外する患者は、件数か「全患者」だけを表示し、IDは表示しません。そのほか、処理経路・利用先・優先順位・モデル・同時送信数・1日の送信数の上限・日次と月次の費用上限・利用先ごとの費用上限・円換算のレート・利用期限・期間予算・保存済み投稿の各期限も表示します。
 
 Anthropic/OpenAIの「実際の動作」は、送信の判定と同じ関数で決めます。`cloud_llm.mode` に `on` を書いていても、キーがなければ `off` と表示します。送信を止める理由はほかの理由に隠れているものも含めてすべて表示します。表示する理由は、使えるキーがない、施設の確認に利用先が含まれていない（確認が未記録、または記録を読み取れない場合を含む）、日・月の費用上限の解除、`cloud_llm.until` の経過、期間予算の開始前、期間予算の開始から61日の経過、設定の誤り、`mode` に `off` を明示した場合です。止める理由がキーだけのときに限り、キーを使えるようにすると on になることも案内します。設定とは別に、手動の停止（`cloud-llm stop`）などの実行時の停止状態も1行で表示します。`cloud_llm.mode` が設定に書かれていない場合は、`mode` を `plan` / `apply` の `--set` で明示する方法も案内します。
 
-`--json` では、各項目が `{"value": ..., "source": "config" | "default" | "env"}` の形になります。`cloud.decision.mode` は実際の動作、`cloud.decision.stops` は送信を止める理由のコードです。コードは `config_invalid`・`mode_off`・`key:<問題>`（例: `key:env_file_missing`）・`provider_not_approved`・`transfer_review_unreadable`・`cost_limit_required`・`expired`・`not_started`・`window_history_unverified` です。`cloud.config_errors` は設定の誤りの一覧です。Jevが off の理由は `semantic.off_cause`（`invalid`・`explicit`・`review_held`・`no_key`。on のときは `null`）に、設定の誤りは `semantic.config_errors` に入ります。実行時の停止状態は `cloud_runtime.stop` に入ります。`plan` の `current` と `doctor` の `state` も、同じ形で `local_ai`・`semantic`・`cloud` を返します（`cloud_runtime` は `list --json` だけが返します）。
+`--json` では、各項目が `{"value": ..., "source": "config" | "default" | "env"}` の形になります。`cloud.decision.mode` は実際の動作、`cloud.decision.stops` は送信を止める理由のコードです。コードは `config_invalid`・`mode_off`・`key:<問題>`（例: `key:env_file_missing`）・`provider_not_approved`・`transfer_review_unreadable`・`cost_limit_required`・`expired`・`not_started`・`window_history_unverified` です。`cloud.config_errors` は設定の誤りの一覧です。Jevが off の理由は `semantic.off_cause`（`invalid`・`explicit`。on のときは `null`）に、設定の誤りは `semantic.config_errors` に入ります。実行時の停止状態は `cloud_runtime.stop` に入ります。`plan` の `current` と `doctor` の `state` も、同じ形で `local_ai`・`semantic`・`cloud` を返します（`cloud_runtime` は `list --json` だけが返します）。
 
 `list` は秘密値を表示しません。認証情報は登録の有無だけを示します。Slack・Discordは、standalone接続が実際に読み込める認証情報（`data/` の認証情報JSON、なければ `.env` のトークン）があるかを確かめます。LINE WORKSは登録ファイルがあるかを示します。`doctor` は設定JSONの誤り、選択した通知サービスに必要な接続設定、ローカル常駐画面とTailscale導入設定の差分をJSONで示します。
 
@@ -73,7 +73,7 @@ Discordは `--discord-channel`・`--discord-guild`・`--discord-users`・`--disc
 mcs settings apply --preview-privacy initial --confirm-human --reason "画面例の露出を減らす"
 mcs settings apply --ocr on --ocr-executable /path/to/ocr --confirm-human --reason "OCR利用を承認"
 mcs settings apply --local-llm-url http://127.0.0.1:8080 --local-llm-model qwen --confirm-human --reason "ローカルAI接続先を承認"
-mcs settings apply --semantic-mode shadow --confirm-human --reason "外部AIの比較運用を承認"
+mcs settings apply --semantic-mode shadow --confirm-human --reason "意味解析の比較運用を承認"
 ```
 
 上記以外の設定は `SECTION.KEY=JSON` 形式で変更できます。通知接続範囲のような深い階層は専用オプションを使ってください。現在値と同じ値は変更として扱いません。認証情報らしい名前（token・secret・password・credential・api_key を含む名前）のキーは、値のJSONの中にあっても `plan` の段階で拒否し、値を表示・保存しません。実行方式（`runtime_mode`）の切替も `mcs settings` では扱いません。

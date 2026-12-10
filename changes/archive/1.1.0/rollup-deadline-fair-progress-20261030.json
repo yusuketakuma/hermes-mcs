@@ -5,7 +5,11 @@
   "upgrade": "通常の更新後に定期収集を再開すると適用されます。",
   "details": [
     "確認できなかった患者は未確認のまま扱い、集約時の元データの照合を維持します。",
+    "なお、集約に必要な現在行が欠けている患者は、確認の結果にかかわらず作り直しの対象になります。",
     "1人の患者の処理が1回の実行時間を超える場合は、その患者の集約を完了できません。"
   ],
-  "refs": ["mcs/patients/rollup.py", "mcs/ingest/run_check.py"]
+  "refs": [
+    "mcs/patients/rollup.py",
+    "mcs/ingest/run_check.py"
+  ]
 }

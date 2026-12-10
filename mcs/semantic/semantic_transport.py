@@ -4,9 +4,10 @@ import json
 import os
 import sys
 import time
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import partial, wraps
+from typing import NamedTuple
 
 import local_llm
 import semantic_runtime as runtime
@@ -260,11 +261,48 @@ WORKER_WAIT_REASON = "cloud_worker_wait"
 HANDOVER_REFUSED_REASON = "cloud_handover_refused"
 
 
+class CloudLaneAdmission(NamedTuple):
+    """The cloud backlog lane's shared send/scope decision and the settings it read."""
+    open: bool
+    settings: dict
+    semantic: dict
+    errors: tuple
+
+
+def cloud_send_capabilities(cfg, *, settings=None) -> dict:
+    """Which semantic cloud phases this process may send, from one configuration."""
+    import cloud_policy
+    cfg_dict = settings if isinstance(settings, dict) else cfg if isinstance(cfg, dict) else {}
+    worker = cloud_policy.route_open("semantic_backlog", cfg_dict)
+    summary = cloud_policy.semantic_summary_route_open(cfg if isinstance(cfg, dict) else {})
+    return {"worker": worker, "summary": summary, "any": worker or summary}
+
+
+def cloud_lane_admission(cfg, *, lane, project_id=None) -> CloudLaneAdmission:
+    """The cloud-only lane's live admission, shared by selection and the job recheck."""
+    import cloud_inference
+    import cloud_policy
+    from semantic_policy import local_judge, runtime_config
+    settings = cloud_inference.resolve_cloud_settings(cfg)
+    semantic, errors = runtime_config(cfg)
+    open_ = (lane == "backlog" and not errors and semantic["mode"] != "off"
+             and not local_judge(semantic)
+             and settings["mode"] == "on" and "semantic_backlog" in settings["routes"]
+             and cloud_send_capabilities(cfg, settings=settings)["worker"]
+             and bool(cloud_policy.selected_key()))
+    if project_id is not None:
+        open_ = open_ and (
+            (settings["project_ids"] is None or project_id in settings["project_ids"])
+            and project_id not in settings["exclude_project_ids"]
+            and (semantic["project_ids"] is None or project_id in semantic["project_ids"]))
+    return CloudLaneAdmission(open_, settings, semantic, tuple(errors))
+
+
 @contextmanager
 def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_fallback=None,
                       fallback_current=None):
     """Route historical semantic inference through the existing cloud budget guards."""
-    import extract_llm
+    import cloud_mode
     import cloud_inference
     import cloud_client
     import cloud_policy
@@ -272,8 +310,7 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
     import writer_lock
     pl = runtime.parse_payload(job)
     cfg_dict = cfg if isinstance(cfg, dict) else {}
-    send_open = (cloud_policy.route_open("semantic_backlog", cfg_dict)
-                 or cloud_policy.semantic_summary_route_open(cfg_dict))
+    send_open = cloud_send_capabilities(cfg_dict)["any"]
     targets = pl.get("targets") or [job["message_id"]]
     # Ownership is decided on the job's payload targets: reservations bind
     # the member target, never the thread root, so a root-only check misses
@@ -284,9 +321,13 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
     # held unless the config itself declares the retirement — explicit
     # off/dry_run or a verifiable route/project exclusion. A computed
     # 'off' (mode omitted, key unreadable) proves nothing.
-    owned = cloud_request_guard.owns_any_request(ledger.db, route="semantic_backlog",
-                                                 project_id=job["project_id"], message_ids=targets) \
-        and not cloud_policy.scope_revoked(cfg, "semantic_backlog", job["project_id"])
+    reserved = cloud_request_guard.owns_any_request(ledger.db, route="semantic_backlog",
+                                                    project_id=job["project_id"], message_ids=targets)
+    cloud_loss = cloud_request_guard.terminal_loss_code(cfg, root=HOME) if reserved else None
+    decision = cloud_request_guard.owned_unit_decision(
+        cfg, route="semantic_backlog", project_id=job["project_id"], owned=reserved,
+        off_reason=cloud_loss, progress=True, history=True)
+    owned = reserved and decision.keeps_cloud
     if not cloud_policy.history_target_ready(ledger.db, job["project_id"], job["message_id"]) \
             or not cloud_policy.history_thread_ready(ledger.db, job["project_id"], job["message_id"]) \
             or not cloud_policy.history_thread_allowed(ledger.db, job["project_id"], job["message_id"]):
@@ -294,8 +335,8 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
             raise runtime.LLMNotSent('cloud_source_unverified')
         yield None
         return
-    if extract_llm._cloud_mode(ledger, cfg, "semantic_backlog", job["project_id"],
-                               send_open=send_open) != "on" and not owned:
+    if cloud_mode._cloud_mode(ledger, cfg, "semantic_backlog", job["project_id"],
+                              send_open=send_open) != "on" and not owned:
         # A closed send route retires new sends, never the unit a prior
         # reservation created: owned targets still reach recovery/hold.
         yield None
@@ -349,14 +390,13 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
 
     switched = set()
     possibly_sent_targets = set()
-    worker_send_capable = cloud_policy.route_open("semantic_backlog", cfg_dict)
-    summary_send_capable = cloud_policy.semantic_summary_route_open(cfg_dict)
+    send_capabilities = cloud_send_capabilities(cfg_dict)
 
     def send_capable():
-        if worker_send_capable:
+        if send_capabilities["worker"]:
             return True
         target = _inference_target.get()
-        return bool(summary_send_capable and target and target[1] == "summary")
+        return bool(send_capabilities["summary"] and target and target[1] == "summary")
 
     def switch_key(mid):
         target = _inference_target.get()
@@ -401,9 +441,13 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
         # reservation must never take the job-level local switch — its unit
         # still needs recovery or a hold. An alien reservation on the same
         # thread stays a send guard only and never forbids this target's local.
-        return cloud_request_guard.owns_member_request(ledger.db, route="semantic_backlog",
-                                                       project_id=job["project_id"], target_id=mid,
-                                                       identity=current_unit_identity(mid))
+        reserved = cloud_request_guard.owns_member_request(ledger.db, route="semantic_backlog",
+                                                           project_id=job["project_id"], target_id=mid,
+                                                           identity=current_unit_identity(mid))
+        decision = cloud_request_guard.owned_unit_decision(
+            cfg, route="semantic_backlog", project_id=job["project_id"], owned=reserved,
+            off_reason=cloud_loss if reserved else None, progress=True, history=True)
+        return reserved and decision.keeps_cloud
 
     def member_unbound(mid):
         # The closed-route member may take the existing local() only when its
@@ -470,9 +514,7 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
     def chat(prompt, timeout=None):
         mid = target_id()
         if switch_key(mid) in switched and not target_owned(mid):
-            if (mid in possibly_sent_targets
-                    or (not send_capable() and not member_unbound(mid))
-                    or fallback_current is not None and not fallback_current(mid)):
+            if not local_open(mid):
                 raise local_refused(mid)
             _job_model.set(None)
             return call_local(prompt, timeout)
@@ -518,8 +560,8 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
             # the call could not prove the request fresh.
             if provider.possibly_sent:
                 possibly_sent_targets.add(provider.message_id)
-            # An account stop ends a request only for a member a local lane can take over;
-            # judged as it stands once the request ended (this call adds no hold of its own).
+            # An account stop or terminal cloud loss ends a request only for a member a
+            # local lane can take over; judged as it stands once the request ended.
             ended = reason == 'cloud_unit_unresolved' and cloud_inference.supersede_refused(
                 provider, local_admits=lambda: local_open(provider.message_id, sent=held_before))
             if ended:
@@ -584,8 +626,8 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
                 owned = target_owned(provider.message_id)
                 if (owned and local_fallback is not None and cloud_inference.supersede_refused(
                         provider, local_admits=lambda: local_open(provider.message_id))):
-                    # An account stop holds the cloud until a person resumes it: the member's
-                    # own requests now carry superseded_local receipts and local work answers.
+                    # An account stop or terminal cloud loss ends the member's own requests
+                    # with superseded_local receipts and local work answers.
                     # A member local work cannot take over (a kept cloud chunk, another live
                     # request) records nothing and stays held for the cloud.
                     return local(prompt, timeout, ended=True)
@@ -650,88 +692,79 @@ LLM_MAX_TOKENS = 4096
 # parseable summary. Same probe/cooldown/degrade ladder as
 # extract_llm, minus the schema rung; a rejected format degrades to
 # plain for one retry and re-probes after the cooldown.
-_FMT_MODE = None      # None=unprobed | "object" | "plain"
+_FMT_MODE = None      # legacy newest verdict mirror: None=unprobed | "object" | "plain"
 _FMT_TS = 0.0
-_PROBE_RETRY_S = 600
-_FMT_REJECT_STATUSES = (400, 404, 422)
+_FMT_CACHE = {}
+_FMT_MIRROR = None
+_PROBE_RETRY_S = local_llm.FORMAT_PROBE_RETRY_S
+_FMT_REJECT_STATUSES = local_llm.FORMAT_REJECT_STATUSES
 _FMT_PATH = os.path.join(HOME, "data", "semantic_format_rejections.json")
 
 
 def _format_key(endpoint: str, model: str) -> str:
-    import hashlib
-    return hashlib.sha256(f"{endpoint}\0{model}".encode("utf-8")).hexdigest()
+    return local_llm.format_key(endpoint, model)
 
 
 def _format_marks() -> dict:
-    try:
-        with open(_FMT_PATH, encoding="utf-8") as f:
-            marks = json.load(f)
-    except (OSError, ValueError, RecursionError):
-        return {}
-    if not isinstance(marks, dict):
-        return {}
-    now = time.time()
-    return {k: v for k, v in marks.items()
-            if type(v) in (int, float) and 0 <= now - v < _PROBE_RETRY_S}
+    return local_llm.format_rejection_marks(_FMT_PATH, _PROBE_RETRY_S)
 
 
 def _remember_plain(endpoint: str, model: str) -> None:
-    # Hashes + rejection times only, never prompts or server error bodies.
-    # Serialize the read/merge/publish across workers; atomic replacement
-    # alone would lose another endpoint's cooldown on a concurrent write.
-    import fcntl
-    try:
-        os.makedirs(os.path.dirname(_FMT_PATH), exist_ok=True)
-        with open(_FMT_PATH + ".lock", "a", encoding="utf-8") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            marks = _format_marks()
-            key = _format_key(endpoint, model)
-            marks.pop(key, None)
-            marks[key] = time.time()
-            while len(marks) > 500:
-                marks.pop(next(iter(marks)))
-            safe_io.atomic_publish_text(_FMT_PATH, json.dumps(marks))
-    except OSError:
-        # Persistence is an optimization; the same-call retry and the
-        # existing in-memory cooldown still work on read-only/full disks.
-        pass
+    local_llm.remember_plain_format(_FMT_PATH, endpoint, model, retry_s=_PROBE_RETRY_S)
+
+
+def _mirror_format(mode, ts):
+    """Update the legacy newest-verdict pair and remember it as internally synced."""
+    global _FMT_MODE, _FMT_TS, _FMT_MIRROR
+    _FMT_MODE, _FMT_TS = mode, ts
+    _FMT_MIRROR = (mode, ts)
+
+
+def _format_memory(endpoint: str, model: str) -> dict:
+    """Keyed verdict memory, with the legacy newest pair as a compatibility seed."""
+    global _FMT_MIRROR
+    key = (endpoint, model)
+    current = (_FMT_MODE, _FMT_TS) if _FMT_MODE is not None else None
+    if current != _FMT_MIRROR:
+        # The legacy pair was semantic's whole in-memory verdict before the
+        # keyed cache. An outside change therefore resets/overrides the pair's
+        # entry, while values written through _mirror_format do not leak
+        # across endpoint/model keys.
+        if current is None:
+            _FMT_CACHE.clear()
+        else:
+            _FMT_CACHE[key] = current
+        _FMT_MIRROR = current
+    return _FMT_CACHE
+
+
+def _cached_format(endpoint: str, model: str) -> str | None:
+    """The endpoint/model pair's usable verdict, mirroring the probe's early returns."""
+    if _format_key(endpoint, model) in _format_marks():
+        return "plain"
+    return local_llm.cached_format(
+        _format_memory(endpoint, model), endpoint, model, ("object", "plain"),
+        _PROBE_RETRY_S)
 
 
 def _probe_format(endpoint: str, model: str, timeout: float = 10,
                   deadline: float | None = None,
                   error_out: dict | None = None) -> str | None:
     global _FMT_MODE, _FMT_TS
-    if _format_key(endpoint, model) in _format_marks():
-        return "plain"
-    if _FMT_MODE == "object":
-        return _FMT_MODE
-    if _FMT_MODE is not None \
-            and time.monotonic() - _FMT_TS < _PROBE_RETRY_S:
-        return _FMT_MODE
-    try:
-        err_out: dict = error_out if error_out is not None else {}
-        kw = dict(timeout=min(10, timeout), deadline=deadline,
-                  request_fn=local_llm.bounded_request,
-                  slot=local_llm.request_slot(), error_out=err_out,
-                  verify=lambda text: json_object(text) is not None)
-        if local_llm.admission_enabled():
-            # T20: the probe sends real inference POSTs — it takes a
-            # class permit (a held/deferred verdict yields None)
-            mode = local_llm.admitted_probe_format(
-                "mcs.semantic", endpoint, model, None, **kw)
-        else:
-            mode = local_llm.probe_format(endpoint, model, None, **kw)
-        if mode is None or (mode == "plain" and err_out.get("kind") == "transport"):
-            # a probe run that ended unobserved/unconfirmed is not a
-            # verdict — defer the body even when a stale mode is cached
-            return None
-        _FMT_MODE = mode
-    except Exception:
-        # an unobserved probe is not a plain verdict — a stale cached
-        # mode must not wave the body through either
+    memory = _format_memory(endpoint, model)
+    mode = local_llm.probe_format_cached(
+        endpoint, model, None, memory=memory, client_route="mcs.semantic",
+        retry_s=_PROBE_RETRY_S, durable_path=_FMT_PATH,
+        timeout=min(10, timeout), deadline=deadline,
+        request_fn=local_llm.bounded_request, slot=local_llm.request_slot(),
+        error_out=error_out, verify=lambda text: json_object(text) is not None,
+        catch_exceptions=True)
+    if mode is None:
         return None
-    _FMT_TS = time.monotonic()
-    return _FMT_MODE
+    entry = _FMT_CACHE.get((endpoint, model))
+    if entry is not None:
+        _mirror_format(*entry)
+    return mode
 
 
 # Fact-rich messages may exceed the normal output ceiling. Repeating
@@ -904,128 +937,125 @@ def llm_chat(prompt: str, timeout: int = LLM_TIMEOUT,
     if level and 0 < remaining < LONG_MIN_CALL_S:
         _failed("long_output_needs_budget")
         raise runtime.LLMNotSent("long_output_needs_budget")
-    # probe+first body share one turn only while a format check may hit
-    # the wire; remembered/plain-cached formats skip the probe margin and
-    # every resend re-acquires through the existing per-send path
-    fkey = _format_key(endpoint, model)
-    # resolve the format cache once, mirroring _probe_format's early
-    # returns: a hit is used to completion and only a miss pays the
-    # probe margin inside the shared turn — a TTL crossing between two
-    # reads must not split probe and body turns
-    cached = ("plain" if fkey in _format_marks()
-              else _FMT_MODE
-              if _FMT_MODE == "object"
-              or _FMT_MODE is not None
-              and time.monotonic() - _FMT_TS < _PROBE_RETRY_S
-              else None)
+    # resolve the format cache once: a hit is used to completion and only a
+    # miss pays the probe margin inside the shared turn — a TTL crossing
+    # between two reads must not split probe and body turns
+    cached = _cached_format(endpoint, model)
     probe_due = cached is None
     margin = local_llm.PROBE_TURN_MIN_S if probe_due else 0.0
-    turn_deadline = call_deadline
-    first = True
+    fmt = cached
     long_ceiling = LLM_LONG_MAX_TOKENS
+    probe_err: dict = {}
+    first_send = True
+    first_call = True
+
+    def _probe(probe_error):
+        return _probe_format(endpoint, model, timeout,
+                             call_deadline - floor, probe_error)
+
+    def _probe_turn_fit(held):
+        return held is not None and call_deadline - time.monotonic() >= floor + margin
+
+    def _send_budget_open(_fmt, sends, downgrades):
+        remaining = call_deadline - time.monotonic()
+        if first_send:
+            if not level and remaining < floor:
+                # the probe's own elapsed time can spend the floor the turn
+                # was acquired for — the first body never leaves below it
+                return "deadline"
+            if remaining <= 0:
+                return "deadline"
+            if level and remaining < LONG_MIN_CALL_S:
+                return "long_output_needs_budget"
+        elif remaining <= 0:
+            return "deadline"
+        return None
+
+    def _retry_budget_open(_fmt, _response, _err, _downgrades):
+        remaining = call_deadline - time.monotonic()
+        if remaining <= 0 or (level and remaining < LONG_MIN_CALL_S):
+            # A format refusal is not a plain-prompt rejection. Exhausted or
+            # under-sized work stays retryable without another send.
+            return "format_rejected"
+        return None
+
+    def _send_kwargs(_fmt, _response_format, _sends, _downgrades):
+        nonlocal first_send
+        first_send = False
+        remaining = call_deadline - time.monotonic()
+        return {"timeout": remaining,
+                "max_tokens": max(max_tokens, long_ceiling) if level else max_tokens,
+                "extra_payload": {"id_slot": local_llm.request_slot()},
+                "turn_min_s": LONG_MIN_CALL_S if level
+                else min(_TURN_MIN_CALL_S, remaining / 2)}
+
+    def _format_downgraded(next_fmt, _response, _err, _count):
+        _mirror_format(next_fmt, time.monotonic())
+        _FMT_CACHE[(endpoint, model)] = (_FMT_MODE, _FMT_TS)
+        if next_fmt == "plain":
+            _remember_plain(endpoint, model)
+
     while True:
-        with (local_llm.call_turn(turn_deadline, floor + margin,
-                                  slot=local_llm.request_slot())
-              if first and probe_due else nullcontext()) as held:
-            if first:
-                if probe_due:
-                    if held is None or (
-                            call_deadline - time.monotonic() < floor + margin):
-                        # the turn never fit probe+body, or the body floor
-                        # + probe margin is already gone: the probe never
-                        # left — a not-sent defer, never an inner
-                        # re-acquire behind the caller's back
-                        _failed("probe_unsent")
-                        raise runtime.LLMNotSent("probe_unsent")
-                    probe_err: dict = {}
-                    with local_llm.call_route(metric_route):
-                        fmt = _probe_format(endpoint, model, timeout,
-                                            call_deadline - floor, probe_err)
-                else:
-                    fmt = cached
-                first = False
-                if fmt is None:
-                    kind = probe_err.get("kind")
-                    if probe_err.get("status") == 503:
-                        _failed("unavailable")
-                        raise runtime.LLMNotSent("llm_unavailable")
-                    if kind == "unreachable":
-                        _failed("unreachable")
-                        raise runtime.LLMNotSent("llm_unreachable")
-                    if kind == "transport":
-                        # the probe left and died in transport — work was
-                        # consumed; a model failure, never a not-sent defer
-                        return _failed("transport")
-                    _failed("probe_unsent")
-                    raise runtime.LLMNotSent("probe_unsent")
-                if not level and call_deadline - time.monotonic() < floor:
-                    # the probe's own elapsed time can spend the floor the
-                    # turn was acquired for — the first body never leaves
-                    # below it (equality still sends); long levels keep
-                    # their own 620s not-sent gate below
-                    return _failed("deadline")
-                rf = {"type": "json_object"} if fmt == "object" else None
-                timeout = call_deadline - time.monotonic()
-                if timeout <= 0:
-                    return _failed("deadline")
-                if level and timeout < LONG_MIN_CALL_S:
-                    _failed("long_output_needs_budget")
-                    raise runtime.LLMNotSent("long_output_needs_budget")
-            timeout = call_deadline - time.monotonic()
-            if timeout <= 0:
-                return _failed("deadline")
-            with local_llm.call_route(metric_route):
-                response = send(
-                    prompt, endpoint=endpoint, model=model,
-                    timeout=timeout, deadline=call_deadline,
-                    max_tokens=max(max_tokens, long_ceiling)
-                    if level else max_tokens,
-                    response_format=rf,
-                    extra_payload={"id_slot": local_llm.request_slot()},
-                    request_fn=local_llm.bounded_request, error_out=err_out,
-                    turn_min_s=LONG_MIN_CALL_S if level
-                    else min(_TURN_MIN_CALL_S, timeout / 2))
-            if response is not None and response.get("admission"):
-                # a denial/deferral never left — the verdict, never model text
-                raise runtime.LLMNotSent(
-                    f"llm_admission:{response['admission']}")
-            timeout = call_deadline - time.monotonic()
-            if rf is not None and response is not None \
-                    and response.get("status") in _FMT_REJECT_STATUSES:
-                # the server rejected the constraint (restart / model
-                # swap): degrade to plain for this and later calls —
-                # the retry shares what is left of the caller's budget
-                _FMT_MODE, _FMT_TS = "plain", time.monotonic()
-                _remember_plain(endpoint, model)
-                timeout = call_deadline - time.monotonic()
-                rf = None
-                if timeout <= 0:
-                    # A format refusal is not a plain-prompt rejection.
-                    # Exhausted work stays retryable without another send.
-                    return _failed("format_rejected")
-                if level and timeout < LONG_MIN_CALL_S:
-                    # The rejected request already left: do not report a
-                    # free not-sent defer, or send a long call that cannot
-                    # fit. A format refusal says nothing about the prompt,
-                    # so this is a retryable model failure, never the plain
-                    # HTTP 400 terminal rejection; plain is remembered and
-                    # the mark kept for a later adequately sized try.
-                    return _failed("format_rejected")
-                continue
-            if response is not None \
-                    and response.get("finish_reason") == "length":
-                level += 1
-                long_ceiling = _long_output_budget(prompt, response)
-                if level == 1 and long_ceiling <= max_tokens:
-                    # The retry cannot add output room inside this slot.
-                    # Treat it as the already-exhausted ceiling so later
-                    # runs do not keep buying the same first length stop.
-                    level = 2
-                _long_mark(key, level)
-                timeout = call_deadline - time.monotonic()
-                if level == 1 and timeout >= LONG_MIN_CALL_S:
-                    continue  # one long-ceiling retry in what is left
-            break
+        probing = probe_due and first_call
+        with local_llm.call_route(metric_route):
+            result = local_llm.formatted_chat(
+                prompt, endpoint=endpoint, model=model, fmt=fmt,
+                client_route="mcs.semantic", timeout=timeout,
+                deadline=call_deadline, max_tokens=max_tokens,
+                request_fn=local_llm.bounded_request, error_out=err_out,
+                probe=_probe, probe_due=probing, probe_error=probe_err,
+                hold_probe_turn=True, turn_deadline=call_deadline,
+                floor_s=floor, probe_margin_s=margin,
+                turn_slot=local_llm.request_slot() if probing else None,
+                turn_fit=_probe_turn_fit,
+                sender=send, prepare_send=_send_kwargs,
+                before_send=_send_budget_open, before_retry=_retry_budget_open,
+                on_downgrade=_format_downgraded)
+        first_call = False
+        response = result.response
+        fmt = result.format
+
+        if result.outcome == "turn_unfit":
+            _failed("probe_unsent")
+            raise runtime.LLMNotSent("probe_unsent")
+        if result.outcome == "probe_unobserved":
+            kind = probe_err.get("kind")
+            if probe_err.get("status") == 503:
+                _failed("unavailable")
+                raise runtime.LLMNotSent("llm_unavailable")
+            if kind == "unreachable":
+                _failed("unreachable")
+                raise runtime.LLMNotSent("llm_unreachable")
+            if kind == "transport":
+                # the probe left and died in transport — work was consumed;
+                # a model failure, never a not-sent defer
+                return _failed("transport")
+            _failed("probe_unsent")
+            raise runtime.LLMNotSent("probe_unsent")
+        if result.outcome == "send_blocked":
+            if result.detail == "long_output_needs_budget":
+                _failed("long_output_needs_budget")
+                raise runtime.LLMNotSent("long_output_needs_budget")
+            return _failed("deadline")
+        if result.outcome == "format_retry_blocked":
+            return _failed("format_rejected")
+        if result.outcome == "admission":
+            # a denial/deferral never left — the verdict, never model text
+            raise runtime.LLMNotSent(f"llm_admission:{response['admission']}")
+
+        if response is not None and response.get("finish_reason") == "length":
+            level += 1
+            long_ceiling = _long_output_budget(prompt, response)
+            if level == 1 and long_ceiling <= max_tokens:
+                # The retry cannot add output room inside this slot. Treat it
+                # as the already-exhausted ceiling so later runs do not keep
+                # buying the same first length stop.
+                level = 2
+            _long_mark(key, level)
+            if level == 1 and call_deadline - time.monotonic() >= LONG_MIN_CALL_S:
+                continue  # one long-ceiling retry in what is left
+        break
+
     if response is None and err_out.get("kind") == "busy":
         # the other backlog lane held the GPU turn past the deadline:
         # nothing sent, endpoint healthy — a short defer, no backoff
@@ -1040,16 +1070,12 @@ def llm_chat(prompt: str, timeout: int = LLM_TIMEOUT,
         _failed("unavailable")
         raise runtime.LLMNotSent("llm_unavailable")
     if response is not None and response.get("status") == 400:
-        # the server definitively rejected the request (context
-        # oversize under a fixed slot, or a malformed body) — retrying
-        # the same input can never succeed, so this is terminal, not a
-        # retryable model failure
+        # the server definitively rejected the request (context oversize under
+        # a fixed slot, or a malformed body) — retrying the same input can
+        # never succeed, so this is terminal, not a retryable model failure
         _failed("prompt_rejected")
         raise runtime.LLMRejected("prompt_rejected")
-    # canonical acceptance: a length-truncated or empty completion is an
-    # incomplete result, never a success payload — even when its text
-    # happens to parse (C05)
-    acceptance = local_llm.acceptance_error(response)
+    acceptance = result.acceptance
     if acceptance is not None:
         detail = {"backend": "local"}
         if acceptance == "length_stop":

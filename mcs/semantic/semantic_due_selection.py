@@ -20,7 +20,7 @@ from inference_version import (CURRENT_VERSION, is_current,
 import semantic_runtime as runtime
 from semantic_policy import (JOB_KIND, QC_JOB_KIND, KIND_AUDIT, KIND_CANDIDATE,
                              KIND_FACT_PROJ, KIND_FACTS, KIND_FACTS_V2, KIND_REPAIR,
-                             KIND_SUMMARY, primary_verdicts_consumed, runtime_config)
+                             KIND_SUMMARY, primary_verdicts_consumed)
 import semantic_notice
 
 from semantic_reprocess import (
@@ -371,6 +371,8 @@ _ARRIVAL_FIRST_SQL = ("CASE WHEN NOT json_valid(payload) THEN 1 "
                       "WHEN COALESCE(json_extract(payload,'$.eligible'),0)=1 "
                       "AND COALESCE(json_extract(payload,'$.notification_free'),0)=0 "
                       "THEN 0 ELSE 1 END")
+_REPROCESS_ATTEMPTS_SQL = ("CASE WHEN (" + _REPROCESS_LAST_SQL + ")=1 "
+                             "THEN attempts ELSE 0 END")
 
 
 _MALFORMED_JOB_SQL = (
@@ -512,7 +514,7 @@ def _due_lanes(ledger, kinds: tuple, max_jobs: int,
         # max_jobs/deadline/request budget. Preserve contested-slot turns.
         if arrivals_due < max_jobs - share:
             share = min(backlog_due, max_jobs - arrivals_due)
-    order = f"CASE WHEN kind=? THEN 0 ELSE 1 END, {_REPROCESS_LAST_SQL}, job_id"
+    order = f"CASE WHEN kind=? THEN 0 ELSE 1 END, {_REPROCESS_LAST_SQL}, {_REPROCESS_ATTEMPTS_SQL}, job_id"
     arrivals = ledger.db.execute(f"""
       SELECT * FROM fetch_jobs
       WHERE state='pending' AND next_try <= ? AND kind IN ({kind_ph})
@@ -724,7 +726,7 @@ def _select_due_class(ledger, lane, kinds: tuple, qc_active: bool,
             by_kind = {kind: ledger.db.execute(
                         "SELECT * FROM fetch_jobs WHERE state='pending' "
                         f"AND next_try<=? AND kind=? AND {scope} ORDER BY "
-                        + ('' if kind == QC_JOB_KIND else _REPROCESS_LAST_SQL + ', ') + priority + f"{'next_try, job_id' if kind == QC_JOB_KIND else 'job_id'} LIMIT ?",
+                        + ('' if kind == QC_JOB_KIND else _REPROCESS_LAST_SQL + ', ') + priority + ('' if kind == QC_JOB_KIND else _REPROCESS_ATTEMPTS_SQL + ', ') + f"{'next_try, job_id' if kind == QC_JOB_KIND else 'job_id'} LIMIT ?",
                         (time.time(), kind, excluded_json, max_jobs + 8)).fetchall()
                        for kind in kinds}
             rows = _fair_backlog_order(by_kind.get(JOB_KIND, ()), by_kind.get(QC_JOB_KIND, ()))
@@ -780,8 +782,6 @@ def _cloud_selection_memory_guard(fn):
 def _select_cloud_due(ledger, lane, kinds, qc_active, max_jobs, long_defers=None, *,
                       excluded=(), turns=None, held_after=None, deadline=None, isolated=False):
     """Choose active patients and their newest activity before archived cloud work."""
-    import cloud_inference
-    import cloud_policy
     global _cloud_selection_progress
     if deadline is not None and time.monotonic() >= deadline:
         raise _CloudSelectionIncomplete('deadline')
@@ -818,13 +818,16 @@ def _select_cloud_due(ledger, lane, kinds, qc_active, max_jobs, long_defers=None
         except OSError as error:
             raise _CloudSelectionIncomplete('reader_unavailable') from error
     cfg = load_config()
-    settings = cloud_inference.resolve_cloud_settings(cfg)
-    if (lane != "backlog" or settings["mode"] != "on" or "semantic_backlog" not in settings["routes"]
-            or not cloud_policy.route_open("semantic_backlog", settings)
-            or not cloud_policy.selected_key()):
+    admission = semantic_transport.cloud_lane_admission(cfg, lane=lane)
+    if not admission.open:
+        # The cloud-only lane selects nothing while its shared admission is
+        # closed. A local judgment is local-model work in particular: this
+        # lane must not substitute another judge or consume the job as
+        # unavailable.
         _cloud_selection_progress = None
         return [], [], [], [], {"turn": None}
-    semantic_settings = runtime_config(cfg)[0]
+    settings = admission.settings
+    semantic_settings = admission.semantic
     semantic_scope = semantic_settings["project_ids"]
     # Caller-owned transactions may include uncommitted rows. Never retain a
     # cursor derived from them beyond this invocation.

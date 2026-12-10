@@ -85,13 +85,37 @@ def _qc_contract(ledger, cfg, r, selection):
     contract that is not usable now (capped, stopped, outside its window,
     unverified, or gone) sends nothing; ending a gone one is the extraction
     pass's job (_end_withdrawn_cloud_attempts), which runs with the cloud on
-    or off. Before that first request this pass's selection is pinned."""
+    or off. A terminal key loss instead remains pinned here so the unit reaches
+    its replacement guard. Before that first request this pass's selection is pinned."""
     started = _open_attempt_contracts(ledger.db, r)
     pin = started[0] if started else cloud_profile_contract.route_contract(
         cfg, selection, route="reextract", purpose="backlog", root=HOME)
     state = cloud_profile_contract.resolve_contract(cfg, pin, route="reextract", purpose="backlog",
                                                     root=HOME, ledger=ledger)
-    if state.state != "usable" or any(contract != pin for contract in started):
+    if state.state != "usable":
+        if any(contract != pin for contract in started):
+            return None
+        backlog_pin = pin.get("backlog") if isinstance(pin, dict) else None
+        provider = backlog_pin.get("provider") if isinstance(backlog_pin, dict) else None
+        if not isinstance(provider, str):
+            return None
+        loss = cloud_request_guard.terminal_loss_code(
+            cfg, root=HOME, provider=provider, settings=state.settings,
+            key_present=bool(state.key))
+        if loss is None:
+            return None
+        selection = state.selection
+        if selection is None:
+            # Key absence is judged before the otherwise-current profile is
+            # resolved; recover that profile so the unit can reach its own
+            # terminal-loss refusal and replacement guard.
+            selection, problems = cloud_profile_contract.profile_for_settings(
+                cfg, state.settings, route="reextract", purpose="backlog", provider=provider)
+            if problems or selection is None \
+                    or cloud_profile_contract.selection_contract(selection) != dict(pin["backlog"]):
+                return None
+        return pin, selection
+    if any(contract != pin for contract in started):
         return None
     return pin, state.selection
 
@@ -359,10 +383,16 @@ def _prepare_jobs(ledger, rows, target, prefilter: bool, *, allow_cloud=True,
         # A computed 'off' (mode omitted, key unreadable) proves nothing.
         # A superseded row already committed to its local attempt: the old
         # unit's ownership is preserved in place, never restored here.
-        owned = mode == "off" and allow_cloud and not superseded and rebuild_state is None \
+        reserved = mode == "off" and allow_cloud and not superseded and rebuild_state is None \
             and cloud_request_guard.owns_request(ledger.db, route="reextract",
-                                                 project_id=r["project_id"], message_id=r["message_id"]) \
-            and not cloud_policy.scope_revoked(cfg, "reextract", r["project_id"])
+                                                 project_id=r["project_id"], message_id=r["message_id"])
+        loss = cloud_request_guard.terminal_loss_code(cfg, root=HOME) if reserved else None
+        if loss is not None:
+            r['_terminal_cloud_loss'] = loss
+        decision = cloud_request_guard.owned_unit_decision(
+            cfg, route="reextract", project_id=r["project_id"], owned=reserved,
+            off_reason=loss, progress=True, history=True)
+        owned = reserved and decision.keeps_cloud
         if owned:
             # A closed send route retires new sends, never the unit a prior
             # reservation created: rebuild the provider so recovery, the
@@ -387,12 +417,9 @@ def _prepare_jobs(ledger, rows, target, prefilter: bool, *, allow_cloud=True,
         if mode in ("on", "shadow", "dry_run"):
             r["_cloud_config"] = copy.deepcopy(cfg)
             r["_cloud_settings"] = cloud_inference.resolve_cloud_settings(cfg)
-            selection, errors = cloud_profile_contract.resolve_profile(
-                cfg, route="reextract", purpose="backlog", root=HOME, ledger=ledger, ordered=True)
-            if selection is None:
-                selection, errors = cloud_profile_contract.resolve_profile(
-                    cfg, route="reextract", purpose="backlog", root=HOME)
-            if selection is not None and mode == "on" and r.get("qc_cloud"):
+            selection, _errors = cloud_profile_contract.resolve_runtime_profile(
+                cfg, route="reextract", purpose="backlog", root=HOME, ledger=ledger)
+            if mode == "on" and r.get("qc_cloud"):
                 pinned = _qc_contract(ledger, cfg, r, selection)
                 selection = None if pinned is None else pinned[1]
                 if pinned is not None:

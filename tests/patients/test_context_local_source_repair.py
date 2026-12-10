@@ -176,10 +176,10 @@ def test_a_paid_repair_of_a_local_scan_is_adopted(runtime, cloud, source_repair,
 
 
 @pytest.mark.parametrize('spent_by', ['local', 'cloud'])
-def test_another_spent_repair_of_the_raw_source_holds_before_any_local_call(
+def test_another_spent_repair_of_the_raw_source_does_not_block_the_free_local_repair(
         runtime, cloud, source_repair, monkeypatch, spent_by):
-    """One raw source has one repair: another input's spent repair, a local one included, holds the
-    source with the cloud off without asking the local model."""
+    """Another input's spent repair reserves only the paid allowance. With the cloud off the free
+    local repair still runs; the paid path keeps its own reservation-time guard."""
     led, _, _ = runtime
     _until_failed(runtime)
     led.db.execute('BEGIN')
@@ -196,9 +196,9 @@ def test_another_spent_repair_of_the_raw_source_holds_before_any_local_call(
                      project_id=1, meta=origin)
     _local_model(monkeypatch, runtime, [_REPAIR_HOME, _REPAIR_BED])
     _cloud_off(monkeypatch, cloud, 'mode_off')
-    _run(runtime, lambda: _scan(led).get('quality_state') == 'held')
-    assert not _repair_calls(runtime) and len(_rows(led, state.SOURCE_REPAIR)) == 1
-    assert not _rows(led, state.SOURCE_REPAIR_CANDIDATE)
+    _run(runtime, lambda: len(_rows(led, state.SOURCE_REPAIR)) == 2)
+    assert _repair_calls(runtime) and len(_rows(led, state.SOURCE_REPAIR)) == 2
+    assert not led.artifacts('cloud_usage_reserve', project_id=1)
 
 
 @pytest.mark.parametrize('code,attempts', [('patient_context_prompt_capacity', 1),

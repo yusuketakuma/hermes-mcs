@@ -1258,10 +1258,12 @@ def _bootstrap_common_valid(common):
 
 
 def _initial_budgets():
-    from cloud_policy import DEFAULT_DAILY_COST_LIMIT_USD, DEFAULT_MONTHLY_COST_LIMIT_USD
+    from cloud_policy import (DEFAULT_DAILY_COST_LIMIT_USD, DEFAULT_MONTHLY_COST_LIMIT_USD,
+                              DEFAULT_PROVIDER_DAILY_COST_LIMIT_USD, DEFAULT_PROVIDER_MONTHLY_COST_LIMIT_USD)
     total = {"daily_cost_limit_usd": DEFAULT_DAILY_COST_LIMIT_USD,
              "monthly_cost_limit_usd": DEFAULT_MONTHLY_COST_LIMIT_USD}
-    providers = {name: {"budget": {"daily_cost_limit_usd": 40, "monthly_cost_limit_usd": 175}}
+    providers = {name: {"budget": {"daily_cost_limit_usd": DEFAULT_PROVIDER_DAILY_COST_LIMIT_USD,
+                                  "monthly_cost_limit_usd": DEFAULT_PROVIDER_MONTHLY_COST_LIMIT_USD}}
                  for name in CLOUD_PROVIDERS}
     return total, {**providers, "jev": {}}
 

@@ -552,9 +552,9 @@ def test_patient_policy_turns_semantic_off_only_outside_the_jev_scope():
 
 
 @pytest.mark.parametrize("semantic, key, held, cause", [
-    (None, False, False, "no_key"),
+    (None, False, False, None),
     (None, True, False, None),
-    (None, True, True, "review_held"),
+    (None, True, True, None),
     ({"mode": "off"}, True, False, "explicit"),
     ({"mode": "bogus"}, True, False, "invalid"),
     ({"mode": "assist", "project_ids": [1]}, False, False, None),
@@ -564,3 +564,28 @@ def test_off_cause_follows_the_semantic_config_decision(semantic, key, held, cau
     cfg = {} if semantic is None else {"semantic": semantic}
     status = (lambda: {"state": "pending", "auto_enable": False}) if held else _no_review
     assert semantic_policy.off_cause(cfg, key_present=key, transfer_status=status) == cause
+
+
+def test_local_judge_is_available_without_external_key_budget_or_review():
+    import semantic_policy
+    cfg = {"semantic": {"mode": "assist", "project_ids": [1], "judge": "local",
+                        "daily_request_budget": 0}}
+    scfg, errors = semantic_policy.semantic_config(
+        cfg, key_present=False,
+        transfer_status=lambda: {"state": "pending", "auto_enable": False})
+    assert not errors
+    assert scfg["jev_held"] is False
+    assert semantic_policy.judge_available(scfg, False) is True
+    assert semantic_policy.off_cause(
+        cfg, key_present=False,
+        transfer_status=lambda: {"state": "pending", "auto_enable": False}) is None
+
+
+def test_local_judge_opt_in_alone_enables_assist_without_a_jev_key():
+    import semantic_policy
+    scfg, errors = semantic_policy.semantic_config(
+        {"semantic": {"judge": "local"}}, key_present=False, transfer_status=_no_review)
+    assert not errors
+    assert scfg["mode"] == "assist"
+    assert scfg["project_ids"] is None
+    assert semantic_policy.judge_available(scfg, False) is True

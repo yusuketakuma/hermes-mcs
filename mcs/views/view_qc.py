@@ -24,7 +24,7 @@ def qc(view, pid, mid, limit, cursor, needs_confirmation=False):
     counts plus a paginated list of messages whose QC flagged at
     least one item or could not run; each row reports the automatic
     QC re-extractions behind its extraction and which automatic step
-    still applies (local re-extract pending, cloud re-extract pending,
+    still applies (first re-extract pending, second re-extract pending,
     or confirmation candidate; ``--needs-confirmation`` lists only the
     candidates). With --message-id: the full per-item verdicts for that
     message (``--needs-confirmation`` is rejected there)."""
@@ -68,17 +68,16 @@ def qc(view, pid, mid, limit, cursor, needs_confirmation=False):
     audited = (f" LEFT JOIN artifacts s ON s.kind='{extract_llm.KIND}' AND s.message_id=a.message_id"
                f" AND s.artifact_id=json_extract({json_or_null('a.meta')},'$.source_artifact_id')")
     attempts = extract_llm.qc_fix_attempt_sql("s.meta")
-    from_cloud = (f"EXISTS(SELECT 1 FROM json_each({json_or_null('s.meta')},"
-                  "'$.provider_provenance.providers') pp WHERE pp.value IS NOT 'local')")
     flagged = f"(json_extract({content},'$.qc')='done' AND ({extract_llm.qc_actionable_sql('a')}))"
-    clouded = f"({from_cloud} OR {extract_llm.cloud_attempt_spent_sql('m', 's.artifact_id')})"
-    # Still flagged after the bounded automatic re-extractions: the local one
-    # and the post body's one cloud attempt (durable record, whatever its
-    # outcome), or the cloud already produced this extraction.
-    confirm = f"({flagged} AND ({attempts}=2 OR ({attempts}=1 AND {clouded})))"
+    second_terminal = extract_llm.qc_second_terminal_sql('m', 's.artifact_id')
+    # Still flagged after the two bounded automatic re-extractions. A paid
+    # cloud second attempt that ended without a re-store leaves attempt=1 on
+    # the extraction, so its durable terminal record is evidence too; a plain
+    # cloud send of the body is not the QC second attempt and does not end it.
+    confirm = f"({flagged} AND ({attempts}=2 OR ({attempts}=1 AND {second_terminal})))"
     followup = (f"CASE WHEN NOT {flagged} THEN NULL"
                 f" WHEN {attempts}=0 THEN 'local_reextract_pending'"
-                f" WHEN {attempts}=1 AND NOT {clouded} THEN 'cloud_reextract_pending'"
+                f" WHEN {attempts}=1 AND NOT {second_terminal} THEN 'second_reextract_pending'"
                 f" WHEN {confirm} THEN 'needs_confirmation' END")
     summary = dict(view.db.execute(
         "SELECT COUNT(*) total,"
@@ -125,7 +124,7 @@ def qc(view, pid, mid, limit, cursor, needs_confirmation=False):
         " JOIN messages m ON m.message_id=a.message_id" + audited + " WHERE " + cur
         + ") WHERE followup IS NOT NULL GROUP BY followup", (pid,)).fetchall()
     summary["followup"] = {state: 0 for state in (
-        "local_reextract_pending", "cloud_reextract_pending", "needs_confirmation")}
+        "local_reextract_pending", "second_reextract_pending", "needs_confirmation")}
     summary["followup"].update({row[0]: row[1] for row in counts})
     summary["needs_confirmation"] = summary["followup"]["needs_confirmation"]
     page = view._page(
@@ -178,16 +177,15 @@ def qc(view, pid, mid, limit, cursor, needs_confirmation=False):
         "out_of_scope": f"投稿時刻が{window_days}日より前または不明のため追加QC対象外の現行抽出件数。過去のQC注記は表示を維持する",
         "coverage": "検査済み・未検査の項目数。判定済みは全項目の確認を意味しない",
         "qc_attempts": "抽出に記録された、抽出チェックの指摘を受けた自動の再抽出の回数"
-                       "（0=なし、1=ローカル1回、2=ローカル1回とクラウド1回の結果を採用。"
-                       "クラウドの再抽出が失敗・保留で終わった抽出は1のまま確認候補になる。読めない記録は null）",
-        "needs_confirmation": "確認候補: 自動の再抽出（ローカル1回・クラウド1回）の後も、"
+                       "（0=なし、1=1回目、2=2回目まで試行。クラウドの2回目が失敗・保留で終わった抽出は"
+                       "1のまま確認候補になる。読めない記録は null）",
+        "needs_confirmation": "確認候補: 2回の自動再抽出の後も、"
                               "本文に裏付けが見つからない項目または緊急度の相違が残る抽出。"
                               "誤りと確定したものではない",
         "followup_state": {
-            "local_reextract_pending": "ローカル再抽出待ち: 指摘を添えたローカルの再抽出をまだ行っていない抽出",
-            "cloud_reextract_pending": "クラウド再抽出待ち: ローカルの再抽出後も指摘が残り、この本文のクラウドの再抽出を"
-                                       "まだ終えていない抽出。再抽出の再開期間外・費用上限・停止・対象範囲外・"
-                                       "投稿日時が直近60日より前などの場合は送られない",
+            "local_reextract_pending": "ローカル再抽出待ち: 指摘を添えた1回目の再抽出をまだ行っていない抽出",
+            "second_reextract_pending": "2回目の再抽出待ち: 1回目の再抽出後も指摘が残り、2回目の自動再抽出を"
+                                        "まだ終えていない抽出。ローカルまたは利用可能なクラウドで行われる",
             "needs_confirmation": "確認候補（needs_confirmation と同じ）"},
         "extract_feedback": "カードの ⚠ 抽出の誤り報告（新しい順、最大20件）。"
                             "current=1 はまだ再抽出されていない報告。"

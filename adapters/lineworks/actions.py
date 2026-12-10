@@ -362,7 +362,8 @@ class Actions:
         self.reg.put_followup(pending["payload"]["command_id"], {
             "kind": "human", "origin": pending["origin"], "actor": actor,
             "token": pending["token"], "user": user,
-            "route_epoch": self.settings["route_epoch"],
+            "route_epoch": routes.epoch_for_channel(
+                self.settings, pending["origin"]["channel_id"]),
             "project_id": pending["payload"]["project_id"]})
         async def queued_notice():
             # 公開済みの可能性があるため確認とフォローアップは残し、結果待ちだけ伝える。

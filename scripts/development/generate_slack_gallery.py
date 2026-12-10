@@ -28,13 +28,13 @@ HEADING = "{icon} 山田 花子（あおぞら）"
 # layout 2: the line under the title — start date, then counts
 META = "10-01〜 · {n}投稿 · 📎 2 · @自分宛て"
 SENDER = "佐藤さん（訪問看護・あおぞら）"
-# layouts 8 and 9: each post's summary reads its summary sentence, then the 📌 request
+# layouts 12 and 13: each post's summary reads its summary sentence, then the 📌 request
 # (mcs/views/post_summary_tiers.py); the lines carry their own marks, so they take no bullet
 POSTS = (
     (f"10-01 09:40 {SENDER}",
      ("残薬の確認を依頼。服薬カレンダーの写真を共有",
       "📌 次回訪問時に残薬を確認(期限:次回訪問時)",
-      "🔎 本文で確認が必要 1件: 受診の記載")),
+      "🔎 要確認 1件: 受診/検査")),
     ("10-01 10:05 鈴木さん（ケアマネ・ひなた）",
      ("残薬の確認結果を担当者会議で共有してほしいとの連絡",
       "📌 確認結果を担当者会議で共有")),
@@ -150,7 +150,7 @@ class Screen:
         small time/sender line over its summary and folded source text,
         then one area for observed stamps and their sending menu.
         Reply cards (layout 4) show one post each: the root card adds
-        "↳ 返信 N件を保存済み", a reply card (post>0) sits in the thread."""
+        "↳ 返信 N件保存", a reply card (post>0) sits in the thread."""
         heading = HEADING.format(icon="✅" if acked else "💬")
         y = self.paragraph(x, y, heading if post == 0 else "↳ " + heading, width, 21, INK, True)
         y = self.paragraph(x, y - 4, META.format(n=2 if full else 1), width, 17, MUTED)
@@ -158,7 +158,7 @@ class Screen:
         if full:
             y = self.paragraph(x, y - 4, "🆕 返信+1", width, 17, GREEN)
         if replies:
-            y = self.paragraph(x, y - 4, f"↳ 返信 {replies}件を保存済み", width, 17, GREEN)
+            y = self.paragraph(x, y - 4, f"↳ 返信 {replies}件保存", width, 17, GREEN)
         shown = POSTS[:2] if full else POSTS[post:post + 1]
         status = self.processing[post]
         for (sender, bullets), stamps in zip(shown, STAMPS[0 if full else post:]):

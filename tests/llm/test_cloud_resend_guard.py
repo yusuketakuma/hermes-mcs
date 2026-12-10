@@ -147,7 +147,7 @@ def test_definitive_refusal_allows_retry_without_erasing_accounting(tmp_path, mo
 
 def test_openai_verified_quota_retries_only_after_receipted_human_resume(tmp_path, monkeypatch):
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
-    monkeypatch.setattr(cloud_policy, 'selected_key', lambda *args, **kwargs: 'synthetic')
+    monkeypatch.setattr(cloud_policy, 'provider_key', lambda *args, **kwargs: 'synthetic')
     monkeypatch.setattr(mcs_util, 'HOME', str(tmp_path))
     (tmp_path / 'config.json').write_text(json.dumps({
         'mcs_login_id': 'synthetic', 'notify_target': 'synthetic',
@@ -1084,7 +1084,7 @@ def test_inconsistent_receipt_is_classified_apart_from_a_repeat(tmp_path, monkey
                                                ('http_429', _SPEND_LIMIT_429, True)])
 def test_anthropic_verified_payment_retries_only_after_receipted_human_resume(tmp_path, monkeypatch, status, marker, free):
     monkeypatch.setattr(cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
-    monkeypatch.setattr(cloud_policy, 'selected_key', lambda *args, **kwargs: 'synthetic')
+    monkeypatch.setattr(cloud_policy, 'provider_key', lambda *args, **kwargs: 'synthetic')
     monkeypatch.setattr(mcs_util, 'HOME', str(tmp_path))
     (tmp_path / 'config.json').write_text(json.dumps({
         'mcs_login_id': 'synthetic', 'notify_target': 'synthetic',

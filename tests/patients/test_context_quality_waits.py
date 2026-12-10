@@ -388,7 +388,7 @@ def test_a_repeated_source_quality_deferral_waits_longer_on_the_same_input(monke
         u = SimpleNamespace(ledger=SimpleNamespace(db=None), cfg={}, pid=1, saved=row, source=source,
                             snapshot={'route': {}}, deferred_reason='source_quality_deferred',
                             source_quality_unknown_held=False, source_quality_reask_at=None,
-                            now=now, meta={})
+                            now=now, meta={}, rescan=False)
         save._save_audit_hold(u)
         return written[-1]
 
@@ -405,6 +405,6 @@ def test_a_repeated_source_quality_deferral_waits_longer_on_the_same_input(monke
                         saved={**third, '_chunks_sig': 'chunks'}, source=source,
                         snapshot={'route': {}}, deferred_reason='source_quality_pending',
                         source_quality_unknown_held=False, source_quality_reask_at=None,
-                        now=1500.0, meta={})
+                        now=1500.0, meta={}, rescan=False)
     save._save_audit_hold(u)
     assert written[-1]['quality_repeats'] == 0 and written[-1]['next_try'] == 1500.0

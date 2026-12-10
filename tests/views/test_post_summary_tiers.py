@@ -369,3 +369,48 @@ def test_a_planned_date_marks_its_weekday_only_when_the_weekday_is_written():
         {'kind': 'visit', 'subject': 'patient', 'status': 'current', 'date_text': '12/2（水）',
          'evidence': '12/2（水）に訪問しました'}]}, body) == [
         '📅 予定・出来事:\n　・訪問(12/11)(予定) ・ 訪問(12/2（水）)\n　・受診/検査(12/9（水）10時)(予定) ・・水・・・・']
+
+
+def test_layout13_concise_wording_keeps_facts_and_layout11_wording(tmp_path):
+    (tmp_path / 'old').mkdir()
+    (tmp_path / 'new').mkdir()
+    old = _lines(tmp_path / 'old', _BODY, _POST, tiered=True, clarity=True)
+    concise = _lines(tmp_path / 'new', _BODY, _POST, tiered=True, clarity=True, concise=True)
+    assert any(line.startswith('📅 予定・出来事') for line in old)
+    assert any(line.startswith('👪 ご家族・ほかの方') for line in old)
+    assert any(line.startswith('🔎 本文で確認が必要') and '(対象:家族)' in line for line in old)
+    assert any(line.startswith('📅 予定/記録') for line in concise)
+    assert any(line.startswith('👪 家族・他者') for line in concise)
+    assert any(line.startswith('🔎 要確認 1件') and '(家族)' in line for line in concise)
+    assert not any('本文で確認が必要' in line or '(対象:家族)' in line for line in concise)
+    # values, dates, drug names, plans and hearsay marks survive the shorter labels
+    assert any('体温 37.8℃' in line and '血圧 102/58mmHg' in line for line in concise)
+    assert any('12/9（水）10時' in line for line in concise)
+    assert any('合成薬エー 500mg[開始]' in line and '合成薬ビー[中止]' in line for line in concise)
+    assert any(line.startswith('⏳') and '熱が38.5℃を超えたら' in line for line in concise)
+    assert any(line.startswith('🗣 伝聞') and '夜間に2回起きてトイレに行ったとのこと' in line for line in concise)
+
+
+def test_concise_label_only_aggregate_drops_the_filler_words():
+    post = {'event_records': [
+        {'kind': 'care', 'unverified': True, 'evidence': '介護かもしれない'},
+        {'kind': 'exam', 'unverified': True, 'evidence': '受診かもしれない'},
+        {'kind': 'visit', 'unverified': True, 'evidence': '訪問かもしれない'}]}
+    frame = _frame(post, '合成です。介護かもしれない。受診かもしれない。訪問かもしれない。')
+    _, zones = post_summary_tiers.render_tiered(frame, clarity=True, concise=True)
+    zone = next(zone for zone in zones if zone.key == 'unverified')
+    assert [item.text for item in zone.items] == ['ほか: 介護・受診/検査・訪問 3件']
+
+
+def test_concise_legacy_prefixes_keep_their_facts_and_drop_filler():
+    examples = {
+        '薬剤候補（未確認）: 合成薬エー': '薬剤候補・未確認: 合成薬エー',
+        '依頼候補（未確認）: 薬剤師へ確認': '依頼候補・未確認: 薬剤師へ確認',
+        '急ぎの確認依頼（本人の緊急状態とは別）': '急ぎの確認依頼（緊急状態とは別）',
+        '緊急度: 要確認（対象人物・時点の根拠を確認）': '緊急度: 要確認（対象・時点）',
+        '緊急度: 要確認（対象人物・時点の根拠を確認。元の判定は高）': '緊急度: 要確認（対象・時点・元判定高）',
+        '閾値超過の測定値: SpO2 88': '閾値超過: SpO2 88',
+    }
+    for before, after in examples.items():
+        assert structured_view._concise_line(before) == after
+    assert structured_view._concise_line('合成の概要') == '合成の概要'

@@ -43,12 +43,12 @@ def _text(led, ev=None):
 
 
 @pytest.mark.parametrize("key,error_prefix", [
-    ("project", "患者の指定が不正です（患者IDは数字で指定してください）:"),
-    ("患者", "患者の指定が不正です（患者IDは数字で指定してください）:"),
-    ("days", "絞込みを解釈できません:"),
-    ("日数", "絞込みを解釈できません:"),
-    ("facility", "絞込みを解釈できません:"),
-    ("unit", "絞込みを解釈できません:"),
+    ("project", "患者指定が不正（患者IDは数字）:"),
+    ("患者", "患者指定が不正（患者IDは数字）:"),
+    ("days", "絞込み不明:"),
+    ("日数", "絞込み不明:"),
+    ("facility", "絞込み不明:"),
+    ("unit", "絞込み不明:"),
 ])
 def test_scope_integer_decoder_failure_is_usage_error_before_io(
         monkeypatch, capsys, key, error_prefix):
@@ -497,7 +497,7 @@ def test_rx_period_block_lists_open_ends_by_date(led):
     # the heading and filter follow the detector's horizon (expiry_ahead_days, default 3)
     block = text.split("■ 処方期限の記録（3日以内・期限後）\n", 1)[1].split("\n■", 1)[0]
     assert block.splitlines()[:2] == ["・09/29 project 2（2日経過）", "・10/04 project 1（あと3日）"]
-    assert "原記録で確認" in block and "project 3" not in block and "project 4" not in block
+    assert "原記録確認" in block and "project 3" not in block and "project 4" not in block
 
 
 @pytest.mark.parametrize("signals_notify", [False, True])
@@ -568,7 +568,7 @@ def test_homecare_scope_query_failure_is_disclosed_in_the_on_demand_view(led, mo
     monkeypatch.setattr(notify_homecare, "open_readonly", lambda: (broken, "ok"))
     flt = notify_digest.parse_scope("facility:1")
     parts = notify_digest.build(led.db, {}, T - 100, T, flt, private=True, allowed={102, 103})
-    assert "対象: 施設ID 1（在宅台帳を読めません） 0人" in notify_digest.parts_text(parts, "plain")
+    assert "対象: 施設ID 1（在宅台帳不明） 0人" in notify_digest.parts_text(parts, "plain")
 
 
 @pytest.mark.parametrize("opened", ["missing", "unreadable", "query_fails"])
@@ -582,7 +582,7 @@ def test_mine_scope_ledger_read_failure_is_not_an_empty_care_list(led, monkeypat
     assert notify_digest.scope_projects(led.db, flt, actor="slack:T:U", scope_meta=meta) == set()
     state = "unreadable" if opened == "query_fails" else opened
     assert meta["homecare_state"] == state
-    label = {"missing": "（在宅台帳なし）", "unreadable": "（在宅台帳を読めません）"}[state]
+    label = {"missing": "（在宅台帳なし）", "unreadable": "（在宅台帳不明）"}[state]
     assert notify_digest._scope_label(flt, "合成", meta).endswith(label)
 
 
@@ -604,7 +604,7 @@ def test_mine_scope_identity_lookup_failure_keeps_name_scope_and_flags_unreadabl
         assert "homecare_state" not in meta
     else:
         assert meta["homecare_state"] == "unreadable"
-        assert notify_digest._scope_label(flt, "合成", meta).endswith("（在宅台帳を読めません）")
+        assert notify_digest._scope_label(flt, "合成", meta).endswith("（在宅台帳不明）")
 
 
 def test_mine_lookup_unreadable_is_kept_when_a_facility_scope_reads_the_ledger(led, monkeypatch):

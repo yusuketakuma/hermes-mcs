@@ -263,3 +263,48 @@ def test_missing_jev_key_keeps_cloud_context_and_records_skips(runtime, cloud, m
     assert not ledger.artifacts(refresh.QUALITY_PASS)
     assert refresh.context_view_input(ledger.db, 1, cfg=CFG)
 
+
+
+def test_local_judge_quality_pass_is_bound_without_external_jev_spend(quality_owner, monkeypatch):
+    import json
+    import semantic_transport
+    from semantic_store import jev_usage_today
+
+    ledger, clock, cfg, doc, sends, _ = quality_owner
+    cfg['semantic']['judge'] = 'local'
+    cfg['semantic']['daily_request_budget'] = 0
+
+    def local_model(prompt, timeout=None, max_tokens=None):
+        state_raw = prompt.split('\nstate:\n', 1)[1].split('\nquestions:\n', 1)[0]
+        questions_raw = prompt.rsplit('\nquestions:\n', 1)[1]
+        state, questions = json.loads(state_raw), json.loads(questions_raw)
+        facts = {fact['id']: fact for fact in state['target']['facts']}
+        answers = {}
+        for qid, question in questions.items():
+            criteria = question['criteria']
+            pick = 'supports' if facts[qid].get('selected_text') is not None else 'omission_ok'
+            answers[qid] = {'type': 'choice', 'choice': pick, 'confidence': 1.0,
+                            'probabilities': {option: float(option == pick) for option in criteria}}
+        return json.dumps({'answers': answers}, ensure_ascii=False)
+
+    import cloud_policy
+    monkeypatch.setattr(semantic_transport, 'llm_chat', local_model)
+    monkeypatch.setattr(cloud_policy, 'stopped', lambda *args, **kwargs: True)
+    status, identity = refresh._quality_step(
+        ledger, 1, cfg, '2026-10-17', doc, clock.mono + 600, lambda: True,
+        cloud_mode=extract_llm._cloud_mode(ledger, cfg, 'patient_context', 1))
+    assert status == 'pending' and not sends
+    status, passed_identity = refresh._quality_step(
+        ledger, 1, cfg, '2026-10-17', doc, clock.mono + 600, lambda: True,
+        cloud_mode=extract_llm._cloud_mode(ledger, cfg, 'patient_context', 1))
+    assert status == 'passed' and not sends
+    import patient_context_refresh_state
+    cloud_key = cloud_policy.selected_key(extract_llm.HOME, cfg)
+    assert passed_identity['_keys'] == patient_context_refresh_state._credential_tag(None, cloud_key)
+    rows = ledger.db.execute("SELECT model,meta FROM artifacts WHERE kind='semantic_usage'").fetchall()
+    assert len(rows) == 1 and rows[0]['model'].startswith('local-jev/')
+    import json as jsonlib
+    meta = jsonlib.loads(rows[0]['meta'])
+    assert meta['judge_provider'] == 'local'
+    assert jev_usage_today(ledger) == 0
+    assert refresh._quality_passed(ledger.db, 1, identity)

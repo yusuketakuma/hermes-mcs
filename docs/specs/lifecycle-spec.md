@@ -309,6 +309,6 @@ ops コマンド経由の apply/rollback 指示、破壊的 DB 復元
 
 ## 中断復旧の完了条件
 
-復旧時に抽出処理の起動確認が失敗した場合、`recovery_incomplete` と非0を返し、中断journalと未完の承認receiptを保持する。起動確認に成功した場合だけ完了記録・通知を保存する。同じjournal・HEADの再試行は起動済み処理を停止し直さない。独立watchdogの鮮度判定はロック取得後の最新journalを使う。
+復旧時に抽出処理の起動確認が失敗した場合、`recovery_incomplete` と非0を返し、中断journalと未完の承認receiptを保持する。起動確認に成功した場合だけ完了記録・通知を保存する。同じjournal・HEADの再試行は起動済み処理を停止し直さない。独立watchdogの鮮度判定はロック取得後の最新journalを使う。更新の本体は完了前に post-merge の事後検証（postcheck）を行い、独立の復旧ツールはこの検証を行わない。
 
 DB復元は既存の人承認を維持し、承認済みでも置換前に停止状態を永続化する。置換失敗時は送信と処理の停止を保持し、復旧で同じ復元を再検証する。更新起動役は明示した `refs/tags/<tag>` のblobだけを展開し、symlink・gitlinkを拒否する。

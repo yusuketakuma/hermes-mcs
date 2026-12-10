@@ -602,7 +602,8 @@ def cmd_check(args) -> int:
     e3, w3 = service_management.script_drift(paths=_service_paths()) if cfg.get("runtime_mode", "hermes") in ("hermes", "standalone") else ([], [])
     errors = e0 + e1 + e2 + e3 + _root_permission_errors()
     warnings = (w0 + w1 + w2 + w3 + setup_check_warnings._queue_warnings(cfg, home=HOME)
-                + setup_check_warnings._journal_warnings(home=HOME))
+                + setup_check_warnings._journal_warnings(home=HOME)
+                + setup_check_warnings._slack_channel_warnings(cfg, home=HOME))
     progress_warning = setup_check_warnings._install_progress_warning(home=HOME)
     if progress_warning is not None:
         warnings.append(progress_warning)
@@ -777,7 +778,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--set", action="append", metavar="KEY=JSON",
                    help='設定キーとJSON値を指定します（繰り返し可能）。例: --set self_posts=true。文字列値には引用符が必要です')
     p.add_argument("--semantic-mode", choices=["auto", "off", "shadow", "assist", "enforce"],
-                   help="外部の意味解析: auto=キーで自動、off=無効、shadow=比較、assist=支援、enforce=反映（有効時は本文を外部送信）")
+                   help="意味解析: auto=ローカルで実行しJevキーがあれば外部確認、off=無効、shadow=比較、assist=支援、enforce=反映（Jev使用時は本文を外部送信）")
     p.add_argument("--project-ids", type=int, nargs="*", help="意味解析の対象プロジェクトID（空白区切り）")
     p.add_argument("--signals-notify", action=argparse.BooleanOptionalAction, help="アラートを通知します（--no-signals-notifyで無効）")
     p.add_argument("--self-org", dest="self_orgs", action="append",

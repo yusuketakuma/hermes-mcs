@@ -13,7 +13,7 @@ from mcs_queries import UNKNOWN_TIME, register_search_fold
 from mcs_util import search_fold
 from message_metadata import flags
 from notify_render import (PROCESSING_STATUS_LABELS, SUMMARY_EMPTY_LABELS, URGENCY_PLAIN, patient_heading,
-                           progress_state, project_identity, summary_empty_state)
+                           project_identity, summary_empty_state)
 from self_identity import is_self_message
 from snapshot_access import table_exists
 from stamp_contract import STAMP_EMOJI
@@ -509,12 +509,29 @@ class _PageReads:
                             "ORDER BY attachment_id", ids):
             self.files.setdefault(r[1], []).append(r[0])
         self._cfg = None
+        self._db = db
+        self._progress_ids = ids
+        self._progress_rows = None
+        self._progresses = None
 
     def cfg(self):
         """The settings the chat cards read (None when unreadable), loaded on first need."""
         if self._cfg is None:
             self._cfg = _settings()
         return self._cfg[0]
+
+    def progress_state(self, mid):
+        """The post's extraction progress, evaluated for the page at once on first use."""
+        if self._progresses is None:
+            import extraction_progress
+            if self._progress_rows is None:
+                marks = ",".join("?" * len(self._progress_ids))
+                self._progress_rows = {r["message_id"]: r for r in self._db.execute(
+                    f"SELECT * FROM messages WHERE message_id IN ({marks})", self._progress_ids)} if self._progress_ids else {}
+            rows = [self._progress_rows[mid] for mid in self._progress_ids if mid in self._progress_rows]
+            self._progresses = extraction_progress.message_progresses(
+                self._db, rows, cfg=self.cfg())
+        return self._progresses.get(mid)
 
 
 def _summary_zones(zones, body):
@@ -582,7 +599,7 @@ def _summary_state(db, mid, reads):
     """Why a post has no summary, by the chat card's rule (failed, attention, pending), or "unknown" when the
     settings that rule reads cannot be read."""
     cfg = reads.cfg()
-    return "unknown" if cfg is None else summary_empty_state(db, mid, progress_state(db, mid, cfg))
+    return "unknown" if cfg is None else summary_empty_state(db, mid, reads.progress_state(mid))
 
 
 def _attachments_ocr(db, project, attachment_ids, reads):

@@ -995,6 +995,46 @@ def test_failure_diagnostics_keep_history_and_exhausted_attempts(setup, monkeypa
     assert ocr.current(ledger.db, 1) is None
 
 
+def test_input_limits_stop_daily_retry_until_manual_retry_or_contract_change(setup, monkeypatch):
+    ledger, cfg, _, _, _ = setup
+    clock, calls = [1000], []
+
+    def fail(*args):
+        calls.append(clock[0])
+        raise ValueError("input_limits")
+
+    monkeypatch.setattr(ocr.time, "time", lambda: clock[0])
+    monkeypatch.setattr(ocr, "_runtime", fail)
+    for attempt in range(1, 4):
+        for _ in range(3):
+            result = ocr.run_pending(ledger, cfg)
+            if result["failed"]:
+                break
+        assert result["failed"] == 1 and len(calls) == attempt
+        clock[0] += 3601
+    rows = ledger.db.execute("SELECT created_at,content FROM artifacts ORDER BY artifact_id").fetchall()
+    assert len(rows) == 3
+    assert all(json.loads(row["content"])["input_limits_version"] == ocr.INPUT_LIMITS_VERSION for row in rows)
+    clock[0] = rows[-1]["created_at"] + ocr.FAILURE_RETRY_S + 1
+    for _ in range(3):
+        assert ocr.run_pending(ledger, cfg)["failed"] == 0
+    assert len(calls) == 3
+
+    result = ocr.run_pending(ledger, cfg, retry_failed_before=clock[0])
+    assert result["failed"] == 1 and len(calls) == 4
+    clock[0] += ocr.FAILURE_RETRY_S + 1
+    assert ocr.run_pending(ledger, cfg)["failed"] == 0
+    assert len(calls) == 4
+
+    monkeypatch.setattr(ocr, "RUNTIME_CONTRACT", "synthetic-contract-change")
+    for _ in range(3):
+        result = ocr.run_pending(ledger, cfg)
+        if result["failed"]:
+            break
+    assert result["failed"] == 1
+    assert len(calls) == 5
+
+
 @pytest.mark.parametrize("state,reason,attempts", [
     ("failed", "synthetic_private_reason", True),
     ("unavailable", ["synthetic_private_reason"], 4),

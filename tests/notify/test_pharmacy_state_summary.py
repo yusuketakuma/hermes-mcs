@@ -53,7 +53,7 @@ def test_changed_or_forged_cache_report_is_not_displayed(tmp_path, change):
             report[{"foreign_project": "project_id", "foreign_message": "message_id", "names": "drug_names"}.get(change, change)] = (
                 2 if change.startswith("foreign_") else ["合成薬B"] if change == "names" else "FORGED_CANARY")
         text = "\n".join(notify_patient_summary._pharmacy_state_lines(led.db, 1, cached))
-        assert "現在の原文と照合できる報告なし" in text
+        assert "原文照合済み報告なし" in text
         assert "3錠" not in text and "FORGED_CANARY" not in text
     finally:
         led.close()
@@ -68,7 +68,7 @@ def test_legacy_cache_has_no_new_state_and_display_cap_is_honest(tmp_path):
         cached = rollup.build_rollup(led.db, 1)
         original = copy.deepcopy(cached)
         text = "\n".join(notify_patient_summary._pharmacy_state_lines(led.db, 1, cached))
-        assert "他2報告" in text and "原記録で全文確認" in text
+        assert "他2報告" in text and "原文確認" in text
         assert cached == original
     finally:
         led.close()

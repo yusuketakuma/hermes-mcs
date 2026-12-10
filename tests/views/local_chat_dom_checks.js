@@ -214,7 +214,7 @@ async function checkSideStatus() {
   assert.doesNotMatch(content(rail), /古い患者|取得できませんでした/);
   const fresh = vm.runInContext("loadSideStatus()", sandbox);
   const items = Array.from({length: 7}, (_, index) => ({text: `合成シグナル${index + 1}`, source: "11/16 看護師 #1"}));
-  answers["102:signals"].resolve({panel: {items, notes: ["判定済みの分だけです"]}});
+  answers["102:signals"].resolve({panel: {items, notes: ["判定済み分のみ表示。"]}});
   answers["102:replies"].reject(new Error("合成の失敗"));
   await fresh;
   const text = content(rail);
@@ -222,7 +222,7 @@ async function checkSideStatus() {
   assert.match(text, /合成シグナル5/);
   assert.doesNotMatch(text, /合成シグナル6/);
   assert.match(text, /続きは「すべて見る」/);
-  assert.match(text, /判定済みの分だけです/);
+  assert.match(text, /判定済み分のみ表示。/);
   assert.match(text, /連絡・返答の確認[\s\S]*取得できませんでした/);
   sandbox.api = () => new Promise(() => {});
   button(rail, "すべて見る").onclick();
@@ -431,14 +431,14 @@ async function checkMcsData() {
   assert.equal(run("mcsRoomLink")("file:///synthetic").length, 0); assert.equal(run("mcsRoomLink")("http://example.invalid").length, 0);
   // 5. Counts: partial is never 0件, failed is 取得できません; list badges likewise.
   const counts = data => texts(run("countChips")(data));
-  assert.equal(counts({open_signals: {state: "confirmed", count: 2}, replies: {state: "observed", requests: 3, not_found: 1, unknown: 1}}), "未解消シグナル 2|依頼 3（返信の記録なし 1・確認できない 1）");
+  assert.equal(counts({open_signals: {state: "confirmed", count: 2}, replies: {state: "observed", requests: 3, not_found: 1, unknown: 1}}), "未解消シグナル 2|依頼 3（返信記録なし 1・確認できない 1）");
   assert.equal(counts({open_signals: {state: "partial", count: 0}, replies: {state: "failed"}}), "未解消シグナル 判定中|依頼 取得失敗");
   assert.equal(counts({open_signals: {state: "partial", count: 2}, replies: {state: "observed", requests: 0}}), "未解消シグナル 2以上（判定中）|依頼 0");
   assert.equal(counts({open_signals: {state: "failed", count: null}, replies: {}}), "未解消シグナル 取得失敗|依頼 取得失敗");
   // Server values added in parallel: partial replies and the partial-signal reason; an unknown state is never read as confirmed.
-  assert.equal(counts({open_signals: {state: "partial", count: 0, reason: "unreadable"}, replies: {state: "partial", requests: 2, not_found: 1}}), "未解消シグナル 一部読み取れません|依頼 2以上・判定中（返信の記録なし 1）");
+  assert.equal(counts({open_signals: {state: "partial", count: 0, reason: "unreadable"}, replies: {state: "partial", requests: 2, not_found: 1}}), "未解消シグナル 一部読み取れません|依頼 2以上・判定中（返信記録なし 1）");
   assert.equal(counts({open_signals: {state: "partial", count: 1, reason: "pending"}, replies: {state: "partial", requests: 0}}), "未解消シグナル 1以上（判定中）|依頼 0以上・判定中");
-  assert.match(run("countChips")({open_signals: {state: "partial", count: 0, reason: "unreadable"}, replies: {}})[0].title, /一部のシグナルの状態を読み取れません/);
+  assert.match(run("countChips")({open_signals: {state: "partial", count: 0, reason: "unreadable"}, replies: {}})[0].title, /一部状態不明/);
   assert.equal(counts({open_signals: {state: "synthetic_new", count: 0}, replies: {state: "synthetic_new", requests: 0}}), "未解消シグナル 取得失敗|依頼 取得失敗");
   assert.equal(counts({open_signals: {state: "complete", count: 0}, replies: {}}), "未解消シグナル 取得失敗|依頼 取得失敗");
   const badge = signals => run("signalBadge")(signals)?.textContent ?? null;
@@ -459,10 +459,10 @@ async function checkMcsData() {
   // Reply checks on the list row: partial is 判定中.
   const reply = replies => (run("replyBadge")(replies) || []).map(node => node.textContent).join("|") || null;
   assert.equal(reply({state: "observed", requests: 3, not_found: 0, unknown: 0}), null);
-  assert.equal(reply({state: "observed", requests: 3, not_found: 1, unknown: 1}), "返信の記録なし 1|確認できない 1");
+  assert.equal(reply({state: "observed", requests: 3, not_found: 1, unknown: 1}), "返信記録なし 1|確認できない 1");
   assert.equal(reply({state: "observed", requests: 3, not_found: 0, unknown: 1}), "確認できない 1");
   assert.equal(reply({state: "partial", requests: 1, not_found: 0, unknown: 0}), "依頼 判定中");
-  assert.equal(reply({state: "partial", requests: 2, not_found: 1, unknown: 0}), "返信の記録なし 1+");
+  assert.equal(reply({state: "partial", requests: 2, not_found: 1, unknown: 0}), "返信記録なし 1+");
   assert.equal(reply({state: "failed", requests: null}), "依頼 取得失敗"); assert.equal(reply({state: "synthetic_new", requests: 0}), "依頼 取得失敗");
   run("state.patients = [{project_id: 3, heading: '合成 三', message_count: 1, replies: {state: 'partial', requests: 0}, open_signals: {state: 'confirmed', count: 0}}]; state.openPatient = null; patientList()");
   assert.match(content(byId("patients")), /依頼 判定中/);

@@ -81,6 +81,15 @@ def test_check_install_without_jev_raises_no_jev_warning(monkeypatch):
     assert not any("TYPESAFE_API_KEY" in line for line in errors + warnings)
 
 
+def test_check_warns_when_ops_target_is_not_separate(monkeypatch):
+    _linux_probe(monkeypatch)
+    _, warnings = mcs_setup.check_environment({"notify_target": "slack:C123"})
+    assert any("運用の通知先が患者の通知先と同じです" in w for w in warnings)
+    _, warnings = mcs_setup.check_environment(
+        {"notify_target": "slack:C123", "notify_system_target": "slack:C456"})
+    assert not any("運用の通知先が患者の通知先と同じです" in w for w in warnings)
+
+
 def test_check_environment_resolves_hermes_binary(monkeypatch,
                                                   tmp_path):
     """check must resolve the hermes CLI the way mcs_util.hermes_exe
@@ -784,3 +793,12 @@ def test_queue_warning_names_oversized_ledger(tmp_path, monkeypatch):
                         lambda value: 1024 ** 3 if value == str(path) else real_getsize(value))
     warnings = setup_check_warnings._queue_warnings({}, home=str(tmp_path))
     assert any("保存台帳が1GBを超えています" in warning for warning in warnings)
+
+
+def test_check_explicit_local_judge_without_private_key_is_not_a_jev_key_warning(monkeypatch):
+    _linux_probe(monkeypatch)
+    monkeypatch.setattr(mcs_util, "private_env_value", lambda *a, **k: None)
+    errors, warnings = mcs_setup.check_environment(
+        {"notify_target": "slack", "semantic": {"mode": "shadow", "project_ids": [1], "judge": "local"}})
+    assert not any("no_api_key" in w for w in warnings)
+    assert not any("no_api_key" in e for e in errors)

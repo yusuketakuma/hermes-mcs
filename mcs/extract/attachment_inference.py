@@ -13,8 +13,6 @@ import attachment_inference_checkpoints
 import attachment_inference_deferral
 import cloud_inference
 import cloud_client
-import cloud_policy
-import cloud_request_guard
 import extract_llm
 from extract_llm_prompts import _CLOUD_CACHE_HEADS
 import local_llm
@@ -36,7 +34,6 @@ def current(db, pid, source_key, *, cfg=None):
     return attachment_extraction.current(db, pid, source_key, cfg=load_config() if cfg is None else cfg)
 
 
-_requirement = attachment_extraction.requirement
 _validated = attachment_extraction.validated
 _history_snapshot = attachment_extraction.history_snapshot
 _input_binding = attachment_extraction.input_binding
@@ -314,10 +311,8 @@ def run_pending(ledger, cfg, *, stage='local', deadline=None, limit=1):
                 # A closed send route retires new sends, never the unit a prior
                 # reservation created: owned pages still reach recovery or hold
                 # unless the config itself declares the scope revoked.
-                if stage == 'cloud' and _requirement(cfg, row['project_id'])[0] is not True and not (
-                        cloud_request_guard.owns_unit_request(ledger.db, route='reextract',
-                            project_id=row['project_id'], unit_key=key + ':cloud')
-                        and not cloud_policy.scope_revoked(cfg, 'reextract', row['project_id'])):
+                if stage == 'cloud' and not (
+                        attachment_extraction.owned_cloud_unit(ledger.db, cfg, row['project_id'], key)):
                     continue
                 history = _history_snapshot(ledger.db, source) if stage == 'cloud' else None
                 if stage == 'cloud' and history is None:
@@ -362,6 +357,11 @@ def run_pending(ledger, cfg, *, stage='local', deadline=None, limit=1):
                         counts['done'] += 1
                 except (cloud_inference.CloudFallback, cloud_client.CloudNotSent, OSError, ValueError, sqlite3.Error) as err:
                     # Paid response uncertainty is retained by the shared unit; never local-fallback or discard.
+                    # A permanent cloud loss may instead receipt the page's paid request as
+                    # locally replaced. The local OCR artifact already exists, so the next
+                    # readiness check can use it once ownership is released by that receipt.
+                    if stage == 'cloud' and unit is not None:
+                        cloud_inference.supersede_refused(unit)
                     counts['deferred'] += 1
                     if stage == 'local':
                         code = getattr(err, 'defer_reason', attachment_inference_deferral.UNCLASSIFIED)
