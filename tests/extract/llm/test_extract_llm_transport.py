@@ -28,8 +28,6 @@ def test_probe_cache_is_per_endpoint_and_model(monkeypatch):
     import local_llm
     monkeypatch.setattr(extract_llm_provider, "_FMT_MODE", None)
     monkeypatch.setattr(extract_llm_provider, "_FMT_TS", 0.0)
-    monkeypatch.setattr(extract_llm_provider, "_FMT_CACHE", {})
-    monkeypatch.setattr(extract_llm_provider, "_FMT_TARGET", None)
     target_a = ("http://synthetic-a", "model-a")
     target_b = ("http://synthetic-b", "model-b")
     current = [target_a]
@@ -59,7 +57,6 @@ def test_format_downgrade_does_not_change_another_target(monkeypatch):
     now = time.monotonic()
     monkeypatch.setattr(extract_llm_provider, "_FMT_MODE", None)
     monkeypatch.setattr(extract_llm_provider, "_FMT_TS", 0.0)
-    monkeypatch.setattr(extract_llm_provider, "_FMT_TARGET", None)
     monkeypatch.setattr(extract_llm_provider, "_FMT_CACHE", {
         target_a: ("schema", now), target_b: ("schema", now)})
     current = [target_b]
@@ -1124,8 +1121,6 @@ def test_format_retry_selects_the_wire_slot_at_each_send(monkeypatch):
     monkeypatch.setattr(local_llm, "admission_enabled", lambda: False)
     monkeypatch.setattr(extract_llm_provider, "_FMT_MODE", "schema")
     monkeypatch.setattr(extract_llm_provider, "_FMT_TS", time.monotonic())
-    monkeypatch.setattr(extract_llm_provider, "_FMT_CACHE", {})
-    monkeypatch.setattr(extract_llm_provider, "_FMT_TARGET", None)
     chosen = iter([1, 2])
     monkeypatch.setattr(extract_llm_provider, "_choose_slot", lambda: next(chosen))
     wire_slots = []
