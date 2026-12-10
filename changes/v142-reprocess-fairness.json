@@ -2,7 +2,7 @@
   "category": "fixed",
   "title": "再処理backlogで未着手の意味解析が遅れる問題を修正",
   "summary": "通知を伴わない再処理jobの中で、まだ1回も実行していないjobを、既に実行して持久化済みのjobより先に選びます。低いjob_idの要約だけ済む再処理が繰り返し選ばれ、factsが必要な未着手jobが残り続けることを防ぎます。再処理jobがpendingへ戻るときはreprocess_reasonsを必ずpayloadへ残します。",
-  "upgrade": "常駐の意味解析drainを再起動すると選択順へ適用されます。semantic_due_selection.pyは意味解析の候補指紋の対象なので指紋が変わります。semantic.fact_sourceがshadow・canonicalなら承認の再確認が要ります（legacyは不要）。既存jobの再seedは不要です。pytestはこのMacでは実行していません。",
+  "upgrade": "常駐の意味解析drainを再起動すると選択順へ適用されます。semantic_due_selection.pyは意味解析の候補指紋の対象なので指紋が変わります。semantic.fact_sourceがshadow・canonicalなら承認の再確認が要ります（legacyは不要）。既存jobの再seedは不要です。",
   "details": [
     "再処理job同士では、患者優先度を保ったままattempts=0のjobをattempts済みのjobより先に選びます。",
     "通知を伴う通常jobと再処理jobの既存の優先順、患者優先度、active/archiveの交互選択は変えていません。",
