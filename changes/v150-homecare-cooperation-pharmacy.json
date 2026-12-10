@@ -1,0 +1,23 @@
+{
+  "category": "added",
+  "title": "在宅協力薬局制度の患者管理・MCS取込・精算確認を追加",
+  "summary": "薬局の在宅台帳に在宅協力薬局の利用状態と開始手続き、代行案件、月次精算を管理する画面を追加しました。MCSに投稿された定型テンプレート1〜7を定期処理で認識し、人が対応付けた患者の部屋では代行依頼・可否回答・訪問報告から案件状態を自動更新します。計画共有・依頼・返信・報告・変更共有・急変連絡・精算確認の文面を患者情報や案件内容入りでコピーでき、未回答・報告待ち・手続き不足・精算未確認を一覧で確認できます。",
+  "upgrade": "Hermes gatewayとworker、standaloneの常駐処理、local chatサーバーの再起動で適用されます。homecare.dbの移行は初回アクセス時に自動で実行されます。MCS取込はhomecare.dbが初期化済みで薬局モジュールが有効な環境だけで動き、患者とMCSの部屋の対応付けは従来どおり人が確認して行います。文面のコピーはMCSへ自動投稿しないため、送信前に内容と投稿先を確認してください。",
+  "details": [
+    "患者との契約、患者・家族説明、関係職種説明、初回交付文書の4点を開始手続きとして管理し、訪問時の情報にも利用状態を表示します。",
+    "代行依頼・可否回答・訪問報告はMCSの定型文から状態を更新します。対応付け前に取り込まれた投稿は未リンクのまま保存し、後から部屋を対応付けた時に再適用します。施設共用部屋や未対応の部屋では氏名から推測しません。",
+    "医師報告の要否や緊急性について、テンプレートの選択肢が未編集のまま残っている場合は不明のまま扱います。",
+    "月次精算では10割相当額×精算率＋交通費を表示し、未確認案件の一括確認、請求済・支払済への更新、精算確認文のコピーができます。150%は事業案の未確定値として変更できる既定値です。円未満の端数は切り捨てで表示します。",
+    "MCSの投稿内容は取込イベントとして原本を保持し、患者・案件への内部対応だけを後から更新できます。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/migrations/0003_cooperation.sql",
+    "mcs/homecare/pharmacy/pharmacy_cooperation.py",
+    "mcs/homecare/pharmacy/pharmacy_cooperation_import.py",
+    "mcs/homecare/pharmacy/pharmacy_cooperation_templates.py",
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/ingest/run_derive.py",
+    "mcs/views/local_chat/pharmacy.js",
+    "tests/homecare/test_pharmacy_cooperation.py"
+  ]
+}

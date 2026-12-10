@@ -147,6 +147,37 @@ def _derive_realtime_llm(ledger, result, work_deadline, cfg, llm_budget_cap, run
         result["errors"].append(f"extract_llm: {type(e).__name__}")
 
 
+def _homecare_cooperation_target(cfg):
+    """``(path, names, skip_reason)`` for the optional cooperative-pharmacy scan."""
+    import homecare_catalog
+    import homecare_store
+    names = homecare_catalog.configured(cfg or {})
+    if "pharmacy" not in names:
+        return None, names, "pharmacy_module_disabled"
+    path = homecare_store.default_path(HOME)
+    if not path.exists():
+        return None, names, "homecare_not_initialized"
+    return path, names, None
+
+
+def _derive_homecare_cooperation(ledger, cfg, work_deadline, path, names):
+    """Import cooperative-pharmacy template posts into an initialized home-care ledger."""
+    db = None
+    try:
+        import homecare_catalog
+        import homecare_store
+        import pharmacy_cooperation_import
+        registry = homecare_catalog.registry(names)
+        db = homecare_store.connect(path, registry.modules)
+        # Template parsing is deterministic and small; the fixed batch keeps a long
+        # initial history from crowding out signals and follow-up derivation.
+        return pharmacy_cooperation_import.scan_messages(
+            ledger.db, db, registry, limit=min(200, max(20, int((work_deadline - time.monotonic()) * 20))))
+    finally:
+        if db is not None:
+            db.close()
+
+
 def stage_derive(ledger, result, deadline, cfg=None,
                  llm_budget_cap: float = 90, run_lock_fd=None, finish_deadline=None):
     """Run bounded rule/LLM extraction, medication mapping, rollups and signals.
@@ -357,4 +388,16 @@ def stage_derive(ledger, result, deadline, cfg=None,
                 result["followup_items"] = followup_items.sync(ledger.db, cfg or {})
     except Exception as e:
         result["errors"].append(f"followup_items: {type(e).__name__}")
+    transaction_pending()
+    try:
+        path, names, skipped = _homecare_cooperation_target(cfg or {})
+        if skipped:
+            result["homecare_cooperation"] = {"skipped": skipped}
+        else:
+            outcome = _run_stage(result, "derive_homecare_cooperation", work_deadline, _derive_homecare_cooperation,
+                                 ledger, cfg or {}, work_deadline, path, names, stop_sql=ledger.db)
+            if outcome is not None:
+                result["homecare_cooperation"] = outcome
+    except Exception as e:
+        result["errors"].append(f"homecare_cooperation: {type(e).__name__}")
     transaction_pending()

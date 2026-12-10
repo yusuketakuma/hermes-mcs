@@ -156,7 +156,7 @@ function formValues(form, spec) {
   }
   return values;
 }
-function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idField = null} = {}) {
+function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idField = null, transform = null} = {}) {
   const form = el("form", null, groups ? "hc-form hc-form-grouped" : "hc-form"), message = el("p", null, "state-note");
   if (groups) for (const [title, fields] of groups) {
     const set = el("fieldset", null, "hc-group"), grid = el("div", null, "hc-group-fields");
@@ -172,7 +172,8 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
     for (const node of form.querySelectorAll(".invalid")) node.classList.remove("invalid");
     let data;
     try {
-      const values = {...formValues(form, spec), ...(current ? {} : fixed)};
+      let values = {...formValues(form, spec), ...(current ? {} : fixed)};
+      if (transform) values = transform(values);
       data = current ? await hcPost(`${kind}.update`, {id: current[idField || `${kind}_id`], values, expected_version: current.version})
                      : await hcPost(`${kind}.create`, {values});
     } catch (error) {
