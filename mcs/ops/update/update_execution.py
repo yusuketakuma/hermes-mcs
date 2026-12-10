@@ -228,8 +228,11 @@ def _postcheck(state: dict, expect_sha: str) -> list[str]:
 
 def _postcheck_core(state: dict, expect_sha: str, open_ledger) -> list[str]:
     """Shared postcheck body. ``open_ledger`` is the zero-argument open probe the
-    caller chooses: the update path passes the write-mode open, the recovery
-    path a read-only one. It runs only after the ledger's stat checks pass."""
+    caller chooses; it runs only after the ledger's stat checks pass. The recovery
+    path passes its read-only probe here. The update path passes a no-op instead
+    and opens the ledger write-mode in ``_postcheck`` itself — the static
+    writer-lock and snapshot gates can only prove the write-mode open when it
+    stays inside ``_postcheck``, not in a helper anyone could call."""
     errors = []
     if _head_sha() != expect_sha:
         errors.append("head_mismatch")
