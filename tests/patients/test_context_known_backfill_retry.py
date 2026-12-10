@@ -103,6 +103,7 @@ def test_verified_local_scan_does_not_rearm_overview_retry_when_cloud_returns(
         result = step(runtime, cfg=cfg)
         assert (result['status'], result['lane'], result['reason']) == ('failed', 'A', 'patient_context_length_stop')
         assert document(led, state.PROGRESS)['attempts'] == index + 1
+        assert document(led, state.PROGRESS)['failure_breakdown'] == {'length_stop': index + 1}
     before = document(led, state.PROGRESS)
     assert before['source_scope'] == [1] and before['source_sig'] == snapshot['source_sig']
     assert before['next_try'] > clock.wall and before['failure'] == 'patient_context_length_stop'

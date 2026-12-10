@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "患者コンテキストのレーンBの失敗の内訳を走査の行に記録する",
+  "summary": "患者コンテキストの走査（レーンB）が失敗したとき、走査の行に失敗の内訳（項目の形が不正・原文で裏付けられない・長さ上限の3区分の件数）を試行回数の隣に記録するようになりました。どの失敗が主なのかを件数で追えます。失敗が解消されると試行回数と同じく内訳も消えます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "失敗の再試行の記録に failure_breakdown キーを足しました。値は invalid_items・unsupported_items・length_stop の件数です。",
+    "走査が成功すると試行回数と同じく内訳も空に戻ります。",
+    "patient_context_refresh_save.py は抽出の原文契約の digest 対象ですが、source_digests は provenance の記録専用で、保存済みの走査の有効性は変わりません。"
+  ],
+  "refs": [
+    "mcs/patients/patient_context_refresh_save.py"
+  ]
+}

@@ -385,8 +385,19 @@ def _save_records(u):
     chosen = lane != "A" and source is not None
     prior = u.progress if lane == "A" else (saved or {})
     attempts = (prior.get("attempts", 0) + 1) if failure else 0
+    # failure breakdown beside the attempt count: the scan row is where lane B
+    # failures are counted into status, so the fixed-vocabulary counts live here
+    # too. Like attempts, it resets once a scan succeeds.
+    _BREAKDOWN_KEYS = {"patient_context_invalid_items": "invalid_items",
+                       "patient_context_unsupported_items": "unsupported_items",
+                       "patient_context_length_stop": "length_stop"}
+    breakdown = dict(prior.get("failure_breakdown") or {}) if failure else {}
+    if failure in _BREAKDOWN_KEYS:
+        key = _BREAKDOWN_KEYS[failure]
+        breakdown[key] = breakdown.get(key, 0) + 1
     import local_llm
     retry = {"failure": failure,
+             "failure_breakdown": breakdown,
              "held": failure in ("patient_context_unsplittable_assertion", "patient_context_original_unit_unverified"),
              "attempts": attempts, "checks": patient_context_refresh_state._checks(),
              "retry_generation": patient_context_refresh_state.RETRY_GENERATION,
