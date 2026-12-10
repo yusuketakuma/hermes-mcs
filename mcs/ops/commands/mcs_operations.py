@@ -465,7 +465,9 @@ def _apply_round_confirmation_withdraw_tx(db, req: dict, now: float) -> tuple[st
             """UPDATE notification_triage SET owner=NULL,state='open',revision=revision+1,last_actor=?,updated_at=?
                WHERE card_id=?""",
             (req["actor"], now, receipt["card_id"]))
-        return None, {"record": "notification_triage", "card_id": receipt["card_id"], "withdrawn": True}
+        return None, {"record": "notification_triage", "card_id": receipt["card_id"],
+                  "message_id": receipt.get("message_id"),
+                  "confirmation_command_id": req["confirmation_command_id"], "withdrawn": True}
     row = db.execute(
         """SELECT * FROM round_confirmations WHERE command_id=? AND withdrawn_at IS NULL""",
         (req["confirmation_command_id"],)).fetchone()
@@ -476,7 +478,8 @@ def _apply_round_confirmation_withdraw_tx(db, req: dict, now: float) -> tuple[st
     db.execute("UPDATE round_confirmations SET withdrawn_at=? WHERE confirmation_id=?",
                (now, row["confirmation_id"]))
     return None, {"record": "round_confirmations", "confirmation_id": row["confirmation_id"],
-                  "message_id": row["message_id"], "withdrawn": True}
+                  "message_id": row["message_id"],
+                  "confirmation_command_id": req["confirmation_command_id"], "withdrawn": True}
 
 
 def _apply_signal_dismiss_tx(db, req: dict, now: float) -> tuple[str | None, dict]:

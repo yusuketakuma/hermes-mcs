@@ -135,6 +135,23 @@ def _initial(db, event_id, mid):
     return json.loads(row[0]) if row else None
 
 
+def actionable_request_state(db, mid):
+    """``True``/``False`` when the current extraction is known, ``None`` when it is unavailable."""
+    row = _current(db, mid)
+    if row is None:
+        return None
+    try:
+        content = json.loads(row["content"] or "{}")
+    except (TypeError, ValueError, RecursionError):
+        return None
+    requests = content.get("requests")
+    if not isinstance(requests, list):
+        return False
+    return any(isinstance(request, dict) and request.get("kind") != "self_plan"
+               and isinstance(request.get("action"), str) and request["action"].strip()
+               for request in requests)
+
+
 def _own_office_request(db, cfg, row) -> bool:
     """Whether the same current extraction carries an actionable request addressed to this office."""
     try:
@@ -440,5 +457,6 @@ def check_delivery(ledger, cfg, event, *, now=None):
     return {"ok": True, "message_id": payload["message_id"],
             "project_id": event["project_id"], "stage": payload["stage"],
             "observed_at": candidate["row"]["created_at"],
+            "base_updated_at": candidate["base"]["updated_at"],
             "notice_kind": candidate["notice_kind"],
             "subject": detail["subject"], "reasons": detail["reasons"]}

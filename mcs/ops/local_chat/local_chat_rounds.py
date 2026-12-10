@@ -9,7 +9,8 @@ from mcs_util import payload_hash, positive, valid_hash
 FIELDS = frozenset({"project_id", "message_id", "state"})
 WITHDRAW_FIELDS = frozenset({"project_id", "message_id", "confirmation_command_id"})
 BATCH_FIELDS = frozenset({"project_id", "item_ids"})
-BATCHABLE_KINDS = frozenset({"own_unreacted", "rx_period"})
+BATCHABLE_KINDS = frozenset({"mention"})
+ATTENTION_KINDS = frozenset({"urgent", "signal", "task", "rx_period"})
 STATES = frozenset({"confirmed", "assigned", "deferred_to_summary", "external_done"})
 REASONS = {
     "confirmed": "巡回画面で「確認した」を選択",
@@ -102,6 +103,17 @@ def _batch_payload(handler, view, body):
         if row["closed_at"] is not None or row["project_id"] != body["project_id"] or not positive(row["message_id"]):
             raise ValueError("item_not_batchable")
         if row["kind"] not in BATCHABLE_KINDS:
+            raise ValueError("batch_forbidden_kind")
+        if view.db.execute(
+                "SELECT 1 FROM followup_items WHERE message_id=? AND closed_at IS NULL AND kind IN ("
+                + ",".join("?" for _ in ATTENTION_KINDS) + ") LIMIT 1",
+                (row["message_id"], *sorted(ATTENTION_KINDS))).fetchone():
+            raise ValueError("batch_forbidden_kind")
+        import clinical_urgency
+        if clinical_urgency.message_urgency(view.db, row["message_id"]):
+            raise ValueError("batch_forbidden_kind")
+        import notify_urgent
+        if notify_urgent.actionable_request_state(view.db, row["message_id"]):
             raise ValueError("batch_forbidden_kind")
         source = _source(view, row["project_id"], row["message_id"])
         entries.append({"message_id": row["message_id"], "source_hash": source["content_hash"],
@@ -212,6 +224,51 @@ def local_gate(handler, *, write=False):
     return None
 
 
+def _receipt_confirmations(db, ids, since):
+    """Current post-receipt round records reconstructed only from command_receipts rows."""
+    rows = db.execute(
+        "SELECT project_id,receipt_json,processed_at FROM command_receipts "
+        "WHERE outcome='applied' AND processed_at>=? ORDER BY processed_at", (since,)).fetchall()
+    live = {}
+    for row in rows:
+        try:
+            import json
+            receipt = json.loads(row["receipt_json"] or "{}")
+        except (TypeError, ValueError, RecursionError):
+            continue
+        if not isinstance(receipt, dict) or receipt.get("record") not in ("round_confirmations", "notification_triage"):
+            continue
+        if receipt.get("withdrawn") is True:
+            mid = receipt.get("message_id")
+            command_id = receipt.get("confirmation_command_id")
+            if type(mid) is int and isinstance(command_id, str):
+                live.pop((mid, command_id), None)
+            continue
+        state = receipt.get("state")
+        at = receipt.get("at")
+        actor = receipt.get("actor")
+        if state not in STATES or not isinstance(at, (int, float)) or not isinstance(actor, str):
+            continue
+        if isinstance(receipt.get("entries"), list):
+            for entry in receipt["entries"]:
+                if not isinstance(entry, dict):
+                    continue
+                mid = entry.get("message_id")
+                command_id = entry.get("command_id")
+                if type(mid) is int and isinstance(command_id, str):
+                    live[(mid, command_id)] = {"message_id": mid, "actor": actor, "state": state,
+                                               "command_id": command_id, "at": at,
+                                               "project_id": row["project_id"]}
+            continue
+        mid = receipt.get("message_id")
+        command_id = receipt.get("command_id")
+        if type(mid) is int and isinstance(command_id, str):
+            live[(mid, command_id)] = {"message_id": mid, "actor": actor, "state": state,
+                                       "command_id": command_id, "at": at,
+                                       "project_id": row["project_id"]}
+    return [value for key, value in sorted(live.items()) if key[0] in ids]
+
+
 def marks(handler, query):
     """Current unwithdrawn round confirmations for requested message ids, read from the live ledger.
 
@@ -222,24 +279,22 @@ def marks(handler, query):
     if denied:
         handler._send(denied)
         return
-    raw = (parse_qs(query or "").get("message_ids") or [""])[0]
+    parsed = parse_qs(query or "")
+    raw = (parsed.get("message_ids") or [""])[0]
     try:
         ids = sorted({int(part) for part in raw.split(",") if part})
+        since = float((parsed.get("since") or [""])[0])
     except ValueError:
         handler._error(400, "bad_request")
         return
-    if not ids or len(ids) > 200 or any(not positive(mid) for mid in ids):
+    if not ids or len(ids) > 200 or any(not positive(mid) for mid in ids) or since < 0:
         handler._error(400, "bad_request")
         return
     try:
         db = sqlite3.connect(f"file:{handler.server.live_ledger}?mode=ro", uri=True)
         db.row_factory = sqlite3.Row
         try:
-            marks = ",".join("?" for _ in ids)
-            rows = db.execute(
-                f"""SELECT message_id,project_id,actor,state,command_id,at FROM round_confirmations
-                     WHERE withdrawn_at IS NULL AND message_id IN ({marks}) ORDER BY at""",
-                ids).fetchall()
+            rows = _receipt_confirmations(db, set(ids), since)
         finally:
             db.close()
     except (OSError, sqlite3.Error):
@@ -252,5 +307,5 @@ def marks(handler, query):
     grouped = {mid: [] for mid in ids}
     for row in rows:
         grouped[row["message_id"]].append({"actor": row["actor"], "state": row["state"],
-                                           "command_id": row["command_id"], "at": row["at"]})
+                                               "command_id": row["command_id"], "at": row["at"]})
     handler._json(200, {"items": [{"message_id": mid, "confirmations": grouped[mid]} for mid in ids]})

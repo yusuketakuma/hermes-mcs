@@ -12,6 +12,7 @@ import health_report
 import mcs_contract
 import json
 import re
+import sqlite3
 import os
 import sys
 import time
@@ -33,9 +34,15 @@ def test_tick_real_storage_snapshot_and_replay(tmp_path, monkeypatch, capsys):
     import local_backup
     import maintenance
 
+    receipts_at_fetch = []
+
     class Adapter(mcs_adapter.MCSAdapter):
         def _get(self, path, params=None, extend_session=True):
             if path == "/projects":
+                db_file = data / "ledger.db"
+                count = (sqlite3.connect(db_file).execute("SELECT COUNT(*) FROM command_receipts").fetchone()[0]
+                         if db_file.exists() else 0)
+                receipts_at_fetch.append(count)
                 return {"projects": [{"id": 1, "is_unread": True,
                                       "karte": {"id": 5}}],
                         "paginate": {"has_next": False, "timestamp": 123}}
@@ -103,6 +110,7 @@ def test_tick_real_storage_snapshot_and_replay(tmp_path, monkeypatch, capsys):
     assert db.db.execute("SELECT count(*) FROM artifacts WHERE kind='karte_summary'").fetchone()[0] == 1
     assert db.db.execute("SELECT count(*) FROM requests").fetchone()[0] == 1
     assert db.db.execute("SELECT count(*) FROM command_receipts WHERE outcome='applied'").fetchone()[0] == 1
+    assert receipts_at_fetch[-1] == 1  # the queued human command applied before the network fetch
     assert db.db.execute("SELECT count(*) FROM runs WHERE status='running'").fetchone()[0] == 0
     assert db.db.execute("PRAGMA quick_check").fetchone()[0] == "ok"
     db.close()

@@ -142,7 +142,7 @@ def page(view, allowed, *, cursor=None, kinds=None, now=None):
     has_opened = any(row[1] == "opened_at" for row in view.db.execute("PRAGMA table_info(followup_items)"))
     opened = "COALESCE(f.opened_at,f.last_seen_at)" if has_opened else "f.last_seen_at"
     sql = ("SELECT f.item_id,f.kind,f.project_id,f.message_id,f.signal_key,f.priority,f.first_seen_at,"
-           f"f.last_seen_at,{opened} AS opened_at,p.patient_name,COALESCE(p.is_archived,0) AS is_archived,f.priority AS _rank,f.first_seen_at AS _seen,"
+           f"f.last_seen_at,{opened} AS opened_at,p.patient_name,p.station_name,p.group_name,COALESCE(p.is_archived,0) AS is_archived,f.priority AS _rank,f.first_seen_at AS _seen,"
            "f.item_id AS _key FROM followup_items f JOIN patients p ON p.project_id=f.project_id "
            "WHERE f.closed_at IS NULL")
     if kinds is not None:

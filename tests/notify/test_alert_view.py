@@ -110,3 +110,15 @@ def test_source_preview_fields_come_from_same_patient_message_not_checked_overri
     assert "本人の息苦しさを確認します。" in parts["preview_text"]
     assert "UNTRUSTED" not in notify_render.parts_text(parts)
     assert "PRIVATE-SYNTHETIC-TAIL" not in parts["preview_text"]
+
+
+
+def test_card_fields_follow_screen_row_order(led):
+    _patient(led)
+    _msg(led, 100, body="本人は息苦しいと話しています。", ts=NOW - 3600)
+    parts = alert_view.render_parts({"project_id": 1, "message_id": 100, "subject": "patient",
+                                    "reasons": ["本人は息苦しいと話しています。"], "observed_at": NOW}, led.db)
+    text = notify_render.parts_text(parts)
+    positions = [text.index(label) for label in ("種類:", "患者:", "場所:", "理由:", "経過:", "状態:")]
+    assert positions == sorted(positions)
+    assert "状態: 再確認候補" in text

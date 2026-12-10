@@ -1,5 +1,6 @@
 """再確認候補の対象・根拠・時点を短い通知に表示する。"""
 from datetime import datetime
+import time
 
 from mcs_contract import project_url
 from mcs_queries import JST
@@ -16,6 +17,19 @@ def _when(value):
     return datetime.fromtimestamp(value, JST).strftime("%m-%d %H:%M")
 
 
+def _elapsed_label(start, now):
+    if not valid_epoch(start) or not valid_epoch(now) or start > now:
+        return "経過未取得"
+    minutes = int((now - start) // 60)
+    if minutes < 60:
+        return f"{minutes}分"
+    hours = minutes // 60
+    if hours < 24:
+        return f"{hours}時間" + (f"{minutes % 60}分" if minutes % 60 else "")
+    days = hours // 24
+    return f"{days}日" + (f"{hours % 24}時間" if hours % 24 else "")
+
+
 def render_parts(checked, db=None, cfg=None):
     """検証済み候補を、見出し → 対象 → 理由の引用 → 発信者・時点 → 注記の順で表示する。
 
@@ -29,9 +43,16 @@ def render_parts(checked, db=None, cfg=None):
     subject = "患者本人" if checked.get("subject") == "patient" else "対象人物は未確認"
     name = notify_signal_text.patient_heading(db, pid) if db is not None and positive(pid) else "患者記録"
     request_notice = checked.get("notice_kind") == "request"
+    identity = notify_card_identity.project_identity(db, pid, extra="station_name") if db is not None and positive(pid) else None
+    place = "場所未取得"
+    if identity is not None:
+        place = identity["group_name"] or identity["extra"] or "場所未登録"
     parts = {"containers": [
         {"type": "heading", "text": "📨 自事業所宛ての依頼・再確認候補" if request_notice else "🚨 緊急度高・再確認候補"},
-        {"type": "text", "rule": True, "text": f"{name} · {subject}"}], "footer": []}
+        {"type": "text", "rule": True, "text": f"種類: {'自事業所宛ての依頼' if request_notice else '緊急'}"},
+        {"type": "text", "text": f"患者: {name} · {subject}"},
+        {"type": "text", "text": f"場所: {place}"},
+        {"type": "text", "text": "理由:"}], "footer": []}
     reasons = checked.get("reasons")
     seen = set()
     if message is not None and message["body_state"] == "full" and isinstance(reasons, list):
@@ -46,6 +67,9 @@ def render_parts(checked, db=None, cfg=None):
                 break
     if not seen:
         parts["containers"].append({"type": "text", "text": "依頼理由の引用は未取得" if request_notice else "緊急理由の引用は未取得"})
+    elapsed = _elapsed_label(checked.get("base_updated_at", checked.get("observed_at")), time.time())
+    parts["containers"].append({"type": "text", "text": f"経過: {elapsed}"})
+    parts["containers"].append({"type": "text", "text": "状態: 再確認候補"})
     sender = (notify_card_identity.inline_text(message["sender_name"], 24) if message else "") or "発信者未取得"
     organization = (notify_card_identity.inline_text(message["organization"], 24) if message else "") or "所属未取得"
     # the same stored post time (and missing-time word) the preview header shows

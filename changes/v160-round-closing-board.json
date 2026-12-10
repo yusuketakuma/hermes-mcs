@@ -6,10 +6,12 @@
   "details": [
     "巡回の操作は preview・confirm と receipt の経路を通り、カードのある担当は通知カードの担当記録へ、カードのない担当は巡回の記録へ残ります。",
     "緊急・依頼・シグナルは一括確認できません。やり直しは記録を消さず取消時刻を残します。",
+    "一括確認の対象は、緊急・依頼・シグナルの証拠が付いていない情報共有の投稿だけです。",
     "締めは同じ日の再締めを新しい版として残し、未確認の投稿は翌日の対象に引き継ぎます。",
     "全患者ボードは投稿本文を読まず、取り込み時に作った patient_day_marks と台帳の訪問予定から印を作ります。",
     "前日の締めで残った未確認は、翌日の「今日」の先頭に投稿 ID へのリンクとして出ます。",
-    "巡回で記録した確認は、受領後に原本DBの記録を直接読み、次のスナップショットを待たずに画面へ重ねて出します。",
+    "巡回で記録した確認は、受領後に原本DBの受領記録だけを読み、次のスナップショットを待たずに画面へ重ねて出します。",
+    "巡回・依頼などの人の操作は、通常の収集でもネットワーク取得の前に取り込むため、受領が収集完了まで遅れません。",
     "受領前の巡回操作は「送信待ち」と表示し、確認済みとして数えません。",
     "mcs_stats の operational preset と daily_closing stat が、最新版の締めだけを母数に未確認ゼロの日の割合を出します。"
   ],
@@ -28,6 +30,9 @@
     "mcs/views/local_chat_view.py",
     "mcs/notify/notify_card_footer.py",
     "mcs/views/mcs_stats.py",
-    "tests/views/test_mcs_stats.py"
+    "tests/views/test_mcs_stats.py",
+    "mcs/ingest/run_check.py",
+    "tests/ingest/test_run_check_lifecycle.py",
+    "tests/views/test_local_chat_ops.py"
   ]
 }

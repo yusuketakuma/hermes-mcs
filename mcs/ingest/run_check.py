@@ -1050,6 +1050,9 @@ def _collect_or_drain(adapter, ledger, args, cfg, result, deadline, run_id,
         _drain_human_commands(adapter, ledger, cfg, result, deadline)
         return
     ack_exclusions = set()
+    # Human commands are local writes and validate against the live ledger. Apply them
+    # before the network collection so a queued confirmation does not wait for the tick.
+    _drain_tick_commands(ledger, cfg, result, deadline)
     _run_stage(result, "fetch", deadline, _stage_fetch,
                adapter, ledger, args, cfg, result, deadline,
                run_id, seed_on, notify_max_age_s, ack_exclusions)

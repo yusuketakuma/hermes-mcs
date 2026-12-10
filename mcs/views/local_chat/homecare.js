@@ -650,9 +650,17 @@ function showHcPatient(patientId, tab = "sheet") {
     hcMain(el("p", tab === "sheet" ? "訪問時の情報を読み込めませんでした。「更新」で読み直してください。" : "台帳を読み込めませんでした。「更新」で読み直してください。", "empty state-note"));
   });
 }
+function modulePatientTabs() {
+  const enabled = name => hc.meta.modules?.some(module => module.name === name);
+  return Object.entries(hc.modules)
+    .filter(([name, view]) => enabled(name) && view.patientTab?.key && view.patientTab?.label && view.patientTab?.render)
+    .map(([, view]) => [view.patientTab.key, view.patientTab.label, view.patientTab.render])
+    .filter(([key]) => !["timeline", "sheet", "visits", "edit"].includes(key));
+}
 const patientTabs = (patientId, tab, projectId = null) => tabs([
   ...(projectId ? [["timeline", "タイムライン"]] : []),
-  ["sheet", "患者シート"], ["visits", "訪問・業務"], ["edit", "台帳"]], tab, key => {if (key !== tab) showHcPatient(patientId, key);});
+  ["sheet", "患者シート"], ["visits", "訪問・業務"], ["edit", "台帳"],
+  ...modulePatientTabs().map(([key, label]) => [key, label])], tab, key => {if (key !== tab) showHcPatient(patientId, key);});
 function patientHeading(patient, tab, projectId = null) {
   const years = patient.birth_date ? age(patient.birth_date) : null;
   const meta = [patient.kana || "フリガナ未登録", patient.birth_date && `${patient.birth_date}生${years == null ? "" : `（${years}歳）`}`].filter(Boolean).join(" · ");
@@ -698,9 +706,11 @@ async function drawPatient(patientId, tab, current) {
   const projectId = data.mcs?.project_id ?? null;
   if (tab === "timeline" && !projectId) tab = "sheet";
   patientHeading(data.patient, tab, projectId);
+  const moduleTab = modulePatientTabs().find(([key]) => key === tab)?.[2];
   hcMain(tab === "timeline" ? await timelineTabView(data.mcs, current)
        : tab === "sheet" ? sheetView(data, current)
-       : tab === "visits" ? await visitsTabView(patientId, current) : registerView(patientId, data, current));
+       : tab === "visits" ? await visitsTabView(patientId, current)
+       : moduleTab ? await moduleTab(patientId, current, data) : registerView(patientId, data, current));
 }
 function newPatient(current) {
   shell.heading("新しい患者", "患者台帳");
@@ -1577,7 +1587,7 @@ async function showRoundScreen(items, labels, actionLabels) {
   const queue = items.filter(item => item.message_id);
   if (!queue.length) return;
   const undoStack = [];
-  const batchableKinds = new Set(["own_unreacted", "rx_period"]);
+  const batchableKinds = new Set(["mention"]);
   stepScreen("巡回", queue.length, async (index, frame) => {
     const item = queue[index];
     frame.body.append(el("h2", `${item.patient_name || `患者ID ${item.project_id}`} — ${labels[item.kind] || item.kind}`));
@@ -1652,6 +1662,35 @@ async function showRoundScreen(items, labels, actionLabels) {
   }, () => showToday());
 }
 
+function elapsedLabel(seconds) {
+  if (!Number.isFinite(seconds) || seconds < 0) return "経過未取得";
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}分`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return minutes % 60 ? `${hours}時間${minutes % 60}分` : `${hours}時間`;
+  const days = Math.floor(hours / 24);
+  return hours % 24 ? `${days}日${hours % 24}時間` : `${days}日`;
+}
+function workItemState(marks) {
+  const latest = Object.values(marks || {}).sort((a, b) => (b.marked_at || 0) - (a.marked_at || 0))[0];
+  if (!latest) return "記録なし";
+  return {confirmed: "確認の記録あり", assigned: "担当あり", deferred: "まとめへ", external_done: "MCSの外で対応"}[latest.action] || "記録あり";
+}
+function workItemLine(item, state, onclick) {
+  const kind = el("span", item.kindLabel, "chip"), patient = el("strong", item.patient);
+  const head = el("button", null, "text-button work-item-head");
+  head.type = "button";
+  head.append(kind, " ", patient);
+  head.onclick = onclick;
+  const line = el("div", null, "work-item-line");
+  line.append(head,
+    el("p", `場所: ${item.place || "場所未登録"}`, "hc-quiet"),
+    el("p", `理由: ${item.reason}`, "hc-quiet"),
+    el("p", `経過: ${elapsedLabel(item.age_s)}`, "hc-quiet"),
+    el("p", `状態: ${state}`, "hc-quiet"));
+  return line;
+}
+
 async function showToday() {
   shell.heading("今日の対応");
   const host = el("div", null, "hc-page");
@@ -1715,7 +1754,7 @@ async function showToday() {
       catch {if (!marksFailed) list.append(el("p", "確認操作の記録を取得できませんでした。ボタンの表示は記録を反映していません。", "hc-quiet state-note")); marksFailed = true;}
     }
     if (opsAvailable() && messageIds.length) {
-      try {rounds = await api("ops/round.marks", {message_ids: messageIds.join(",")});}
+      try {rounds = await api("ops/round.marks", {message_ids: messageIds.join(","), since: data.snapshot?.generated_at ?? 0});}
       catch {if (!marksFailed) list.append(el("p", "巡回の記録を取得できませんでした。ボタンの表示は記録を反映していません。", "hc-quiet state-note")); marksFailed = true;}
     }
     const marksByItem = {};
@@ -1734,9 +1773,15 @@ async function showToday() {
     }
     for (const item of data.items) {
       const card = el("article", null, "card");
-      const title = el("button", `${labels[item.kind] || item.kind} — ${item.patient_name || `患者ID ${item.project_id}`}${item.is_archived ? "（アーカイブ済み）" : ""}`, "text-button");
-      title.onclick = () => {if (item.message_id) openLinkedMessage(item.project_id, item.message_id); else openLinkedPatient(item.project_id);};
-      card.append(title, el("p", `${item.reason} — 検出 ${postTime(item.first_seen_at)}`, "hc-quiet"));
+      const mergedMarks = {...(marksByItem[item.item_id] || {}), ...(roundsByMessage[item.message_id] || {})};
+      const title = workItemLine({
+        kindLabel: labels[item.kind] || item.kind,
+        patient: `${item.patient_name || `患者ID ${item.project_id}`}${item.is_archived ? "（アーカイブ済み）" : ""}`,
+        place: [item.station_name, item.group_name].filter(Boolean).join(" / "),
+        reason: item.reason,
+        age_s: item.age_s,
+      }, workItemState(mergedMarks), () => {if (item.message_id) openLinkedMessage(item.project_id, item.message_id); else openLinkedPatient(item.project_id);});
+      card.append(title);
       if (opsAvailable() && item.item_id && item.message_id) {
         const actions = el("div", null, "card-actions");
         for (const [action, label] of Object.entries(actionLabels)) {

@@ -1679,7 +1679,12 @@ async function checkTodayScreen() {
   };
   await run("showToday()");
   const page = byId("panel-view");
-  assert.match(content(page), /期限のある作業 — 合成 花子/);
+  const todayText = content(page);
+  assert.ok(todayText.indexOf("期限のある作業") < todayText.indexOf("合成 花子")
+    && todayText.indexOf("合成 花子") < todayText.indexOf("場所:")
+    && todayText.indexOf("場所:") < todayText.indexOf("理由:")
+    && todayText.indexOf("理由:") < todayText.indexOf("経過:")
+    && todayText.indexOf("経過:") < todayText.indexOf("状態:"), "work item fields keep their shared order");
   // Patients whose fetch is incomplete are listed apart with the patient list's fetch label, never as zero.
   assert.match(content(page), /流入を数えられていない患者 1人[\s\S]*合成 太郎[\s\S]*一部未取得（合成の理由）/);
   const more = page.querySelectorAll("button").find(node => node.textContent === "さらに表示");
@@ -1785,11 +1790,26 @@ function checkResidencyDisplay() {
     address: "合成市1-2-3", residence: "旧入力 101", current_residency: null});
   assert.match(content(homeCard), /合成市1-2-3　旧入力 101/);
 }
+async function checkModulePatientTab() {
+  const run = code => vm.runInContext(code, sandbox), main = document.getElementById("panel-view");
+  run(`hc.enabled = true; hc.meta.modules = [{name: "synthetic"}];
+       hc.modules.synthetic = {patientTab: {key: "modulex", label: "職種の記録", render: async (patientId, current, data) => {
+         const box = el("section", null, "card"); box.append(el("h3", "職種の記録"), el("p", data.patient.name)); return box;
+       }}}`);
+  sandbox.api = async kind => kind === "hc/patient"
+    ? {patient: {patient_id: 1, name: "合成 花子", status: "active"}, mcs: {project_id: null}, team: []}
+    : {items: []};
+  await run('showHcPatient(1, "modulex")'); await settle();
+  const actions = document.getElementById("heading-actions");
+  assert.ok(actions && content(actions).includes("職種の記録"), "an enabled module can add a patient tab");
+  assert.match(content(main), /職種の記録[\s\S]*合成 花子/);
+  run('delete hc.modules.synthetic; hc.meta.modules = []; state.project = null');
+}
 async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkFacilityRounds();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkOpenMcsMissingKeepsTarget(); await checkSummaryScreen(); await checkTodayScreen();
   await checkGroupLinkScreens();
-  await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); checkResidencyDisplay();
+  await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); checkResidencyDisplay(); await checkModulePatientTab();
   assert.deepEqual(storageUses, [], "browser storage used");
   console.log("local chat DOM contracts passed");}
 main().catch(error => {console.error(error); process.exitCode = 1;});
