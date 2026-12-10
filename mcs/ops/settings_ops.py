@@ -14,7 +14,7 @@ CMD = "ops.settings_apply"
 MAX_CHANGES_BYTES = 16384
 REASON_MAX = 200
 _KEY = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)?")
-_BLOCKED_EXACT = {"runtime_mode", "install_args", "recovery_python"}
+_BLOCKED_EXACT = {"runtime_mode", "install_args", "recovery_python", "health.heartbeat_url"}
 _BLOCKED_PARTS = ("token", "secret", "password", "credential", "api_key")
 
 
@@ -36,7 +36,8 @@ def _forbidden_under(path: tuple, value, keys_are_data: bool = False) -> tuple |
     if isinstance(value, dict):
         for key, item in value.items():
             child = (*path, str(key))
-            if not keys_are_data and _forbidden_key(key):
+            if (not keys_are_data
+                    and (_forbidden_key(key) or ".".join(child).lower() in _BLOCKED_EXACT)):
                 return child
             found = _forbidden_under(child, item, child in _DATA_KEYED_PATHS)
             if found:

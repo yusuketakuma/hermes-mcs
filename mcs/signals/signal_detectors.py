@@ -157,9 +157,23 @@ def _med_followup(db, now, th, sig_cfg):
             "note": _med_followup_note([med], th["followup_days"])}
 
 
+def concentration_threshold(db, pid, now, th):
+    """(threshold, baseline posts) for one room: the fixed minimum, raised when
+    the same-length rate in the patient's preceding baseline window makes a
+    larger multiple meaningful. A missing baseline never lowers the fixed floor."""
+    window_s = th["conc_window_h"] * 3600
+    baseline_s = th["conc_baseline_days"] * DAY_S
+    baseline = db.execute(
+        "SELECT COUNT(*) FROM messages WHERE project_id=? AND posted_at_ts>=? AND posted_at_ts<?",
+        (pid, now - window_s - baseline_s, now - window_s)).fetchone()[0]
+    expected = baseline * window_s / baseline_s
+    threshold = max(th["conc_min_posts"], -(-expected * th["conc_baseline_ratio"] // 1))
+    return int(threshold), baseline
+
+
 def _comm_concentration(db, now, th, sig_cfg):
-    """Non-archived rooms whose post count in the last 72h exceeds a
-    fixed threshold. Volume is not severity."""
+    """Non-archived rooms whose post count in the last 72h is both above the
+    fixed minimum and above the patient-specific baseline ratio. Volume is not severity."""
     # fetchall kept: GROUP BY project_id yields at most one row per room
     rows = db.execute(
         """SELECT m.project_id, COUNT(*) FROM messages m
@@ -171,12 +185,55 @@ def _comm_concentration(db, now, th, sig_cfg):
         (now - th["conc_window_h"] * 3600, now,
          th["conc_min_posts"])).fetchall()
     for pid, n in rows:
+        threshold, baseline = concentration_threshold(db, pid, now, th)
+        if n < threshold:
+            continue
         yield _key("comm_concentration", pid, "current"), {
             "type": "comm_concentration", "project_id": pid,
             "evidence": {"project_id": pid},
             "context": {"posts": n, "window_hours": th["conc_window_h"],
-                        "threshold": th["conc_min_posts"]},
-            "note": f"直近{th['conc_window_h']}時間の記録が{n}件と集中しています"}
+                        "threshold": threshold, "fixed_minimum": th["conc_min_posts"],
+                        "baseline_posts": baseline, "baseline_days": th["conc_baseline_days"],
+                        "baseline_ratio": th["conc_baseline_ratio"]},
+            "note": f"直近{th['conc_window_h']}時間の記録が{n}件で、この患者の平常の{th['conc_baseline_ratio']}倍を超えています"}
+
+
+def _posting_silence(db, now, th, sig_cfg):
+    """Patients with an established posting rhythm whose observed posts have stopped
+    for at least twice their ordinary gap. Only a complete fetch whose history walk has
+    reached the floor is observed zero; pending, incomplete, failed, forbidden and
+    partially backfilled acquisition are not silence."""
+    baseline_s = th["silence_baseline_days"] * DAY_S
+    for row in db.execute(
+            "SELECT project_id,fetch_state,history_floor FROM patients WHERE COALESCE(is_archived,0)=0"):
+        if row["fetch_state"] != "complete" or row["history_floor"] != -1:
+            continue
+        pid = row["project_id"]
+        last = db.execute(
+            "SELECT MAX(posted_at_ts) FROM messages WHERE project_id=? AND posted_at_ts<?",
+            (pid, now)).fetchone()[0]
+        if last is None:
+            continue
+        # The baseline ends at the last observed post; counting the silent days as part of
+        # the ordinary rhythm would dilute exactly the cessation this detector looks for.
+        baseline = db.execute(
+            "SELECT COUNT(*) FROM messages WHERE project_id=? AND posted_at_ts>=? AND posted_at_ts<=?",
+            (pid, last - baseline_s, last)).fetchone()[0]
+        if baseline < th["silence_min_posts"]:
+            continue
+        silence_days = (now - last) / DAY_S
+        ordinary_gap = th["silence_baseline_days"] / baseline
+        needed = max(th["silence_min_days"], ordinary_gap * th["silence_ratio"])
+        if silence_days < needed:
+            continue
+        yield _key("posting_silence", pid, "current"), {
+            "type": "posting_silence", "project_id": pid,
+            "evidence": {"project_id": pid, "last_posted_at": last},
+            "context": {"silence_days": int(silence_days), "needed_days": needed,
+                        "baseline_posts": baseline, "baseline_days": th["silence_baseline_days"],
+                        "fetch_state": "complete", "observed_zero": True},
+            "note": f"いつもの投稿間隔の{th['silence_ratio']}倍以上、投稿の記録がありません"
+                    "（取得完了済みの範囲で観測された0件です）"}
 
 
 def _request_overdue(db, now, th, sig_cfg):

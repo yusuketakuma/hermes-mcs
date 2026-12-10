@@ -5,11 +5,13 @@ import gzip
 import hashlib
 import hmac
 import json
+import os
 from pathlib import Path
 import shlex
 import sqlite3
 import subprocess
 import sys
+import threading
 
 import pytest
 
@@ -17,11 +19,14 @@ import ledger
 import local_backup
 import maintenance
 import mcs_backup as backup
+import mcs_restore
 import backup_evidence
 import held_restore
 import mcs_view
 import notify_spool
 import notify_transport
+import retention_prune
+import mcs_util
 from test_ledger_recovery_contract import _build_fixture
 
 NOW = 1791000000.0
@@ -48,8 +53,25 @@ def world(tmp_path, monkeypatch):
             "receipt_json,processed_at) VALUES('synthetic','synthetic','applied','{}',?)",
             (NOW,))
     db.close()
+    # Production attachment_download stores payloads as absolute
+    # <data>/attachments/<attachment_id>; keep the backup fixture on that shape.
+    data_dir = source_dir / "data"
+    payload_dir = data_dir / "attachments"
+    payload_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    data_dir.chmod(0o700)
+    payload_dir.chmod(0o700)
+    original = attachment["attachments"] / "document.txt"
+    with sqlite3.connect(source) as con:
+        attachment_id = con.execute(
+            "SELECT attachment_id FROM attachments WHERE file_id='file-1'").fetchone()[0]
+        payload = payload_dir / str(attachment_id)
+        payload.write_bytes(original.read_bytes())
+        payload.chmod(0o600)
+        con.execute("UPDATE attachments SET local_path=? WHERE attachment_id=?",
+                    (str(payload), attachment_id))
+        con.commit()
     monkeypatch.setattr(local_backup, "BACKUP_DIR", str(source_dir / "backups"))
-    monkeypatch.setattr(maintenance.time, "strftime", lambda _: "20261003")
+    monkeypatch.setattr(maintenance.time, "strftime", lambda *args: "20261003")
     # This fixture exercises backup contracts, not ambient disk capacity.
     usage = maintenance.shutil.disk_usage(source_dir)
     monkeypatch.setattr(maintenance.shutil, "disk_usage",
@@ -80,6 +102,117 @@ def _parts(path):
     return json.loads(data[12:12 + size]), data[12 + size:-32]
 
 
+def _loopback_cloud(world, tmp_path, monkeypatch, *, lock_until="2099-01-01T00:00:00Z",
+                    periodic_source=None):
+    from test_backup_cloud import _S3Stub, _Server, _loopback_socket_guard
+
+    _loopback_socket_guard(monkeypatch)
+    home = tmp_path / "cloud-home"
+    home.mkdir(mode=0o700, exist_ok=True)
+    env = home / ".env"
+    env.write_text("CLOUD_W_A=write-access\nCLOUD_W_S=write-secret\n"
+                   "CLOUD_R_A=read-access\nCLOUD_R_S=read-secret\n")
+    env.chmod(0o600)
+    monkeypatch.setattr(mcs_util, "HOME", str(home))
+    state = {"objects": {}, "requests": [], "lock_until": lock_until}
+    server = _Server(("127.0.0.1", 0), _S3Stub)
+    server.state = state
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    cloud = backup_evidence.CloudPolicy(
+        endpoint=f"http://127.0.0.1:{server.server_address[1]}", bucket="bkt",
+        region="ap-northeast-1", region_jurisdiction="jp", url_style="path",
+        write_access_key_env="CLOUD_W_A", write_secret_key_env="CLOUD_W_S",
+        read_access_key_env="CLOUD_R_A", read_secret_key_env="CLOUD_R_S",
+        timeout_seconds=2, require_object_lock=True, min_retention_seconds=60)
+    periodic = world[3].periodic_drill
+    if periodic_source is not None:
+        periodic = backup_evidence.PeriodicDrill(
+            interval_seconds=1, max_steps=10_000_000, max_seconds=5.0,
+            max_records=10, retain_plaintext=True, source=periodic_source)
+    policy = replace(world[3], cloud=cloud, periodic_drill=periodic)
+    return server, state, policy, thread
+
+
+def _write_policy(policy, tmp_path):
+    policy_path = tmp_path / "cloud-policy.json"
+    policy_path.write_text(json.dumps(asdict(policy)))
+    policy_path.chmod(0o600)
+    records = tmp_path / "cloud-records"
+    records.mkdir(mode=0o700, exist_ok=True)
+    return ["--policy", str(policy_path), "--state-dir", str(records)], records
+
+
+def test_cloud_upload_success_is_recorded_independently(world, tmp_path, capsys, monkeypatch):
+    server, state, policy, thread = _loopback_cloud(world, tmp_path, monkeypatch)
+    try:
+        args, records_dir = _write_policy(policy, tmp_path)
+        assert backup.main(["offsite", *args, "--keychain", "--snapshot", str(world[0])],
+                           keychain_reader=lambda: KEY) == 0
+        output = json.loads(capsys.readouterr().out)
+        assert output["cloud_upload"]["status"] == "ok"
+        stored = json.loads((records_dir / "backup_state.json").read_text())
+        assert stored["last_offsite_at"] == output["created_at"]
+        assert stored["last_cloud_upload_status"] == "ok"
+        assert stored["last_cloud_upload_at"] == output["created_at"]
+        assert len(state["objects"]) == 1
+        record_objects = backup_evidence.read_cloud_object_proofs(
+            backup_evidence.open_records(str(records_dir), policy), stored)
+        cloud_object = record_objects[Path(output["bundle"]).name]
+        assert cloud_object["sha256"] == output["sha256"]
+        assert cloud_object["object_lock_mode"] == "COMPLIANCE"
+        assert "cloud_objects" not in stored
+    finally:
+        server.shutdown()
+        thread.join(timeout=2)
+        server.server_close()
+
+
+def test_cloud_upload_failure_does_not_revoke_local_success(world, tmp_path, capsys, monkeypatch):
+    server, _state, policy, thread = _loopback_cloud(
+        world, tmp_path, monkeypatch, lock_until=None)
+    try:
+        args, records_dir = _write_policy(policy, tmp_path)
+        assert backup.main(["offsite", *args, "--keychain", "--snapshot", str(world[0])],
+                           keychain_reader=lambda: KEY) == 1
+        output = json.loads(capsys.readouterr().out)
+        assert output["cloud_upload"] == {
+            "status": "failed", "error": "backup_cloud_object_lock_missing"}
+        stored = json.loads((records_dir / "backup_state.json").read_text())
+        assert stored["last_offsite_at"] == output["created_at"]
+        assert stored["last_action_status"] == "ok"
+        assert stored["last_cloud_upload_status"] == "failed"
+        assert stored["last_cloud_error"] == "backup_cloud_object_lock_missing"
+    finally:
+        server.shutdown()
+        thread.join(timeout=2)
+        server.server_close()
+
+
+def test_cloud_periodic_drill_receipt_decrypts_and_places_members(world, tmp_path, capsys, monkeypatch):
+    server, _state, policy, thread = _loopback_cloud(
+        world, tmp_path, monkeypatch, periodic_source="cloud")
+    try:
+        args, records_dir = _write_policy(policy, tmp_path)
+        assert backup.main(["offsite", *args, "--keychain", "--snapshot", str(world[0])],
+                           keychain_reader=lambda: KEY) == 0
+        receipt = json.loads(capsys.readouterr().out)
+        records = backup_evidence.open_records(str(records_dir), policy)
+        with backup_evidence.record_lock(records):
+            drill = backup._periodic_drill(records, policy, KEY, key_source="keychain")
+        assert drill["status"] == "complete"
+        slot = Path(policy.scratch_dir) / "periodic-drill"
+        assert backup.file_sha256(slot / "held" / "ledger.db") == backup.file_sha256(world[0])
+        assert backup.file_sha256(slot / "held" / "attachments" / "1") == hashlib.sha256(
+            b"synthetic attachment for recovery").hexdigest()
+        assert (slot / "downloaded.mcsb").read_bytes() == Path(receipt["bundle"]).read_bytes()
+        assert notify_spool.restore_awaiting_consent(str(slot / "held"))
+    finally:
+        server.shutdown()
+        thread.join(timeout=2)
+        server.server_close()
+
+
 def test_round_trip_drill_preserves_db_and_holds_delivery(world):
     snapshot, source, attachment, policy = world
     source_hash = backup.file_sha256(source)
@@ -91,12 +224,14 @@ def test_round_trip_drill_preserves_db_and_holds_delivery(world):
 
     assert backup.file_sha256(source) == source_hash
     assert backup.file_sha256(target / "ledger.db") == backup.file_sha256(snapshot)
+    assert backup.file_sha256(target / "attachments" / "1") == hashlib.sha256(
+        b"synthetic attachment for recovery").hexdigest()
     assert report["inventory"]["counts"] == {
         "patients": 1, "messages": 2, "attachments": 1, "fetch_jobs": 0,
         "notify_outbox": 0, "requests": 1, "command_receipts": 1}
     assert report["inventory"]["metrics"]["incomplete_reply_roots"] == 0
     assert report["inventory"]["last_successful_run"] == NOW
-    assert not report["attachment_payloads_included"]
+    assert report["attachment_payloads_included"]
     assert notify_spool.restore_awaiting_consent(str(target))
     with closing(sqlite3.connect(
             (target / "ledger.db").as_uri() + "?mode=ro&immutable=1",
@@ -332,6 +467,241 @@ def test_drill_failure_leaves_no_partial_destination(world, monkeypatch):
     assert not target.exists()
 
 
+def _fixture_payload_path(world) -> Path:
+    with closing(sqlite3.connect(world[1])) as db:
+        return Path(db.execute(
+            "SELECT local_path FROM attachments WHERE attachment_id=1").fetchone()[0])
+
+
+def test_attachment_payload_limit_fails_closed(world):
+    payload = _fixture_payload_path(world)
+    max_bytes = world[0].stat().st_size + payload.stat().st_size - 1
+    policy = replace(world[3], max_snapshot_bytes=max_bytes)
+
+    with pytest.raises(backup_evidence.BackupError, match="attachment_payload_invalid"):
+        backup.offsite(str(world[0]), policy, lambda: KEY)
+    assert list(Path(policy.destination).iterdir()) == []
+
+
+def test_missing_attachment_payload_fails_closed(world):
+    _fixture_payload_path(world).unlink()
+
+    with pytest.raises(backup_evidence.BackupError, match="attachment_payload_missing"):
+        backup.offsite(str(world[0]), world[3], lambda: KEY)
+    assert list(Path(world[3].destination).iterdir()) == []
+
+
+def test_tampered_attachment_payload_hash_fails_closed(world):
+    payload = _fixture_payload_path(world)
+    payload.write_bytes(b"x" * payload.stat().st_size)
+
+    with pytest.raises(backup_evidence.BackupError, match="attachment_payload_invalid"):
+        backup.offsite(str(world[0]), world[3], lambda: KEY)
+    assert list(Path(world[3].destination).iterdir()) == []
+
+
+def test_attachment_v3_manifest_scope_and_member_receipt(world):
+    receipt = _create(world)
+
+    assert receipt["format_version"] == 3
+    assert receipt["member_sha256"]["attachment:1"] == hashlib.sha256(
+        b"synthetic attachment for recovery").hexdigest()
+    report = backup.verify(receipt["bundle"], receipt["sha256"], world[3], lambda: KEY)
+    assert report["backup_format"] == 3
+    assert report["attachment_payloads_included"] is True
+    assert report["group"]["attachment_payload_scope"] == "downloaded_current_payloads"
+    assert report["group"]["homecare_files_included"] is False
+    assert report["group"]["homecare_files_status"] == "unsupported_format_absent"
+
+
+def test_v3_outer_header_hides_member_metadata_and_scales_to_1000_attachments(world, tmp_path):
+    snapshot, source, _attachment, policy = world
+    with sqlite3.connect(snapshot) as db:
+        first_path = Path(db.execute(
+            "SELECT local_path FROM attachments WHERE attachment_id=1").fetchone()[0])
+        payload_dir = first_path.parent
+        one_sha = hashlib.sha256(b"x").hexdigest()
+        for attachment_id in range(2, 1001):
+            payload = payload_dir / str(attachment_id)
+            payload.write_bytes(b"x")
+            payload.chmod(0o600)
+            db.execute(
+                "INSERT INTO attachments(message_id,file_id,name,url,local_path,"
+                "bytes,sha256,state,downloaded_at,created_at) "
+                "VALUES(1,?,?,?,?,1,?,'downloaded',0,0)",
+                (f"file-{attachment_id}", f"a{attachment_id}",
+                 "https://invalid.test/file", str(payload), one_sha))
+        db.commit()
+
+    receipt = _create(world)
+
+    records_root = tmp_path / "records-1000"
+    records_root.mkdir(mode=0o700)
+    records = backup_evidence.open_records(str(records_root), policy)
+    with backup_evidence.record_lock(records):
+        updated = backup_evidence.record_success(
+            records, backup_evidence.read_state(records, policy), "offsite", receipt)
+    assert "member_sha256" not in updated["receipt"]
+    assert (records_root / "backup_state.json").stat().st_size < backup_evidence.MAX_RECORD_BYTES
+    proofs = backup_evidence.read_generation_proofs(records, updated)
+    assert proofs[Path(receipt["bundle"]).name]["sha256"] == receipt["sha256"]
+    with pytest.raises(backup_evidence.BackupError, match="backup_record_invalid"):
+        records.write("oversized.json", {"v": 1, "padding": "x" * backup_evidence.MAX_RECORD_BYTES})
+    assert not (records_root / "oversized.json").exists()
+
+    raw = Path(receipt["bundle"]).read_bytes()
+    assert raw.startswith(backup.MAGIC)
+    header_size = int.from_bytes(raw[len(backup.MAGIC):len(backup.MAGIC) + 4], "big")
+    header = raw[len(backup.MAGIC) + 4:len(backup.MAGIC) + 4 + header_size]
+    outer = json.loads(header)
+    assert set(outer) == {"v", "suite", "mac_salt", "created_at", "policy_id",
+                          "enc_sha256", "enc_size"}
+    assert header_size < backup.MAX_HEADER
+    for forbidden in ("group", "members", "payload_sha256", "payload_size",
+                      "inventory", "patients", "messages", "attachment_id",
+                      "local_path", "content_size"):
+        assert forbidden not in outer
+        assert forbidden.encode() not in header
+
+    report = backup.verify(receipt["bundle"], receipt["sha256"], policy, lambda: KEY)
+    assert sum(member["role"] == "attachment" for member in report["members"]) == 1000
+    drill = Path(policy.scratch_dir) / "drill-1000"
+    drill_report = backup.verify(receipt["bundle"], receipt["sha256"], policy,
+                                 lambda: KEY, drill_destination=str(drill))
+    assert sum(member["role"] == "attachment" for member in drill_report["members"]) == 1000
+    assert len(list((drill / "attachments").iterdir())) == 1000
+
+    adopt_parent = tmp_path / "adopt-1000"
+    adopt_parent.mkdir(mode=0o700)
+    adopt = adopt_parent / "data"
+    backup.restore(receipt["bundle"], receipt["sha256"], policy,
+                   lambda: KEY, destination=str(adopt))
+    assert len(list((adopt / "attachments").iterdir())) == 1000
+    plan = mcs_restore.plan(str(adopt), source_sha256=receipt["sha256"])
+    approval = mcs_restore.approve(
+        str(adopt), source_sha256=receipt["sha256"], plan_sha256=plan["plan_sha256"],
+        confirm_human=True, actor="synthetic-owner", reason="synthetic recovery reviewed",
+        custody_ref="synthetic-custody", delivery_policy="hold_all")
+    resumed = mcs_restore.resume(
+        str(adopt), receipt_sha256=approval["receipt_sha256"], confirm_human=True,
+        actor="synthetic-owner", reason="synthetic recovery reviewed")
+    assert resumed["writers_resumed"] is True
+    assert mcs_restore.writers_resumed(str(adopt)) is True
+
+
+def test_generation_proof_shards_over_previous_cap_remain_readable(world, tmp_path):
+    records_root = tmp_path / "records-many-proofs"
+    records_root.mkdir(mode=0o700)
+    records = backup_evidence.open_records(str(records_root), world[3])
+    directory = records_root / "generation_receipts"
+    directory.mkdir(mode=0o700)
+    proof = {"sha256": "a" * 64, "created_at": 90, "verified_at": 95,
+             "format_version": 3}
+    source = directory / "source.tmp"
+    source.write_text(json.dumps({"v": 1, "proof": proof}, separators=(",", ":")))
+    source.chmod(0o600)
+    for index in range(10001):
+        name = "snapshot-" + f"{index:032x}" + ".mcsb.json"
+        os.link(source, directory / name)
+    source.unlink()
+
+    proofs = backup_evidence.read_generation_proofs(records, {})
+
+    assert len(proofs) == 10001
+    assert proofs["snapshot-" + f"{10000:032x}" + ".mcsb"] == proof
+
+
+def test_corrupt_historical_proof_shards_do_not_block_recording_new_successes(
+        world, tmp_path):
+    receipt = _create(world)
+    records_root = tmp_path / "records-corrupt-proof"
+    records_root.mkdir(mode=0o700)
+    policy = world[3]
+    records = backup_evidence.open_records(str(records_root), policy)
+    corrupt_name = "snapshot-" + "b" * 32 + ".mcsb"
+    for dirname in ("generation_receipts", "cloud_objects"):
+        directory = records_root / dirname
+        directory.mkdir(mode=0o700)
+        corrupt = directory / (corrupt_name + ".json")
+        corrupt.write_text("not-json")
+        corrupt.chmod(0o600)
+
+    state = backup_evidence.read_state(records, policy)
+    updated = backup_evidence.record_success(records, state, "offsite", receipt)
+
+    assert updated["last_offsite_status"] == "ok"
+    assert updated["receipt"]["sha256"] == receipt["sha256"]
+    cloud_result = {
+        "object": "snapshot-" + "c" * 32 + ".mcsb",
+        "sha256": "c" * 64, "size": 10, "uploaded_at": NOW,
+        "object_lock_retain_until": NOW + 100,
+        "object_lock_mode": "COMPLIANCE"}
+    updated = backup_evidence.record_cloud_success(records, updated, cloud_result)
+    assert updated["last_cloud_upload_status"] == "ok"
+    assert updated["last_cloud_object"] == cloud_result["object"]
+
+    # The corruption is not hidden: evidence consumers still fail closed.
+    with pytest.raises(backup_evidence.BackupError, match="backup_record_invalid"):
+        backup_evidence.read_generation_proofs(records, updated)
+    with pytest.raises(backup_evidence.BackupError, match="backup_record_invalid"):
+        backup_evidence.read_cloud_object_proofs(records, updated)
+
+
+def test_noncanonical_member_evidence_fails_closed(world, tmp_path):
+    receipt = _create(world)
+    parent = tmp_path / "evidence-canonical"
+    parent.mkdir(mode=0o700)
+    target = parent / "data"
+    backup.restore(receipt["bundle"], receipt["sha256"], world[3],
+                   lambda: KEY, destination=str(target))
+    evidence_path = target / "bundle_members.json"
+    evidence = json.loads(evidence_path.read_text())
+    evidence_path.write_text(json.dumps(evidence, sort_keys=True))
+    evidence_path.chmod(0o600)
+
+    with pytest.raises(mcs_restore.RestoreConsentError, match="restore_metadata_mismatch"):
+        mcs_restore.plan(str(target), source_sha256=receipt["sha256"])
+
+
+def test_member_evidence_size_cap_fails_closed(world, tmp_path, monkeypatch):
+    receipt = _create(world)
+    parent = tmp_path / "evidence-cap"
+    parent.mkdir(mode=0o700)
+    target = parent / "data"
+    backup.restore(receipt["bundle"], receipt["sha256"], world[3],
+                   lambda: KEY, destination=str(target))
+    monkeypatch.setattr(mcs_restore, "MAX_MEMBER_EVIDENCE_BYTES", 100)
+
+    with pytest.raises(mcs_restore.RestoreConsentError, match="restore_record_too_large"):
+        mcs_restore.plan(str(target), source_sha256=receipt["sha256"])
+
+
+def test_tampered_attachment_after_restore_blocks_adoption(world, tmp_path):
+    receipt = _create(world)
+    target = tmp_path / "new-terminal" / "data"
+    target.parent.mkdir(mode=0o700)
+    report = backup.restore(receipt["bundle"], receipt["sha256"], world[3],
+                            lambda: KEY, destination=str(target))
+    assert report["backup_format"] == 3
+    attachment = target / "attachments" / "1"
+    attachment.write_bytes(b"tampered synthetic attachment")
+
+    with pytest.raises(mcs_restore.RestoreConsentError, match="restore_database_hash_mismatch"):
+        mcs_restore.plan(str(target), source_sha256=receipt["sha256"])
+
+
+def test_missing_attachment_after_restore_blocks_adoption(world, tmp_path):
+    receipt = _create(world)
+    target = tmp_path / "new-terminal" / "data"
+    target.parent.mkdir(mode=0o700)
+    backup.restore(receipt["bundle"], receipt["sha256"], world[3],
+                   lambda: KEY, destination=str(target))
+    (target / "attachments" / "1").unlink()
+
+    with pytest.raises(mcs_restore.RestoreConsentError, match="restore_database_hash_mismatch"):
+        mcs_restore.plan(str(target), source_sha256=receipt["sha256"])
+
+
 def test_stale_snapshot_and_stale_receipt_fail_rpo(world, monkeypatch):
     receipt = _create(world)
     monkeypatch.setattr(backup.time, "time", lambda: NOW + 86401)
@@ -339,6 +709,138 @@ def test_stale_snapshot_and_stale_receipt_fail_rpo(world, monkeypatch):
         _create(world)
     with pytest.raises(backup_evidence.BackupError, match="rpo"):
         backup.verify(receipt["bundle"], receipt["sha256"], world[3], lambda: KEY)
+
+
+def test_ssd_prune_opt_in_deletes_only_unretained_verified_generations(world, monkeypatch):
+    records_dir = Path(world[3].scratch_dir) / "records"
+    records_dir.mkdir(mode=0o700)
+    prune = backup_evidence.SsdPrunePolicy(enabled=True, daily=1, weekly=1, monthly=1)
+    policy = replace(world[3], ssd_prune=prune, max_rpo_seconds=200000)
+    records = backup_evidence.open_records(str(records_dir), policy)
+    with backup_evidence.record_lock(records):
+        state = backup_evidence.read_state(records, policy)
+        first = backup.offsite(str(world[0]), policy, lambda: KEY)
+        state = backup_evidence.record_success(records, state, "offsite", first)
+        monkeypatch.setattr(backup.time, "time", lambda: NOW + 3600)
+        second = backup.offsite(str(world[0]), policy, lambda: KEY)
+        state = backup_evidence.record_success(records, state, "offsite", second)
+        result = retention_prune.prune_ssd_generations(records, policy, state)
+
+    assert result == {"status": "ok", "deleted": 1}
+    assert not Path(first["bundle"]).exists()
+    assert Path(second["bundle"]).exists()
+
+
+def test_ssd_prune_ignores_future_media_mtime_and_uses_receipt_created_at(world, monkeypatch):
+    records_dir = Path(world[3].scratch_dir) / "records"
+    records_dir.mkdir(mode=0o700)
+    prune = backup_evidence.SsdPrunePolicy(enabled=True, daily=2, weekly=1, monthly=1)
+    policy = replace(world[3], ssd_prune=prune, max_rpo_seconds=200000)
+    records = backup_evidence.open_records(str(records_dir), policy)
+    with backup_evidence.record_lock(records):
+        state = backup_evidence.read_state(records, policy)
+        first = backup.offsite(str(world[0]), policy, lambda: KEY)
+        state = backup_evidence.record_success(records, state, "offsite", first)
+        monkeypatch.setattr(backup.time, "time", lambda: NOW + 86400)
+        second = backup.offsite(str(world[0]), policy, lambda: KEY)
+        state = backup_evidence.record_success(records, state, "offsite", second)
+        monkeypatch.setattr(backup.time, "time", lambda: NOW + 172800)
+        third = backup.offsite(str(world[0]), policy, lambda: KEY)
+        state = backup_evidence.record_success(records, state, "offsite", third)
+        future = NOW + 10 * 86400
+        os.utime(first["bundle"], (future, future))
+        result = retention_prune.prune_ssd_generations(records, policy, state)
+
+    assert result == {"status": "ok", "deleted": 1}
+    assert not Path(first["bundle"]).exists()
+    assert Path(second["bundle"]).exists()
+    assert Path(third["bundle"]).exists()
+
+
+def test_ssd_prune_without_complete_verification_deletes_nothing(world, monkeypatch):
+    records_dir = Path(world[3].scratch_dir) / "records"
+    records_dir.mkdir(mode=0o700)
+    prune = backup_evidence.SsdPrunePolicy(enabled=True, daily=1, weekly=1, monthly=1)
+    policy = replace(world[3], ssd_prune=prune)
+    records = backup_evidence.open_records(str(records_dir), policy)
+    with backup_evidence.record_lock(records):
+        state = backup_evidence.read_state(records, policy)
+        first = backup.offsite(str(world[0]), policy, lambda: KEY)
+        state = backup_evidence.record_success(records, state, "offsite", first)
+        monkeypatch.setattr(backup.time, "time", lambda: NOW + 3600)
+        second = backup.offsite(str(world[0]), policy, lambda: KEY)
+        state = backup_evidence.record_success(records, state, "offsite", second)
+        backup_evidence.delete_generation_proof(records, Path(second["bundle"]).name)
+        result = retention_prune.prune_ssd_generations(records, policy, state)
+
+    assert result["status"] == "unverified"
+    assert result["deleted"] == 0
+    assert Path(first["bundle"]).exists()
+    assert Path(second["bundle"]).exists()
+
+
+def test_expired_generation_requires_explicit_human_receipt_path(world, tmp_path, capsys, monkeypatch):
+    receipt = _create(world)
+    monkeypatch.setattr(backup.time, "time", lambda: NOW + 86401)
+    with pytest.raises(backup_evidence.BackupError, match="rpo"):
+        backup.verify(receipt["bundle"], receipt["sha256"], world[3], lambda: KEY)
+
+    args = _cli_args(world, tmp_path)
+    target = str(Path(world[3].scratch_dir) / "expired-drill")
+    assert backup.main([
+        "drill", *args, "--keychain", "--bundle", receipt["bundle"],
+        "--sha256", receipt["sha256"], "--destination", target,
+        "--allow-expired-generation"], keychain_reader=lambda: KEY) == 1
+    refused = json.loads(capsys.readouterr().out)
+    assert refused["status"] == "rejected"
+    assert refused["error"] == "backup_expired_generation_requires_human_approval"
+    preview = refused["expired_generation_preview"]
+    assert preview["created_at"] == receipt["created_at"]
+    assert preview["last_successful_run"] == receipt["last_successful_run"]
+    assert preview["source_age_seconds"] >= world[3].max_rpo_seconds
+    assert preview["max_rpo_seconds"] == world[3].max_rpo_seconds
+    assert preview["data_after_last_successful_run_not_in_bundle"] is True
+    assert preview["possible_missing_range"] == {
+        "after_last_successful_run": True, "through_preview_at": preview["preview_at"]}
+    assert not Path(target).exists()
+    target = str(Path(world[3].scratch_dir) / "expired-drill-approved")
+    assert backup.main([
+        "drill", *args, "--keychain", "--bundle", receipt["bundle"],
+        "--sha256", receipt["sha256"], "--destination", target,
+        "--allow-expired-generation", "--confirm-human", "--reason",
+        "synthetic disaster recovery of a named old generation"],
+        keychain_reader=lambda: KEY) == 0
+    report = json.loads(capsys.readouterr().out)
+    evidence = report["expired_generation_override"]
+    assert evidence["data_after_last_successful_run_not_in_bundle"] is True
+    assert evidence["max_rpo_seconds"] == world[3].max_rpo_seconds
+    state = json.loads((tmp_path / "records" / "backup_state.json").read_text())
+    approval = state["last_expired_generation_approval"]
+    assert approval["receipt_sha256"] == receipt["sha256"]
+    assert "synthetic disaster recovery" not in json.dumps(state)
+
+
+def test_expired_generation_restore_can_complete_adoption(world, tmp_path, monkeypatch):
+    receipt = _create(world)
+    monkeypatch.setattr(backup.time, "time", lambda: NOW + 86401)
+    parent = tmp_path / "expired-adoption"
+    parent.mkdir(mode=0o700)
+    target = parent / "data"
+
+    report = backup.restore(receipt["bundle"], receipt["sha256"], world[3],
+                            lambda: KEY, destination=str(target), allow_expired=True)
+
+    assert report["expired_generation_override"]["data_after_last_successful_run_not_in_bundle"] is True
+    plan = mcs_restore.plan(str(target), source_sha256=receipt["sha256"])
+    approval = mcs_restore.approve(
+        str(target), source_sha256=receipt["sha256"], plan_sha256=plan["plan_sha256"],
+        confirm_human=True, actor="synthetic-owner", reason="synthetic expired recovery reviewed",
+        custody_ref="synthetic-custody", delivery_policy="hold_all")
+    resumed = mcs_restore.resume(
+        str(target), receipt_sha256=approval["receipt_sha256"], confirm_human=True,
+        actor="synthetic-owner", reason="synthetic expired recovery reviewed")
+    assert resumed["writers_resumed"] is True
+    assert mcs_restore.writers_resumed(str(target)) is True
 
 
 def test_missing_successful_run_cannot_claim_rpo(world):
@@ -356,17 +858,82 @@ def test_nonfunctional_cipher_is_not_published(world, monkeypatch):
     assert list(Path(world[3].destination).iterdir()) == []
 
 
-def test_authenticated_wrong_plain_checksum_still_fails_closed(world):
+def test_inner_manifest_capacity_fails_before_bundle_creation(world, monkeypatch):
+    policy = world[3]
+    monkeypatch.setattr(backup, "MAX_INNER_HEADER", 100)
+    before = set(Path(policy.destination).iterdir())
+
+    with pytest.raises(backup_evidence.BackupError, match="backup_inner_manifest_too_large"):
+        backup.offsite(str(world[0]), policy, lambda: KEY)
+
+    assert set(Path(policy.destination).iterdir()) == before
+
+
+def _legacy_v1_bundle(world, tmp_path: Path) -> Path:
+    compressed = gzip.compress(world[0].read_bytes(), mtime=0)
+    encrypted = _crypt_bytes(compressed, tmp_path, decrypt=False)
+    inventory = backup_evidence.inventory_snapshot(world[0])
+    manifest = {
+        "v": 1, "suite": backup.SUITE, "mac_salt": os.urandom(32).hex(),
+        "created_at": NOW, "policy_id": world[3].policy_id,
+        "plain_sha256": backup.file_sha256(world[0]),
+        "plain_size": world[0].stat().st_size,
+        "enc_sha256": hashlib.sha256(encrypted).hexdigest(),
+        "enc_size": len(encrypted), "inventory": inventory}
+    header = backup._canonical(manifest)
+    bundle = tmp_path / ("snapshot-" + "d" * 32 + ".mcsb")
+    payload = backup.MAGIC + len(header).to_bytes(4, "big") + header + encrypted
+    mac_key = backup._mac_key(KEY, bytes.fromhex(manifest["mac_salt"]))
+    bundle.write_bytes(payload + hmac.digest(mac_key, payload, "sha256"))
+    return bundle
+
+
+def test_legacy_v1_bundle_still_verifies(world, tmp_path):
+    bundle = _legacy_v1_bundle(world, tmp_path)
+
+    report = backup.verify(str(bundle), backup.file_sha256(bundle), world[3], lambda: KEY)
+
+    assert report["backup_format"] == 1
+    assert report["plain_sha256"] == backup.file_sha256(world[0])
+    assert report["attachment_payloads_included"] is False
+
+
+def test_pre_member_evidence_binding_remains_resumed_after_update(world, tmp_path):
+    bundle = _legacy_v1_bundle(world, tmp_path)
+    sha256 = backup.file_sha256(bundle)
+    parent = tmp_path / "legacy-adoption"
+    parent.mkdir(mode=0o700)
+    target = parent / "data"
+    backup.restore(str(bundle), sha256, world[3], lambda: KEY, destination=str(target))
+    plan = mcs_restore.plan(str(target), source_sha256=sha256)
+    mcs_restore.approve(
+        str(target), source_sha256=sha256, plan_sha256=plan["plan_sha256"],
+        confirm_human=True, actor="synthetic-owner", reason="synthetic recovery reviewed",
+        custody_ref="synthetic-custody", delivery_policy="hold_all")
+
+    approval_path = target / mcs_restore.APPROVAL
+    receipt = json.loads(approval_path.read_text())
+    legacy_binding = dict(receipt["binding"])
+    legacy_binding.pop("members_sha256")
+    receipt["binding"] = legacy_binding
+    receipt["plan_sha256"] = mcs_util.payload_hash(legacy_binding)
+    approval_path.write_text(json.dumps(receipt, sort_keys=True))
+    approval_path.chmod(0o600)
+    legacy_sha256 = hashlib.sha256(approval_path.read_bytes()).hexdigest()
+
+    resumed = mcs_restore.resume(
+        str(target), receipt_sha256=legacy_sha256, confirm_human=True,
+        actor="synthetic-owner", reason="synthetic recovery reviewed")
+
+    assert resumed["writers_resumed"] is True
+    assert mcs_restore.writers_resumed(str(target)) is True
+
+
+def test_authenticated_wrong_plain_checksum_still_fails_closed(world, tmp_path):
     receipt = _create(world)
     path = Path(receipt["bundle"])
-    manifest, ciphertext = _parts(path)
-    manifest["plain_sha256"] = "0" * 64
-    header = backup._canonical(manifest)
-    payload = backup.MAGIC + len(header).to_bytes(4, "big") + header + ciphertext
-    mac_key = hashlib.pbkdf2_hmac(
-        "sha256", KEY, b"MCS backup MAC v1\0" + bytes.fromhex(manifest["mac_salt"]),
-        600000, dklen=32)
-    path.write_bytes(payload + hmac.digest(mac_key, payload, "sha256"))
+    _rewrite_v3_inner(path, tmp_path,
+                      lambda inner: inner["members"][0].update(sha256="0" * 64))
     target = Path(world[3].scratch_dir) / "drill"
     with pytest.raises(backup_evidence.BackupError, match="plain_checksum"):
         backup.verify(str(path), backup.file_sha256(path), world[3], lambda: KEY,
@@ -452,27 +1019,68 @@ def _re_mac_bundle(path: Path, manifest: dict, ciphertext: bytes) -> None:
     path.write_bytes(payload + hmac.digest(mac_key, payload, "sha256"))
 
 
-def test_legacy_generation_inventory_still_verifies(world):
+def _crypt_bytes(data: bytes, tmp_path: Path, *, decrypt: bool) -> bytes:
+    source = tmp_path / ("crypt-in-" + os.urandom(4).hex())
+    target = tmp_path / ("crypt-out-" + os.urandom(4).hex())
+    source.write_bytes(data)
+    backup._openssl(source, target, KEY, decrypt=decrypt)
+    data = target.read_bytes()
+    source.unlink()
+    target.unlink()
+    return data
+
+
+def _read_v3_inner(path: Path, tmp_path: Path) -> dict:
+    _manifest, ciphertext = _parts(path)
+    payload = gzip.decompress(_crypt_bytes(ciphertext, tmp_path, decrypt=True))
+    magic_len = len(backup.GROUP_PAYLOAD_MAGIC_V3)
+    assert payload[:magic_len] == backup.GROUP_PAYLOAD_MAGIC_V3
+    inner_size = int.from_bytes(payload[magic_len:magic_len + 4], "big")
+    return json.loads(payload[magic_len + 4:magic_len + 4 + inner_size])
+
+
+def _rewrite_v3_inner(path: Path, tmp_path: Path, mutate) -> dict:
+    manifest, ciphertext = _parts(path)
+    payload = gzip.decompress(_crypt_bytes(ciphertext, tmp_path, decrypt=True))
+    magic_len = len(backup.GROUP_PAYLOAD_MAGIC_V3)
+    assert payload[:magic_len] == backup.GROUP_PAYLOAD_MAGIC_V3
+    inner_size = int.from_bytes(payload[magic_len:magic_len + 4], "big")
+    inner_start = magic_len + 4
+    inner_end = inner_start + inner_size
+    inner = json.loads(payload[inner_start:inner_end])
+    mutate(inner)
+    inner_json = backup._canonical(inner)
+    rewritten = (payload[:magic_len] + len(inner_json).to_bytes(4, "big")
+                 + inner_json + payload[inner_end:])
+    encrypted = _crypt_bytes(gzip.compress(rewritten, mtime=0), tmp_path, decrypt=False)
+    manifest["enc_sha256"] = hashlib.sha256(encrypted).hexdigest()
+    manifest["enc_size"] = len(encrypted)
+    _re_mac_bundle(path, manifest, encrypted)
+    return inner
+
+
+def test_legacy_generation_inventory_still_verifies(world, tmp_path):
     receipt = _create(world)
     path = Path(receipt["bundle"])
-    manifest, ciphertext = _parts(path)
-    manifest["inventory"] = backup_evidence.inventory_snapshot(
-        Path(world[0]), version=1)
-    _re_mac_bundle(path, manifest, ciphertext)
+    mutated = _rewrite_v3_inner(
+        path, tmp_path,
+        lambda inner: inner["members"][0].update(
+            inventory=backup_evidence.inventory_snapshot(Path(world[0]), version=1)))
     report = backup.verify(str(path), backup.file_sha256(path), world[3],
                            lambda: KEY)
-    assert report["inventory"]["states"]["patients"] == manifest[
-        "inventory"]["states"]["patients"]
+    assert report["inventory"]["states"]["patients"] == mutated[
+        "members"][0]["inventory"]["states"]["patients"]
 
 
-def test_tampered_legacy_inventory_is_still_rejected(world):
+def test_tampered_legacy_inventory_is_still_rejected(world, tmp_path):
     receipt = _create(world)
     path = Path(receipt["bundle"])
-    manifest, ciphertext = _parts(path)
-    manifest["inventory"] = backup_evidence.inventory_snapshot(
-        Path(world[0]), version=1)
-    manifest["inventory"]["states"]["patients"]["other"] += 1
-    _re_mac_bundle(path, manifest, ciphertext)
+    def tamper(inner):
+        inner["members"][0]["inventory"] = backup_evidence.inventory_snapshot(
+            Path(world[0]), version=1)
+        inner["members"][0]["inventory"]["states"]["patients"]["other"] += 1
+
+    _rewrite_v3_inner(path, tmp_path, tamper)
     with pytest.raises(backup_evidence.BackupError, match="inventory_mismatch"):
         backup.verify(str(path), backup.file_sha256(path), world[3], lambda: KEY)
 
@@ -534,7 +1142,15 @@ def test_standard_openssl_interoperability(world, tmp_path, monkeypatch, executa
         input=KEY.hex().encode() + b"\n", capture_output=True,
         env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}, timeout=30)
     assert result.returncode == 0
-    assert gzip.decompress(result.stdout) == world[0].read_bytes()
+    payload = gzip.decompress(result.stdout)
+    assert payload.startswith(backup.GROUP_PAYLOAD_MAGIC_V3)
+    offset = len(backup.GROUP_PAYLOAD_MAGIC_V3)
+    inner_size = int.from_bytes(payload[offset:offset + 4], "big")
+    assert 0 < inner_size <= backup.MAX_INNER_HEADER
+    inner = json.loads(payload[offset + 4:offset + 4 + inner_size])
+    assert set(inner) == {"v", "group", "members"}
+    offset += 4 + inner_size
+    assert payload[offset:offset + world[0].stat().st_size] == world[0].read_bytes()
     # Independently recompute the full-file MAC including the IV's salt.
     data = Path(receipt["bundle"]).read_bytes()
     mac_key = hashlib.pbkdf2_hmac(
@@ -595,7 +1211,7 @@ def test_cli_explicit_policy_fd_receipt_and_drill(world, tmp_path, independent):
     assert proof["recovery_scope"] == "collect_only"
     assert notify_spool.restore_awaiting_consent(str(target))
     assert (target / "ledger.db").stat().st_mode & 0o777 == 0o600
-    assert all(p.stat().st_mode & 0o777 == 0o600 for p in target.iterdir())
+    assert all(p.stat().st_mode & 0o777 == 0o600 for p in target.rglob("*") if p.is_file())
 
 
 def _cli_args(world, tmp_path, *, scheduled=False):
@@ -758,11 +1374,13 @@ def test_new_terminal_restore_holds_before_db_publication_and_keeps_original(wor
     monkeypatch.setattr(backup.os, "link", publish)
     report = backup.restore(receipt["bundle"], receipt["sha256"], world[3],
                             lambda: KEY, destination=str(target))
-    assert seen == ["held"] and report["restore_pending"] is True
+    assert len(seen) == 2 and report["restore_pending"] is True
+    assert backup.file_sha256(target / "attachments" / "1") == hashlib.sha256(
+        b"synthetic attachment for recovery").hexdigest()
     assert backup.file_sha256(world[1]) == original_hash
     assert backup.file_sha256(target / "ledger.db") == backup.file_sha256(world[0])
     assert target.stat().st_mode & 0o777 == 0o700
-    assert all(p.stat().st_mode & 0o777 == 0o600 for p in target.iterdir())
+    assert all(p.stat().st_mode & 0o777 == 0o600 for p in target.rglob("*") if p.is_file())
     assert notify_spool.restore_awaiting_consent(str(target))["phase"] == "awaiting_consent"
 
 
@@ -798,7 +1416,8 @@ def test_restore_racing_ledger_is_not_overwritten_or_deleted(world, tmp_path, mo
     link = backup.os.link
 
     def race(source, destination):
-        Path(destination).write_bytes(b"synthetic concurrent ledger")
+        if Path(destination).name == "ledger.db":
+            Path(destination).write_bytes(b"synthetic concurrent ledger")
         return link(source, destination)
 
     monkeypatch.setattr(backup.os, "link", race)
@@ -1134,7 +1753,7 @@ def test_offsite_verify_and_escrow_proofs_are_distinct(world, tmp_path, capsys, 
     assert latest['last_verified_source_at'] == NOW - 60
     result = backup_evidence.status(str(tmp_path / 'records'), world[3])
     assert result['recovery_scope'] == 'collect_only'
-    assert result['expired_bundle_override_available'] is False
+    assert result['expired_bundle_override_available'] is True
     assert result['bundle_age_seconds'] == result['snapshot_data_lag_seconds'] == 0
 
 

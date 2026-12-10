@@ -578,7 +578,7 @@ Hermes cron、手動crontab、旧抽出LaunchAgentを同時に登録しないで
 | `notify.preview_privacy` | `full` / `initial` / `minimal` | `full` | ロック画面などの通知プレビューに出す患者情報。`initial` は氏名を伏せ字にして発信者を省き、`minimal` は「MCS: 新しい投稿」だけ。Discordのスレッド名・LINE WORKSの通知文も同じ扱い（`minimal` のスレッド名は見分けのため `💬 project <番号> — 月-日` を残す）。患者ごとのカード本文は変わらない。まとめ配信の文面はこの設定に従い、`initial` は氏名を1文字目だけにして居室番号を省き、`minimal` は氏名・施設の情報・要約を出さない |
 | `notify.route_epoch` | int | `1` | 配送先を変えたとき +1 する番号 |
 | `notify_bot_profile` | str | なし | 通知投稿に使う hermes プロファイル（`[a-z0-9_-]+`）。自動作成したMCSLOGだけは、現在の送り先・接続設定と一致する作成記録のprofileを使う。患者情報と既存の明示した運用先のprofileは変更しない |
-| `notify_system_target` | str | なし | 稼働状況・エラー・復旧などの送り先。患者情報の本文・カード・まとめ配信にSlackを使う場合は、各送り先と分離を確認できる明示先が必要で、空欄だと運用通知は送信されません。それ以外は空欄で`notify_target`と同じ。[分離の条件](STANDALONE.md#患者情報と運用通知の送り先) |
+| `notify_system_target` | str | なし | 稼働状況・エラー・復旧などの送り先。患者情報の本文・カード・まとめ配信にSlackを使う場合は、各送り先と分離を確認できる明示先が必要で、空欄だと運用通知は送信されません。それ以外は空欄で`notify_target`と同じ。患者の通知が埋もれにくくなるため別の送り先を推奨し、未設定・同一先は `check` が案内する。[分離の条件](STANDALONE.md#患者情報と運用通知の送り先) |
 | `notify_max_age_h` | num | なし | この時間より古い投稿は通知しない。設定時は期間内の新規取込みを既読でも通知（既読投稿は投稿時刻が必要） |
 | `notify_all_replies` | bool | false | 新しく取得した返信を既読でも通知。通知期間（`notify_max_age_h`）は返信にも適用する。初回認識前の投稿、初回認識したグループで投稿時刻が不明のもの、履歴の一括取込みは対象外 |
 | `hermes_bin` | str | 自動検出 | `hermes` コマンドのパス |
@@ -634,12 +634,16 @@ Hermes cron、手動crontab、旧抽出LaunchAgentを同時に登録しないで
 | `update.include_prerelease` | bool | `false` | プレリリースを更新対象に含める |
 | `health.max_missed_runs` | int | `2` | 欠測許容回数。10分間隔の予定実行と完了猶予から判定 |
 | `health.attachment_ocr_retained_warn_days` | int | `30` | OCRの結果が無いまま残る添付の原本について、警告を出すまでの日数（1〜3650）。範囲外の値は設定の確認でエラーと表示し、実行時は既定値。警告に出すのは件数と最も古い原本の経過日数だけで、原本は自動で削除しない |
+| `health.heartbeat_url` | str / null | `null` | 任意の外部死活監視URL。未指定または `null` では何も送らない。通常は `https`（loopback のみ `http`）。未読収集の snapshot を取れた tick で本文なし GET を1回送る。患者情報・件数・hostnameは送らない。URL は秘密として扱い、`mcs settings` では値を設定できない |
+
+死活監視を使う場合は、施設が契約・運用を決めた監視サービスで ping 用 URL と警報の受取人を発行し、`config.json` の `health.heartbeat_url` を所有者だけが読める権限のまま直接編集します。URL には患者名・施設名・件数・hostname を入れず、サービスが発行した不透明な合図用 URL を使ってください。path/query が合図用の秘密を含むことがあるため、コマンド引数・チャット・Issue・ログへ貼らないでください。保存後に `mcs setup check` で設定を検査します。この設定は監視サービスへの合図だけで、警報を誰へどう送るかはサービス側の設定です。既定では送信しません。
 
 ## 5. 秘密情報の配置
 
 | 場所 | 内容 | 備考 |
 |---|---|---|
 | Keychain `mcs-adapter` | MCS パスワード | `auto_login` がフォーム投入時に読む |
+| `~/.mcs/config.json` | `health.heartbeat_url`（任意。監視URLの path/query が合図用の秘密を含み得る） | 権限を保って直接編集。ログ・チャット・Issueへ貼らない |
 | `~/.mcs/.env` (0600) | `MCS_PASSWORD`（Keychain ロック中のフォールバック）・`TYPESAFE_API_KEY`・`MCS_ANTHROPIC_API_KEY`・`MCS_OPENAI_API_KEY`。`runtime_mode=standalone` の互換トークン入力。`init`は私有JSONへ取り込み、run/sendはJSONを優先する | 平文 — FileVault/物理セキュリティ前提 |
 | `~/.mcs/data/{slack,discord}-credentials.json` (0600) | 独立Slack/DiscordのBot/App token。`mcs_standalone init`が非表示入力または既存の私有 `.env`から登録 | run/sendが優先して検証。秘密値の環境自動取得なし |
 | hermes profile `.env`（Path A のみ） | `DISCORD_BOT_TOKEN` / `SLACK_BOT_TOKEN`+`SLACK_APP_TOKEN` | `init` または `hermes config set --stdin` で書込み（argv に載せない） |

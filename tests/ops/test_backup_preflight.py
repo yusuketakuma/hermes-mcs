@@ -66,7 +66,7 @@ def test_positive_static_plan_reports_facts_without_claiming_recovery(inspection
     assert facts["remaining_snapshot_slots"] == policy.max_snapshots
     assert facts["stored_bundle_bytes"] == 0
     assert facts["source_completeness_proven"] is False
-    assert facts["attachment_payloads_included"] is False
+    assert facts["attachment_payloads_included"] is True
     assert facts["key_access_checked"] is False
     assert facts["escrow_stored_witness"] is False
     assert "backup_peak_space_not_proven" in report["unknowns"]

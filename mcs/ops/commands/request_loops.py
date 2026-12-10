@@ -338,6 +338,20 @@ def _effective_loop_state(db, r, state, policy, relation_limit,
     return cand
 
 
+def current_eligible_loop(db, project_id: int, artifact_id: int):
+    """The candidate only while the same source/policy generation is live and adoption-eligible."""
+    row = db.execute(
+        "SELECT artifact_id,project_id,message_id,content,meta FROM artifacts "
+        "WHERE artifact_id=? AND kind='loop_candidate'", (artifact_id,)).fetchone()
+    if row is None or row["project_id"] != project_id:
+        return None
+    state = effective_loop_state(db, row)
+    if state and state.get("current") and state.get("adoption_eligible") \
+            and state.get("effective_state") != "STALE":
+        return state
+    return None
+
+
 def effective_loop_states(db, candidate_rows, *, policy=None, bundles=None,
                           relation_limit=5, eligible_only=False):
     """Evaluate candidates with one history query per project, sharing source guards."""

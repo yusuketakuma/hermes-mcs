@@ -1,4 +1,4 @@
 # completely synthetic generic import sample; not NSIPS
-synthetic_patient_key,issued_on,drug_name,days
+synthetic_patient_ref,issued_on,drug_name,days
 HC001,2028-01-03,‡¬–ò001-01,14
 HC002,2028-01-03,‡¬‚ ‚

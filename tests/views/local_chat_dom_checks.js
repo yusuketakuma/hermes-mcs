@@ -1200,7 +1200,7 @@ async function checkFacilityRounds() {
   sandbox.fetch = answer({ok: false, status: 503, json: async () => ({error: "storage_unavailable"})});
   unitPick.listeners.change(); await tick();
   assert.match(content(form), /入居者を読み込めませんでした/);
-  assert.equal(form.querySelectorAll("button").find(node => node.textContent === "この単位の巡回を登録").disabled, true);
+  assert.equal(form.querySelectorAll("button").find(node => node.textContent === "このユニットの巡回を登録").disabled, true);
   // The facility card counts absent residents, names who is away today, and tells same-name residents apart.
   sandbox.fetch = answer({ok: true, status: 200, json: async () => ({items: []})});
   const box = run("facilityCard(facility, [])");
@@ -1210,7 +1210,7 @@ async function checkFacilityRounds() {
   assert.match(text, /今日不在: 合成 花子（1940\/01\/02）（入院中）/);
   assert.match(text, /合成 花子（1942\/03\/04）/);
   assert.match(text, /施設の情報を編集/);
-  assert.ok(box.querySelectorAll("button").some(node => node.textContent === "単位を終える"));
+  assert.ok(box.querySelectorAll("button").some(node => node.textContent === "ユニットを終える"));
   const leave = box.querySelectorAll("form").find(node => node.querySelectorAll("button").some(button => button.textContent === "退去を記録"));
   sandbox.fetch = answer({ok: false, status: 409, json: async () => ({error: "version_conflict"})});
   await leave.onsubmit({preventDefault() {}});
@@ -1665,24 +1665,107 @@ async function checkSummaryScreen() {
     assert.equal(count("新着").tagName, "span"); assert.equal(rows().length, 0);
   } finally {sandbox.openMcs = realOpen;}
 }
+async function checkFivePlaceDisplayConditions() {
+  const run = code => vm.runInContext(code, sandbox), core = '["today", "patients", "facilities", "visits", "office"]';
+  sandbox.api = async () => ({items: [], next_cursor: null, not_counted: []});
+  run('hc.enabled = false; hc.summary = false; hc.mode = "patients"; hc.patientView = "mcs"');
+  assert.equal(run('!!hcScreens.definition("today")'), true, "today is part of the core reading even without the ledger");
+  assert.equal(run('!!hcScreens.definition("patients")'), true, "patients are always available");
+  for (const key of ["facilities", "visits", "office"]) assert.equal(run(`!!hcScreens.definition("${key}")`), false, `${key} waits for the home-care ledger`);
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(hcScreens.visible().map(row => row.key).filter(key => ${core}.includes(key)))`)), ["today", "patients"]);
+
+  sandbox.location.hash = "#screen=visits";
+  await run("restoreScreenFromHash()");
+  assert.equal(run("hc.mode"), "today", "a hash for a hidden place falls back without an error");
+
+  run('hc.enabled = true');
+  for (const key of ["today", "patients", "facilities", "visits", "office"]) assert.equal(run(`!!hcScreens.definition("${key}")`), true);
+  assert.deepEqual(JSON.parse(run(`JSON.stringify(hcScreens.visible().map(row => row.key).filter(key => ${core}.includes(key)))`)), ["today", "patients", "facilities", "visits", "office"]);
+  run("renderScreenNav()");
+  const navCore = document.getElementById("hc-modes").children.filter(node => ["today", "patients", "facilities", "visits", "office"].includes(node.screenKey));
+  assert.deepEqual(navCore.map(node => node.textContent), ["今日", "患者", "施設", "訪問", "事業所"]);
+  sandbox.location.hash = "";
+  run('hc.enabled = false');
+}
+
+function checkSharedItemRow() {
+  const itemRow = vm.runInContext("itemRow", sandbox), itemDetail = vm.runInContext("itemDetail", sandbox);
+  const chip = vm.runInContext("chip", sandbox), el = vm.runInContext("el", sandbox);
+  let opens = 0, actionClicks = 0, prevented = false;
+  const makeAction = () => {
+    const action = el("button", "確認した", "text-button");
+    action.type = "button"; action.onclick = () => {actionClicks += 1;};
+    return action;
+  };
+  const base = {patient_name: "架装 一号", place: "施設記号A-01 / ユニット記号A-1", reason: "確認の記録が無い依頼", first_seen_at: 1793491200};
+  const makeRow = (kind, id) => itemRow({...base, item_id: id, kind}, {
+    title: kind === "task" ? "期限のある作業" : "返信の確認",
+    place: base.place,
+    reason: base.reason,
+    time: base.first_seen_at,
+    badges: [chip(kind === "task" ? "作業" : "連絡", "warn")],
+    actions: [makeAction()],
+    onOpen: () => {opens += 1;},
+  });
+  const taskRow = makeRow("task", "demo-task"), mentionRow = makeRow("mention", "demo-mention");
+  const shape = row => [row.tagName, row.className, ...row.children.map(child => child.className)];
+  assert.deepEqual(shape(mentionRow), shape(taskRow), "work and communication rows share the same component shape");
+  assert.equal(taskRow.dataset.item, "demo-task");
+  assert.equal(taskRow.tabIndex, 0);
+  assert.equal(taskRow.querySelectorAll("time").length, 1);
+  assert.match(content(taskRow), /架装 一号[\s\S]*施設記号A-01 \/ ユニット記号A-1[\s\S]*確認の記録が無い依頼/);
+
+  taskRow.onclick({target: taskRow});
+  assert.equal(opens, 1);
+  const nestedAction = taskRow.querySelectorAll("button")[0];
+  taskRow.onclick({target: nestedAction});
+  assert.equal(opens, 1, "nested row actions do not also open the detail");
+  nestedAction.onclick();
+  assert.equal(actionClicks, 1);
+  taskRow.onkeydown({key: "Enter", target: taskRow, preventDefault() {prevented = true;}});
+  assert.equal(opens, 2);
+  assert.equal(prevented, true);
+
+  const detailAction = makeAction();
+  const detail = itemDetail({patient_name: "架装 一号", project_id: 6201, reason: "確認の記録が無い依頼"}, {
+    title: "確認の記録が無い依頼",
+    rows: [["見つかっていないこと", "確認の記録"]],
+    evidence: [{text: "【合成依頼】処方変更の確認", source: "合成の根拠"}],
+    actions: [detailAction],
+  });
+  assert.equal(detail.className, "item-detail");
+  assert.match(content(detail), /架装 一号[\s\S]*MCS ID[\s\S]*6201[\s\S]*見つかっていないこと[\s\S]*確認の記録/);
+  assert.match(content(detail), /【合成依頼】処方変更の確認[\s\S]*合成の根拠/);
+  assert.equal(detail.querySelectorAll("button").length, 1);
+}
+
 async function checkTodayScreen() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
   const asked = [];
   run('hc.enabled = false; hc.todayKind = ""');
-  const item = {item_id: "a".repeat(32), kind: "task", project_id: 1, patient_name: "合成 花子", reason: "依頼の期限が近いか過ぎています", first_seen_at: 1793491200, last_seen_at: 1793491200, opened_at: 1793491200};
+  const item = {item_id: "a".repeat(32), kind: "task", project_id: 1, patient_name: "合成 花子", reason: "依頼の期限が近いか過ぎています", first_seen_at: 1793491200, last_seen_at: 1793491200, opened_at: 1793491200, external_target: {target_kind: "task", request_id: 12, expected_revision: 3}};
   sandbox.api = async (kind, params) => {
     asked.push([kind, params.cursor || null]);
-    if (!params.cursor) return {items: [item], next_cursor: "next", not_counted: [{project_id: 2, patient_name: "合成 太郎", fetch_state: "incomplete", fetch_reason_label: "合成の理由", history_floor: -1, last_complete_fetch: null}]};
+    if (kind === "item") return {item: {...item, title: "期限のある作業", state: "open", facts: {request_title: "合成の依頼", assignee: "合成 三郎", due_date: "2026-12-07"}, missing: [], evidence: [{text: "合成の根拠本文", source: "根拠の投稿", sender_name: "合成 花子", posted_at: 1793491200}]}};
+    if (!params.cursor) return {items: [item], next_cursor: "next", counts: {task: 1, loop: 2}, not_counted: [{project_id: 2, patient_name: "合成 太郎", fetch_state: "incomplete", fetch_reason_label: "合成の理由", history_floor: -1, last_complete_fetch: null}]};
     return {items: [{...item, item_id: "b".repeat(32), patient_name: "合成 次郎"}], next_cursor: null, not_counted: []};
   };
   await run("showToday()");
   const page = byId("panel-view");
-  assert.match(content(page), /期限のある作業 — 合成 花子/);
+  assert.match(content(page), /合成 花子[\s\S]*期限のある作業[\s\S]*依頼の期限が近いか過ぎています/);
+  const filterOptions = page.querySelector("select").options.map(node => node.textContent);
+  assert.deepEqual(filterOptions, ["すべて（3件）", "宛先の確認（0件）", "シグナル（0件）", "緊急（0件）", "期限のある作業（1件）", "処方期間（0件）", "自分の投稿の反応（0件）", "Loop候補（2件）", "通知レベルの見直し（0件）"]);
+  const firstRow = page.querySelectorAll(".item-row")[0];
+  assert.equal(firstRow.getAttribute?.("role") || firstRow.role || "button", "button");
+  firstRow.onclick({target: firstRow});
+  assert.match(content(document.getElementById("detail-content")), /期限のある作業[\s\S]*合成 花子[\s\S]*根拠の投稿は特定されていません/);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.match(content(document.getElementById("detail-content")), /合成の依頼[\s\S]*合成 三郎[\s\S]*2026-12-07[\s\S]*合成の根拠本文/);
   // Patients whose fetch is incomplete are listed apart with the patient list's fetch label, never as zero.
   assert.match(content(page), /流入を数えられていない患者 1人[\s\S]*合成 太郎[\s\S]*一部未取得（合成の理由）/);
   const more = page.querySelectorAll("button").find(node => node.textContent === "さらに表示");
   await more.onclick();
-  assert.deepEqual(asked, [["followups", null], ["followups", "next"]]);
+  assert.deepEqual(asked, [["followups", null], ["item", null], ["followups", "next"]]);
   assert.match(content(page), /合成 次郎/);
   assert.equal((content(page).match(/流入を数えられていない患者/g) || []).length, 1, "a later page keeps the first page's uncounted list");
   sandbox.api = async () => ({items: [], next_cursor: null, not_counted: []});
@@ -1695,12 +1778,13 @@ async function checkTodayScreen() {
   assert.match(content(byId("panel-view")), /対応待ちはまだ集計されていません。/);
   assert.doesNotMatch(content(byId("panel-view")), /見つかりませんでした/);
   // With the ledger on, marks that cannot be read are said so; marks that were read disable their button.
-  run("hc.enabled = true");
-  let marksFail = true;
+  run('hc.enabled = true; hc.resident = true; hc.user = {staff_id: 1, name: "合成 職員"}');
+  let marksFail = true, markedAt = item.opened_at + 60;
   sandbox.api = async kind => {
     if (kind === "followups") return {items: [item], next_cursor: null, not_counted: []};
+    if (kind === "hc/mcs-context") return {projects: {1: {kind: "patient_room", residents: [{patient_id: 7, name: "合成 花子", facility_name: "合成施設", unit_name: "北棟", room_label: "101", absence_kind: null}]}}};
     if (marksFail) throw new Error("x");
-    return {items: [{item_id: item.item_id, action: "confirmed", marked_at: item.last_seen_at + 60}]};
+    return {items: [{item_id: item.item_id, action: "confirmed", marked_at: markedAt}]};
   };
   await run("showToday()");
   assert.match(content(byId("panel-view")), /確認操作の記録を取得できませんでした。/);
@@ -1708,11 +1792,19 @@ async function checkTodayScreen() {
   await run("showToday()");
   const buttons = byId("panel-view").querySelectorAll("button").filter(node => /確認した/.test(node.textContent));
   assert.deepEqual(buttons.map(node => [node.textContent, node.disabled]), [["確認した済み", true]]);
+  markedAt = item.opened_at - 1;
+  await run("showToday()");
+  const staleButtons = byId("panel-view").querySelectorAll("button").filter(node => node.textContent === "確認した");
+  assert.deepEqual(staleButtons.map(node => node.disabled), [false], "a mark from before the item's reopen generation does not disable the action");
+  markedAt = item.opened_at + 60;
+  await run("showToday()");
+  assert.ok([...byId("panel-view").querySelectorAll("button")].some(node => node.textContent === "MCSの外で対応済み"), "supported task rows offer the external-handling operation");
+  assert.match(content(byId("panel-view")), /合成施設 \/ 北棟 \/ 101/);
   assert.doesNotMatch(content(byId("panel-view")), /取得できませんでした/);
   // A priority change (a due date passing) moves last_seen_at but not opened_at: the mark still counts.
   sandbox.api = async kind => kind === "followups"
     ? {items: [{...item, last_seen_at: item.last_seen_at + 86400}], next_cursor: null, not_counted: []}
-    : {items: [{item_id: item.item_id, action: "confirmed", marked_at: item.last_seen_at + 60}]};
+    : {items: [{item_id: item.item_id, action: "confirmed", marked_at: item.opened_at + 60}]};
   await run("showToday()");
   const kept = byId("panel-view").querySelectorAll("button").filter(node => /確認した/.test(node.textContent));
   assert.deepEqual(kept.map(node => [node.textContent, node.disabled]), [["確認した済み", true]]);
@@ -1721,20 +1813,86 @@ async function checkTodayScreen() {
   const posted = [], realPost = sandbox.hcPost;
   sandbox.hcPost = async (op, body) => {posted.push([op, body.item, body.action]); return {};};
   sandbox.api = async kind => kind === "followups" ? {items: [reopened], next_cursor: null, not_counted: []}
-    : {items: [{item_id: item.item_id, action: "confirmed", marked_at: item.last_seen_at + 60}]};
+    : {items: [{item_id: item.item_id, action: "confirmed", marked_at: item.opened_at + 60}]};
   await run("showToday()");
   const again = byId("panel-view").querySelectorAll("button").filter(node => /確認した/.test(node.textContent));
   assert.deepEqual(again.map(node => [node.textContent, node.disabled]), [["確認した", false]]);
   await again[0].onclick({stopPropagation() {}});
   assert.deepEqual(posted[0], ["followup.mark", item.item_id, "confirmed"]);
   sandbox.hcPost = realPost;
+  const mention = {...item, kind: "mention"};
+  delete mention.external_target;
+  sandbox.api = async kind => {
+    if (kind === "followups") return {items: [mention], next_cursor: null, not_counted: []};
+    if (kind === "hc/mcs-context") return {projects: {}};
+    return {items: []};
+  };
+  await run("showToday()");
+  assert.ok(![...byId("panel-view").querySelectorAll("button")].some(node => node.textContent === "MCSの外で対応済み"), "unsupported mention rows do not offer a dead button");
   run("hc.enabled = false");
 }
+async function checkSnapshotGenerationRefresh() {
+  const run = code => vm.runInContext(code, sandbox), panel = document.getElementById("panel-view");
+  panel.replaceChildren();
+  const input = new Element("input");
+  input.defaultValue = "初期値"; input.value = "編集中"; input.dataset.snapshotDirty = "1";
+  panel.append(input);
+  const originalQuery = document.querySelectorAll;
+  document.querySelectorAll = selector => selector.startsWith("#panel-view") ? panel.querySelectorAll("input") : [];
+  const calls = [];
+  sandbox.fetch = async (url, options) => {
+    calls.push([url, options.headers["If-None-Match"]]);
+    return {status: 200, ok: true, json: async () => ({generation_id: "g2", generated_at: 2})};
+  };
+  let patientReads = 0;
+  sandbox.api = async kind => {if (kind === "patients") patientReads += 1; return {items: [], next_cursor: null};};
+  run('hc.enabled = false; state.generation = "g1"; state.project = null; state.patients = []; state.patientPage = {q: "", sort: "activity", filter: "", station: "", cursor: null}');
+  await run("checkSnapshotGeneration()");
+  assert.equal(patientReads, 0, "in-progress input blocks the generation refresh");
+  assert.equal(document.getElementById("snapshot-update").hidden, false);
+  input.value = "初期値";
+  await run("checkSnapshotGeneration()");
+  assert.equal(patientReads, 1, "reverting the input releases the pending generation refresh");
+  assert.equal(document.getElementById("snapshot-update").hidden, true);
+  assert.equal(vm.runInContext("state.generation", sandbox), "g2");
+  assert.deepEqual(calls, [["api/generation", "\"g1\""]]);
+  document.querySelectorAll = originalQuery;
+  input.remove();
+}
+
+async function checkScopeBar() {
+  const run = code => vm.runInContext(code, sandbox);
+  run('hc.enabled = true; hc.actor = 3; hc.user = null; hc.scope = "all"; hc.scopeResolved = null; hc.mode = "today"');
+  const asked = [];
+  sandbox.api = async (kind, params) => {
+    asked.push([kind, params]);
+    if (kind === "hc/facilities") return {items: [{facility_id: 5, name: "合成施設", units: [{unit_id: 8, name: "2階", active: 1}]}]};
+    if (kind === "hc/scope") return {scope: params.scope, projects: [11], patients: [7], unlinked: [], unlinked_mcs: [], as_of: "2026-12-06"};
+    return {items: [], next_cursor: null};
+  };
+  await run("loadScopeBar()");
+  const options = document.getElementById("hc-scope").options.map(option => [option.textContent, option.value]);
+  assert.deepEqual(options, [["全体", "all"], ["個人宅", "home"], ["施設: 合成施設", "facility:5"], ["ユニット: 合成施設 2階", "unit:8"]]);
+  run('hc.user = {staff_id: 3, name: "合成 薬剤師"}');
+  await run("loadScopeBar()");
+  assert.deepEqual(document.getElementById("hc-scope").options.map(option => [option.textContent, option.value]),
+    [["全体", "all"], ["自分の担当", "mine"], ["個人宅", "home"], ["施設: 合成施設", "facility:5"], ["ユニット: 合成施設 2階", "unit:8"]]);
+  run('hc.scope = "home"');
+  await run("applyScope()");
+  assert.deepEqual(asked.filter(([kind]) => kind === "hc/scope").map(([, params]) => [params.scope, params.actor]), [["home", 3]]);
+  assert.equal(document.getElementById("scope-outside").textContent, "範囲外の緊急はありません");
+  assert.equal(JSON.stringify(vm.runInContext('scopedRows([{project_id: 11, patient_id: 7}, {project_id: 12, patient_id: 8}], "project").map(row => row.project_id)', sandbox)), "[11]");
+  assert.equal(JSON.stringify(vm.runInContext('scopedRows([{project_id: 11, patient_id: 7}, {project_id: 12, patient_id: 8}], "patient").map(row => row.patient_id)', sandbox)), "[7]");
+  run('writeScreenHash()');
+  assert.equal(new URLSearchParams(sandbox.location.hash.replace(/^#/, "")).get("scope"), "home");
+  run('hc.scope = "all"; hc.scopeResolved = null');
+}
+
 async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkFacilityRounds();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
-  await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkOpenMcsMissingKeepsTarget(); await checkSummaryScreen(); await checkTodayScreen();
+  await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkOpenMcsMissingKeepsTarget(); await checkSummaryScreen(); await checkFivePlaceDisplayConditions(); checkSharedItemRow(); await checkTodayScreen(); await checkSnapshotGenerationRefresh();
   await checkGroupLinkScreens();
-  await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard();
+  await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); await checkScopeBar();
   assert.deepEqual(storageUses, [], "browser storage used");
   console.log("local chat DOM contracts passed");}
 main().catch(error => {console.error(error); process.exitCode = 1;});

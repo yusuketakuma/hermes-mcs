@@ -21,6 +21,7 @@
 | `qualifications` | 職員の資格 |
 | `roles` | 患者ごとの担当の役割 |
 | `visit_kinds` / `done_requires` | 訪問の種類と、実績を記録できる資格 |
+| `outlook_kinds` | 見込み日の種類の符号と表示名。実際の日付は `api.outlook` が返す |
 | `notices` | お知らせの規則の符号 |
 | `schedule_checks` | 予定チェックの規則の符号 |
 | `importers` | 外のシステムのファイルを読む取込の符号 |
@@ -30,9 +31,9 @@
 | `unavailable_events` | `event_kinds` のうち、その時間は訪問に出られない予定として警告に使う種類 |
 | `system_actors` | 定期ジョブや取込など、人でない実行者の符号と `SystemActor`（表示名と、書いてよい監査の種類。`.` で終わる符号はその下の種類すべて） |
 
-`api` はモジュール自身の経路 `api/hc/<module>/` を持つ object で、`read`・`write`・`sheet` を実装する。見込み日を返す `outlook(db, patient_ids, today)` は将来の宣言で、core はまだ呼ばない。
+`api` はモジュール自身の経路 `api/hc/<module>/` を持つ object で、`read`・`write` を実装する。`sheet`・`outlook`・`tasks` は省略でき、core は `getattr(module.api, 名前, None)` で無いものを飛ばす。見込み日を返す `outlook(db, patient_ids, today)` は `{patient_id, kind, date, basis, source, adjusted}` の並びを返す将来の読取りで、`kind` は `outlook_kinds` に宣言した符号だけを使う。core は種類の意味を持たず、並べる・絞る・知らせる共通処理だけを引き受ける。
 
-`notices`・`schedule_checks`・`importers`・`suggesters`・`drafters`・`outputs`・`event_kinds`・`system_actors` の8つは宣言の枠で、core は名前空間の検査と画面への一覧（`describe`）だけを行う。お知らせ・予定チェック・取込・候補・下書き・帳票を実際に動かす読取りはまだなく、各 issue が実装する（`event_kinds` と `unavailable_events` は職員の予定で使う）。
+`outlook_kinds`・`notices`・`schedule_checks`・`importers`・`suggesters`・`drafters`・`outputs`・`event_kinds`・`system_actors` の9つは宣言の枠で、core は名前空間の検査と画面への一覧（`describe`）だけを行う。見込み日・お知らせ・予定チェック・取込・候補・下書き・帳票を実際に動かす読取りはまだなく、各 issue が実装する（`event_kinds` と `unavailable_events` は職員の予定で使う）。
 
 ## 人でない実行者
 

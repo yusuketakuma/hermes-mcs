@@ -11,6 +11,8 @@ $("older").onclick = () => loadTimeline(true);
 $("close-detail").onclick = closeDetail;
 $("refresh").onclick = () => location.reload();
 $("patient-sort").onchange = () => loadPatients();
+$("patient-filter").onchange = () => {loadPatients(); if (typeof writeScreenHash === "function") writeScreenHash();};
+$("patient-station").onchange = () => {loadPatients(); if (typeof writeScreenHash === "function") writeScreenHash();};
 viewTabs();
 loadSections();
 loadPatients();

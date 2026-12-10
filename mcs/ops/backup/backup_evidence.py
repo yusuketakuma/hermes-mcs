@@ -23,11 +23,15 @@ import time
 from typing import TypedDict
 
 from ledger import SCHEMA_VERSION, valid_mcs_db
+import homecare_catalog
+import homecare_modules
+import homecare_store
+import local_backup
 from ledger_static_contract import static_contract_ok
 from maintenance_errors import MaintenanceError
 from mcs_queries import REPLY_GAP
 from stats_math import finite_number
-from safe_io import atomic_write, fdopen_owned
+from safe_io import atomic_write, fdopen_owned, fsync_dir
 from mcs_util import has_sqlite_sidecars, strict_json
 
 MAX_RECORD_BYTES = 65536
@@ -44,6 +48,19 @@ class Inventory(_InventoryFormat):
     metrics: dict[str, int | float | None]
     jobs: dict[str, dict[str, int]] | None
     last_successful_run: float | None
+
+
+class HomecareInventory(TypedDict):
+    migrations: dict[str, int]
+    counts: dict[str, int | None]
+
+
+HOMECARE_COUNT_TABLES = (
+    "schema_migrations",
+    "staff", "staff_qualifications", "patients", "care_team", "patient_mcs_links",
+    "audit_events", "visits", "patient_absences", "patient_locations", "facilities",
+    "pharmacy_prescriptions", "pharmacy_prescription_lines",
+)
 
 
 
@@ -91,7 +108,16 @@ FAILURE_CODES = frozenset({
     "backup_trusted_receipt_required", "backup_periodic_state_unverified",
     "backup_periodic_capacity", "backup_periodic_hold",
     "backup_local_name_invalid", "backup_restore_copy_mismatch", "backup_restore_disk_low",
-    "backup_homecare_schema_invalid",
+    "backup_homecare_schema_invalid", "backup_homecare_pair_required",
+    "backup_homecare_generation_mismatch", "backup_group_size_exceeded",
+    "backup_inner_manifest_too_large", "backup_attachment_payload_invalid", "backup_attachment_payload_missing",
+    "backup_cloud_policy_required", "backup_cloud_credential_unavailable",
+    "backup_cloud_redirect_refused", "backup_cloud_upload_failed",
+    "backup_cloud_download_failed", "backup_cloud_size_mismatch",
+    "backup_cloud_checksum_mismatch", "backup_cloud_object_lock_missing", "backup_cloud_object_lock_mode_invalid",
+    "backup_cloud_object_lock_retention_short", "backup_cloud_bundle_changed",
+    "backup_expired_generation_requires_human_approval",
+    "backup_prune_unverified_generation", "backup_prune_policy_required",
 })
 
 
@@ -134,9 +160,12 @@ class Records:
 
     def write(self, name: str, value) -> None:
         self.check()
+        rendered = json.dumps(value, sort_keys=True, allow_nan=False).encode("utf-8")
+        if len(rendered) > MAX_RECORD_BYTES:
+            raise BackupError("backup_record_invalid")
         atomic_write(str(self.root / name),
-                     lambda stream: json.dump(value, stream, sort_keys=True,
-                                              allow_nan=False), mode=0o600)
+                     lambda stream: stream.write(rendered), mode=0o600,
+                     binary=True)
 
 
 
@@ -181,6 +210,355 @@ def read_state(records: Records, policy: BackupPolicy):
 
 
 
+_BUNDLE_NAME = r"snapshot-[0-9a-f]{32}\.mcsb"
+_GENERATION_RECEIPTS = "generation_receipts"
+_CLOUD_OBJECTS = "cloud_objects"
+
+
+def _valid_bundle_name(name) -> bool:
+    return isinstance(name, str) and re.fullmatch(_BUNDLE_NAME, name) is not None
+
+
+def valid_generation_proof(proof) -> bool:
+    """Strict per-generation proof shape kept outside the small state record."""
+    return (isinstance(proof, dict)
+            and set(proof) == {"sha256", "created_at", "verified_at", "format_version"}
+            and isinstance(proof.get("sha256"), str)
+            and re.fullmatch(r"[0-9a-f]{64}", proof["sha256"]) is not None
+            and finite_number(proof.get("created_at")) and proof["created_at"] > 0
+            and finite_number(proof.get("verified_at")) and proof["verified_at"] > 0
+            and proof.get("format_version") in (1, 3))
+
+
+def _evidence_directory(records: Records, dirname: str, *, create: bool) -> Path | None:
+    records.check()
+    root = records.root / dirname
+    if not os.path.lexists(root):
+        if not create:
+            return None
+        try:
+            root.mkdir(mode=0o700)
+        except FileExistsError:
+            pass
+        except OSError:
+            raise BackupError("backup_record_invalid") from None
+    require_private_directory(root)
+    return root
+
+
+def _read_evidence(records: Records, dirname: str, validator) -> dict:
+    root = _evidence_directory(records, dirname, create=False)
+    if root is None:
+        return {}
+    proofs = {}
+    try:
+        with os.scandir(root) as entries:
+            for entry in entries:
+                if entry.name.startswith("."):
+                    continue
+                match = re.fullmatch(r"(" + _BUNDLE_NAME + r")\.json", entry.name)
+                if match is None:
+                    raise BackupError("backup_record_invalid")
+                try:
+                    value = records.load(dirname + "/" + entry.name)
+                except OSError:
+                    raise BackupError("backup_record_invalid") from None
+                if (not isinstance(value, dict) or set(value) != {"v", "proof"}
+                        or value["v"] != 1 or not validator(value["proof"])):
+                    raise BackupError("backup_record_invalid")
+                bundle_name = match.group(1)
+                proof = value["proof"]
+                if dirname == _CLOUD_OBJECTS and proof.get("object") != bundle_name:
+                    raise BackupError("backup_record_invalid")
+                proofs[bundle_name] = proof
+    except OSError:
+        raise BackupError("backup_record_invalid") from None
+    return proofs
+
+
+def _write_evidence(records: Records, dirname: str, bundle_name: str, proof, validator) -> None:
+    if not _valid_bundle_name(bundle_name) or not validator(proof):
+        raise BackupError("backup_record_invalid")
+    _evidence_directory(records, dirname, create=True)
+    records.write(dirname + "/" + bundle_name + ".json", {"v": 1, "proof": proof})
+
+
+def _delete_evidence(records: Records, dirname: str, bundle_name: str) -> None:
+    if not _valid_bundle_name(bundle_name):
+        raise BackupError("backup_record_invalid")
+    root = _evidence_directory(records, dirname, create=False)
+    if root is None:
+        return
+    try:
+        os.unlink(root / (bundle_name + ".json"))
+    except FileNotFoundError:
+        return
+    except OSError:
+        raise BackupError("backup_record_invalid") from None
+    fsync_dir(root)
+
+
+def _legacy_evidence(state, key: str, validator) -> dict:
+    legacy = state.get(key)
+    if legacy is None:
+        return {}
+    if not isinstance(legacy, dict):
+        raise BackupError("backup_record_invalid")
+    proofs = {}
+    for name, proof in legacy.items():
+        if not _valid_bundle_name(name) or not validator(proof):
+            raise BackupError("backup_record_invalid")
+        proofs[name] = proof
+    return proofs
+
+
+def _valid_cloud_proof(proof) -> bool:
+    if (not isinstance(proof, dict) or set(proof) != {
+            "object", "sha256", "size", "uploaded_at",
+            "object_lock_retain_until", "object_lock_mode"}):
+        return False
+    try:
+        validate_cloud_success(proof)
+    except BackupError:
+        return False
+    return True
+
+
+def read_generation_proofs(records: Records, state) -> dict:
+    proofs = _legacy_evidence(state, "generation_receipts", valid_generation_proof)
+    proofs.update(_read_evidence(records, _GENERATION_RECEIPTS, valid_generation_proof))
+    return proofs
+
+
+def read_cloud_object_proofs(records: Records, state) -> dict:
+    proofs = _legacy_evidence(state, "cloud_objects", _valid_cloud_proof)
+    proofs.update(_read_evidence(records, _CLOUD_OBJECTS, _valid_cloud_proof))
+    if any(proof["object"] != name for name, proof in proofs.items()):
+        raise BackupError("backup_record_invalid")
+    return proofs
+
+
+def migrate_generation_receipts(records: Records, state) -> dict:
+    """Move pre-shard embedded generation proofs into bounded per-generation records."""
+    proofs = _legacy_evidence(state, "generation_receipts", valid_generation_proof)
+    for name, proof in proofs.items():
+        _write_evidence(records, _GENERATION_RECEIPTS, name, proof, valid_generation_proof)
+    if "generation_receipts" not in state:
+        return state
+    update = dict(state)
+    update.pop("generation_receipts", None)
+    return update
+
+
+def migrate_cloud_objects(records: Records, state) -> dict:
+    """Move pre-shard embedded cloud proofs into bounded per-object records."""
+    proofs = _legacy_evidence(state, "cloud_objects", _valid_cloud_proof)
+    for name, proof in proofs.items():
+        _write_evidence(records, _CLOUD_OBJECTS, name, proof, _valid_cloud_proof)
+    if "cloud_objects" not in state:
+        return state
+    update = dict(state)
+    update.pop("cloud_objects", None)
+    return update
+
+
+def write_generation_proof(records: Records, bundle_name: str, proof) -> None:
+    _write_evidence(records, _GENERATION_RECEIPTS, bundle_name, proof, valid_generation_proof)
+
+
+def delete_generation_proof(records: Records, bundle_name: str) -> None:
+    _delete_evidence(records, _GENERATION_RECEIPTS, bundle_name)
+
+
+def write_cloud_object_proof(records: Records, proof) -> None:
+    if isinstance(proof, dict):
+        bundle_name = proof.get("object")
+    else:
+        bundle_name = None
+    _write_evidence(records, _CLOUD_OBJECTS, bundle_name, proof, _valid_cloud_proof)
+
+
+
+def _tier_counts(timestamps: list[float]) -> dict[str, int]:
+    """Distinct local day, ISO week and month represented by generation times."""
+    days, weeks, months = set(), set(), set()
+    import datetime as _datetime
+    for value in timestamps:
+        date = _datetime.date.fromtimestamp(value)
+        iso = date.isocalendar()
+        days.add(date.toordinal())
+        weeks.add((iso.year, iso.week))
+        months.add((date.year, date.month))
+    return {"daily": len(days), "weekly": len(weeks), "monthly": len(months)}
+
+
+def _method_report(times: list[float] | None, immutable_times: list[float],
+                   policy: BackupPolicy, *, policy_evaluated: bool) -> dict:
+    now = time.time()
+    counts = _tier_counts(times) if times is not None else None
+    required = ({"daily": policy.generation_retention.daily,
+                 "weekly": policy.generation_retention.weekly,
+                 "monthly": policy.generation_retention.monthly}
+                if policy.generation_retention is not None else None)
+    meets = None
+    if required is not None and policy_evaluated and counts is not None:
+        meets = all(counts[name] >= required[name] for name in ("daily", "weekly", "monthly"))
+    return {"latest_at": max(times) if times else None,
+            "generation_count": len(times) if times is not None else None,
+            "immutable_count": sum(1 for value in immutable_times if value > now),
+            "tier_counts": counts,
+            "required_tier_counts": required if policy_evaluated else None,
+            "meets_required_generations": meets,
+            "policy_evaluated": policy_evaluated}
+
+
+def _scan_generation_files(root: Path, pattern: str, *, limit: int = 10000) -> list[float] | None:
+    try:
+        require_private_directory(root)
+        times = []
+        with os.scandir(root) as entries:
+            for count, entry in enumerate(entries, 1):
+                if count > limit:
+                    return None
+                if re.fullmatch(pattern, entry.name) is None:
+                    continue
+                st = entry.stat(follow_symlinks=False)
+                if stat.S_ISREG(st.st_mode):
+                    times.append(st.st_mtime)
+        return times
+    except (OSError, BackupError):
+        return None
+
+
+def _scan_generation_names(root: Path, pattern: str, *, limit: int = 10000) -> list[str] | None:
+    try:
+        require_private_directory(root)
+        names = []
+        with os.scandir(root) as entries:
+            for count, entry in enumerate(entries, 1):
+                if count > limit:
+                    return None
+                if re.fullmatch(pattern, entry.name) is None:
+                    continue
+                st = entry.stat(follow_symlinks=False)
+                if stat.S_ISREG(st.st_mode):
+                    names.append(entry.name)
+        return names
+    except (OSError, BackupError):
+        return None
+
+
+def _proven_offsite_times(names: list[str] | None, proofs) -> tuple[list[float] | None, int | None]:
+    """Generation evidence from strict local receipts plus file existence.
+
+    This is a retention/inventory signal, not byte-level restorability proof;
+    verify/drill remains the byte-level check and prune rehashes before deletion.
+    """
+    if names is None:
+        return None, None
+    if not isinstance(proofs, dict):
+        proofs = {}
+    times = []
+    unproven = 0
+    for name in names:
+        proof = proofs.get(name)
+        if not valid_generation_proof(proof):
+            unproven += 1
+            continue
+        times.append(proof["created_at"])
+    return times, unproven
+
+
+def generation_methods(state_dir: str, policy: BackupPolicy, state) -> dict:
+    """Redacted per-medium generation evidence without opening databases or network sockets."""
+    records = open_records(state_dir, policy)
+    local_times = _scan_generation_files(Path(state_dir) / "backups", r"ledger-[0-9]{8}\.db")
+    offsite_names = _scan_generation_names(
+        Path(policy.destination), r"snapshot-[0-9a-f]{32}\.mcsb")
+    generation_evidence_error = False
+    try:
+        generation_proofs = read_generation_proofs(records, state)
+    except BackupError:
+        generation_proofs = {}
+        generation_evidence_error = True
+    offsite_times, unproven_offsite = _proven_offsite_times(
+        offsite_names, generation_proofs)
+    now = time.time()
+    cloud_times: list[float] = []
+    cloud_lock_until: list[float] = []
+    cloud_evidence_error = False
+    try:
+        objects = read_cloud_object_proofs(records, state)
+    except BackupError:
+        objects = {}
+        cloud_evidence_error = True
+    for value in objects.values():
+        uploaded = value.get("uploaded_at")
+        retain = value.get("object_lock_retain_until")
+        if finite_number(uploaded) and 0 <= uploaded <= now:
+            cloud_times.append(uploaded)
+            if value.get("object_lock_mode") == "COMPLIANCE" and finite_number(retain):
+                cloud_lock_until.append(retain)
+    offsite_report = _method_report(offsite_times, [], policy, policy_evaluated=True)
+    offsite_report["evidence_basis"] = "strict_receipt_created_at_and_file_existence_not_byte_revalidation"
+    offsite_report["unproven_file_count"] = unproven_offsite
+    offsite_report["evidence_error"] = generation_evidence_error
+    methods = {
+        "local": _method_report(local_times, [], policy, policy_evaluated=False),
+        "offsite": offsite_report,
+    }
+    if policy.cloud is not None:
+        cloud_report = _method_report(
+            cloud_times, cloud_lock_until, policy, policy_evaluated=True)
+        cloud_report["evidence_basis"] = "successful_upload_records_not_remote_listing"
+        cloud_report["evidence_error"] = cloud_evidence_error
+        methods["cloud"] = cloud_report
+    return methods
+
+
+def validate_cloud_success(result) -> dict:
+    if (not isinstance(result, dict)
+            or not isinstance(result.get("object"), str)
+            or re.fullmatch(r"snapshot-[0-9a-f]{32}\.mcsb", result["object"]) is None
+            or not isinstance(result.get("sha256"), str)
+            or re.fullmatch(r"[0-9a-f]{64}", result["sha256"]) is None
+            or type(result.get("size")) is not int or result["size"] < 1
+            or not finite_number(result.get("uploaded_at")) or result["uploaded_at"] <= 0
+            or result.get("object_lock_mode") != "COMPLIANCE"
+            or not finite_number(result.get("object_lock_retain_until"))
+            or result["object_lock_retain_until"] <= result["uploaded_at"]):
+        raise BackupError("backup_record_invalid")
+    return {"object": result["object"], "sha256": result["sha256"], "size": result["size"],
+            "uploaded_at": result["uploaded_at"],
+            "object_lock_retain_until": result["object_lock_retain_until"],
+            "object_lock_mode": result["object_lock_mode"]}
+
+
+def record_cloud_success(records: Records, state, result) -> dict:
+    """Record cloud success independently; never revise local offsite evidence."""
+    proof = validate_cloud_success(result)
+    state = migrate_cloud_objects(records, state)
+    # As with local generations, unrelated corrupt historical cloud proof
+    # shards must not erase evidence of an upload that has already succeeded.
+    write_cloud_object_proof(records, proof)
+    update = {**state,
+              "last_cloud_upload_at": proof["uploaded_at"],
+              "last_cloud_upload_status": "ok",
+              "last_cloud_object": proof["object"]}
+    update.pop("last_cloud_error", None)
+    records.write("backup_state.json", update)
+    return update
+
+
+def record_cloud_failure(records: Records, state, exc: BaseException) -> dict:
+    """Record cloud failure independently; never revoke a completed local backup."""
+    update = {**state, "last_cloud_upload_attempt_at": time.time(),
+              "last_cloud_upload_status": "failed",
+              "last_cloud_error": failure_code(exc)}
+    records.write("backup_state.json", update)
+    return update
+
+
 def status(state_dir: str, policy: BackupPolicy
            ) -> dict[str, str | int | float | bool | None]:
     """Read redacted local status without keys, SQLite, writes or service calls."""
@@ -222,8 +600,31 @@ def status(state_dir: str, policy: BackupPolicy
         if isinstance(offsite_at, (int, float)) and isinstance(source_at, (int, float)) else None)
     out["last_verify_key_source"] = (state.get("last_verify_key_source")
         if state.get("last_verify_key_source") in ("keychain", "key_fd") else None)
+    for field in ("last_cloud_upload_at", "last_cloud_upload_attempt_at"):
+        value = state.get(field)
+        if value is not None and (not finite_number(value) or value < 0):
+            raise BackupError("backup_record_invalid")
+        out[field] = value
+    out["last_cloud_upload_status"] = (state.get("last_cloud_upload_status")
+        if state.get("last_cloud_upload_status") in ("ok", "failed") else None)
+    out["last_cloud_error"] = (state.get("last_cloud_error")
+        if state.get("last_cloud_error") in FAILURE_CODES else None)
+    out["last_ssd_prune_at"] = (state.get("last_ssd_prune_at")
+        if finite_number(state.get("last_ssd_prune_at")) else None)
+    out["last_ssd_prune_status"] = (state.get("last_ssd_prune_status")
+        if state.get("last_ssd_prune_status") in ("ok", "unverified", "partial_failed") else None)
+    deleted_count = state.get("last_ssd_prune_deleted_count")
+    out["last_ssd_prune_deleted_count"] = (deleted_count
+        if type(deleted_count) is int and deleted_count >= 0 else None)
     out["recovery_scope"] = "collect_only"
-    out["expired_bundle_override_available"] = False
+    out["expired_bundle_override_available"] = True
+    out["methods"] = generation_methods(state_dir, policy, state)
+    escrow_interval = policy.independent_escrow_interval_seconds
+    if escrow_interval is not None:
+        escrow_at = out["last_escrow_drill_at"]
+        out["independent_escrow_interval_seconds"] = escrow_interval
+        out["independent_escrow_overdue"] = (
+            escrow_at is None or time.time() - escrow_at >= escrow_interval)
     out["last_action"] = state.get("last_action") if state.get("last_action") in (
         "offsite", "verify", "drill", "restore") else None
     # A later verify/drill success must not hide a failed offsite attempt.
@@ -264,24 +665,59 @@ def failure_code(exc: BaseException) -> str:
 
 
 
+def record_evidence_result(result) -> dict:
+    """Bounded local-record form of a backup/verification result.
+
+    Member hashes and authenticated member lists remain inside the encrypted
+    bundle and the restore/drill destination's member evidence file. They are
+    not duplicated into small state or drill records.
+    """
+    bounded = dict(result)
+    bounded.pop("member_sha256", None)
+    bounded.pop("members", None)
+    return bounded
+
+
 def record_success(records: Records, state, action: str, result, *,
                     key_source: str = "unknown", destination: str | None = None,
                     escrow_reason: str | None = None,
+                    approval_reason: str | None = None,
                     max_steps: int | None = None, deadline: float | None = None) -> dict:
     if escrow_reason is not None and (action != "drill" or key_source != "key_fd"
             or not isinstance(escrow_reason, str) or not escrow_reason.strip()
             or len(escrow_reason) > 2000):
         raise BackupError("backup_escrow_attestation_invalid")
+    if approval_reason is not None and (action not in ("verify", "drill", "restore")
+            or not isinstance(approval_reason, str) or not approval_reason.strip()
+            or len(approval_reason) > 2000):
+        raise BackupError("backup_escrow_attestation_invalid")
     # Caller retains record_lock across the completed action and these writes.
+    state = migrate_generation_receipts(records, state)
+    state = migrate_cloud_objects(records, state)
     now = time.time()
     update = {**state, "last_action": action, "last_action_status": "ok",
               "last_attempt_at": now}
     update.pop("last_error", None)
+    if approval_reason is not None:
+        update["last_expired_generation_approval"] = {
+            "at": now, "action": action,
+            "reason_sha256": hashlib.sha256(approval_reason.encode()).hexdigest(),
+            "receipt_sha256": result.get("sha256")}
     if action == "offsite":
         update.pop("last_offsite_error", None)
+        name = Path(result["bundle"]).name
+        proof = {"sha256": result["sha256"],
+                 "created_at": result["created_at"], "verified_at": now,
+                 "format_version": result.get("format_version", 1)}
+        if _valid_bundle_name(name):
+            # Recording the just-created generation must not reread unrelated
+            # historical shards: one corrupt shard makes health/prune fail
+            # closed, but it must not stop new backups from being preserved.
+            write_generation_proof(records, name, proof)
         update.update(last_offsite_at=now,
                       last_offsite_status="ok", last_offsite_attempt_at=now,
-                      receipt=result, last_bundle_created_at=result["created_at"],
+                      receipt=record_evidence_result(result),
+                      last_bundle_created_at=result["created_at"],
                       source_last_successful_run=result["last_successful_run"])
     else:
         update.update(last_verify_at=result["verified_at"],
@@ -300,10 +736,14 @@ def record_success(records: Records, state, action: str, result, *,
                                 "escrow_verified_at": now if escrow_reason is not None else None,
                                 "escrow_reason_sha256": (hashlib.sha256(escrow_reason.encode()).hexdigest()
                                     if escrow_reason is not None else None),
+                                "expired_generation_approval": ({
+                                    "reason_sha256": hashlib.sha256(approval_reason.encode()).hexdigest(),
+                                    "receipt_sha256": result.get("sha256")}
+                                    if approval_reason is not None else None),
                                 "held_render_count": held_render_count(destination, **(
                                     {"max_steps": max_steps, "deadline": deadline}
                                     if max_steps is not None else {})),
-                                "report": result})
+                                "report": record_evidence_result(result)})
             if escrow_reason is not None:
                 update["last_escrow_drill_at"] = now
                 update["last_escrow_drill_record"] = name
@@ -356,15 +796,65 @@ class PeriodicDrill:
     max_seconds: float
     max_records: int
     retain_plaintext: bool
+    source: str = "offsite"
 
     def validate(self):
         if (self.retain_plaintext is not True
+                or self.source not in ("offsite", "cloud")
                 or any(type(value) is not int or value < 1 for value in (
                     self.interval_seconds, self.max_steps, self.max_records))
                 or not 100 <= self.max_steps <= 1_000_000_000
                 or self.max_records > 1000
                 or not finite_number(self.max_seconds) or not 0 < self.max_seconds <= 3600):
             raise BackupError("backup_policy_required")
+
+
+@dataclass(frozen=True, slots=True)
+class GenerationRetention:
+    """Owner-explicit generation targets; absent means no judgement, never a default."""
+
+    daily: int
+    weekly: int
+    monthly: int
+
+    def validate(self):
+        if any(type(value) is not int or value < 1 or value > 10000
+               for value in (self.daily, self.weekly, self.monthly)):
+            raise BackupError("backup_policy_required")
+
+
+@dataclass(frozen=True, slots=True)
+class SsdPrunePolicy:
+    """Opt-in thinning of the encrypted removable medium after verified successes."""
+
+    enabled: bool
+    daily: int
+    weekly: int
+    monthly: int
+
+    def validate(self):
+        if (type(self.enabled) is not bool or any(
+                type(value) is not int or value < 1 or value > 10000
+                for value in (self.daily, self.weekly, self.monthly))):
+            raise BackupError("backup_prune_policy_required")
+
+
+@dataclass(frozen=True, slots=True)
+class CloudPolicy:
+    """Owner-explicit S3-compatible destination and separated credential names."""
+
+    endpoint: str
+    bucket: str
+    region: str
+    region_jurisdiction: str
+    url_style: str
+    write_access_key_env: str
+    write_secret_key_env: str
+    read_access_key_env: str
+    read_secret_key_env: str
+    timeout_seconds: int
+    require_object_lock: bool
+    min_retention_seconds: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -383,6 +873,10 @@ class BackupPolicy:
     max_rpo_seconds: int
     max_snapshot_bytes: int
     periodic_drill: PeriodicDrill | None = None
+    generation_retention: GenerationRetention | None = None
+    ssd_prune: SsdPrunePolicy | None = None
+    cloud: CloudPolicy | None = None
+    independent_escrow_interval_seconds: int | None = None
 
     def validate(self) -> None:
         if (not isinstance(self.policy_id, str)
@@ -401,6 +895,23 @@ class BackupPolicy:
             if not isinstance(self.periodic_drill, PeriodicDrill):
                 raise BackupError("backup_policy_required")
             self.periodic_drill.validate()
+        if self.generation_retention is not None:
+            if not isinstance(self.generation_retention, GenerationRetention):
+                raise BackupError("backup_policy_required")
+            self.generation_retention.validate()
+        if self.ssd_prune is not None:
+            if not isinstance(self.ssd_prune, SsdPrunePolicy):
+                raise BackupError("backup_prune_policy_required")
+            self.ssd_prune.validate()
+        if self.cloud is not None:
+            if not isinstance(self.cloud, CloudPolicy):
+                raise BackupError("backup_cloud_policy_required")
+            import cloud_s3
+            cloud_s3.validate_cloud_policy(self.cloud)
+        if self.independent_escrow_interval_seconds is not None and (
+                type(self.independent_escrow_interval_seconds) is not int
+                or self.independent_escrow_interval_seconds < 1):
+            raise BackupError("backup_policy_required")
         dest, scratch = Path(self.destination), Path(self.scratch_dir)
         for path in (dest, scratch):
             require_private_directory(path)
@@ -441,6 +952,26 @@ def load_policy(path: str | Path, *, require_scheduled: bool = False) -> tuple[B
             raise BackupError("backup_policy_required")
         document["periodic_drill"] = PeriodicDrill(**periodic)
         document["periodic_drill"].validate()
+    retention = document.get("generation_retention")
+    if retention is not None:
+        if not isinstance(retention, dict):
+            raise BackupError("backup_policy_required")
+        document["generation_retention"] = GenerationRetention(**retention)
+        document["generation_retention"].validate()
+    prune = document.get("ssd_prune")
+    if prune is not None:
+        if not isinstance(prune, dict):
+            raise BackupError("backup_prune_policy_required")
+        document["ssd_prune"] = SsdPrunePolicy(**prune)
+        document["ssd_prune"].validate()
+    cloud = document.get("cloud")
+    if cloud is not None:
+        if not isinstance(cloud, dict):
+            raise BackupError("backup_cloud_policy_required")
+        try:
+            document["cloud"] = CloudPolicy(**cloud)
+        except TypeError:
+            raise BackupError("backup_cloud_policy_required") from None
     return BackupPolicy(**document), scheduled
 
 
@@ -540,7 +1071,8 @@ def _bounded_inventory_schema(db: sqlite3.Connection) -> None:
 
 
 @contextmanager
-def _inventory_connection(path: Path, max_steps: int | None, deadline: float | None):
+def _inventory_connection(path: Path, max_steps: int | None, deadline: float | None,
+                          schema_check=_bounded_inventory_schema):
     """Own and close one immutable readonly connection; never borrow or commit.
 
     A supplied budget covers schema validation and every query. Exhaustion is
@@ -566,7 +1098,8 @@ def _inventory_connection(path: Path, max_steps: int | None, deadline: float | N
                 db.execute("PRAGMA temp_store=MEMORY")
                 db.execute("PRAGMA query_only=ON")
                 db.execute("PRAGMA busy_timeout=0")
-                _bounded_inventory_schema(db)
+                if schema_check is not None:
+                    schema_check(db)
             yield db
             if max_steps is not None and deadline is not None and time.monotonic() >= deadline:
                 raise _InspectionBudgetExhausted("backup_inspection_budget_exhausted")
@@ -674,6 +1207,54 @@ def inventory_snapshot(path: Path, *, version: int = 2, max_steps: int | None = 
         return result
 
 
+def homecare_inventory_snapshot(path: Path, *, max_steps: int | None = None,
+                                deadline: float | None = None) -> HomecareInventory:
+    """Validate a static home-care DB and report migrations and fixed redacted table counts."""
+    with _inventory_connection(path, max_steps, deadline, schema_check=None) as db:
+        if not local_backup.homecare_integrity_ok(db, full=True):
+            raise BackupError("backup_integrity_failed")
+        migrations = local_backup.homecare_migrations(db)
+        known_modules = {"core", *homecare_catalog.AVAILABLE}
+        if (migrations is None or any(
+                module not in known_modules
+                or re.fullmatch(r"[a-z][a-z0-9]{1,30}", module) is None
+                or type(number) is not int or number < 1
+                for module, number in migrations.items())):
+            raise BackupError("backup_homecare_schema_invalid")
+        tables = {row[0] for row in db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        counts = {table: db.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]
+                  if table in tables else None for table in HOMECARE_COUNT_TABLES}
+        rows = db.execute("SELECT module,number,name,sha256 FROM schema_migrations").fetchall()
+        migration_sql = {"core": homecare_store.migrations(homecare_modules.CORE.migrations),
+                         **{name: homecare_store.migrations(module.migrations)
+                            for name, module in homecare_catalog.AVAILABLE.items()}}
+        seen = set()
+        for module, number, name, digest in rows:
+            known = migration_sql.get(module, [])
+            if (type(number) is not int or not 1 <= number <= len(known)
+                    or (module, number) in seen):
+                raise BackupError("backup_homecare_schema_invalid")
+            seen.add((module, number))
+            expected_name, sql = known[number - 1][1:]
+            if (name, digest) != (expected_name, hashlib.sha256(sql.encode()).hexdigest()):
+                raise BackupError("backup_homecare_schema_invalid")
+        for module, highest in migrations.items():
+            if {number for row_module, number in seen if row_module == module} != set(range(1, highest + 1)):
+                raise BackupError("backup_homecare_schema_invalid")
+        return {"migrations": migrations, "counts": counts}
+
+
+def homecare_inventory_matches(path: Path, expected: HomecareInventory, *,
+                               max_steps: int | None = None,
+                               deadline: float | None = None) -> bool:
+    """Compare the fixed redacted home-care inventory saved in the bundle."""
+    if not isinstance(expected, dict) or set(expected) != {"migrations", "counts"}:
+        return False
+    return homecare_inventory_snapshot(
+        path, max_steps=max_steps, deadline=deadline) == expected
+
+
 def inventory_matches(path: Path, expected: Inventory, *, max_steps: int | None = None,
                       deadline: float | None = None) -> bool:
     """Compare every inventory field using only the saved inventory's format."""
@@ -717,6 +1298,57 @@ def latest_snapshot(directory: str) -> str:
 
 
 
+_LEDGER_DAILY = re.compile(r"ledger-(\d{8})\.db")
+_HOMECARE_DAILY = re.compile(r"homecare-(\d{8})\.db")
+
+
+def _daily_generation(path: Path, pattern) -> str | None:
+    match = pattern.fullmatch(path.name)
+    return match.group(1) if match is not None else None
+
+
+def _homecare_presence_evidence(source: Path) -> bool:
+    """Local evidence that this site uses home-care records; never proof of a pair."""
+    try:
+        if any(_HOMECARE_DAILY.fullmatch(path.name) for path in source.parent.iterdir()):
+            return True
+    except OSError:
+        # Pair presence is unknown when the snapshot directory cannot be scanned.
+        return True
+    if source.parent.name in ("backups", "snapshots"):
+        return os.path.lexists(source.parent.parent / "homecare.db")
+    return False
+
+
+def state_homecare_present(state_dir: str | Path | None) -> bool:
+    """Whether the trusted scheduled data/records directory evidences home-care use."""
+    return state_dir is not None and os.path.lexists(Path(state_dir) / "homecare.db")
+
+
+def paired_homecare_snapshot(snapshot: str, explicit: str | None = None, *,
+                             homecare_in_use: bool = False) -> str | None:
+    """Resolve the explicitly paired same-day home-care backup, or fail closed.
+
+    Only the generated daily names carry generation semantics. An arbitrary
+    ledger file is never silently paired with an unrelated home-care copy.
+    """
+    source = Path(snapshot)
+    ledger_day = _daily_generation(source, _LEDGER_DAILY)
+    if explicit is not None:
+        paired = Path(explicit)
+        homecare_day = _daily_generation(paired, _HOMECARE_DAILY)
+        if ledger_day is None or homecare_day != ledger_day:
+            raise BackupError("backup_homecare_generation_mismatch")
+        return str(paired)
+    if ledger_day is not None:
+        candidate = source.with_name(f"homecare-{ledger_day}.db")
+        if os.path.lexists(candidate):
+            return str(candidate)
+    if homecare_in_use or _homecare_presence_evidence(source):
+        raise BackupError("backup_homecare_pair_required")
+    return None
+
+
 class ReadinessPlan(TypedDict):
     v: int
     operation: str
@@ -726,7 +1358,7 @@ class ReadinessPlan(TypedDict):
     inspection_status: str
     blockers: list[str]
     unknowns: list[str]
-    facts: dict[str, int | float | bool | None | Inventory]
+    facts: dict[str, int | float | bool | str | None | Inventory | HomecareInventory]
     human_decisions: list[str]
 
 
@@ -762,8 +1394,7 @@ def _inspection_signature(st: os.stat_result) -> tuple[int, ...]:
 
 
 def _snapshot_info(snapshot: str, policy: BackupPolicy, *,
-                   max_steps: int = 10_000_000, max_seconds: float = 5.0
-                   ) -> tuple[int, Inventory]:
+                   max_steps: int, deadline: float) -> tuple[int, Inventory]:
     """Inspect one private static candidate using the existing SQLite inventory."""
     source = Path(snapshot)
     require_private_directory(source.parent)
@@ -775,7 +1406,7 @@ def _snapshot_info(snapshot: str, policy: BackupPolicy, *,
         raise BackupError("backup_static_snapshot_required")
     before_hash, before = _inspection_hash(source, policy.max_snapshot_bytes)
     inventory = inventory_snapshot(
-        source, max_steps=max_steps, deadline=time.monotonic() + max_seconds)
+        source, max_steps=max_steps, deadline=deadline)
     after_hash, after = _inspection_hash(source, policy.max_snapshot_bytes)
     if (before_hash != after_hash
             or _inspection_signature(before) != _inspection_signature(after)
@@ -786,9 +1417,32 @@ def _snapshot_info(snapshot: str, policy: BackupPolicy, *,
 
 
 
+def _homecare_snapshot_info(snapshot: str, policy: BackupPolicy, *,
+                            max_steps: int, deadline: float) -> tuple[int, HomecareInventory]:
+    """Inspect one private static home-care candidate using the static-copy fence."""
+    source = Path(snapshot)
+    require_private_directory(source.parent)
+    st = source.lstat()
+    if (source.resolve() != source or not source.is_absolute()
+            or not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid()
+            or stat.S_IMODE(st.st_mode) != 0o600
+            or has_sqlite_sidecars(source)):
+        raise BackupError("backup_static_snapshot_required")
+    before_hash, before = _inspection_hash(source, policy.max_snapshot_bytes)
+    inventory = homecare_inventory_snapshot(
+        source, max_steps=max_steps, deadline=deadline)
+    after_hash, after = _inspection_hash(source, policy.max_snapshot_bytes)
+    if (before_hash != after_hash
+            or _inspection_signature(before) != _inspection_signature(after)
+            or has_sqlite_sidecars(source)):
+        raise BackupError("backup_source_changed")
+    return after.st_size, inventory
+
+
 def plan(policy_path: str | Path, *, snapshot: str | None = None,
          state_dir: str | None = None, destination: str | None = None,
          bundle: str | None = None, expected_sha256: str | None = None,
+         homecare_snapshot: str | None = None,
          max_steps: int = 10_000_000, max_seconds: float = 5.0
          ) -> ReadinessPlan:
     """Read explicit readiness facts; no keys, locks, writes or authorization."""
@@ -877,8 +1531,9 @@ def plan(policy_path: str | Path, *, snapshot: str | None = None,
             if state_dir is not None and (
                     source.parent == records.root or records.root.is_relative_to(source.parent)):
                 raise BackupError("backup_source_requires_separate_directory")
+            deadline = time.monotonic() + max_seconds
             size, inventory = _snapshot_info(
-                snapshot, policy, max_steps=max_steps, max_seconds=max_seconds)
+                snapshot, policy, max_steps=max_steps, deadline=deadline)
             source_at = inventory["last_successful_run"]
             assert source_at is not None  # _snapshot_info enforces _fresh.
             facts.update(source_bytes=size, source_inventory=inventory,
@@ -886,12 +1541,29 @@ def plan(policy_path: str | Path, *, snapshot: str | None = None,
                          source_rpo_seconds=time.time() - source_at,
                          source_free_bytes=shutil.disk_usage(source.parent).free,
                          source_and_medium_same_device=source.stat().st_dev == medium.stat().st_dev,
-                         attachment_payloads_included=False,
+                         attachment_payloads_included=True,
+                         attachment_payload_scope="downloaded_current_payloads",
+                         homecare_files_included=False,
+                         homecare_files_status="unsupported_format_absent",
                          source_completeness_proven=False)
+            paired = paired_homecare_snapshot(
+                snapshot, explicit=homecare_snapshot,
+                homecare_in_use=state_homecare_present(state_dir))
+            plain_size = size
+            if paired is not None:
+                homecare_size, homecare_inventory = _homecare_snapshot_info(
+                    paired, policy, max_steps=max_steps, deadline=deadline)
+                facts.update(homecare_source_bytes=homecare_size,
+                             homecare_inventory=homecare_inventory,
+                             homecare_inventory_complete=True,
+                             group_generation=_daily_generation(Path(paired), _HOMECARE_DAILY))
+                plain_size += homecare_size
+                if plain_size > policy.max_snapshot_bytes:
+                    report["blockers"].append("backup_group_size_exceeded")
             report["inspection_status"] = "complete"
             # An offsite run retains at least a plain source copy in scratch.
             # Other intermediates/readback add space; no arbitrary multiplier.
-            if destination is None and shutil.disk_usage(scratch).free < size:
+            if destination is None and shutil.disk_usage(scratch).free < plain_size:
                 report["blockers"].append("backup_scratch_below_plain_copy_lower_bound")
         elif destination is None:
             report["unknowns"].append("backup_explicit_snapshot_not_inspected")

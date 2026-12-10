@@ -35,7 +35,7 @@ KNOWN_ERROR_CODES = frozenset({
     "attachment_paid_source_binding_invalid", "attachment_paid_source_invalid", "attachment_path", "attachment_report_cursor_invalid", "attachment_report_scope_invalid", "attachment_root_refused", "attachment_schema_unsupported", "attempt_policy_invalid",
     "audit_budget_invalid", "audit_hold_mode_invalid", "audit_inference_target_invalid", "audit_log_counts_invalid", "audit_log_empty", "audit_log_incompatible", "audit_log_progression_invalid", "audit_log_tampered",
     "audit_log_too_large", "audit_log_truncated", "audit_target_version_invalid", "auth_endpoint_not_allowed", "backup_audit_unverified", "backup_config_invalid", "backup_disk_low", "backup_evidence_changed", "backup_hash_unverified",
-    "backup_proof_required", "backup_restore_delivery_remains_held", "backup_snapshot_mismatch", "backup_verification_failed", "bad_accent", "bad_action_row", "bad_action_rows", "bad_attachment_bytes",
+    "backup_proof_required", "backup_receipt_handoff_not_private", "backup_receipt_invalid", "backup_restore_delivery_remains_held", "backup_snapshot_mismatch", "backup_verification_failed", "bad_accent", "bad_action_row", "bad_action_rows", "bad_attachment_bytes", "bad_channel", "bad_item", "bad_target",
     "bad_attachment_id", "bad_attachment_name", "bad_attachment_path", "bad_attachment_sha256", "bad_excluded_project_ids", "bad_body_part_id", "bad_broadcast", "bad_button", "bad_button_id",
     "bad_button_label", "bad_button_style", "bad_button_token", "bad_button_url", "bad_card_key", "bad_card_part", "bad_card_payload", "bad_chat_format_version",
     "bad_command", "bad_command_envelope", "bad_command_id", "bad_comparison_scope", "bad_container", "bad_containers", "bad_context", "bad_context_progress",
@@ -87,7 +87,7 @@ KNOWN_ERROR_CODES = frozenset({
     "jev_preflight_invalid", "job_id_invalid",
     "job_invalid", "job_limit_invalid", "job_not_found", "key", "key_guard_invalid", "ledger_unavailable", "legacy_changed", "legacy_install_unverified",
     "legacy_invalid", "legacy_rollback_conflict", "lifecycle_deadline_invalid", "lifecycle_operation_pending", "lineworks_button_budget", "lineworks_button_label", "lineworks_display_overflow_mismatch", "lineworks_display_overflow_missing",
-    "lineworks_face_budget", "lineworks_flex_budget", "lineworks_service_paths_invalid", "lineworks_service_platform_unsupported", "lineworks_text_budget", "llm_metric_route_invalid", "local_endpoint_not_allowed", "loop_candidate_mismatch", "loop_candidate_origin_invalid",
+    "lineworks_face_budget", "lineworks_flex_budget", "lineworks_service_paths_invalid", "lineworks_service_platform_unsupported", "lineworks_text_budget", "llm_metric_route_invalid", "local_endpoint_not_allowed", "loop_candidate_mismatch", "loop_candidate_origin_invalid", "loop_not_current",
     "loop_candidate_scope_mismatch", "loop_candidate_stale", "loop_evidence_invalid", "loop_fingerprint_invalid", "loop_identity_invalid", "loop_policy_missing", "loop_policy_stale", "loop_source_incomplete",
     "loop_source_missing", "loop_source_stale", "loop_thread_mismatch", "loop_thread_missing", "manual_jev_operation_invalid", "master_pin_required", "max_tokens_invalid", "measurement_cursor_changed",
     "measurement_cursor_hash_unavailable", "measurement_cursor_invalid", "measurement_cursor_revision_unavailable", "measurement_database_changed", "measurement_snapshot_required", "measurement_time_invalid", "medication_batch_scope_invalid", "medication_reference_input_invalid",
@@ -125,7 +125,7 @@ KNOWN_ERROR_CODES = frozenset({
     "read_model_scope_invalid", "reason_invalid", "reason_required", "receipt_file_mismatch", "receipt_invalid", "reconcile_receipt_changed", "reconcile_receipt_conflict", "record_conflict", "record_field_not_exportable",
     "record_identity_missing", "record_invalid", "record_not_object", "record_provenance_missing", "record_type_unknown", "recovery_pointer_too_large", "recovery_tool_too_large", "referral_scope_invalid", "refetch_state_invalid",
     "refstat_corrupt", "refstat_time_unrepresentable", "registry_corrupt", "regular_file_required", "reinstall_model_budget_unverified", "release_control_hold", "release_entry_hold", "release_journal_hold", "repair_reference_invalid",
-    "repair_reference_missing", "request_invalid", "request_not_found", "reservation_day_invalid", "restart_request_unverified", "restore_delivery_held", "restore_hold", "restore_in_progress",
+    "repair_reference_missing", "request_changed", "request_invalid", "request_not_found", "reservation_day_invalid", "restart_request_unverified", "restore_delivery_held", "restore_hold", "restore_in_progress",
     "restore_journal_incomplete", "restore_marker_unreadable", "result_invalid", "rollup_model_unverified", "run_busy", "run_log_drain_fd_invalid", "run_log_exec_argv_invalid", "run_log_legacy_name_invalid",
     "run_log_rotation_limit_invalid", "runtime_edit_unavailable", "runtime_edit_unverified", "runtime_mode_invalid", "runtime_mode_or_marker_changed", "runtime_mode_unverifiable", "runtime_snapshot_changed", "runtime_symlink_loop",
     "scope", "sdc_config_invalid", "sdc_root_invalid", "search_cursor_invalid", "search_query_empty", "search_source_changed", "search_source_invalid", "secret", "semantic_arrival_adoption_transaction_active",
@@ -136,7 +136,7 @@ KNOWN_ERROR_CODES = frozenset({
     "semantic_provenance_too_long", "semantic_release_args", "semantic_release_capacity", "semantic_release_delivery_active", "semantic_release_disabled", "semantic_release_job_missing", "semantic_release_job_unverified", "semantic_release_original_origin_unverified",
     "semantic_release_paused", "semantic_release_receipt_unverified", "semantic_release_source_changed", "semantic_release_source_unverified", "semantic_release_stale", "semantic_release_transaction_active", "semantic_release_unstored", "semantic_release_worker_active",
     "semantic_release_writer_lock", "semantic_scheduler_invalid", "semantic_scheduler_transaction_active", "semantic_skip_reason_invalid", "semantic_skip_reason_stale", "semantic_target_scope", "semantic_usage_invalid", "send_marker_transaction_active",
-    "services_invalid", "settings_changed", "settings_config_invalid", "settings_invalid", "settings_migration_lost", "signal_detector_unknown", "signal_state_invalid", "size", "skip_prerequisites_unverified", "slack_ambient_oauth_not_allowed", "slack_attachment_invalid",
+    "services_invalid", "settings_changed", "settings_config_invalid", "settings_invalid", "settings_migration_lost", "signal_changed", "signal_detector_unknown", "signal_not_found", "signal_state_invalid", "size", "skip_prerequisites_unverified", "slack_ambient_oauth_not_allowed", "slack_attachment_invalid",
     "slack_attachment_mismatch", "slack_block_budget", "slack_button_label", "slack_configuration_changed_restart_required", "slack_credentials_changed", "slack_destination_not_allowed", "slack_destination_not_configured", "slack_link_budget",
     "slack_link_url", "slack_payload_invalid", "slack_redirect_not_allowed", "slack_response_too_large", "slack_session_closed", "slack_setup_binding_mismatch", "slack_setup_card_channel_invalid", "slack_setup_credentials_or_scope_required",
     "slack_setup_deadline", "slack_setup_existing_intent_conflict", "slack_setup_gateway_unavailable", "slack_setup_identity_changed", "slack_setup_identity_invalid", "slack_setup_identity_required", "slack_setup_not_ready_or_config_changed", "slack_setup_operator_binding_mismatch",
@@ -169,6 +169,7 @@ KNOWN_ERROR_CODES = frozenset({
     "birth_mismatch", "database_identity", "launchd_pid_mismatch", "marker_present",
     "witness_missing", "witness_reason", "witness_started_unknown", "witness_version", "retirable_bounds_invalid",
     "local_llm_format_unprobed", "ops_aggregation_transaction_active", "patient_context_chunk_proof_invalid", "local_judge_model_invalid", "local_judge_attempts_invalid",
+    "item_not_found", "unsupported_target",
 })
 
 

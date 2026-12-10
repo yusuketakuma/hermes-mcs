@@ -1,0 +1,33 @@
+{
+  "category": "changed",
+  "title": "ローカル画面の対応待ち・範囲・世代確認を使いやすくする",
+  "summary": "ローカル画面の「今日」の対応待ちは共通の行と右側の詳細で確認でき、根拠の投稿・依頼・不足している記録を示します。範囲バーで全体・担当・施設・単位・個人宅に絞り込めます。スナップショットは世代だけを確認し、入力を消さずに新しい内容へ追従します。MCS未参加の患者一覧と、対応付け済みの場所表示も追加します。",
+  "upgrade": "画面を開き直せばそのまま使えます。既存の対応待ちや確認操作の記録は変わりません。",
+  "details": [
+    "世代の確認 api/generation は generation_id と generated_at だけを返し、患者情報を含みません。ETag に対応し、世代が同じときは 304 を返します。",
+    "範囲の切り替えは画面の移動に合わせてアドレスのハッシュへ残し、ブラウザの保存領域には書きません。範囲外の項目は件数に含めない旨を画面に表示します。",
+    "対応待ちの行を押すと api/item?id=項目ID を読み、根拠の投稿・依頼の題名/担当/期限と、見つかっていない記録を右の詳細に出します。読めないときは行にある情報だけの詳細に戻ります。",
+    "対応待ちの行は api/hc/mcs-context から、確定したMCS対応付けに基づく施設・ユニット・居室をその場で読んで表示します。この読取りは表示用で、MCS側へ台帳情報を保存しません。場所がない患者は個人宅として扱い、施設側の場所が未登録ならその旨を表示します。",
+    "MCS に参加していない患者は api/hc/patients?link=unlinked で読めます。患者台帳の開始画面には最大20件を表示し、行から患者を開けます。",
+    "世代の確認は画面が見えている間だけ行います。入力途中の項目がある間は自動で読み直さず、入力が終わったあとの確認で読み直します。",
+    "対応待ちの行と詳細は共通部品化し、操作は一覧と同じ許可された操作だけを出します。根拠本文や投稿が未取得・未特定のときは、その旨を表示します。"
+  ],
+  "refs": [
+    "#586",
+    "#587",
+    "#598",
+    "mcs/ops/mcs_local_chat.py",
+    "mcs/views/local_chat/app.js",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/ui_kit.js",
+    "tests/views/test_local_chat.py",
+    "tests/views/local_chat_dom_checks.js",
+    "#529",
+    "mcs/homecare/core/homecare_api.py",
+    "tests/homecare/test_homecare.py",
+    "mcs/views/followup_items.py",
+    "tests/views/test_followup_items.py",
+    "mcs/homecare/core/homecare_mcs_context.py",
+    "tests/homecare/test_homecare_links.py"
+  ]
+}

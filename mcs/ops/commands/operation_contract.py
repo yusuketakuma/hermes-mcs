@@ -343,6 +343,51 @@ def _v_signal_dismiss(req: dict, base: set) -> str | None:
     return None
 
 
+
+# MCSの外で済んだ対応の手段。自由文ではなく集計できる固定語だけを保存する。
+HANDLED_OUTSIDE_CHANNELS = ("phone", "fax", "in_person", "other")
+HANDLED_OUTSIDE_TARGETS = ("signal", "loop", "task")
+
+
+def _v_handled_outside(req: dict, base: set) -> str | None:
+    allowed = base | {"target_kind", "channel", "reason", "note", "signal_key",
+                      "expected_signal_artifact_id", "loop_artifact_id",
+                      "request_id", "expected_revision"}
+    if req.keys() - allowed:
+        return "unknown_field"
+    if req.get("target_kind") not in HANDLED_OUTSIDE_TARGETS:
+        return "bad_target_kind"
+    if req.get("channel") not in HANDLED_OUTSIDE_CHANNELS:
+        return "bad_channel"
+    if not valid_text(req.get("reason"), 2000):
+        return "bad_reason"
+    if "note" in req and not valid_text(req.get("note"), 500, nullable=True):
+        return "bad_note"
+    target = req["target_kind"]
+    for field in ("signal_key", "expected_signal_artifact_id", "loop_artifact_id",
+                  "request_id", "expected_revision"):
+        required = (target == "signal" and field in ("signal_key", "expected_signal_artifact_id")) \
+            or (target == "loop" and field == "loop_artifact_id") \
+            or (target == "task" and field in ("request_id", "expected_revision"))
+        present = field in req
+        if required and not present:
+            return "bad_" + field
+        if present and not required:
+            return "unknown_field"
+    if target == "signal":
+        if not valid_text(req.get("signal_key"), 300):
+            return "bad_signal_key"
+        if not positive(req.get("expected_signal_artifact_id")):
+            return "bad_expected_artifact_id"
+    elif target == "loop":
+        if not positive(req.get("loop_artifact_id")):
+            return "bad_loop_artifact_id"
+    else:
+        if not positive(req.get("request_id")) or not positive(req.get("expected_revision")):
+            return "bad_revision_or_id"
+    return None
+
+
 # ⚠ report target parts (card modal select) — stored verbatim
 EXTRACT_FEEDBACK_FIELDS = ("summary", "urgency", "meds", "symptoms",
                            "requests", "vitals", "patient_context", "labs",
@@ -555,6 +600,7 @@ _OPS_VALIDATORS = {
     "ops.resume": _v_pause_resume,
     "ops.adopt_summary": _v_adopt_summary,
     "ops.signal_dismiss": _v_signal_dismiss,
+    "ops.handled_outside": _v_handled_outside,
     "ops.extract_feedback": _v_extract_feedback,
     "ops.signal_policy": _v_signal_policy,
     "ops.refstat_approve": _v_refstat_approve,

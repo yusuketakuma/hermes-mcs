@@ -18,7 +18,7 @@ from pathlib import Path
 import sqlite3
 import stat
 import sys
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -28,6 +28,7 @@ from stats_math import finite_number  # noqa: E402
 from mcs_util import valid_text  # noqa: E402
 from mcs_requests import MAX_COMMAND_BYTES, parse_command  # noqa: E402
 from mcs_util import canonical, payload_hash, valid_uuid  # noqa: E402
+from mcs_util import reject_constant, unique_pairs  # noqa: E402
 from mcs_util import valid_hash  # noqa: E402
 from safe_io import create_exclusive, fdopen_owned  # noqa: E402
 
@@ -36,6 +37,9 @@ APPROVAL = "backup_restore_approval.json"
 RESUMED = "backup_restore_resume.json"
 BLOCKED = "backup_restore_blocked.json"
 MARKER = "restore_pending.json"
+# bundle_members.json is backup evidence, not a generic command receipt.
+# It carries the encrypted v3 inner manifest plus its format binding.
+MAX_MEMBER_EVIDENCE_BYTES = 2 * 1024 * 1024 + 4096
 
 
 class Binding(TypedDict):
@@ -49,6 +53,8 @@ class Binding(TypedDict):
     report_identity: dict[str, int]
     marker_sha256: str
     marker_identity: dict[str, int]
+    members_sha256: str | None
+    homecare_identity: NotRequired[dict[str, int]]
 
 
 class Plan(TypedDict):
@@ -107,18 +113,19 @@ def _same_directory(path, fd):
         raise RestoreConsentError("restore_destination_replaced")
 
 
-def _private_file(st):
+def _private_file(st, *, allow_hardlinks=False):
     if (not stat.S_ISREG(st.st_mode) or stat.S_IMODE(st.st_mode) != 0o600
-            or st.st_uid != os.getuid() or st.st_nlink != 1):
+            or st.st_uid != os.getuid()
+            or (st.st_nlink != 1 and not allow_hardlinks)):
         raise RestoreConsentError("restore_private_file_required")
 
 
-def _read(fd, name, *, database=False):
+def _read(fd, name, *, database=False, include_size=False, allow_hardlinks=False):
     opened = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
                      dir_fd=fd)
     with fdopen_owned(opened, "rb") as stream:
         before = os.fstat(stream.fileno())
-        _private_file(before)
+        _private_file(before, allow_hardlinks=allow_hardlinks)
         digest = hashlib.sha256()
         raw = b""
         for chunk in iter(lambda: stream.read(65536), b""):
@@ -131,8 +138,266 @@ def _read(fd, name, *, database=False):
         current = os.stat(name, dir_fd=fd, follow_symlinks=False)
         if (_stamp(before) != _stamp(after) or _stamp(current) != _stamp(after)):
             raise RestoreConsentError("restore_file_changed")
-    return (None if database else parse_command(raw),
-            digest.hexdigest(), _identity(after))
+    result = (None if database else parse_command(raw),
+              digest.hexdigest(), _identity(after))
+    return (*result, after.st_size) if include_size else result
+
+
+class _MemberMissing(FileNotFoundError):
+    """Internal control flow for an authenticated member absent after pruning."""
+
+
+def _private_directory(st):
+    if (not stat.S_ISDIR(st.st_mode) or stat.S_IMODE(st.st_mode) != 0o700
+            or st.st_uid != os.getuid()):
+        raise RestoreConsentError("restore_metadata_mismatch")
+
+
+def _member_file(fd, name, *, allow_hardlinks=False):
+    member_fd = fd
+    close_fd = False
+    try:
+        leaf = name
+        if name.startswith("attachments/"):
+            leaf = name.split("/", 1)[1]
+            if not leaf.isdigit() or str(int(leaf)) != leaf:
+                raise RestoreConsentError("restore_metadata_mismatch")
+            try:
+                member_fd = os.open("attachments", os.O_RDONLY | os.O_DIRECTORY
+                                    | os.O_NOFOLLOW, dir_fd=fd)
+            except FileNotFoundError:
+                raise _MemberMissing(name) from None
+            close_fd = True
+            _private_directory(os.fstat(member_fd))
+        elif "/" in name or name in ("", ".", ".."):
+            raise RestoreConsentError("restore_metadata_mismatch")
+        return _read(member_fd, leaf, database=True, include_size=True,
+                     allow_hardlinks=allow_hardlinks)
+    except FileNotFoundError:
+        raise _MemberMissing(name) from None
+    except OSError:
+        raise RestoreConsentError("restore_database_hash_mismatch") from None
+    finally:
+        if close_fd:
+            os.close(member_fd)
+
+
+def _member_present(fd, name):
+    try:
+        os.stat(name, dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        raise RestoreConsentError("restore_metadata_mismatch") from None
+    return True
+
+
+def _attachment_entries(fd):
+    try:
+        directory_fd = os.open("attachments", os.O_RDONLY | os.O_DIRECTORY
+                               | os.O_NOFOLLOW, dir_fd=fd)
+    except FileNotFoundError:
+        return set()
+    except OSError:
+        raise RestoreConsentError("restore_metadata_mismatch") from None
+    try:
+        _private_directory(os.fstat(directory_fd))
+        names = set(os.listdir(directory_fd))
+        for name in names:
+            if not name.isdigit() or str(int(name)) != name:
+                raise RestoreConsentError("restore_metadata_mismatch")
+            _private_file(os.stat(name, dir_fd=directory_fd, follow_symlinks=False))
+        return names
+    finally:
+        os.close(directory_fd)
+
+
+def _read_member_evidence(fd, name):
+    """Read bounded canonical backup-member evidence without command-receipt limits."""
+    opened = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                     dir_fd=fd)
+    with fdopen_owned(opened, "rb") as stream:
+        before = os.fstat(stream.fileno())
+        _private_file(before)
+        digest = hashlib.sha256()
+        raw = b""
+        for chunk in iter(lambda: stream.read(65536), b""):
+            digest.update(chunk)
+            raw += chunk
+            if len(raw) > MAX_MEMBER_EVIDENCE_BYTES:
+                raise RestoreConsentError("restore_record_too_large")
+        after = os.fstat(stream.fileno())
+        current = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        if (_stamp(before) != _stamp(after) or _stamp(current) != _stamp(after)):
+            raise RestoreConsentError("restore_file_changed")
+    try:
+        evidence = json.loads(raw, object_pairs_hook=unique_pairs,
+                              parse_constant=reject_constant)
+    except (ValueError, TypeError, RecursionError):
+        raise RestoreConsentError("restore_metadata_mismatch") from None
+    if canonical(evidence) != raw:
+        raise RestoreConsentError("restore_metadata_mismatch")
+    return evidence, digest.hexdigest(), _identity(after)
+
+
+def _validate_member_evidence(
+        path, fd, report: dict, *, static: bool) -> tuple[str | None, dict[str, int] | None]:
+    """Bind every non-ledger grouped member into the consent decision.
+
+    v3 evidence is the decrypted inner-manifest shape. Format v1 restores do
+    not carry grouped evidence.
+    """
+    try:
+        os.stat("bundle_members.json", dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError:
+        if report.get("backup_format") == 3:
+            raise RestoreConsentError("restore_metadata_mismatch") from None
+        return None, None
+    evidence, members_hash, _members_identity = _read_member_evidence(fd, "bundle_members.json")
+    if (not isinstance(evidence, dict)
+            or set(evidence) != {"v", "backup_format", "group", "members"}
+            or evidence.get("v") != 1
+            or evidence.get("backup_format") != 3
+            or report.get("backup_format") != 3):
+        raise RestoreConsentError("restore_metadata_mismatch")
+    group = evidence.get("group")
+    members = evidence.get("members")
+    if not isinstance(group, dict) or not isinstance(members, list) or len(members) > 10002:
+        raise RestoreConsentError("restore_metadata_mismatch")
+    if (set(group) != {"kind", "generation", "pairing",
+                       "attachment_payloads_included", "attachment_payload_scope",
+                       "homecare_files_included", "homecare_files_status"}
+            or group["attachment_payloads_included"] is not True
+            or group["attachment_payload_scope"] != "downloaded_current_payloads"
+            or group["homecare_files_included"] is not False
+            or group["homecare_files_status"] != "unsupported_format_absent"):
+        raise RestoreConsentError("restore_metadata_mismatch")
+    if group["kind"] == "local_daily_generation":
+        if (not isinstance(group["generation"], str) or len(group["generation"]) != 8
+                or group["pairing"] != "same_generation_date"):
+            raise RestoreConsentError("restore_metadata_mismatch")
+        database_roles = ["ledger", "homecare"]
+    elif group["kind"] == "explicit_snapshot":
+        if group["generation"] is not None or group["pairing"] != "none":
+            raise RestoreConsentError("restore_metadata_mismatch")
+        database_roles = ["ledger"]
+    else:
+        raise RestoreConsentError("restore_metadata_mismatch")
+    if len(members) < len(database_roles):
+        raise RestoreConsentError("restore_metadata_mismatch")
+    seen_files = set()
+    seen_attachments = set()
+    ledger_count = 0
+    homecare_identity = None
+    for index, member in enumerate(members):
+        if not isinstance(member, dict):
+            raise RestoreConsentError("restore_metadata_mismatch")
+        role = member.get("role")
+        filename = member.get("file")
+        if index < len(database_roles):
+            expected_role = database_roles[index]
+            expected_keys = {"role", "file", "sha256", "size", "inventory"}
+            if (role != expected_role or filename != expected_role + ".db"
+                    or set(member) != expected_keys):
+                raise RestoreConsentError("restore_metadata_mismatch")
+        elif role == "attachment":
+            attachment_id = member.get("attachment_id")
+            if (set(member) != {"role", "attachment_id", "file", "sha256", "size"}
+                    or type(attachment_id) is not int or attachment_id < 1
+                    or attachment_id in seen_attachments
+                    or filename != f"attachments/{attachment_id}"):
+                raise RestoreConsentError("restore_metadata_mismatch")
+            seen_attachments.add(attachment_id)
+        else:
+            raise RestoreConsentError("restore_metadata_mismatch")
+        if (not isinstance(filename, str) or filename in seen_files
+                or not valid_hash(member.get("sha256"))
+                or type(member.get("size")) is not int or member["size"] <= 0):
+            raise RestoreConsentError("restore_metadata_mismatch")
+        seen_files.add(filename)
+        if role == "ledger":
+            ledger_count += 1
+            if member["sha256"] != report["plain_sha256"]:
+                raise RestoreConsentError("restore_metadata_mismatch")
+        if role == "homecare":
+            try:
+                homecare_st = os.stat(filename, dir_fd=fd, follow_symlinks=False)
+                _private_file(homecare_st)
+            except (FileNotFoundError, RestoreConsentError):
+                if not static:
+                    raise RestoreConsentError("restore_member_identity_mismatch") from None
+            else:
+                homecare_identity = _identity(homecare_st)
+        if not static:
+            # After consent consumption the databases are live and attachment
+            # payloads remain subject to normal retention pruning. Database bytes
+            # are intentionally not rehashed, and an absent attachment may have
+            # been pruned. An existing attachment is still authenticated member
+            # content: prune deletion is the only accepted post-resume exception.
+            if role == "attachment":
+                try:
+                    _unused, digest, _member_identity, member_size = _member_file(
+                        fd, filename, allow_hardlinks=True)
+                except _MemberMissing:
+                    continue
+                if digest != member["sha256"] or member_size != member["size"]:
+                    raise RestoreConsentError("restore_database_hash_mismatch")
+            continue
+        if role in ("ledger", "homecare"):
+            for suffix in ("-wal", "-shm", "-journal"):
+                try:
+                    os.stat(filename + suffix, dir_fd=fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                raise RestoreConsentError("restore_static_database_required")
+        try:
+            _unused, digest, _member_identity, member_size = _member_file(fd, filename)
+        except _MemberMissing:
+            raise RestoreConsentError("restore_database_hash_mismatch") from None
+        if digest != member["sha256"] or member_size != member["size"]:
+            raise RestoreConsentError("restore_database_hash_mismatch")
+        if static and role == "ledger":
+            if not backup_evidence.inventory_matches(
+                    path / filename, member["inventory"]):
+                raise RestoreConsentError("restore_inventory_mismatch")
+        elif static and role == "homecare":
+            if not backup_evidence.homecare_inventory_matches(
+                    path / filename, member["inventory"]):
+                raise RestoreConsentError("restore_inventory_mismatch")
+    if ledger_count != 1 or "ledger.db" not in seen_files:
+        raise RestoreConsentError("restore_metadata_mismatch")
+    if any(role == "homecare" for role in database_roles) and "homecare.db" not in seen_files:
+        raise RestoreConsentError("restore_metadata_mismatch")
+    if static and "homecare" not in database_roles and _member_present(fd, "homecare.db"):
+        raise RestoreConsentError("restore_metadata_mismatch")
+    if static and _attachment_entries(fd) != {str(item) for item in seen_attachments}:
+        raise RestoreConsentError("restore_metadata_mismatch")
+    return members_hash, homecare_identity
+
+
+def _expired_override_ok(value) -> bool:
+    """Strict redacted shape of the age/loss boundary written for an approved old generation."""
+    if not isinstance(value, dict) or set(value) != {
+            "created_at", "last_successful_run", "preview_at",
+            "created_age_seconds", "source_age_seconds", "max_rpo_seconds",
+            "data_after_last_successful_run_not_in_bundle", "possible_missing_range"}:
+        return False
+    missing = value["possible_missing_range"]
+    def finite_or_none(item):
+        return item is None or (type(item) in (int, float) and finite_number(item))
+    return (type(value["created_at"]) in (int, float)
+            and finite_number(value["created_at"]) and value["created_at"] > 0
+            and finite_or_none(value["last_successful_run"])
+            and type(value["preview_at"]) in (int, float)
+            and finite_number(value["preview_at"]) and value["preview_at"] > 0
+            and finite_or_none(value["created_age_seconds"])
+            and finite_or_none(value["source_age_seconds"])
+            and type(value["max_rpo_seconds"]) is int and value["max_rpo_seconds"] > 0
+            and value["data_after_last_successful_run_not_in_bundle"] is True
+            and isinstance(missing, dict) and set(missing) == {
+                "after_last_successful_run", "through_preview_at"}
+            and missing["after_last_successful_run"] is True
+            and missing["through_preview_at"] == value["preview_at"])
 
 
 def _binding(path, fd, source_sha256, *, static=True) -> Binding:
@@ -140,15 +405,26 @@ def _binding(path, fd, source_sha256, *, static=True) -> Binding:
         raise RestoreConsentError("restore_source_sha256_required")
     report, report_hash, report_identity = _read(fd, "restore.json")
     marker, marker_hash, marker_identity = _read(fd, MARKER)
+    legacy_keys = {"v", "sha256", "plain_sha256", "verified_at", "inventory",
+                   "restore_pending", "attachment_payloads_included"}
+    extended_keys = legacy_keys | {"backup_format"}
+    expired_keys = extended_keys | {"expired_generation_override"}
+    if not isinstance(report, dict) or set(report) not in (legacy_keys, extended_keys, expired_keys):
+        raise RestoreConsentError("restore_metadata_mismatch")
+    if set(report) == legacy_keys:
+        format_ok = type(report["v"]) is int and report["v"] == 1
+    else:
+        format_ok = (type(report["v"]) is int and report["v"] == 2
+                     and report.get("backup_format") in (1, 3))
+    if "expired_generation_override" in report and not _expired_override_ok(
+            report["expired_generation_override"]):
+        raise RestoreConsentError("restore_metadata_mismatch")
     # literal on purpose: the consent gate spells out held_restore.report's keys
-    if (not isinstance(report, dict) or set(report) != {
-            "v", "sha256", "plain_sha256", "verified_at", "inventory",
-            "restore_pending", "attachment_payloads_included"}
-            or type(report["v"]) is not int or report["v"] != 1
+    if (not format_ok
             or report["sha256"] != source_sha256
             or not valid_hash(report["plain_sha256"])
             or report["restore_pending"] is not True
-            or report["attachment_payloads_included"] is not False
+            or type(report["attachment_payloads_included"]) is not bool
             or type(report["verified_at"]) not in (int, float)
             or not finite_number(report["verified_at"])
             or report["verified_at"] <= 0
@@ -179,8 +455,17 @@ def _binding(path, fd, source_sha256, *, static=True) -> Binding:
         st = os.stat("ledger.db", dir_fd=fd, follow_symlinks=False)
         _private_file(st)
         db_identity = _identity(st)
+    members_hash, homecare_identity = _validate_member_evidence(
+        path, fd, report, static=static)
+    if static and report.get("backup_format", 1) != 3 and (
+            _member_present(fd, "homecare.db") or _member_present(fd, "attachments")):
+        raise RestoreConsentError("restore_metadata_mismatch")
+    if report.get("backup_format") == 3 and report["attachment_payloads_included"] is not True:
+        raise RestoreConsentError("restore_metadata_mismatch")
+    if report.get("backup_format") == 1 and report["attachment_payloads_included"] is not False:
+        raise RestoreConsentError("restore_metadata_mismatch")
     _same_directory(path, fd)
-    return {
+    binding = {
         "purpose": PURPOSE, "destination": str(path),
         "destination_identity": _identity(os.fstat(fd)),
         "database_identity": db_identity,
@@ -188,7 +473,24 @@ def _binding(path, fd, source_sha256, *, static=True) -> Binding:
         "plain_sha256": report["plain_sha256"],
         "report_sha256": report_hash, "report_identity": report_identity,
         "marker_sha256": marker_hash, "marker_identity": marker_identity,
+        "members_sha256": members_hash,
     }
+    if homecare_identity is not None:
+        binding["homecare_identity"] = homecare_identity
+    return binding
+
+
+def _compatible_binding(current, approved) -> bool:
+    """Compare bindings across the pre-member-evidence receipt shape.
+
+    Receipts approved before grouped-member evidence existed have no
+    members_sha256 key. The current binding represents that same ledger-only
+    state as members_sha256=None; a restore that actually has member evidence
+    still compares its non-None hash exactly.
+    """
+    if isinstance(approved, dict) and "members_sha256" not in approved:
+        approved = {**approved, "members_sha256": None}
+    return current == approved
 
 
 def plan(destination: str, *, source_sha256: str) -> Plan:
@@ -301,13 +603,14 @@ def resume(destination: str, *, receipt_sha256: str, confirm_human: bool,
             # the owner clears it after review.
             if _read(fd, RESUMED)[0] != activation:
                 raise RestoreConsentError("restore_already_resumed")
-            if _binding(path, fd, receipt["binding"]["source_sha256"],
-                        static=False) != receipt["binding"]:
+            if not _compatible_binding(
+                    _binding(path, fd, receipt["binding"]["source_sha256"], static=False),
+                    receipt["binding"]):
                 raise RestoreConsentError("restore_receipt_stale")
             return {"writers_resumed": True, "delivery_policy": "hold_all",
                     "command_id": receipt["command_id"]}
         binding = _binding(path, fd, receipt["binding"]["source_sha256"])
-        if binding != receipt["binding"]:
+        if not _compatible_binding(binding, receipt["binding"]):
             raise RestoreConsentError("restore_receipt_stale")
         # Persist the hold BEFORE publishing the grant. Only this exact bound
         # decision removes it; failures and crashes retain it for owner review.
@@ -340,8 +643,9 @@ def writers_resumed(destination: str) -> bool:
                 return False
             receipt = _receipt(fd, activation["receipt_sha256"])
             return (receipt["plan_sha256"] == activation["plan_sha256"]
-                    and _binding(path, fd, receipt["binding"]["source_sha256"],
-                                 static=False) == receipt["binding"])
+                    and _compatible_binding(
+                        _binding(path, fd, receipt["binding"]["source_sha256"], static=False),
+                        receipt["binding"]))
     except (OSError, ValueError, KeyError, TypeError, RecursionError, OverflowError,
             backup_evidence.BackupError, sqlite3.Error):
         return False

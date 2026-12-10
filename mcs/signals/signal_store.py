@@ -86,6 +86,7 @@ SIGNAL_TIERS = {
     "request_overdue": "digest",
     "request_aging": "digest",
     "comm_concentration": "digest",
+    "posting_silence": "digest",
     "rx_period_expiry": "digest",
     "rx_period_lapsed": "digest",
 }
