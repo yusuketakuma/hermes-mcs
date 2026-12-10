@@ -18,6 +18,14 @@ import writer_lock
 from patient_context_refresh_unit import _VALIDATION_FAILURES, _completed_cloud_receipts, _elapsed_ms
 
 
+# failure breakdown beside the attempt count: the scan row is where lane B
+# failures are counted into status, so the fixed-vocabulary counts live here
+# too. Like attempts, it resets once a scan succeeds.
+_BREAKDOWN_KEYS = {"patient_context_invalid_items": "invalid_items",
+                   "patient_context_unsupported_items": "unsupported_items",
+                   "patient_context_length_stop": "length_stop"}
+
+
 def _quality_save_refusal(db, pid, live_cfg, live_policy, problems, sources, identity, keys, skipped, selected,
                           *, expected=None):
     """The save-time gate that refuses one audited identity, or None while its policy and receipts hold."""
@@ -385,12 +393,6 @@ def _save_records(u):
     chosen = lane != "A" and source is not None
     prior = u.progress if lane == "A" else (saved or {})
     attempts = (prior.get("attempts", 0) + 1) if failure else 0
-    # failure breakdown beside the attempt count: the scan row is where lane B
-    # failures are counted into status, so the fixed-vocabulary counts live here
-    # too. Like attempts, it resets once a scan succeeds.
-    _BREAKDOWN_KEYS = {"patient_context_invalid_items": "invalid_items",
-                       "patient_context_unsupported_items": "unsupported_items",
-                       "patient_context_length_stop": "length_stop"}
     breakdown = dict(prior.get("failure_breakdown") or {}) if failure else {}
     if failure in _BREAKDOWN_KEYS:
         key = _BREAKDOWN_KEYS[failure]

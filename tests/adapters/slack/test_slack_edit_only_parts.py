@@ -273,7 +273,7 @@ def test_slack_owned_upload_cannot_authorize_foreign_or_conflicting_share(led, i
     out = asyncio.run(w.worker._attachment_part(
         spec, part, {"thread_id": ROOT_TS, "history": None, "consumed": set()}))
     assert out["result"] == "unknown" and out["error_code"] == "edit_target_unverified"
-    assert isinstance(out.get("preflight_reason"), str) and out["preflight_reason"].startswith("edit_")
+    assert out["preflight_reason"] == "edit_author_unverified"
     assert writes(w) == before
 
 
@@ -301,7 +301,7 @@ def test_slack_failed_rebind_cannot_reuse_any_previous_author_identity(led, fail
     out = asyncio.run(w.worker._attachment_part(
         spec, part, {"thread_id": ROOT_TS, "history": None, "consumed": set()}))
     assert out["result"] == "unknown" and out["error_code"] == "edit_target_unverified"
-    assert isinstance(out.get("preflight_reason"), str) and out["preflight_reason"].startswith("edit_")
+    assert out["preflight_reason"] == "edit_author_unverified"
     assert writes(w) == before
 
 
@@ -325,7 +325,7 @@ def test_slack_incomplete_bot_identity_cannot_authorize_user_only_share(led, fie
     out = asyncio.run(w.worker._attachment_part(
         spec, part, {"thread_id": ROOT_TS, "history": None, "consumed": set()}))
     assert out["result"] == "unknown" and out["error_code"] == "edit_target_unverified"
-    assert isinstance(out.get("preflight_reason"), str) and out["preflight_reason"].startswith("edit_")
+    assert out["preflight_reason"] == "edit_author_unverified"
     assert writes(w) == before
 
 
@@ -343,17 +343,17 @@ def test_slack_user_identity_preserves_file_and_thread_preflight_checks(led, fau
                                       "editable": True, "is_external": True, "mode": "external",
                                       "sha256": "b" * 64}[fault]
     w.client._files["F_SYN"] = dict(target["files"][0])
-    before = writes(w)
-    out = asyncio.run(w.worker._attachment_part(
-        spec, part, {"thread_id": ROOT_TS, "history": None, "consumed": set()}))
-    assert out["result"] == "unknown" and out["error_code"] == "edit_target_unverified"
-    assert isinstance(out.get("preflight_reason"), str) and out["preflight_reason"].startswith("edit_")
-    assert writes(w) == before
     reason = {"id": "edit_reference_missing", "thread": "edit_thread_mismatch",
               "duplicate": "edit_target_ambiguous", "name": "edit_file_name_mismatch",
               "size": "edit_file_size_mismatch", "sha256": "edit_file_hash_mismatch",
               "mode": "edit_file_mode_unverified", "is_external": "edit_file_external_unverified",
               "editable": "edit_file_editability_unverified"}[fault]
+    before = writes(w)
+    out = asyncio.run(w.worker._attachment_part(
+        spec, part, {"thread_id": ROOT_TS, "history": None, "consumed": set()}))
+    assert out["result"] == "unknown" and out["error_code"] == "edit_target_unverified"
+    assert out["preflight_reason"] == reason
+    assert writes(w) == before
     assert logs == [("edit_preflight_held", {"reason": reason, "rows": 2 if fault == "duplicate" else 0})]
 
 
@@ -407,7 +407,13 @@ def test_slack_current_file_metadata_must_still_pass_all_checks(led, fault):
     out = asyncio.run(w.worker._attachment_part(
         spec, part, {"thread_id": ROOT_TS, "history": replies, "consumed": set()}))
     assert out["result"] == "unknown" and out["error_code"] == "edit_target_unverified"
-    assert isinstance(out.get("preflight_reason"), str) and out["preflight_reason"].startswith("edit_")
+    assert out["preflight_reason"] == {
+        "size": "edit_file_size_mismatch", "name": "edit_file_name_mismatch",
+        "sha256": "edit_file_hash_mismatch", "editable": "edit_file_editability_unverified",
+        "is_external": "edit_file_external_unverified", "mode": "edit_file_mode_unverified",
+        "id": "edit_file_info_unverified", "missing_scope": "edit_file_info_permission",
+        "malformed": "edit_file_info_unverified", "exception": "edit_file_info_unverified",
+        "duplicate": "edit_target_ambiguous"}[fault]
     assert writes(w) == before
     assert reads == [{"file": "F_SYN", "limit": 1}]
     assert "synthetic private" not in str(logs)
@@ -479,7 +485,7 @@ def test_slack_unavailable_caption_with_message_prior_still_verifies_edit_target
     out = asyncio.run(w.worker._attachment_part(
         spec, part, {"thread_id": ROOT_TS, "history": None, "consumed": set()}))
     assert out["result"] == "unknown" and out["error_code"] == "edit_target_unverified"
-    assert isinstance(out.get("preflight_reason"), str) and out["preflight_reason"].startswith("edit_")
+    assert out["preflight_reason"] == "edit_reference_missing"
     assert writes(w) == before
 
 
