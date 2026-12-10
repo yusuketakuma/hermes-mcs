@@ -1,55 +1,66 @@
 {
-  "version": "1.4.1",
+  "version": "1.4.2",
   "sections": {
     "features": {
-      "notes": "1.4.1の29件の変更記録を照合しました。不具合修正・セキュリティ修正が中心で、追加の2件（ローカルLLMの呼出しの計測をmcs.logへ残す、運用観測へ抽出品質の集計を出す）は運用者向けの観測項目です。いずれも「できること」の表の既存行（処理状況と費用を確認する・処理の失敗を調べる）の説明の範囲に収まり、表へ行を足す変更や既存行と矛盾する変更はありませんでした。LINE WORKSの通知不達と独立実行のDiscordのまとめ配信の不達の修正は、表の通知の説明どおりに動くよう戻す修正です。",
+      "notes": "1.4.2の58件の変更記録をREADMEの機能説明と照合しました。中心は患者コンテキスト・抽出・意味解析の停滞解消と、クラウドの鍵がない環境でのローカル置換です。READMEの処理表は既に「患者コンテキストの作成・更新はローカルで進め、クラウドLLMは設定したとき対象の患者の作成・更新にも使用」と説明しており、今回のローカル優先と矛盾しません。新しい選択肢のローカルJev形式判定器はデータ行き先の表へ既に追加済みで、既定ではないことと実モデル未確認も明記されています。通知の件数・文言・運用通知の集約は、既存の通知機能の説明の範囲で、できること表へ新しい行を足す変更ではありません。",
       "sources": [
-        "CHANGELOG.md",
         "README.md",
-        "changes/archive/1.4.1/850-local-llm-metrics.json",
-        "changes/archive/1.4.1/extract-observe.json",
-        "changes/archive/1.4.1/lineworks-http-worker-20261208.json",
-        "changes/archive/1.4.1/discord-standalone-summary-20261208.json"
+        "CHANGELOG.md",
+        "changes/archive/1.4.2/lp4-cloud-loss-ending.json",
+        "changes/archive/1.4.2/lp5-qc-second-local.json",
+        "changes/archive/1.4.2/lp6-semantic-default.json",
+        "changes/archive/1.4.2/lp7-local-jev.json",
+        "changes/archive/1.4.2/rescan-dropped-scan-866.json"
       ]
     },
     "demos": {
-      "notes": "通知カードの要約の見出しと区切り（summary-clarity）とタスク一覧の残り件数の表示が変わるため、Slack画面9組とLINE WORKS画面2組は同じ候補の中で生成コードから作り直されています（docs/screenshots 配下のSVG・PNG・assets.json）。現行実装との一致は、このPRのrelease-notes.ymlが実行する generate_slack_gallery.py --check と generate_lineworks_gallery.py --check で確かめます。画面例はすべて架空の説明用データで、表示条件の変更はありません。",
+      "notes": "通知カードの構成や操作導線の変更ではありませんが、簡潔な通知文言と状態表示の修正に合わせてSlackの01/02とLINE WORKSの01が生成器から作り直されています。今回のリリース説明図 fixes-overview-v142 は合成の説明図で、実画面の例ではありません。READMEが参照する画面例はすべて架空データで、表示条件や権限の説明と矛盾しないことを確認しました。",
       "sources": [
         "docs/screenshots/slack-gallery/README.md",
         "docs/screenshots/lineworks-gallery/README.md",
-        "scripts/development/generate_slack_gallery.py",
-        "changes/archive/1.4.1/summary-clarity.json",
-        "changes/archive/1.4.1/task-list-more-860.json"
+        "docs/screenshots/slack-gallery/assets.json",
+        "docs/screenshots/lineworks-gallery/assets.json",
+        "docs/releases/v1.4.2/visual-source.json",
+        "changes/archive/1.4.2/concise-notification-wording.json",
+        "changes/archive/1.4.2/concise-semantic-wording.json"
       ]
     },
     "quickstart": {
-      "notes": "導入コマンド・事前チェック・初期設定の流れに変更はありません。LINE WORKSアダプターの起動入口を python3 -m lineworks_adapter の1つにそろえましたが、LINEWORKS.mdの手順はもともとこの入口を案内しています（READMEには起動コマンドの記載がありません）。更新は従来どおりの再起動で、台帳のスキーマ番号は変わりません。復旧ツールの修正は、更新手順書（UPGRADE_AGENT.md）のとおり復旧ツールを入れ直すまで反映されないことをCHANGELOGの更新時の注意に記載しました。",
+      "notes": "導入手順・更新コマンド・初期設定の流れに変更はありません。更新後はHermes gatewayとworker、standaloneでは通知プロセスの再起動で有効になります。意味解析候補をshadow/canonicalで承認している環境では、一部の抽出・意味解析実装の変更により候補指紋と承認証拠の再確認が必要ですが、これはCHANGELOGの更新時の注意に記載しました。READMEのAIエージェント向け導入分岐と更新ガイドへの誘導は現行のまま使えます。",
       "sources": [
-        "docs/guides/INSTALLATION.md",
-        "docs/guides/LINEWORKS.md",
+        "README.md",
         "docs/guides/UPGRADE_AGENT.md",
-        "changes/archive/1.4.1/858-lineworks-single-entry.json",
-        "changes/archive/1.4.1/868-recovery-drain-launchctl-retry.json"
+        "docs/guides/SETUP_AGENT.md",
+        "docs/guides/CLOUD_LLM.md",
+        "changes/archive/1.4.2/extract-contract-hold-epoch-2.json",
+        "changes/archive/1.4.2/semantic-candidate-cloud-mode-875.json",
+        "changes/archive/1.4.2/update-notice-restart.json"
       ]
     },
     "safety": {
-      "notes": "Slack通知では、停止中・経路切替後の閲覧ボタンの応答を止め、操作者だけに見える返答でマークアップを解釈しないようにし、外部・他ワークスペースと共有されたチャンネルへの患者情報の送信を保留します。検査に使うscope（channels:read・groups:read など）はINSTALLATION.mdに記載済みで、scopeが無い場合は未確認として記録し送信を止めません。施設まとめカードの「本文」は全入居者の閲覧範囲を確認し、訪問ルートの設定ファイルはシンボリックリンクを拒み、外部通信を決まった2つのホストのHTTPSに限ります。既読化・人承認・no-redirect/no-proxyの条件は変わらず、READMEの安全性の説明と矛盾しません。",
+      "notes": "クラウドの鍵がない環境では、結果不明の有料要求だけを残してローカル処理へ置き換え、後から届いた回答を二重に採用しません。バッチ抽出で金融ガードを通らない経路を外し、DiscordではURL直後のMarkdown記号を装飾として解釈しないようにし、Slackでは公開・外部共有・種別未確認のチャンネルを診断で警告します。人承認操作の台帳複製に7日の保存期限を付け、復旧通知が患者向けチャンネルへ混ざる経路も修正しています。READMEの外部送信表と安全境界の説明はこれらの変更と矛盾せず、ローカルJevをopt-inとして区別しています。",
       "sources": [
         "README.md",
         "SECURITY.md",
-        "docs/guides/INSTALLATION.md",
-        "changes/archive/1.4.1/slack-notify-harden-20261208.json",
-        "changes/archive/1.4.1/facility-batch-display.json",
-        "changes/archive/1.4.1/homecare-route-harden-859.json"
+        "changes/archive/1.4.2/lp4-cloud-loss-ending.json",
+        "changes/archive/1.4.2/dc3-batch-superseded-guard.json",
+        "changes/archive/1.4.2/discord-md-url-escape-20261209.json",
+        "changes/archive/1.4.2/slack-channel-diagnostics-20261208.json",
+        "changes/archive/1.4.2/871-operation-backup-retention.json",
+        "changes/archive/1.4.2/recovery-summary-channel-separation.json"
       ]
     },
     "docs": {
-      "notes": "READMEの対象版とCHANGELOG・GitHub Releaseへのリンクを生成器で1.4.1へ更新しました。CHANGELOGに以前・今回・メリットの比較表と説明図（合成図、PNGはリリース添付へ配置予定）を要約の直後へ入れ、更新時の注意と技術詳細の配置を確認しました。README本文の記述にほかの修正が必要な箇所はありませんでした。",
+      "notes": "READMEの対象版は生成器でv1.4.2へ更新され、CHANGELOGへ比較表と合成の説明図を追加しました。GitHub Releaseのタイトルと本文は同じCHANGELOGからexportし、docs/releases/v1.4.2へ保存しました。医薬品マスターは公式download menuと固定URLのZIPを再照合し、20261203版のままで更新がないことをofficial-drug-master.mdとresources/drug-masterへ記録しました。画像はtag公開前なのでRelease添付URLの到達とGitHub上の表示は未確認です。",
       "sources": [
         "README.md",
         "CHANGELOG.md",
-        "docs/development/RELEASE_NOTES.md",
-        "docs/releases/v1.4.1/visual-source.json"
+        "docs/releases/v1.4.2/changelog-1.4.2.md",
+        "docs/releases/v1.4.2/release-notes-1.4.2.md",
+        "docs/releases/v1.4.2/visual-source.json",
+        "docs/specs/official-drug-master.md",
+        "resources/drug-master/README.md",
+        "resources/drug-master/20261203/manifest.json"
       ]
     }
   }
