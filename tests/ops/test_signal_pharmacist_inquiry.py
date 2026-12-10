@@ -36,6 +36,7 @@ def test_own_inquiry_without_reply_is_a_candidate(store):
     assert sig["type"] == "pharmacist_inquiry_unanswered"
     assert sig["evidence"] == {"message_ids": [1], "request_actions": ["処方変更の提案"]}
     assert "記録上の返答を確認できませんでした" in sig["note"] and "記録外" in sig["note"]
+    assert "MCSの外で対応済みなら記録できます" in sig["note"]
 
 
 @pytest.mark.parametrize("reply", [

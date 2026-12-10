@@ -1,6 +1,9 @@
 """通知カードのシグナル種別・状態・緊急度の表示文と根拠投稿を求める。"""
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+import json
+
 from notify_render_layout import _fit_item
 import sqlite3
 from mcs_util import positive
@@ -21,6 +24,7 @@ SIGNAL_TYPE_LABEL = {
     "request_overdue": "期限超過",
     "request_aging": "長期未完了",
     "comm_concentration": "投稿集中",
+    "posting_silence": "投稿の途絶え",
     "rx_period_expiry": "処方期限間近",
     "rx_period_lapsed": "処方期限切れ",
 }
@@ -91,13 +95,50 @@ def signal_evidence(db, sig) -> tuple[int | None, sqlite3.Row | None]:
     return mid, message
 
 
-def _signal_compact(db, pid, contents: list, plain: bool = False) -> list:
+JST = timezone(timedelta(hours=9))
+HANDLED_OUTSIDE_CHANNEL_LABELS = {"phone": "電話", "fax": "FAX", "in_person": "対面", "other": "その他"}
+
+
+def external_handling_suffix(db, signal_key: str, artifact_id: int) -> str:
+    """Short redacted proof that a person recorded off-MCS handling of this signal generation."""
+    if not isinstance(signal_key, str) or not signal_key or not positive(artifact_id):
+        return ""
+    row = db.execute(
+        """SELECT content FROM artifacts
+           WHERE kind='external_handling_v1' AND json_valid(content)
+             AND json_extract(content,'$.target_kind')='signal'
+             AND json_extract(content,'$.signal_key')=?
+             AND json_extract(content,'$.signal_artifact_id')=?
+           ORDER BY artifact_id DESC LIMIT 1""",
+        (signal_key, artifact_id)).fetchone()
+    if row is None:
+        return ""
+    try:
+        content = json.loads(row["content"])
+    except (ValueError, TypeError, RecursionError):
+        return ""
+    if not isinstance(content, dict):
+        return ""
+    channel = HANDLED_OUTSIDE_CHANNEL_LABELS.get(content.get("channel"))
+    handled_at = content.get("handled_at")
+    if (channel is None or type(handled_at) not in (int, float)
+            or isinstance(handled_at, bool) or not 0 <= handled_at < 1e12):
+        return ""
+    moment = datetime.fromtimestamp(handled_at, JST)
+    stamp = f"{moment.month}/{moment.day} {moment.hour:02d}:{moment.minute:02d}"
+    return f" · {channel}で対応済みの記録あり（{stamp}）"
+
+
+def _signal_compact(db, pid, contents: list, plain: bool = False,
+                    signal_keys: list | None = None, artifact_ids: list | None = None) -> list:
     """Card-face item for one patient's candidate signals — the
     patient line plus each signal's 【種別】note（状態）. The evidence
     quote and 📋要約 stay on the companion thread (or behind the 本文表示
     action when no thread carries them)."""
     lines = []
-    for s in contents:
+    keys = signal_keys if isinstance(signal_keys, list) else []
+    artifacts = artifact_ids if isinstance(artifact_ids, list) else []
+    for index, s in enumerate(contents):
         line = signal_label(s)
         mid, message = signal_evidence(db, s)
         urgency = (clinical_urgency.message_urgency(db, mid)
@@ -109,7 +150,10 @@ def _signal_compact(db, pid, contents: list, plain: bool = False) -> list:
                 " " if plain or urgency == "llm" else "")
             if urgency == "llm":
                 line += structured_view.urgency_qc_suffix(db, mid)
-        lines.append(f"・{line}{s.get('note') or ''}{signal_state_suffix(s)}")
+        external = ""
+        if index < len(keys) and index < len(artifacts):
+            external = external_handling_suffix(db, keys[index], artifacts[index])
+        lines.append(f"・{line}{s.get('note') or ''}{external}{signal_state_suffix(s)}")
     return _fit_item([{"type": "text", "rule": True,
                        "text": patient_heading(db, pid)},
                       {"type": "text", "text": "\n".join(lines)}])

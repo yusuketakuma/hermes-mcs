@@ -6,12 +6,12 @@ FOLLOWUP_MAX_AGE_D = 90    # only mentions within this horizon — older
                            # ones are historical, not prospective
 CONC_WINDOW_H = 72         # comm_concentration window
 CONC_MIN_POSTS = 10        # comm_concentration minimum count
-CONC_BASELINE_DAYS = 28    # comm_concentration patient baseline window
+CONC_BASELINE_DAYS = 60    # comm_concentration patient baseline window
 CONC_BASELINE_RATIO = 3    # current rate / patient baseline rate
-SILENCE_BASELINE_DAYS = 28  # posting_silence patient baseline window
-SILENCE_MIN_POSTS = 4       # baseline posts needed before silence is meaningful
-SILENCE_RATIO = 2           # silence length / ordinary average gap
-SILENCE_MIN_DAYS = 2        # minimum observed zero-post length
+SILENCE_BASELINE_DAYS = 60  # posting_silence patient baseline window
+SILENCE_MIN_POSTS = 6       # baseline posts needed before silence is meaningful
+SILENCE_RATIO = 3           # silence length / ordinary median day gap
+SILENCE_MIN_DAYS = 7        # minimum observed zero-post length
 EXPIRY_AHEAD_DAYS = 3      # rx_period_expiry horizon
 RX_LAPSED_MAX_D = 14       # rx_period_lapsed: how many days past a
                            # period end the "no renewal mention" alert

@@ -1456,7 +1456,7 @@ def plan(policy_path: str | Path, *, snapshot: str | None = None,
             "confirm_scratch_not_cloud_synced_and_plaintext_cleanup",
             "confirm_separate_key_escrow_custody_and_recovery_access",
             "retain_trusted_receipt_separately_from_backup_medium",
-            "approve_manual_retention_pruning_without_automatic_deletion",
+            "approve_generation_pruning_policy_and_retention_counts",
             "choose_explicit_schedule_and_restore_drill_cadence",
             "complete_authenticated_drill_before_restore_consent",
         ]}

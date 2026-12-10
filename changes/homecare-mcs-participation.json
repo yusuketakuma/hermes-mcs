@@ -1,0 +1,20 @@
+{
+  "category": "added",
+  "title": "在宅患者のMCS未参加と投稿の偏りを患者画面に出す",
+  "summary": "患者台帳の開始画面に、利用中なのにMCSのグループと紐づいていない患者と、紐づいた患者ルームで直近30日の投稿の職種が1種類だけの患者を表示します。訪問予定のある未参加患者を先に並べ、取得未完了・直近の記録なし・職種不明・共用ルーム・閲覧範囲外の患者は偏りとは判定せず件数だけを示します。",
+  "upgrade": "常駐画面をこの版へ更新すると自動で表示されます。招待や外部送信は行われません。表示には投稿本文を使わず、閲覧範囲内の件数・職種・取得状態だけを読みます。resident modeではこの閲覧もアクセス記録に残ります。",
+  "details": [
+    "MCS未参加は、利用中の台帳患者のうち人が確認した紐づけがない患者です。自動で紐づけたり、氏名だけで参加していないと断定したりしません。",
+    "投稿の偏りは、患者本人のルームに紐づいた患者だけを対象にし、直近30日の削除されていない投稿に記録された職種が1種類だけの場合に表示します。施設の共用グループでは投稿を入居者ごとに分けられないため判定しません。",
+    "本文・投稿者名・外部連絡先はこの一覧に出しません。招待を依頼するかどうかは職員が画面外で判断します。"
+  ],
+  "refs": [
+    "#529",
+    "mcs/homecare/core/homecare_participation.py",
+    "mcs/homecare/core/homecare_api.py",
+    "mcs/ops/local_chat/local_chat_homecare.py",
+    "mcs/views/local_chat/homecare.js",
+    "tests/homecare/test_homecare_participation.py",
+    "tests/views/test_local_chat_homecare_activity.py"
+  ]
+}

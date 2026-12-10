@@ -8,6 +8,7 @@
     "診断結果はFileVaultやpmsetの生出力・設定値を共有用診断へ転記しません。"
   ],
   "refs": [
+    "#814",
     "mcs/ops/diagnostics/environment_diagnostics.py",
     "mcs/ops/setup/setup_doctor.py",
     "docs/guides/EASY_SETUP.md"

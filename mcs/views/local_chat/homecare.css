@@ -113,6 +113,8 @@ a.tel { color: var(--accent-ink); font-weight: 550; white-space: nowrap; }
 /* Inline forms (care team, MCS link, route) */
 .hc-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
 .hc-card-list { display: grid; gap: 8px; margin-top: 12px; }
+.hc-participation-section + .hc-participation-section { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--line); }
+.hc-participation-section h3 { margin: 0 0 4px; font-size: var(--fs); }
 .hc-card-list .text-button { padding-left: 0; text-align: left; overflow-wrap: anywhere; }
 .hc-card-list .card-actions { margin-top: 6px; }
 .hc-inline input { width: 160px; }

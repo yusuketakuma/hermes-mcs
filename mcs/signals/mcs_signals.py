@@ -47,7 +47,7 @@ from signal_detectors import (
     _rx_request_visibility, _pharmacist_inquiry, _adherence_concern,
     _discharge_notice, _inquiry_replied, _symptom_after_med, _comm_concentration,
     _rx_period_expiry, _rx_period_lapsed, _transition_reconciliation, _posting_silence,
-    concentration_threshold)
+    concentration_threshold, _profession_expansion)
 from signal_notices import _notify_opened
 from signal_store import (ARTIFACT_KIND, _insert, _signal_tier,
                           latest_signal_states, signal_message_ids)
@@ -184,14 +184,23 @@ def _resolution(db, old, now, th, sig_cfg):
                 age = (datetime.fromtimestamp(now, JST).date() - end).days
                 if age > (0 if stype == "rx_period_expiry" else th["rx_lapsed_days"]):
                     causes.append("evidence_aged_out")
+            if stype == "posting_silence" and not causes:
+                last_seen = ev.get("last_posted_at")
+                newest = db.execute(
+                    "SELECT MAX(posted_at_ts) FROM messages WHERE project_id=? "
+                    "AND posted_at_ts<=? AND body_state IS NOT 'deleted'",
+                    (pid, now)).fetchone()[0]
+                if (type(last_seen) in (int, float) and type(newest) in (int, float)
+                        and newest > last_seen):
+                    causes.append("new_post_observed")
             if stype == "comm_concentration" and not causes:
                 count = db.execute(
                     "SELECT COUNT(*) FROM messages WHERE project_id=? "
                     "AND posted_at_ts>=? AND posted_at_ts<? "
                     "AND body_state IS NOT 'deleted'",
                     (pid, now - th["conc_window_h"] * 3600, now)).fetchone()[0]
-                threshold, _baseline = concentration_threshold(db, pid, now, th)
-                if count < threshold:
+                threshold, _baseline, _median = concentration_threshold(db, pid, now, th)
+                if count < threshold and len(_profession_expansion(db, pid, now, th)) < 2:
                     causes.append("volume_below_threshold")
     except (sqlite3.Error, KeyError, TypeError, ValueError, OverflowError):
         # Measurement cannot veto the already-made lifecycle decision.

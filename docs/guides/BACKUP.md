@@ -179,7 +179,7 @@ CLI の `--policy` はアプリの `config.json` とは別の、明示した JSO
 | `key_custody_confirmed` | JSON の `true` | 端末外の鍵保管と回復責任を確認済みであること |
 | `allow_os_openssl` | JSON の `true` | 固定 OS OpenSSL の利用を承認済みであること |
 | `max_snapshots` | 1 以上の整数 | 保存数の容量上限。自動削除する保持数ではない |
-| `deletion` | `"manual"` | 削除は人が範囲を承認して実施 |
+| `deletion` | `"manual"` | 既定の削除方針。`ssd_prune` を明示しない限り、削除は人が範囲を承認して実施 |
 | `max_rpo_seconds` | 1 以上の整数 | bundle 作成時刻と最後の正常 run 時刻の鮮度上限 |
 | `max_snapshot_bytes` | 1 以上の整数 | 元DB・復号DB・添付本体に許可する最大サイズ。v3ではledger・homecare・添付本体を加えた平文合計 |
 
@@ -231,9 +231,9 @@ homecare台帳がある環境で固定ファイルを選ぶときは、同日の
 既存の `keygen` が対話端末へ一度だけ鍵を表示し、紙への控えと外部escrow訓練を案内する。
 鍵を生成しない場合は、後から下記のCLI手順を使える。
 
-対話setupはローカル媒体のpolicyだけを作り、クラウドのendpoint・bucket・認証情報変数名は設定しません。
-クラウド保存を使う場合は、施設の契約と承認を確認した本人が後述の `cloud` 項目をpolicy JSONへ明示し、
-`.env`（0600）へwrite専用・read専用の値を分けて登録します。
+対話setupで「ローカル媒体とクラウド」を選ぶと、クラウドのendpoint・bucket・国内region・URL形式・
+write専用/read専用の認証情報変数名・timeout・Object Lock条件もpolicyへ保存できます。認証情報の値そのものは
+setupに入力せず、policyにも保存しません。施設の契約と承認を確認した本人が、`.env`（0600）へwrite専用・read専用の値を分けて登録します。
 
 ### アプリ側の接続設定
 

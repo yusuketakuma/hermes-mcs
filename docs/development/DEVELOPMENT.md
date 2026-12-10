@@ -1033,8 +1033,10 @@ $PY mcs/views/mcs_view.py signals --project 123
   ではなく介入検討の提示）、`discharge_notice`（薬変更共起のない退院・
   転院の言及 — 共起ありは transition_reconciliation が担当）、
   `symptom_after_med_change`（同一投稿内の薬変更言及＋新規/継続症状 —
-  因果は人が原記録で判断）、`comm_concentration`（直近72hの記録集中）、
-  `rx_period_expiry`（期間表現の終了間近）、`rx_period_lapsed`
+  因果は人が原記録で判断）、`comm_concentration`（直近72hの記録集中、
+  または平常の記録になかった職種2種類以上の出現）、
+  `posting_silence`（取得完了済みの患者で平常の投稿間隔を超える記録なし。未取得・
+  取得失敗とは区別）、`rx_period_expiry`（期間表現の終了間近）、`rx_period_lapsed`
   （期間表現の終了後に新しい期間表現の記録がない — 内服切れの
   可能性。終了後 `rx_lapsed_days` 日まで）、`transition_reconciliation`
   （extract_llm の型付き discharge/transfer イベント±14日の薬変更言及の

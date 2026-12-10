@@ -275,11 +275,11 @@ F-2のルール緊急度問題は1.0.13で是正予定。#17と#19（残件、�
 **目的**: 薬局管理者向けに、夜間休日の連絡量・投稿偏り・依頼滞留を週次 / 月次で出力する。数値には必ず「取得未完了範囲」を併記する。個人別集計・個人評価は出さない。
 
 **現状**
-- 既存 stat（すべて snapshot 読取専用・ID のみ・分母付き `_ratio`: :40-44）: `workload`（:282-313）は曜日 × 時間帯（weekday_day = 平日 08-18 JST、weekday_night、weekend で、祝日は未考慮）。`doc_burden`（:316-344）は送信者集中 top1 / 5 / 10 と HHI（送信者 ID は出力しない）。`professions`（:264-279）、`patient_activity`（:233-261）、`open_loop_aging`（:584-640）。
-- **`comm_concentration` は stat ではなく signal**（`mcs_signals.py:343-361`）。REGISTRY は 16 stat でそれを含まない（`mcs_stats.py:710-746`）。
-- `workload` / `doc_burden` / `professions` はどの PRESETS にも入らず（:748-754）、allowlist にもない。【実行確認】REGISTRY − `_STATS` = professions, workload, doc_burden, canonical_facts, card_parts。preset に入れると brain_export が失敗する（`export_schema.py:172`）。
+- 既存 stat（すべて snapshot 読取専用・ID のみ・分母付き `_ratio`: :40-44）: `workload`（`mcs/views/mcs_stats.py` の `st_workload`）は曜日 × 時間帯（weekday_day = 平日 08-18 JST、weekday_night、weekend で、祝日は未考慮）。`doc_burden`（`st_doc_burden`）は送信者集中 top1 / 5 / 10 と HHI（送信者 ID は出力しない）。`professions`（`st_professions`）、`patient_activity`（`st_patient_activity`）、`open_loop_aging`（`st_open_loop_aging`）。
+- **`comm_concentration` は stat ではなく signal**（`mcs/signals/signal_detectors.py` の `_comm_concentration`）。REGISTRY はこれを含まない（`mcs/views/mcs_stats.py` の `REGISTRY`）。
+- `workload` / `doc_burden` / `professions` はどの PRESETS にも入らず（`PRESETS`）、allowlist にもない。【実行確認】REGISTRY − `_STATS` = professions, workload, doc_burden, canonical_facts, card_parts。preset に入れると brain_export が失敗する（`export_schema.py:172`）。
 - 定期実行: repo のスケジューラに stat / brain_export ジョブはない（`mcs_setup.py:1473-1480` の `CRON_JOBS` は 6 件、`deployment/launchagents/README.md:5-19`）。「定期出力」は新規。前例は `brain_export.py`（Markdown + jsonl、保持 62 日）。
-- 取得未完了の集約はない: `read_model._coverage`（`read_model.py:273-303`）は抽出状態と添付だけ。`mcs_view status`（`mcs_view.py:175-235`）は room 単位で `gapless_verified:false`、`exact_missing_ranges:null`。`st_data_quality`（`mcs_stats.py:128-191`）は fetched / parsed / timed の 3 段だけ。範囲別の集約はない。
+- 取得未完了の集約はない: `read_model._coverage`（`read_model.py:273-303`）は抽出状態と添付だけ。`mcs_view status`（`mcs_view.py:175-235`）は room 単位で `gapless_verified:false`、`exact_missing_ranges:null`。`st_data_quality`（`mcs/views/mcs_stats.py` の `st_data_quality`）は fetched / parsed / timed の 3 段だけ。範囲別の集約はない。
 - 旧 ROADMAP の訂正: (1) `comm_concentration` は stat でなく signal（旧 v2 #27 の記述の引継ぎ）。(2) 「既存統計の定期出力」ではなく、定期出力の仕組みごと新規。(3) 取得未完了の集約 stat がない。
 
 **設計方針**

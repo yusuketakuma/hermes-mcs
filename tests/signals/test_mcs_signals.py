@@ -210,7 +210,7 @@ def test_comm_concentration_resolves_when_only_deleted_posts_cross_threshold(led
 
 
 def test_comm_concentration_compares_the_patient_baseline(led):
-    # 3 posts/day over the preceding 28 days makes the same-length baseline about
+    # 3 posts/day over the preceding 60 days makes each same-length baseline window
     # 9 posts per 72h; 10 current posts are above the fixed floor but not 3x baseline.
     mid = 1000
     for day in range(signal_policy.CONC_BASELINE_DAYS):
@@ -226,18 +226,61 @@ def test_comm_concentration_compares_the_patient_baseline(led):
     assert _ev(led)["open"] == 1
     sig = mcs_signals.current_open(led.db)["items"][0]
     assert sig["context"]["baseline_posts"] == signal_policy.CONC_BASELINE_DAYS * 3
+    assert sig["context"]["baseline_window_median"] == 9
     assert sig["context"]["threshold"] > signal_policy.CONC_MIN_POSTS
+    assert "いつもは9件前後" in sig["note"]
+
+
+def test_comm_concentration_opens_when_two_professions_newly_enter_below_the_volume_floor(led):
+    mid = 5000
+    for days in (60, 50, 40, 30, 20, 10):
+        _msg(led.db, mid, ts=NOW - days * DAY, chash=f"mixbase{mid}", prof="看護師")
+        mid += 1
+    _msg(led.db, mid, ts=NOW - 3600, chash="mixnew1", prof="医師")
+    _msg(led.db, mid + 1, ts=NOW - 3500, chash="mixnew2", prof="薬剤師")
+    led.ensure_patient(2)
+    _msg(led.db, mid + 2, pid=2, ts=NOW - 30 * DAY, chash="mixbase2", prof="看護師")
+    _msg(led.db, mid + 3, pid=2, ts=NOW - 3600, chash="mixone1", prof="医師")
+    _msg(led.db, mid + 4, pid=2, ts=NOW - 3500, chash="mixone2", prof="医師")
+
+    assert _ev(led)["open"] == 1
+    sig = mcs_signals.current_open(led.db)["items"][0]
+    assert sig["type"] == "comm_concentration" and sig["project_id"] == 1
+    assert sig["context"]["posts"] == 2 and sig["context"]["posts"] < signal_policy.CONC_MIN_POSTS
+    assert sig["context"]["new_professions"] == ["医師", "薬剤師"]
+    assert sig["context"]["reasons"] == ["profession_expansion"]
+    assert "医師・薬剤師" in sig["note"]
+
+
+
+@pytest.mark.parametrize("gap", ["job", "partial_body", "reply_gap"])
+def test_posting_silence_excludes_recorded_acquisition_gaps(led, gap):
+    mid = 4000
+    for days in (60, 53, 46, 39, 32, 25):
+        _msg(led.db, mid, ts=NOW - int(days * DAY), chash=f"gap{mid}")
+        mid += 1
+    led.db.execute("UPDATE patients SET fetch_state='complete',history_floor=-1 WHERE project_id=1")
+    if gap == "job":
+        led.db.execute("INSERT INTO fetch_jobs(kind,project_id,message_id,state,attempts,next_try,created_at,updated_at) "
+                       "VALUES('history',1,0,'pending',0,?,?,?)", (NOW, NOW, NOW))
+    elif gap == "partial_body":
+        led.db.execute("UPDATE messages SET body_state='partial' WHERE message_id=4000")
+    else:
+        led.db.execute("UPDATE messages SET reply_count=1 WHERE message_id=4000")
+
+    assert _ev(led)["open"] == 0
+
 
 
 def test_posting_silence_requires_observed_zero_not_failed_fetch(led):
     mid = 3000
-    for days in (29, 22, 15, 14.1):
+    for days in (60, 53, 46, 39, 32, 25):
         _msg(led.db, mid, ts=NOW - int(days * DAY), chash=f"silence{mid}")
         mid += 1
     led.db.execute("UPDATE patients SET fetch_state='complete',history_floor=-1 WHERE project_id=1")
     led.ensure_patient(2)
     led.db.execute("UPDATE patients SET fetch_state='incomplete' WHERE project_id=2")
-    for days in (29, 22, 15, 14.1):
+    for days in (60, 53, 46, 39, 32, 25):
         _msg(led.db, mid, pid=2, ts=NOW - int(days * DAY), chash=f"silence{mid}")
         mid += 1
     led.db.execute("UPDATE patients SET history_floor=NULL WHERE project_id=1")
@@ -247,8 +290,28 @@ def test_posting_silence_requires_observed_zero_not_failed_fetch(led):
     sig = mcs_signals.current_open(led.db)["items"][0]
     assert sig["type"] == "posting_silence" and sig["project_id"] == 1
     assert sig["context"]["observed_zero"] is True and sig["context"]["fetch_state"] == "complete"
-    assert sig["context"]["baseline_posts"] == 4  # the silent days are not part of the ordinary rhythm
+    assert sig["context"]["baseline_posts"] == 6  # the silent days are not part of the ordinary rhythm
+    assert sig["context"]["ordinary_gap_days"] == 7 and sig["context"]["needed_days"] == 21
+    assert "直近の投稿の記録が25日ありません（いつもは7日ごと）" in sig["note"]
     assert "取得完了済み" in sig["note"]
+    from notify_signal_text import SIGNAL_TYPE_LABEL
+    assert SIGNAL_TYPE_LABEL["posting_silence"] == "投稿の途絶え"
+
+    key = "posting_silence:1:current"
+    _msg(led.db, mid, ts=NOW - 3600, chash="silence-new-post")
+    assert _ev(led)["resolved"] == 1
+    row = signal_store.latest_signal_states(led.db)[key]
+    assert row["state"] == "resolved" and row["resolution"]["cause"] == "new_post_observed"
+
+
+def test_every_detector_type_is_registered_for_notification_display_and_export(led):
+    import export_schema
+    from notify_signal_text import SIGNAL_TYPE_LABEL
+
+    detector_types = {name for name, _detector in mcs_signals.DETECTORS}
+    assert detector_types == set(signal_store.SIGNAL_TIERS)
+    assert detector_types == set(SIGNAL_TYPE_LABEL)
+    assert detector_types == set(export_schema.SIGNAL_TYPES)
 
 
 def test_comm_concentration_key_and_policy_backcompat(led):

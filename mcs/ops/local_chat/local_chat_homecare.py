@@ -35,6 +35,39 @@ def mcs_patients(snapshot, allowed):
         view.close()
 
 
+def mcs_activity(snapshot, allowed):
+    """Metadata-only recent posting activity of each in-scope MCS room, never post bodies."""
+    view = View(snapshot)
+    try:
+        since = view.meta["generated_at"] - 30 * 86400
+        rows = view.db.execute(
+            "SELECT project_id,patient_name,project_type,fetch_state,history_floor FROM patients ORDER BY project_id").fetchall()
+        visible = [dict(row) for row in rows if allowed is None or row["project_id"] in allowed]
+        projects = {row["project_id"] for row in visible}
+        activity = {row["project_id"]: {**row, "posts": 0, "professions": [], "window_days": 30}
+                    for row in visible}
+        counts = {row["project_id"]: row["posts"] for row in view.db.execute(
+            "SELECT project_id,COUNT(*) AS posts FROM messages WHERE posted_at_ts>=? AND posted_at_ts<? "
+            "AND body_state IS NOT 'deleted' GROUP BY project_id",
+            (since, view.meta["generated_at"]))}
+        professions = {}
+        for row in view.db.execute(
+                "SELECT project_id,profession FROM messages WHERE posted_at_ts>=? AND posted_at_ts<? "
+                "AND body_state IS NOT 'deleted' GROUP BY project_id,profession",
+                (since, view.meta["generated_at"])):
+            if row["project_id"] not in projects:
+                continue
+            profession = " ".join(str(row["profession"] or "").split())
+            if profession:
+                professions.setdefault(row["project_id"], set()).add(profession)
+        for project_id, row in activity.items():
+            row["posts"] = counts.get(project_id, 0)
+            row["professions"] = sorted(professions.get(project_id, ()))
+        return list(activity.values())
+    finally:
+        view.close()
+
+
 def identity_candidates(snapshot):
     """Observed external staff ids the administrator may copy into a verified identity."""
     view = View(snapshot)
@@ -130,6 +163,9 @@ def mcs_subject(method, route, query, body, result):
     if method == "GET" and route == "patients":
         ids = list(dict.fromkeys(_ids(result.get("items"))))
         return (None, ids) if ids else None
+    if method == "GET" and route == "participation":
+        ids = [project for project in result.get("projects") or () if _homecare_id(project) is not None]
+        return (None, ids) if ids else None
     if method == "GET" and route in ("patient", "sheet"):
         # A linked room outside the current MCS scope carries no name, but the link itself
         # still tells the reader which MCS room belongs to this patient.
@@ -185,7 +221,8 @@ def answer(server, method, route, query=None, body=None, *, actor=None):
             return homecare_api.read(db, route, params, registry=registry,
                                      mcs_patients=lambda: mcs_patients(server.snapshot, server.allowed),
                                      identity_candidates=lambda: identity_candidates_for(db, server.snapshot, actor),
-                                     followup_items=items)
+                                     followup_items=items,
+                                     mcs_activity=lambda: mcs_activity(server.snapshot, server.allowed))
         return homecare_api.write(db, route, body, registry=registry, allowed=server.allowed,
                                   mcs_patients=lambda: mcs_patients(server.snapshot, server.allowed),
                                   route_settings=server.route_settings, followup_items=items)

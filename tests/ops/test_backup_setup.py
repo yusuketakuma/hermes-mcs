@@ -55,11 +55,56 @@ def test_first_run_custody_question_is_a_responsibility_not_a_completed_copy(tmp
     assert "保管方法" in custody and "控えた" not in custody
 
 
-def test_cloud_destination_is_unavailable_and_writes_nothing(tmp_path):
+def _cloud_values():
+    return [
+        "https://s3.ap-northeast-1.amazonaws.com", "synthetic-backup-bucket",
+        "ap-northeast-1", "jp", "path",
+        "SYNTHETIC_WRITE_ACCESS_KEY", "SYNTHETIC_WRITE_SECRET_KEY",
+        "SYNTHETIC_READ_ACCESS_KEY", "SYNTHETIC_READ_SECRET_KEY",
+        "10", "はい", "3024000",
+    ]
+
+
+def test_cloud_destination_adds_policy_metadata_without_credential_values(tmp_path):
+    values, policy_path, *_ = _answers(tmp_path)
+    values = list(values)
+    values[0] = "2"
+    values.extend(_cloud_values())
     printed = []
-    assert backup_setup.collect_backup_plan(prompt=lambda _label: "2", printout=printed.append) is None
-    assert any("#809" in line for line in printed)
-    assert list(tmp_path.iterdir()) == []
+    answers = iter(values)
+    plan = backup_setup.collect_backup_plan(prompt=lambda _label: next(answers), printout=printed.append)
+    policy = backup_setup.write_backup_policy(plan)
+    assert policy.cloud is not None
+    assert policy.cloud.endpoint == "https://s3.ap-northeast-1.amazonaws.com"
+    assert policy.cloud.write_access_key_env == "SYNTHETIC_WRITE_ACCESS_KEY"
+    document = json.loads(policy_path.read_text())
+    assert document["cloud"]["require_object_lock"] is True
+    assert "SECRET_VALUE" not in policy_path.read_text()
+    assert any("認証情報の値はsetupに入力せず" in line for line in printed)
+
+
+def test_cloud_endpoint_and_credential_names_are_owner_validated(tmp_path):
+    values, policy_path, *_ = _answers(tmp_path)
+    values = list(values)
+    values[0] = "2"
+    cloud = _cloud_values()
+    cloud[0] = "http://cloud.example"
+    values.extend(cloud)
+    answers = iter(values)
+    with pytest.raises(backup_setup.BackupSetupError, match="HTTPS"):
+        backup_setup.collect_backup_plan(prompt=lambda _label: next(answers), printout=lambda *_args: None)
+    assert not policy_path.exists()
+
+    values, policy_path, *_ = _answers(tmp_path)
+    values = list(values)
+    values[0] = "2"
+    cloud = _cloud_values()
+    cloud[7] = cloud[5]
+    values.extend(cloud)
+    answers = iter(values)
+    with pytest.raises(backup_setup.BackupSetupError, match="4つの変数名"):
+        backup_setup.collect_backup_plan(prompt=lambda _label: next(answers), printout=lambda *_args: None)
+    assert not policy_path.exists()
 
 
 def test_wrong_permissions_symlink_and_pin_mismatch_do_not_save_policy(tmp_path):
