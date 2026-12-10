@@ -405,7 +405,8 @@ def _provider_rollback_preflight(target: str | object) -> bool | None:
                 and (not _split_target_source_matches(target, allow_reviewed_rollback=True)
                      or first.get("layout") == "single" and _git([
                          "grep", "-q", "-E", "-e", "^SINGLE_FILE_AUTHORITY_VERSION = 3$",
-                         target, "--", "mcs/core/provider_settings.py"]).returncode != 0)):
+                         target, "--", "mcs/core/provider_settings.py",
+                         "mcs/core/provider_settings_model.py"]).returncode != 0)):
             extras = _split_source_extras() if first["mode"] == "split" else []
             # Name what the operator must move; the hold itself is unchanged.
             raise ProviderRollbackUnverified("provider_rollback_target_unverified" + (

@@ -23,6 +23,10 @@ _REQUIRED = (
     'mcs/core/mcs_util.py', 'mcs/core/provider_settings.py', 'mcs/core/mcs_config.py',
     'mcs/core/safe_io.py', 'mcs/llm/cloud_policy.py', 'mcs/semantic/semantic_jev.py',
 )
+_SPLIT_MODULES = (
+    'mcs/core/provider_settings_files.py', 'mcs/core/provider_settings_model.py',
+    'mcs/core/provider_settings_read.py', 'mcs/core/provider_settings_write.py',
+)
 
 
 def _git(repo, *args):
@@ -282,6 +286,22 @@ def _run_child(fixture, case, *, locked=True):
             os.close(fd)
 
 
+def _split_candidate(fixture):
+    repo = fixture['repo']
+    (repo / 'mcs/core/provider_settings.py').write_text('# synthetic split facade\n')
+    for name in _SPLIT_MODULES:
+        (repo / name).write_text('# synthetic split source\n')
+    (repo / 'mcs/core/provider_settings_model.py').write_text('SINGLE_FILE_AUTHORITY_VERSION = 3\n')
+    _git(repo, 'add', '.')
+    _git(repo, 'commit', '-qm', 'synthetic split candidate')
+    target = _git(repo, 'rev-parse', 'HEAD')
+    fixture['target'] = target
+    path = fixture['data'] / 'update_state.json'
+    value = json.loads(path.read_text())
+    value['applying']['sha'] = target
+    update_journal.save_state(path, value)
+
+
 def test_legacy_entry_migrates_before_services_with_real_inherited_locks(legacy_entry):
     outcome = _run_child(legacy_entry, 'success')
     assert outcome['result'] == 0
@@ -291,6 +311,13 @@ def test_legacy_entry_migrates_before_services_with_real_inherited_locks(legacy_
     assert common['synthetic_unknown'] == legacy_entry['config']['synthetic_unknown']
     assert (runtime / '.env').read_text() == 'SYNTHETIC_CREDENTIAL=do-not-output\n'
     assert (runtime / 'data/.provider-settings-authority.json').is_file()
+
+
+def test_legacy_entry_migrates_with_split_reader_layout(legacy_entry):
+    _split_candidate(legacy_entry)
+    outcome = _run_child(legacy_entry, 'success')
+    assert outcome['result'] == 0
+    assert (legacy_entry['data'] / '.provider-settings-authority.json').is_file()
 
 
 @pytest.mark.parametrize('case', ['missing_fd', 'wrong_fd', 'same_fd', 'unlocked',
