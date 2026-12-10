@@ -18,22 +18,22 @@
 <text x="1050" y="172" font-size="15" fill="#66716f" text-anchor="end">架空の表示例</text>
 <text x="28" y="715" font-size="16" fill="#66716f">説明用の画面イメージ。実際の配置はSlackのバージョン・設定で異なります。</text>
 <text x="28" y="740" font-size="15" fill="#087f5b">実データ不使用 / 画像内の操作はできません</text>
-<rect x="192" y="225" width="420" height="180" rx="12" fill="#fff" stroke="#dce2dd"/>
+<rect x="192" y="225" width="420" height="210" rx="12" fill="#fff" stroke="#dce2dd"/>
 <text x="210" y="259" font-size="19" fill="#202124" font-weight="bold">患者の記録まとめ</text>
 <text x="210" y="293" font-size="17" fill="#202124" font-weight="bold">👤 背景</text>
 <text x="238" y="316" font-size="15" fill="#66716f">病名・ADL・生活環境</text>
-<text x="210" y="335" font-size="17" fill="#202124" font-weight="bold">📈 前回からの変化</text>
-<text x="238" y="358" font-size="15" fill="#66716f">新しい記録と変更箇所</text>
-<text x="210" y="377" font-size="17" fill="#202124" font-weight="bold">🔎 原資料を検索</text>
-<text x="238" y="400" font-size="15" fill="#66716f">投稿・添付OCRへ戻る</text>
-<rect x="650" y="225" width="360" height="180" rx="12" fill="#fff" stroke="#dce2dd"/>
+<text x="210" y="345" font-size="17" fill="#202124" font-weight="bold">📈 前回からの変化</text>
+<text x="238" y="368" font-size="15" fill="#66716f">新しい記録と変更箇所</text>
+<text x="210" y="397" font-size="17" fill="#202124" font-weight="bold">🔎 原資料を検索</text>
+<text x="238" y="420" font-size="15" fill="#66716f">投稿・添付OCRへ戻る</text>
+<rect x="650" y="225" width="360" height="210" rx="12" fill="#fff" stroke="#dce2dd"/>
 <text x="668" y="259" font-size="19" fill="#202124" font-weight="bold">進捗と範囲</text>
-<text x="668" y="293" font-size="17" fill="#202124" font-weight="bold">👤 文脈 73%</text>
+<text x="668" y="293" font-size="17" fill="#202124" font-weight="bold">👤 73%</text>
 <text x="696" y="316" font-size="15" fill="#66716f">処理は未完成でも確認済みの範囲を表示</text>
-<text x="668" y="335" font-size="17" fill="#202124" font-weight="bold">・ 未取得あり</text>
-<text x="696" y="358" font-size="15" fill="#66716f">読めない範囲は残して表示</text>
-<text x="668" y="377" font-size="17" fill="#202124" font-weight="bold">🧾 既存の要約</text>
-<text x="696" y="400" font-size="15" fill="#66716f">🧾から詳細へ進む</text>
+<text x="668" y="345" font-size="17" fill="#202124" font-weight="bold">・ 未取得あり</text>
+<text x="696" y="368" font-size="15" fill="#66716f">読めない範囲は残して表示</text>
+<text x="668" y="397" font-size="17" fill="#202124" font-weight="bold">🧾 既存の要約</text>
+<text x="696" y="420" font-size="15" fill="#66716f">🧾から詳細へ進む</text>
 <rect x="192" y="470" width="230" height="42" rx="8" fill="#fff" stroke="#9fd7c7"/>
 <text x="307" y="497" font-size="15" fill="#087f5b" text-anchor="middle">患者さんの全体像</text>
 <rect x="442" y="470" width="230" height="42" rx="8" fill="#fff" stroke="#dce2dd"/>
