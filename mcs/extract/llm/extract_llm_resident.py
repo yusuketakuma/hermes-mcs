@@ -234,6 +234,7 @@ class _ContextScanShare:
         if self.scanning_since is not None and now > self.scanning_since:
             self.periods.append((self.scanning_since, now))
         self.scanning_since = None
+        self._prune(now)
 
     def _prune(self, now: float):
         cutoff = now - self.window_s

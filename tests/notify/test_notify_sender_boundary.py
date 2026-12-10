@@ -101,6 +101,22 @@ def test_unknown_json_option_retries_once_without_json(monkeypatch):
     assert len(calls)==2 and '--json' not in calls[1]
 
 
+def test_unknown_json_retry_budget_stays_deferral(monkeypatch):
+    calls = []
+    clock = [100.0]
+    monkeypatch.setattr(notify_sender.time, "monotonic", lambda: clock[0])
+
+    def child(argv, **kwargs):
+        calls.append(argv)
+        clock[0] = 100.2
+        return SimpleNamespace(returncode=2, stdout='', stderr='usage: x\nerror: unrecognized arguments: --json')
+
+    monkeypatch.setattr(notify_sender.subprocess, 'run', child)
+    with pytest.raises(notify_sender.SendBudget):
+        notify_sender.send(['hermes', 'send', '--json'], 'synthetic', deadline=130)
+    assert len(calls) == 1
+
+
 def test_other_usage_errors_do_not_retry(monkeypatch):
     calls=[]
     def child(argv, **kwargs):
