@@ -30,7 +30,7 @@ def _elapsed_label(start, now):
     return f"{days}日" + (f"{hours % 24}時間" if hours % 24 else "")
 
 
-def render_parts(checked, db=None, cfg=None):
+def render_parts(checked, db=None, cfg=None, now=None):
     """検証済み候補を、見出し → 対象 → 理由の引用 → 発信者・時点 → 注記の順で表示する。
 
     患者名と投稿日時は1回だけ出し、理由（原文引用）を発信者より先に置く。"""
@@ -67,7 +67,7 @@ def render_parts(checked, db=None, cfg=None):
                 break
     if not seen:
         parts["containers"].append({"type": "text", "text": "依頼理由の引用は未取得" if request_notice else "緊急理由の引用は未取得"})
-    elapsed = _elapsed_label(checked.get("base_updated_at", checked.get("observed_at")), time.time())
+    elapsed = _elapsed_label(checked.get("base_updated_at", checked.get("observed_at")), time.time() if now is None else now)
     parts["containers"].append({"type": "text", "text": f"経過: {elapsed}"})
     parts["containers"].append({"type": "text", "text": "状態: 再確認候補"})
     sender = (notify_card_identity.inline_text(message["sender_name"], 24) if message else "") or "発信者未取得"
