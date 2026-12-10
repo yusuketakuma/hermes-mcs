@@ -219,16 +219,20 @@ def test_local_fallback_does_not_skip_a_preexisting_negative_quality_result(runt
     assert led.db.execute('SELECT 1 FROM artifacts WHERE artifact_id=?', (failure_id,)).fetchone()
 
 
-def test_unrelated_quality_failure_does_not_block_local_fallback(runtime, cloud):
+def test_unrelated_quality_failure_does_not_block_local_fallback(runtime, cloud, monkeypatch):
+    import semantic_jev
     from inference_version import CURRENT_VERSION, VERSION_KEY
 
-    led, _, _ = runtime
+    led, _, local_calls = runtime
     seed(led, body="見出しのない完全合成の居住記録。")
     led.artifact_add(patient_context_refresh_state.QUALITY_FAIL, '{}', project_id=1,
         meta={VERSION_KEY: CURRENT_VERSION, 'input_key': '1' * 64, 'candidate_key': '2' * 64,
               'failure_key': '3' * 64, 'audit_key': '4' * 64})
     cloud[2][0] = True
+    monkeypatch.setattr(semantic_jev, 'api_key', lambda *_: None)
     drain(runtime)
+    assert led.artifacts(patient_context_refresh_state.QUALITY_SKIP, project_id=1)
+    assert local_calls
     assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
 
 
