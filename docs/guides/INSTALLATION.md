@@ -574,6 +574,7 @@ Hermes cron、手動crontab、旧抽出LaunchAgentを同時に登録しないで
 | `notify.operator` | str | なし | 運用者の Discord ユーザーID |
 | `notify.card_thread` | bool | `true`（ウィザード既定。キー未設定のconfigではオフ） | 患者スレッドごとにカードのコンパニオンスレッドを立て本文・添付を配送。Slackの投稿カードはこの設定にかかわらず元投稿のスレッドを使用 |
 | `notify.reply_cards` | bool | `true`（版の既定に従う） | Discordで後から届いた返信を1件ずつ別のカードにする。`notify.card_thread=true` のときだけ働く。Slackは設定にかかわらず返信カード、LINE WORKSは対象外 |
+| `notify.card_local_link` | bool | `false` | 1件だけを示すカードに、tailnet公開した常駐画面で開くリンクを付ける。リンクは対応待ちの識別子だけを持ち、患者名・患者ID・部屋ID・投稿IDを含まない |
 | `notify.card_thread_archive_min` | int | `10080` | 設定キーのみ（自動アーカイブは未実装） |
 | `notify.preview_privacy` | `full` / `initial` / `minimal` | `full` | ロック画面などの通知プレビューに出す患者情報。`initial` は氏名を伏せ字にして発信者を省き、`minimal` は「MCS: 新しい投稿」だけ。Discordのスレッド名・LINE WORKSの通知文も同じ扱い（`minimal` のスレッド名は見分けのため `💬 project <番号> — 月-日` を残す）。患者ごとのカード本文は変わらない。まとめ配信の文面はこの設定に従い、`initial` は氏名を1文字目だけにして居室番号を省き、`minimal` は氏名・施設の情報・要約を出さない |
 | `notify.route_epoch` | int | `1` | 配送先を変えたとき +1 する番号 |

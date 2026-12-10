@@ -28,6 +28,8 @@
     "mcs/views/local_chat_view.py",
     "mcs/core/mcs_config.py",
     "adapters/slack/presentation.py",
+    "docs/guides/LOCAL_CHAT.md",
+    "docs/guides/INSTALLATION.md",
     "tests/views/test_patient_directory.py",
     "tests/views/test_local_chat.py",
     "tests/notify/test_notify_card_footer.py",
