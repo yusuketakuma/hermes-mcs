@@ -9,11 +9,13 @@ from datetime import datetime
 import attachment_ocr_ack
 import followup_queue
 import homecare_links
+import homecare_rounds
 import homecare_visits
 import mcs_queries
 import notify_homecare
 import self_identity
 import signal_store
+from message_observations import get_message_metadata
 from addressee import own_target_words, target_text_matches
 from medication_queries import CHANGE_ACTIONS, med_capability_evidence, med_is_patient_current
 
@@ -93,18 +95,30 @@ def _visit_rows(day):
     def query(hc):
         links = homecare_links.current_rows(hc)
         by_patient = {row["patient_id"]: row for row in links}
-        rows = []
-        for visit in homecare_visits.for_day(hc, day):
-            if visit.get("status") != "planned":
-                continue
+        rows, seen = [], set()
+
+        def add(visit):
+            key = visit.get("visit_id") or (visit.get("patient_id"), visit.get("start_time"), visit.get("kind"))
+            if key in seen or visit.get("status") != "planned":
+                return
             link = by_patient.get(visit["patient_id"])
             if link is None:
-                continue
+                return
+            seen.add(key)
             rows.append({"project_id": link["project_id"],
                          "visit_time": visit.get("start_time") or "時刻未定",
                          "place_kind": link.get("kind") or "patient_room",
                          "absence_kind": visit.get("absence_kind"),
                          "patient_id": visit["patient_id"]})
+
+        for round_ in homecare_rounds.for_day(hc, day):
+            if round_.get("status") != "planned":
+                continue
+            for visit in round_.get("visits") or []:
+                add(visit)
+        for visit in homecare_visits.for_day(hc, day):
+            add(visit)
+        rows.sort(key=lambda row: (row["visit_time"] == "時刻未定", row["visit_time"]))
         return rows
     return notify_homecare.read_with_state(query, [])
 
@@ -171,6 +185,7 @@ def snapshot(db, cfg, since: float, until: float, *, ok=None, latest=None,
                  for key in metrics if type(previous_metrics.get(key)) is int
                  and metrics[key] != previous_metrics[key]}
     clinical, clinical_pids = _clinical_counts(db, cfg, since, until, ok)
+    archived = {row[0] for row in db.execute("SELECT project_id FROM patients WHERE is_archived=1")}
     flags_by_pid = {}
     for pid in late:
         flags_by_pid.setdefault(pid, set()).add("late_task")
@@ -183,6 +198,8 @@ def snapshot(db, cfg, since: float, until: float, *, ok=None, latest=None,
     visit_items = []
     for row in visits:
         pid = row["project_id"]
+        if not ok(pid) or pid in archived:
+            continue
         flags = set(flags_by_pid.get(pid, set()))
         if row.get("absence_kind"):
             flags.add("absence")
@@ -191,8 +208,13 @@ def snapshot(db, cfg, since: float, until: float, *, ok=None, latest=None,
                       "urgent": sum(1 for p, _m, _u in urgent if p == pid),
                       "recent": sum(1 for r in rows if r["project_id"] == pid)}
             visit_items.append({**row, "flags": sorted(flags), "counts": counts})
+    stamp_states = [get_message_metadata(db, row["message_id"])["reactions_status"]
+                        for row in rows if row["project_id"] not in archived]
+    stamp_unfetched = stamp_states.count("not_fetched")
+    stamp_invalid = stamp_states.count("invalid")
     quiet_health = not any((gaps["partial_bodies"], gaps["reply_gaps"], held,
-                            ocr["unacknowledged_failed"])) and ocr["state"] == "ok"
+                            ocr["unacknowledged_failed"], stamp_unfetched, stamp_invalid)) \
+        and ocr["state"] == "ok"
     quiet_action = not any((late, due, stale_count, urgent, addressed["rows"], rx_today))
     periodic_on = isinstance((cfg or {}).get("periodic_summary"), dict) \
         and (cfg or {}).get("periodic_summary", {}).get("enabled") is True
@@ -203,7 +225,8 @@ def snapshot(db, cfg, since: float, until: float, *, ok=None, latest=None,
             "today_visits": {"state": visit_state, "items": visit_items},
             "action": {"late_tasks": late, "due_tasks": due, "stale_alerts": stale_count,
                        "urgent_posts": urgent, "addressed_unanswered": addressed["rows"]},
-            "health": {"gaps": gaps, "held_outbox": held, "ocr": ocr},
+            "health": {"gaps": gaps, "held_outbox": held, "ocr": ocr,
+                       "stamps": {"unfetched": stamp_unfetched, "invalid": stamp_invalid}},
             "periodic_bridge": {"enabled": periodic_on, "counts": clinical,
                                 "total_listed": sum(clinical.values())},
             "metrics": metrics, "delta": delta or None,

@@ -449,7 +449,7 @@ def build(db, cfg, since: float, until: float, flt=None, *,
             f"{labels[key]} {delta[key]:+d}" for key in labels if key in delta)
     bridge = snapshot_data.get("periodic_bridge") or {}
     s_cfg = settings(cfg) or {}
-    compact = s_cfg.get("compact_with_periodic", True) is True and bridge.get("enabled") is True
+    compact = not private and s_cfg.get("compact_with_periodic", True) is True and bridge.get("enabled") is True
     if compact and bridge.get("total_listed"):
         labels = {"med_change": "🔄 処方変更", "adherence": "📋 服薬", "pharmacy": "💊 薬局",
                   "own": "🏠 自事業所", "admission": "🏥 入院", "discharge": "🚪 退院・転院",

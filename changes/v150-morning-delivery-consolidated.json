@@ -2,7 +2,7 @@
   "category": "changed",
   "title": "朝の配信を1通のブリーフへ統合",
   "summary": "日次サマリーを2段構成の朝ブリーフへ刷新し、まとめ配信が有効な環境では朝の1通に要対応と本日訪問の注意を同梱します。重複整理・単独日次サマリーの抑止・静かな朝の省略は既定で有効です。設定画面と診断で配信形態と無効化方法を示します。",
-  "upgrade": "追加操作は不要です。日次サマリーとまとめ配信の重複を残す場合はdaily_digest.compact_with_periodic=false、静かな朝も送る場合はdaily_digest.skip_when_quiet=false、朝スロットへ要対応を載せない場合はperiodic_summary.morning_brief=false、両方を送る場合はperiodic_summary.morning_brief_suppress_digest=falseを設定してください。",
+  "upgrade": "Hermes gatewayとworker、standaloneの常駐処理の再起動で適用され、朝の合流・単独の日次サマリーの抑止・静かな朝の省略は更新直後から既定で有効です。日次サマリーとまとめ配信の重複を残す場合はdaily_digest.compact_with_periodic=false、静かな朝も送る場合はdaily_digest.skip_when_quiet=false、朝スロットへ要対応を載せない場合はperiodic_summary.morning_brief=false、両方を送る場合はperiodic_summary.morning_brief_suppress_digest=falseを設定してください。",
   "details": [
     "朝のまとめ配信と通知行がDBへ保存できた日だけ単独の日次サマリーを抑止し、まとめ配信の失敗・無効・専用宛先の未設定時は日次サマリーへ戻ります。",
     "要対応も新着もない完全に静かな朝は送信せず、日次サマリー側の省略はnotify_outboxへsuppressedとして記録します。",
