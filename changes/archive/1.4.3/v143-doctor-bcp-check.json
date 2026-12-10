@@ -7,7 +7,7 @@
     "読取りは /usr/bin/fdesetup status と /usr/bin/pmset -g を shell なし・短い timeout で行い、読めない・timeout は不明＝要確認として扱います。",
     "FileVault と自動ログインが両立しない旨を案内に含めています。"
   ],
-  "refs": {
-    "issue": "#814"
-  }
+  "refs": [
+    "mcs/ops/setup/setup_check_warnings.py"
+  ]
 }

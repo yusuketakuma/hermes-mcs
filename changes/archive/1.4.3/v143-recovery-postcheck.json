@@ -9,8 +9,8 @@
     "検証そのものを起動できないときは失敗と区別して次回へ持ち越します。",
     "適用から4時間は検証を待つため、適用直後の再起動途中を失敗と読みません。"
   ],
-  "refs": {
-    "issue": "#844",
-    "item": "21"
-  }
+  "refs": [
+    "mcs/ops/recovery_postcheck.py",
+    "deployment/recovery/mcs_recover.py"
+  ]
 }
