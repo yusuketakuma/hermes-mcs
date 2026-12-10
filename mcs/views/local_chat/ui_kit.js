@@ -43,6 +43,27 @@ function tabs(items, current, onPick) {
   }
   return strip;
 }
+// Peer groups of related content. Panels stay in the DOM when hidden, so an unfinished form is not discarded by switching tabs.
+function tabbedPanels(items, initial) {
+  const wrap = el("div", null, "tabbed-panels"), panels = new Map();
+  let current = initial;
+  const select = key => {
+    current = key;
+    [...strip.children].forEach((button, index) => button.setAttribute("aria-selected", String(items[index][0] === key)));
+    for (const [name, panel] of panels) panel.hidden = name !== key;
+  };
+  const strip = tabs(items.map(([key, label]) => [key, label]), initial, select);
+  wrap.append(strip);
+  for (const [key, , nodes] of items) {
+    const panel = el("div", null, "tabbed-panel");
+    panel.setAttribute("role", "tabpanel");
+    panel.append(...nodes);
+    panels.set(key, panel);
+    wrap.append(panel);
+  }
+  select(initial);
+  return {node: wrap, select, current: () => current};
+}
 // The page frame: mode, one-line heading, the main area and (on phones) the patient sheet.
 function fail(error) {$("error").textContent = error.message || "表示できませんでした。更新して再度お試しください。"; $("error").hidden = false;}
 // A same-origin JSON POST that carries the staff session's CSRF token. Resolves to {ok, unknown, status, data}; data is {} when

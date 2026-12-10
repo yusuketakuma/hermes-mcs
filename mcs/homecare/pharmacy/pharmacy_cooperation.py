@@ -803,7 +803,7 @@ def performance_report(db, end_month, *, months=3):
     """A management-number-only operating summary for the periodic report; manual-only fields stay outside it."""
     start_ts, end_ts, start_month, end_month = _month_bounds(end_month, months)
     enrollments = [dict(row) for row in db.execute("SELECT * FROM pharmacy_cooperation_enrollments")]
-    profiles = {row["patient_id"]: row for row in db.execute("SELECT * FROM pharmacy_cooperation_patient_profiles")}
+    profiles = {row["patient_id"]: dict(row) for row in db.execute("SELECT * FROM pharmacy_cooperation_patient_profiles")}
     all_cases = [dict(row) for row in db.execute("SELECT * FROM pharmacy_cooperation_cases")]
     cases = []
     for row in all_cases:

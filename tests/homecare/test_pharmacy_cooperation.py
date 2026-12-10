@@ -526,6 +526,7 @@ def test_termination_import_ends_enrollment_and_blocks_later_requests(db, ledger
 def test_profile_contact_incident_and_performance_api_roundtrip(db):
     actor = pharmacist(db)
     row = patient(db, actor["staff_id"])
+    cooperation.save_enrollment(db, {"patient_id": row["patient_id"], "status": "active"}, actor=actor["staff_id"])
     profile = cooperation.save_profile(db, {"patient_id": row["patient_id"], "management_no": "A001", "insurance_type": "medical",
                                             "primary_doctor_name": "合成 一郎", "primary_doctor_after_hours": "時間外電話",
                                             "visit_frequency": "週1回", "medication_management_note": "朝薬",
@@ -551,6 +552,7 @@ def test_profile_contact_incident_and_performance_api_roundtrip(db):
     assert "患者（管理番号）: A001" in incident_text and "合成 花子" not in incident_text and "A001の文面として確認" in incident_text
     report = cooperation.performance_report(db, month, months=1)
     assert report["request_count"] == 1 and report["category_counts"]["emergency_1"]["count"] == 1
+    assert report["active_patients"] == 1 and report["medical_patients"] == 1
     assert report["time_band_counts"]["night"] == 1 and report["direct_contact_count"] == 1
     assert report["incident_counts"]["near_miss"] == 1 and report["same_day_report_rate"] == 100
     text = cooperation.performance_text(report)
