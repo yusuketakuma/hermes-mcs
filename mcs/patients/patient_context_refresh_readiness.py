@@ -388,7 +388,7 @@ def _publication_route(cfg, meta):
     return route if context_artifacts.route_accepts(route, meta) else None
 
 
-_CURRENT_PROVIDER_UNRESOLVED = object()
+_CURRENT_PROVIDER_UNRESOLVED = ("patient-context-current-provider-unresolved",)
 
 
 def _reuse_route(cfg, meta, current_provider=_CURRENT_PROVIDER_UNRESOLVED):
