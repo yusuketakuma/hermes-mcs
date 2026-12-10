@@ -1,0 +1,26 @@
+{
+  "category": "changed",
+  "title": "朝の配信を1通のブリーフへ統合",
+  "summary": "日次サマリーを2段構成の朝ブリーフへ刷新し、まとめ配信が有効な環境では朝の1通に要対応と本日訪問の注意を同梱します。重複整理・単独日次サマリーの抑止・静かな朝の省略は既定で有効です。設定画面と診断で配信形態と無効化方法を示します。",
+  "upgrade": "追加操作は不要です。日次サマリーとまとめ配信の重複を残す場合はdaily_digest.compact_with_periodic=false、静かな朝も送る場合はdaily_digest.skip_when_quiet=false、朝スロットへ要対応を載せない場合はperiodic_summary.morning_brief=false、両方を送る場合はperiodic_summary.morning_brief_suppress_digest=falseを設定してください。",
+  "details": [
+    "朝のまとめ配信と通知行がDBへ保存できた日だけ単独の日次サマリーを抑止し、まとめ配信の失敗・無効・専用宛先の未設定時は日次サマリーへ戻ります。",
+    "要対応も新着もない完全に静かな朝は送信せず、日次サマリー側の省略はnotify_outboxへsuppressedとして記録します。",
+    "morning_briefのartifactには患者名や本文を保存せず、project ID・区分・件数・時刻だけを保存します。表示時のprivacyとアーカイブ除外は新着一覧と同じ基準です。",
+    "settings list・setupの詳細コース・setup checkで、朝の配信形態と4つの既定オン設定を確認・変更できます。",
+    "通知集計の共通部分はnotify_morning_brief.pyへ切り出し、日次サマリーとまとめ配信で同じ臨床区分判定を使います。",
+    "在宅台帳homecare.dbは読取り専用で、無い・読めない環境でも朝の配信全体は止めません。"
+  ],
+  "refs": [
+    "mcs/notify/notify_morning_brief.py",
+    "mcs/notify/notify_digest.py",
+    "mcs/notify/notify_periodic_summary.py",
+    "mcs/core/summary_schedule.py",
+    "mcs/ingest/run_check.py",
+    "mcs/ops/settings_cli.py",
+    "mcs/ops/setup/setup_wizard.py",
+    "mcs/ops/mcs_setup.py",
+    "docs/guides/SETTINGS.md",
+    "docs/guides/USER_GUIDE.md"
+  ]
+}

@@ -44,6 +44,8 @@ def _args(**values):
                 ocr=None, ocr_executable=None, local_llm_url=None,
                 local_llm_model=None, local_llm_admission=None,
                 runtime_mode=None, set=None, local_screen=None,
+                digest_compact=None, digest_skip_quiet=None,
+                morning_brief=None, morning_brief_suppress_digest=None,
                 confirm_human=True, reason="synthetic approval", command_id=None,
                 actor="synthetic-human", expected_config_hash=None)
     base.update(values)
@@ -105,6 +107,37 @@ def test_set_accepts_json_and_preserves_null_removal_semantics(conf):
     saved = json.loads(conf.read_text())
     assert saved["notify"]["card_thread"] is False
     assert saved["notify_max_age_h"] == 24
+
+
+def test_morning_delivery_flags_can_be_changed_and_listed(conf, capsys):
+    args = _args(digest_compact="off", digest_skip_quiet="off",
+                 morning_brief="off", morning_brief_suppress_digest="off")
+    assert settings_cli.apply_settings(args) == 0
+    saved = json.loads(conf.read_text())
+    assert saved["daily_digest"]["compact_with_periodic"] is False
+    assert saved["daily_digest"]["skip_when_quiet"] is False
+    assert saved["periodic_summary"]["morning_brief"] is False
+    assert saved["periodic_summary"]["morning_brief_suppress_digest"] is False
+    assert settings_cli.main(["list"]) == 0
+    out = capsys.readouterr().out
+    for key in ("daily_digest.compact_with_periodic", "daily_digest.skip_when_quiet",
+                "periodic_summary.morning_brief", "periodic_summary.morning_brief_suppress_digest"):
+        assert f"  {key}: off（設定）" in out
+    assert "mcs settings plan --digest-compact off" in out
+
+
+def test_morning_delivery_line_names_the_actual_fallback(conf, capsys):
+    cfg = json.loads(conf.read_text())
+    cfg["daily_digest"] = {"enabled": True}
+    cfg["periodic_summary"] = {"enabled": True, "target": "slack:C22222222"}
+    conf.write_text(json.dumps(cfg))
+    assert settings_cli.morning_delivery(cfg) == "まとめ配信に合流（日次サマリーは抑止）"
+    cfg["periodic_summary"]["morning_brief_suppress_digest"] = False
+    assert settings_cli.morning_delivery(cfg) == "まとめ配信と日次サマリー"
+    cfg["periodic_summary"]["target"] = cfg["notify_target"]  # destination separation leaves no chat brief
+    assert settings_cli.morning_delivery(cfg) == "日次サマリーを単独で送信"
+    cfg["daily_digest"]["enabled"] = False
+    assert settings_cli.morning_delivery(cfg) == "なし"
 
 
 def test_list_never_prints_secret_file_contents(conf, capsys):
@@ -242,7 +275,6 @@ def test_hermes_sync_preserves_legacy_discord_chat_list_without_channel_move(mon
     assert settings_cli.sync_hermes_card_scope(cfg, cfg) is True
     keys = {call[4].rsplit(".", 1)[-1] for call in calls}
     assert "allowed_chat_ids" not in keys
-
 
 
 def test_discord_profile_change_moves_default_chat_allowlist(monkeypatch):

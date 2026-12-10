@@ -613,6 +613,8 @@ def cmd_check(args) -> int:
     for notice in (environment_diagnostics.jev_notice(cfg, HOME), jev_update_notice):
         if notice is not None:
             print(f"  情報: {notice}")
+    import settings_cli
+    print(f"  情報: 朝の配信: {settings_cli.morning_delivery(cfg)}")
     for w in warnings:
         print(f"  注意: {w}")
     for e in errors:

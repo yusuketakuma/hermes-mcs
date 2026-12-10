@@ -134,6 +134,10 @@ WIZARD = [
          "Discord・LINE WORKS はチャンネル「MCSまとめ配信」を作り、"
          "discord:<チャンネルID>・lineworks:<トークルームID> の形で指定。作成済みなら slack:<チャンネルID>。"
          "空欄=チャットへは送らず記録だけ残す）", _summary_on),
+        ("periodic_summary.morning_brief", "bool", True,
+         "朝の最初のまとめ配信に、要対応と本日訪問の注意点を同梱しますか？（いいえ=朝も新着だけ）", _summary_on),
+        ("periodic_summary.morning_brief_suppress_digest", "bool", True,
+         "朝のまとめ配信に同梱できた日は、単独の朝のまとめ通知を控えますか？（いいえ=両方を送信）", _summary_on),
     ]),
     ("LINE WORKSの接続先と操作できる人", [
         ("notify.lineworks.profile", "req", "default",
@@ -218,6 +222,12 @@ WIZARD = [
          _digest_on),
         ("daily_digest.scope", "opt", None,
          "日次ダイジェストの対象患者（例: station:○○ / project:1,2 / days:3。空欄=全患者）",
+         _digest_on),
+        ("daily_digest.compact_with_periodic", "bool", True,
+         "まとめ配信を使う日は、日次サマリーから新着の重複を省いて1行でつなぎますか？（いいえ=従来どおり両方を表示）",
+         _digest_on),
+        ("daily_digest.skip_when_quiet", "bool", True,
+         "要対応も新着もない静かな朝は、日次サマリーを送らず省略しますか？（いいえ=毎朝送信）",
          _digest_on),
     ]),
     ("通知カードからのMCS操作", [
@@ -334,10 +344,18 @@ FEATURES = {
         "オフでも、通知する期間（何時間前まで）を設定している場合は、期間内に新しく取り込んだ投稿を既読でも通知します。"),
     "periodic_summary.enabled": ("まとめ配信",
         "決めた時刻ごとに新着を1通にまとめ、専用の送り先へ配信します。薬局に関係する内容・入院・ご逝去の連絡は患者名と要約を含みます。"),
+    "periodic_summary.morning_brief": ("朝のまとめ配信への同梱",
+        "朝の最初のまとめ配信に、要対応と本日訪問の注意点を同梱します。オフでは朝も新着だけを配信します。"),
+    "periodic_summary.morning_brief_suppress_digest": ("単独の朝のまとめ通知を控える",
+        "朝のまとめ配信に同梱できた日は、単独の朝のまとめ通知を送りません。オフでは両方を送ります。"),
     "daily_digest.enabled": ("朝のまとめ通知",
         "毎朝1回、1日分の動きを件数とIDの一覧にして通知先へ送ります。"),
     "daily_digest.include_names": ("朝のまとめに患者名",
         "朝のまとめの一覧に患者名を添えます。オフではIDだけを載せます。"),
+    "daily_digest.compact_with_periodic": ("朝のまとめの重複整理",
+        "まとめ配信を使う日は、朝のまとめから新着の重複を省き、まとめ配信への1行の案内だけを残します。オフでは従来どおり両方を表示します。"),
+    "daily_digest.skip_when_quiet": ("静かな朝は送信を省略",
+        "要対応も新着もない朝は、朝のまとめを送りません。オフでは内容がなくても毎朝送ります。"),
     "self_posts": ("自分の投稿の取込み",
         "自分がMCSに投稿した内容も保存と通知の対象にします。"),
     "metadata_shadow": ("スタンプの再取得",
@@ -395,7 +413,9 @@ RECOMMENDED_FEATURES = frozenset({
 FOLLOWS_RELEASE_DEFAULT = frozenset({
     "notify.reply_cards", "daily_digest.enabled", "signals.notify",
     "signals.self_reaction_response", "stamps.enabled", "attachment_ocr.enabled",
-    "periodic_summary.enabled",
+    "periodic_summary.enabled", "periodic_summary.morning_brief",
+    "periodic_summary.morning_brief_suppress_digest",
+    "daily_digest.compact_with_periodic", "daily_digest.skip_when_quiet",
     "extract.patient_context.enabled", "extract.patient_context.publication",
     "extract.patient_state_context", "urgency_escalation.mode", "update.mode",
     "auto_recovery.enabled", "drug_info_watch"})
@@ -472,6 +492,7 @@ _CHECKED_WITH_EARLIER = {
     # The re-check notice needs a place to go: card threads or LINE WORKS.
     "urgency_escalation.mode": ("notify.card_thread",),
     "urgency_escalation.room_cooldown_min": ("urgency_escalation.mode",),
+    "periodic_summary.morning_brief_suppress_digest": ("periodic_summary.morning_brief",),
 }
 
 
