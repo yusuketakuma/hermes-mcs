@@ -248,12 +248,18 @@ def _work_sources(u):
         ordinary = ready and ((lane == "B" and (not stored.get("complete") or cloud_pending)) or
                               (lane == "C" and stored.get("complete") and not stored.get("audited")))
         reopened = bool(stored.get("failure") and patient_context_refresh_readiness._retry_signal_changed(stored, cfg))
+        if lane != 'B':
+            source_order = index
+        elif candidate.get('source') == 'karte_summary':
+            source_order = (1, 0, index)
+        else:
+            source_order = (0, -(candidate.get('parent_message_id') or candidate.get('message_id') or 0), index)
         if ordinary:
-            entries.append((0 if reopened else 1, index, candidate, stored, None))
+            entries.append((0 if reopened else 1, source_order, candidate, stored, None))
             continue
         due = rescan_targets.get(key)
         if due is not None and due["lane"] == lane:
-            entries.append((2, index, candidate, stored, due))
+            entries.append((2, source_order, candidate, stored, due))
     for _, _, candidate, stored, due in sorted(entries):
         meta["source_sig"] = context_plan.source_signature(candidate)
         meta["original_source_sig"] = context_plan.original_source_signature(candidate)

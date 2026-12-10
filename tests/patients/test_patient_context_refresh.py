@@ -564,6 +564,61 @@ def test_pass_failure_records_registered_code_verbatim(runtime, monkeypatch, rai
     assert scan['held'] is False
 
 
+def test_lane_b_same_failure_reason_five_times_is_held(runtime, monkeypatch):
+    led, clock, _ = runtime
+    seed(led)
+    calls = []
+    def fail_scan(*args, **kwargs):
+        calls.append(True)
+        raise ValueError('cloud_result_discarded')
+    monkeypatch.setattr(patient_context_quality_controller, '_scan', fail_scan)
+    scan = None
+    for _ in range(80):
+        step(runtime)
+        row = led.db.execute('SELECT content FROM artifacts WHERE kind=? AND project_id=? '
+                             'ORDER BY artifact_id DESC LIMIT 1',
+                             (patient_context_refresh_state.SCAN, 1)).fetchone()
+        if row:
+            scan = json.loads(row[0])
+            if scan.get('held'):
+                break
+        clock.wall += 20000
+        clock.mono += 20000
+    assert scan is not None and scan['failure'] == 'cloud_result_discarded'
+    assert scan['attempts'] == 5 and scan['same_reason'] == 'cloud_result_discarded'
+    assert scan['same_reason_streak'] == 5 and scan['held'] is True
+    call_count = len(calls)
+    clock.wall += 86400
+    clock.mono += 86400
+    step(runtime)
+    assert len(calls) == call_count
+
+
+def test_lane_b_changed_failure_reason_restarts_the_streak(runtime, monkeypatch):
+    led, clock, _ = runtime
+    seed(led)
+    reason = ['cloud_result_discarded']
+    def fail_scan(*args, **kwargs):
+        raise ValueError(reason[0])
+    monkeypatch.setattr(patient_context_quality_controller, '_scan', fail_scan)
+    scan = None
+    for _ in range(80):
+        step(runtime)
+        row = led.db.execute('SELECT content FROM artifacts WHERE kind=? AND project_id=? '
+                             'ORDER BY artifact_id DESC LIMIT 1',
+                             (patient_context_refresh_state.SCAN, 1)).fetchone()
+        if row:
+            scan = json.loads(row[0])
+            if scan.get('attempts') == 4 and reason[0] == 'cloud_result_discarded':
+                reason[0] = 'patient_source_quality_incomplete'
+            elif scan.get('failure') == 'patient_source_quality_incomplete':
+                break
+        clock.wall += 20000
+        clock.mono += 20000
+    assert scan is not None and scan['failure'] == 'patient_source_quality_incomplete'
+    assert scan['same_reason_streak'] == 1 and scan['held'] is False
+
+
 def test_crossing_midnight_during_inference_commits_once_under_start_day(runtime, monkeypatch):
     led, clock, _ = runtime
     seed(led)
@@ -1863,9 +1918,19 @@ def test_a_failed_source_is_unreflected_but_does_not_block_publication(runtime, 
     assert view['coverage']['unreflected'] == 1 and view['coverage']['partial']
 
 
+def test_lane_b_scans_newer_message_before_older_backlog(runtime):
+    led, _, _ = runtime
+    seed(led, 1, body='生活環境: 合成の古い未走査記録。')
+    seed(led, 2, body='生活環境: 合成の新しい未走査記録。')
+    step(runtime)
+    row = led.db.execute('SELECT message_id FROM artifacts WHERE kind=? AND project_id=1 ORDER BY artifact_id LIMIT 1',
+                         (patient_context_refresh_state.SCAN,)).fetchone()
+    assert row is not None and row[0] == 2
+
+
 def test_reopened_failure_is_retried_before_untried_backlog_without_blocking_it(runtime, monkeypatch):
     led, _, calls = runtime
-    seed(led, 2, body='生活環境: 合成の再試行する記録。')
+    seed(led, 1, body='生活環境: 合成の再試行する記録。')
     original = context_refresh.local_llm.admitted_chat
     retry_failed = []
     def fail_retry_source(*args, **kwargs):
@@ -1888,7 +1953,7 @@ def test_reopened_failure_is_retried_before_untried_backlog_without_blocking_it(
                         patient_context_refresh_state.RETRY_GENERATION + 1)
     # Insert older, never-scanned history after the failure. Its message id makes
     # it the first ordinary backlog row, so the next scan proves the priority.
-    seed(led, 1, body='生活環境: 合成の未走査の古い記録。')
+    seed(led, 2, body='生活環境: 合成の未走査の新しい記録。')
     calls.clear()
     scan_bodies = []
     for _ in range(30):
@@ -1898,7 +1963,7 @@ def test_reopened_failure_is_retried_before_untried_backlog_without_blocking_it(
             break
     assert len(scan_bodies) >= 2
     retry_at = next(i for i, body in enumerate(scan_bodies) if '再試行する' in body)
-    backlog_at = next(i for i, body in enumerate(scan_bodies) if '未走査の古い' in body)
+    backlog_at = next(i for i, body in enumerate(scan_bodies) if '未走査の新しい' in body)
     assert retry_at < backlog_at
 
 

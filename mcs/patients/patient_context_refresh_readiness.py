@@ -618,7 +618,8 @@ def _reopened(row, cfg):
     if not row.get("failure") or not _retry_signal_changed(row, cfg):
         return row
     cleared = {key: value for key, value in row.items()
-               if key not in ("failure", "held", "attempts", "failure_at", "next_try")}
+               if key not in ("failure", "held", "attempts", "failure_at", "next_try",
+                              "same_reason", "same_reason_streak")}
     cleared.update(checks=patient_context_refresh_state._checks(),
                    retry_generation=patient_context_refresh_state.RETRY_GENERATION,
                    retry_model=local_llm.resolve(cfg)[1])

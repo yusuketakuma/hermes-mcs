@@ -398,14 +398,20 @@ def _save_records(u):
         key = _BREAKDOWN_KEYS[failure]
         breakdown[key] = breakdown.get(key, 0) + 1
     import local_llm
+    same_reason = failure if lane == "B" and failure else None
+    same_streak = ((prior.get("same_reason_streak") if type(prior.get("same_reason_streak")) is int else 0) + 1
+                   if same_reason and prior.get("failure") == failure else 1 if same_reason else 0)
     retry = {"failure": failure,
              "failure_breakdown": breakdown,
-             "held": failure in ("patient_context_unsplittable_assertion", "patient_context_original_unit_unverified"),
+             "held": (failure in ("patient_context_unsplittable_assertion", "patient_context_original_unit_unverified")
+                      or lane == "B" and same_streak >= 5),
              "attempts": attempts, "checks": patient_context_refresh_state._checks(),
              "retry_generation": patient_context_refresh_state.RETRY_GENERATION,
              "retry_model": local_llm.resolve(cfg)[1],
              "failure_at": now if failure else None,
              "next_try": (now + (86400 if attempts >= 5 else 300 * 2 ** attempts)) if failure else 0}
+    if lane == "B":
+        retry.update(same_reason=same_reason, same_reason_streak=same_streak)
     progress = u.progress = {**u.progress, "last_attempt": now, "last_attempt_unit": u.rotation.get("units", 0) + 1,
                              "workday_id": u.workday_id,
                              **({"source_sig": snapshot["source_sig"], "input_sig": snapshot["input_sig"], "source_scope": u.source_keys} if lane == "A" else {}),
