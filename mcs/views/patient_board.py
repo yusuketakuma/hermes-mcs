@@ -22,7 +22,7 @@ def board(view, allowed, *, homecare_db=None, now=None):
     days = [(today - timedelta(days=offset)).isoformat() for offset in range(6, -1, -1)]
     params = []
     sql = """SELECT project_id,patient_name,fetch_state,fetch_reason,COALESCE(is_archived,0) AS is_archived,
-                    coverage_ts,last_complete_fetch
+                    coverage_ts
              FROM patients WHERE 1=1"""
     if allowed is not None:
         import scope_temp
@@ -56,12 +56,9 @@ def board(view, allowed, *, homecare_db=None, now=None):
                 {"kind": row["kind"], "label": KIND_LABELS.get(row["kind"], row["kind"]),
                  "count": row["count"], "refs": refs})
     if homecare_db is not None and patients:
+        import homecare_links
         links = {}
-        for row in homecare_db.execute(
-                """SELECT l.patient_id,l.project_id FROM patient_mcs_links l
-                   JOIN (SELECT patient_id,project_id,max(link_id) AS link_id FROM patient_mcs_links
-                         GROUP BY patient_id,project_id) latest USING(link_id)
-                   WHERE l.action='link'""").fetchall():
+        for row in homecare_links.current_rows(homecare_db):
             links.setdefault(row["patient_id"], set()).add(row["project_id"])
         rows = homecare_db.execute(
             """SELECT patient_id,visit_date,visit_id FROM visits
@@ -96,7 +93,7 @@ def board(view, allowed, *, homecare_db=None, now=None):
     for patient in patients:
         cells = []
         by_day = marks.get(patient["project_id"], {})
-        verified_until = max(patient["coverage_ts"] or 0, patient["last_complete_fetch"] or 0)
+        verified_until = patient["coverage_ts"] or 0
         for day in days:
             day_end = (datetime.fromisoformat(day).replace(tzinfo=JST) + timedelta(days=1)).timestamp()
             if patient["fetch_state"] != "complete":

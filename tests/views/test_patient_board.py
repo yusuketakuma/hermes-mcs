@@ -14,8 +14,8 @@ def _store(tmp_path, patients=2):
     with store.db:
         for pid in range(1, patients + 1):
             state = "complete" if pid == 1 else "incomplete"
-            store.db.execute("INSERT INTO patients(project_id,patient_name,fetch_state) VALUES(?,?,?)",
-                             (pid, f"合成 {pid}", state))
+            store.db.execute("INSERT INTO patients(project_id,patient_name,fetch_state,last_complete_fetch) VALUES(?,?,?,?)",
+                             (pid, f"合成 {pid}", state, JST_DAY + 7200 if pid == 1 else None))
         store.db.execute(
             """INSERT INTO messages(message_id,project_id,posted_at_ts,body_text,body_state,content_hash,first_seen,updated_seen)
                VALUES(100,1,?,'合成の本文','full',?,?,?)""",
