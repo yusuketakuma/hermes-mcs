@@ -3,7 +3,7 @@ import sqlite3
 from urllib.parse import parse_qs
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import closing_view
 import local_chat_rounds
@@ -46,12 +46,16 @@ def preview(handler, body):
     if set(body or {}) - {"close_date"} or not closing_view.valid_close_date(close_date):
         handler._error(400, "bad_close_date")
         return
+    db = None
     try:
-        with _live(handler) as db:
-            current, payload = _payload(handler, db, close_date)
+        db = _live(handler)
+        current, payload = _payload(handler, db, close_date)
     except (OSError, sqlite3.Error, ValueError):
         handler._error(503, "closing_unavailable")
         return
+    finally:
+        if db is not None:
+            db.close()
     error = mcs_requests.validate(payload)
     if error:
         handler._error(400, error)
@@ -93,12 +97,16 @@ def confirm(handler, body):
         handler._error(400, error)
         return
     payload = body["payload"]
+    db = None
     try:
-        with _live(handler) as db:
-            current = closing_view.closing_input(db, payload["close_date"], payload.get("project_ids"), now=time.time())
+        db = _live(handler)
+        current = closing_view.closing_input(db, payload["close_date"], payload.get("project_ids"), now=time.time())
     except (OSError, sqlite3.Error, ValueError):
         handler._error(503, "closing_unavailable")
         return
+    finally:
+        if db is not None:
+            db.close()
     if current["input_hash"] != payload["input_hash"]:
         handler._error(409, "closing_input_changed")
         return
@@ -116,6 +124,47 @@ def confirm(handler, body):
                                     "uncounted_count": len(current["uncounted"])}})
 
 
+def carryover(handler, query):
+    """Yesterday closing's leftover message ids and room ids, without post bodies."""
+    denied = local_chat_rounds.local_gate(handler)
+    if denied:
+        handler._send(denied)
+        return
+    if parse_qs(query or ""):
+        handler._error(400, "bad_request")
+        return
+    today = datetime.fromtimestamp(time.time(), closing_view.JST).date()
+    close_date = (today - timedelta(days=1)).isoformat()
+    db = None
+    try:
+        db = _live(handler)
+        row = db.execute(
+            "SELECT unconfirmed_json FROM daily_closings WHERE close_date=? ORDER BY version DESC LIMIT 1",
+            (close_date,)).fetchone()
+        ids = []
+        if row is not None:
+            import json
+            try:
+                ids = [mid for mid in json.loads(row["unconfirmed_json"] or "[]") if type(mid) is int]
+            except (TypeError, ValueError, RecursionError):
+                ids = []
+        items = []
+        if ids:
+            marks = ",".join("?" for _ in ids)
+            rows = db.execute(
+                f"SELECT message_id,project_id FROM messages WHERE message_id IN ({marks})", ids).fetchall()
+            for message in rows:
+                if handler.server.allowed is None or message["project_id"] in handler.server.allowed:
+                    items.append({"message_id": message["message_id"], "project_id": message["project_id"]})
+    except (OSError, sqlite3.Error):
+        handler._error(503, "closing_unavailable")
+        return
+    finally:
+        if db is not None:
+            db.close()
+    handler._json(200, {"close_date": close_date, "items": items, "count": len(items)})
+
+
 def history(handler, query):
     denied = local_chat_rounds.local_gate(handler)
     if denied:
@@ -125,10 +174,14 @@ def history(handler, query):
     if close_date is not None and not closing_view.valid_close_date(close_date):
         handler._error(400, "bad_close_date")
         return
+    db = None
     try:
-        with _live(handler) as db:
-            rows = closing_view.latest(db, close_date)
+        db = _live(handler)
+        rows = closing_view.latest(db, close_date)
     except (OSError, sqlite3.Error):
         handler._error(503, "closing_unavailable")
         return
+    finally:
+        if db is not None:
+            db.close()
     handler._json(200, {"items": rows[:100]})

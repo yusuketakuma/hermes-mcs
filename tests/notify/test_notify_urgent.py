@@ -230,7 +230,8 @@ def test_projection_without_verdict_does_not_restart_initial_high_clock(world, k
     with store.db:
         store.db.execute("UPDATE artifacts SET content='{}' WHERE artifact_id=?", (projection_id,))
     assert notify_urgent._initial(store.db, event, 100)["urgency_source"] == "llm"
-    assert notify_urgent.maybe_enqueue(store, cfg)["queued"] == 1
+    result = notify_urgent.maybe_enqueue(store, cfg, now=NOW + 8000)
+    assert result["queued"] == 1
     payload = json.loads(_events(store)[0]["payload"])
     assert payload["stage"] == "E2:1" and payload["urgency_artifact_id"] == llm_id
 
@@ -755,3 +756,43 @@ def test_documented_self_organizations_count_as_own_post(world):
     result = notify_urgent.maybe_enqueue(store, cfg)
     assert result["queued"] == 0
     assert result["deferred"].get("own_post_observed") == 1, result
+
+
+def test_self_office_request_renotifies_after_four_hours_and_confirmation_stops_it(world):
+    store, cfg, _, _ = world
+    _base(store, at=NOW - 7000, interactive=True)
+    content = {"urgency": "routine",
+               "requests": [{"to": "薬剤師", "action": "残薬を確認", "kind": "request"}]}
+    from notify_testkit import _extract
+    _extract(store, 100, content, kind="extract_llm")
+    result = notify_urgent.maybe_enqueue(store, cfg, now=NOW + 8000)
+    assert result["queued"] == 1
+    payload = json.loads(_events(store)[0]["payload"])
+    assert payload["notice_kind"] == "request"
+
+
+def test_self_office_request_waits_for_the_request_window(world):
+    store, cfg, _, _ = world
+    _base(store, interactive=True)
+    content = {"urgency": "routine",
+               "requests": [{"to": "薬剤師", "action": "残薬を確認", "kind": "request"}]}
+    from notify_testkit import _extract
+    _extract(store, 100, content, kind="extract_llm")
+    result = notify_urgent.maybe_enqueue(store, cfg)
+    assert result["queued"] == 0 and result["deferred"]["request_after_window"] == 1
+
+
+def test_shared_confirmation_record_stops_request_renotification(world):
+    store, cfg, _, _ = world
+    _base(store, at=NOW - 7000, interactive=True)
+    content = {"urgency": "routine",
+               "requests": [{"to": "薬剤師", "action": "残薬を確認", "kind": "request"}]}
+    from notify_testkit import _extract
+    _extract(store, 100, content, kind="extract_llm")
+    with store.db:
+        store.db.execute(
+            "INSERT INTO round_confirmations(message_id,project_id,actor,state,command_id,at) "
+            "VALUES(100,1,'homecare:1','confirmed','12345678-1234-4234-8234-123456789abc',?)",
+            (NOW,))
+    result = notify_urgent.maybe_enqueue(store, cfg, now=NOW + 8000)
+    assert result["queued"] == 0 and result["deferred"]["confirmation_observed"] == 1

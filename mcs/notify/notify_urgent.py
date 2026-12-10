@@ -23,6 +23,7 @@ import clinical_urgency
 class _Settings(TypedDict):
     mode: str
     after_min: float
+    request_after_min: float
     repeat_min: float
     room_cooldown_min: float
     max_repeats: int
@@ -33,6 +34,7 @@ class _Candidate(TypedDict):
     row: sqlite3.Row
     base: sqlite3.Row
     stage: str
+    notice_kind: str
 
 
 class _EnqueueResult(TypedDict):
@@ -51,12 +53,13 @@ def settings(cfg) -> _Settings | None:
         return None
     values = {"mode": raw["mode"], "after_min": raw.get("after_min", 30),
               "repeat_min": raw.get("repeat_min", 60),
+              "request_after_min": raw.get("request_after_min", 240),
               "max_repeats": raw.get("max_repeats", 2),
               "max_per_day": raw.get("max_per_day", 10),
               "room_cooldown_min": raw.get("room_cooldown_min")}
     numbers: dict[str, float] = {}
     integers: dict[str, int] = {}
-    for key in ("after_min", "repeat_min", "room_cooldown_min"):
+    for key in ("after_min", "repeat_min", "request_after_min", "room_cooldown_min"):
         value = values[key]
         if (not isinstance(value, (int, float)) or isinstance(value, bool)
                 or value <= 0):
@@ -75,6 +78,7 @@ def settings(cfg) -> _Settings | None:
         integers[key] = value
     return {"mode": str(values["mode"]), "after_min": numbers["after_min"],
             "repeat_min": numbers["repeat_min"],
+            "request_after_min": numbers["request_after_min"],
             "room_cooldown_min": numbers["room_cooldown_min"],
             "max_repeats": integers["max_repeats"], "max_per_day": integers["max_per_day"]}
 
@@ -83,7 +87,7 @@ def _current(db: sqlite3.Connection, mid: int) -> sqlite3.Row | None:
     # Keep the verdict AND its artifact/time aligned with message_urgency.
     query = """
         SELECT m.message_id,m.project_id,m.content_hash,m.posted_at_ts,
-               a.artifact_id,a.created_at,a.kind,
+               a.artifact_id,a.created_at,a.kind,a.content,
                json_extract(a.content,'$.urgency') urgency
         FROM messages m JOIN patients p ON p.project_id=m.project_id
         JOIN artifacts a ON a.message_id=m.message_id
@@ -129,6 +133,26 @@ def _initial(db, event_id, mid):
         "AND json_extract(content,'$.event_id')=? ORDER BY artifact_id DESC LIMIT 1",
         (mid, event_id)).fetchone()
     return json.loads(row[0]) if row else None
+
+
+def _own_office_request(db, cfg, row) -> bool:
+    """Whether the same current extraction carries an actionable request addressed to this office."""
+    try:
+        content = json.loads(row["content"] or "{}")
+    except (TypeError, ValueError, RecursionError):
+        return False
+    requests = content.get("requests")
+    if not isinstance(requests, list):
+        return False
+    import addressee
+    words = addressee.own_target_words(cfg.get("signals"), db)
+    for request in requests:
+        if not isinstance(request, dict) or request.get("kind") == "self_plan":
+            continue
+        if addressee.target_text_matches(request.get("to"), words) \
+                and isinstance(request.get("action"), str) and request["action"].strip():
+            return True
+    return False
 
 
 def _base(db: sqlite3.Connection, row: sqlite3.Row, now) -> tuple:
@@ -281,16 +305,20 @@ def _eligible(
             and notify_spool.restore_pending(notify_spool.data_root(ledger)) is not None):
         return None, "restore_pending"
     row = _current(ledger.db, mid)
-    if row is None or row["kind"] == "extract_v1" or row["urgency"] != "high":
+    if row is None or row["kind"] == "extract_v1":
         return None, "current_llm_high_absent"
-    if clinical_urgency.message_urgency(ledger.db, mid) != "llm":
-        return None, "patient_urgency_unverified"
-    # The newest QC audit pinned to THIS artifact may veto escalation:
-    # a Jev 'routine'/'unclear' on the current extraction holds the
-    # re-ask. A missing/stale QC row suppresses nothing (fail-open).
-    qc = clinical_urgency.urgency_qc_disagreement(ledger.db, mid)
-    if qc and qc.get("jev") in ("routine", "unclear"):
-        return None, "qc_overridden"
+    request_notice = _own_office_request(ledger.db, cfg, row)
+    if row["urgency"] != "high" and not request_notice:
+        return None, "current_llm_high_absent"
+    if row["urgency"] == "high":
+        if clinical_urgency.message_urgency(ledger.db, mid) != "llm":
+            return None, "patient_urgency_unverified"
+        # The newest QC audit pinned to THIS artifact may veto escalation:
+        # a Jev 'routine'/'unclear' on the current extraction holds the
+        # re-ask. A missing/stale QC row suppresses nothing (fail-open).
+        qc = clinical_urgency.urgency_qc_disagreement(ledger.db, mid)
+        if qc and qc.get("jev") in ("routine", "unclear"):
+            return None, "qc_overridden"
     if not valid_hash(row["content_hash"]) or not valid_epoch(row["posted_at_ts"]):
         return None, "source_identity_unknown"
     if not valid_epoch(row["created_at"]) or row["created_at"] > now:
@@ -298,6 +326,9 @@ def _eligible(
     base, initial = _base(ledger.db, row, now)
     if base is None:
         return None, "initial_delivery_unproven"
+    if request_notice and row["urgency"] != "high" \
+            and now < base["updated_at"] + opts["request_after_min"] * 60:
+        return None, "request_after_window"
     reason = _engagement(ledger.db, row, cfg, now)
     if reason:
         return None, reason
@@ -310,7 +341,8 @@ def _eligible(
     if reason:
         return None, reason
     assert stage is not None
-    return {"row": row, "base": base, "stage": stage}, None
+    return {"row": row, "base": base, "stage": stage,
+            "notice_kind": "request" if request_notice and row["urgency"] != "high" else "urgent"}, None
 
 
 def maybe_enqueue(ledger, cfg, *, now=None) -> _EnqueueResult:
@@ -323,12 +355,21 @@ def maybe_enqueue(ledger, cfg, *, now=None) -> _EnqueueResult:
     now = time.time() if now is None else now
     with ledger.db:
         ledger.db.execute("BEGIN IMMEDIATE")
+        import addressee
+        target = addressee.target_sql("json_extract(je.value,'$.to')",
+                                      addressee.own_target_words(cfg.get("signals"), ledger.db))
+        request_sql = f"""EXISTS(
+            SELECT 1 FROM json_each({json_or_null('a.content')},'$.requests') je
+            WHERE COALESCE(json_extract(je.value,'$.kind'),'') <> 'self_plan'
+              AND trim(COALESCE(json_extract(je.value,'$.action'),'')) <> ''
+              AND {target.sql})"""
         mids = ledger.db.execute(f"""
             SELECT DISTINCT m.message_id FROM messages m
             JOIN artifacts a ON a.message_id=m.message_id
             WHERE a.kind IN ({FACT_KINDS_SQL}) {current_extract_pred("a", "m")}
               AND (a.kind='extract_llm' OR (1=1 {current_fact_pred("a", "m")}))
-              AND json_extract({json_or_null('a.content')},'$.urgency')='high' ORDER BY m.message_id""").fetchall()
+              AND (json_extract({json_or_null('a.content')},'$.urgency')='high'
+                   OR {request_sql}) ORDER BY m.message_id""", target.params).fetchall()
         restoring = mids and notify_spool.restore_pending(
             notify_spool.data_root(ledger)) is not None
         history = None if restoring else _history(ledger.db, opts["mode"] == "shadow")
@@ -346,6 +387,7 @@ def maybe_enqueue(ledger, cfg, *, now=None) -> _EnqueueResult:
             row = candidate["row"]
             payload = {"message_id": mid, "hash": row["content_hash"],
                        "stage": candidate["stage"], "base_event_id": candidate["base"]["event_id"],
+                       "notice_kind": candidate["notice_kind"],
                        "urgency_artifact_id": row["artifact_id"],
                        "shadow": opts["mode"] == "shadow"}
             event_id = ledger.outbox_add_tx("urgent_notice", row["project_id"], payload,
@@ -391,10 +433,12 @@ def check_delivery(ledger, cfg, event, *, now=None):
     if (candidate["row"]["project_id"] != event["project_id"]
             or candidate["row"]["content_hash"] != payload["hash"]
             or candidate["base"]["event_id"] != payload.get("base_event_id")
-            or candidate["stage"] != payload.get("stage")):
+            or candidate["stage"] != payload.get("stage")
+            or candidate["notice_kind"] != payload.get("notice_kind", "urgent")):
         return {"ok": False, "reason": "urgent_source_changed"}
     detail = clinical_urgency.message_urgency_details(ledger.db, payload["message_id"])
     return {"ok": True, "message_id": payload["message_id"],
             "project_id": event["project_id"], "stage": payload["stage"],
             "observed_at": candidate["row"]["created_at"],
+            "notice_kind": candidate["notice_kind"],
             "subject": detail["subject"], "reasons": detail["reasons"]}

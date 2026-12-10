@@ -60,7 +60,23 @@ def actor_label(actor) -> str:
             # the runner swaps it for the configured member name before
             # a LINE WORKS card is sealed (lineworks_member_names)
             return f"<@{uid}>"
+    if kind == "homecare" and rest.isdecimal():
+        return f"在宅職員{int(rest)}"
     return UNKNOWN_ACTOR
+
+
+def homecare_actor_names(actor_refs) -> dict[int, str]:
+    """Home-care staff names for ``homecare:<id>`` actor refs, keyed by staff id."""
+    ids = sorted({int(ref.split(":", 1)[1]) for ref in actor_refs
+                  if isinstance(ref, str) and ref.startswith("homecare:")
+                  and ref.split(":", 1)[1].isdecimal()})
+    if not ids:
+        return {}
+    import notify_homecare
+    marks = ",".join("?" for _ in ids)
+    rows = notify_homecare.read(
+        lambda hc: hc.execute(f"SELECT staff_id,name FROM staff WHERE staff_id IN ({marks})", ids).fetchall(), [])
+    return {row[0]: row[1] for row in rows if isinstance(row[1], str) and row[1]}
 
 
 def current_ackers(db, card_id, generation, shown) -> list:
@@ -249,6 +265,27 @@ def _footer(db, card, shown, generation, *, stamp_details, legacy_scope=False, c
         who.append("✅ 確認: " + names)
     if who:
         lines.append(" · ".join(who))
+    mids = [mid for mid in shown if positive(mid)]
+    if mids:
+        import confirmation_view
+        shared = {}
+        for mid in mids:
+            for record in confirmation_view.confirmations(db, [mid], as_of=time.time()).get(mid, []):
+                if record["source"] in ("local_round", "outside"):
+                    key = record.get("state") or record["source"]
+                    if key not in shared or record["at"] > shared[key]["at"]:
+                        shared[key] = record
+        labels = {"confirmed": "確認", "assigned": "担当", "deferred_to_summary": "まとめ", "external_done": "MCSの外で対応"}
+        staff_names = homecare_actor_names(record["actor_ref"] for record in shared.values())
+
+        def shared_actor_label(ref):
+            if isinstance(ref, str) and ref.startswith("homecare:") and ref.split(":", 1)[1].isdecimal():
+                return staff_names.get(int(ref.split(":", 1)[1]), "在宅の職員")
+            return actor_label(ref)
+        round_who = [f"{labels.get(key, '確認')}: {shared_actor_label(record['actor_ref'])}"
+                     for key, record in sorted(shared.items())]
+        if round_who:
+            lines.append("画面の記録 — " + " · ".join(round_who))
     work = []
     tasks = open_tasks(db, card, **({"legacy_scope": True} if legacy_scope else {}))
     if tasks:

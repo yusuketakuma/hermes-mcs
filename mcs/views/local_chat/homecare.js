@@ -652,7 +652,7 @@ function showHcPatient(patientId, tab = "sheet") {
 }
 const patientTabs = (patientId, tab, projectId = null) => tabs([
   ...(projectId ? [["timeline", "タイムライン"]] : []),
-  ["sheet", "訪問時の情報"], ["edit", "台帳を編集"]], tab, key => {if (key !== tab) showHcPatient(patientId, key);});
+  ["sheet", "患者シート"], ["visits", "訪問・業務"], ["edit", "台帳"]], tab, key => {if (key !== tab) showHcPatient(patientId, key);});
 function patientHeading(patient, tab, projectId = null) {
   const years = patient.birth_date ? age(patient.birth_date) : null;
   const meta = [patient.kana || "フリガナ未登録", patient.birth_date && `${patient.birth_date}生${years == null ? "" : `（${years}歳）`}`].filter(Boolean).join(" · ");
@@ -679,6 +679,18 @@ async function timelineTabView(link, current) {
   if (!(data.items || []).length) box.append(el("p", "保存済みの投稿はありません。", "empty"));
   return box;
 }
+async function visitsTabView(patientId, current) {
+  const body = el("div");
+  const add = el("button", "＋ 訪問を予定する", "button"); add.type = "button";
+  const host = el("div");
+  const page = card("訪問・業務", [add, body, host], {wide: true});
+  const reload = async () => patientVisits(host, patientId, reload, current);
+  add.onclick = () => {
+    body.replaceChildren(recordForm("visit", visitForm(), null, async () => {body.replaceChildren(); await reload();}, {fixed: {patient_id: patientId}}));
+  };
+  await reload();
+  return page;
+}
 // Draws one patient within the screen turn `current`; a failed read throws so the caller decides how to say so.
 async function drawPatient(patientId, tab, current) {
   const data = await api(tab === "sheet" ? "hc/sheet" : "hc/patient", {patient: patientId});
@@ -687,7 +699,8 @@ async function drawPatient(patientId, tab, current) {
   if (tab === "timeline" && !projectId) tab = "sheet";
   patientHeading(data.patient, tab, projectId);
   hcMain(tab === "timeline" ? await timelineTabView(data.mcs, current)
-       : tab === "sheet" ? sheetView(data, current) : registerView(patientId, data, current));
+       : tab === "sheet" ? sheetView(data, current)
+       : tab === "visits" ? await visitsTabView(patientId, current) : registerView(patientId, data, current));
 }
 function newPatient(current) {
   shell.heading("新しい患者", "患者台帳");
@@ -1398,13 +1411,14 @@ async function submitRoundAction(item, action, button, status) {
   try {
     const sent = await opsPost("api/ops/round.preview", {project_id: item.project_id, message_id: item.message_id, state: roundStates[action]});
     const answer = await opsPost("api/ops/round.confirm", {payload: sent.payload, payload_hash: sent.payload_hash});
-    status.textContent = "受理されました。記録を確認しています。";
+    button.textContent = `${button.textContent} — 送信待ち`;
+    status.textContent = "送信待ちです。まだ確認済みではありません。記録を確認しています。";
     const query = new URLSearchParams({command_id: answer.receipt.command_id, payload_hash: answer.receipt.payload_hash});
     return await new Promise(resolve => pollUntil(async attempt => {
       let receipt = {};
       try {receipt = (await (await fetch(`api/ops/receipt?${query}`, {credentials: "same-origin"})).json()).receipt || {};} catch {}
       if (receipt.outcome === "applied") {
-        button.textContent = `${button.textContent}済み`;
+        button.textContent = button.textContent.replace(" — 送信待ち", "済み");
         status.textContent = "記録されました。";
         resolve({applied: true, commandId: answer.receipt.command_id});
         return true;
@@ -1433,7 +1447,7 @@ async function submitRoundBatch(projectId, batchItems, status) {
   try {
     const sent = await opsPost("api/ops/round.preview", {project_id: projectId, item_ids: batchItems.map(item => item.item_id)});
     const answer = await opsPost("api/ops/round.confirm", {payload: sent.payload, payload_hash: sent.payload_hash});
-    status.textContent = "まとめて確認を受理しました。記録を確認しています。";
+    status.textContent = "まとめて確認は送信待ちです。まだ確認済みではありません。記録を確認しています。";
     const query = new URLSearchParams({command_id: answer.receipt.command_id, payload_hash: answer.receipt.payload_hash});
     return await new Promise(resolve => pollUntil(async attempt => {
       let receipt = {};
@@ -1511,91 +1525,111 @@ async function submitClosing(button, status) {
   }
 }
 
-async function showRoundScreen(items, labels, actionLabels) {
-  const queue = items.filter(item => item.message_id);
-  if (!queue.length) return;
+// Generic full-screen one-at-a-time stepper: it owns progress, keyboard/back/close and the
+// sticky action area; callers draw the current item and its write buttons.
+function stepScreen(title, count, draw, closed) {
   const overlay = el("section", null, "round-screen");
   overlay.setAttribute("role", "dialog");
   overlay.setAttribute("aria-modal", "true");
   document.body.append(overlay);
-  let index = 0;
-  const undoStack = [];
-  const close = () => {document.removeEventListener("keydown", keys); overlay.remove(); showToday();};
+  const state = {index: 0, count, closed: false, turn: 0};
+  const close = () => {
+    if (state.closed) return;
+    state.closed = true;
+    document.removeEventListener("keydown", keys);
+    overlay.remove();
+    closed?.();
+  };
+  const back = () => {if (state.index > 0) {state.index--; render();}};
+  const forward = () => {if (state.index < state.count - 1) {state.index++; render();}};
+  const go = index => {if (index >= 0 && index < state.count) {state.index = index; render();}};
   const keys = event => {
     if (event.key === "Escape") close();
-    if (event.key === "ArrowLeft" && index > 0) {index--; render();}
-    if (event.key === "ArrowRight" && index < queue.length - 1) {index++; render();}
+    if (event.key === "ArrowLeft") back();
+    if (event.key === "ArrowRight") forward();
   };
   document.addEventListener("keydown", keys);
-
   async function render() {
-    const item = queue[index];
+    const turn = ++state.turn;
     overlay.replaceChildren();
     const head = el("header", null, "round-head");
-    const exit = el("button", "巡回を終える", "button");
+    const exit = el("button", `${title}を終える`, "button");
     exit.onclick = close;
-    head.append(exit, el("strong", `残り ${queue.length - index} 件（${index + 1}/${queue.length}）`));
+    head.append(exit, el("strong", `残り ${state.count - state.index} 件（${state.index + 1}/${state.count}）`));
     const body = el("div", null, "round-body");
-    body.append(el("h2", `${item.patient_name || `患者ID ${item.project_id}`} — ${labels[item.kind] || item.kind}`));
-    body.append(el("p", `${item.reason} — 検出 ${postTime(item.first_seen_at)}`, "hc-quiet"));
-    const evidence = el("div", null, "round-evidence");
-    evidence.append(el("p", "投稿を読込中…", "empty"));
-    body.append(evidence);
     const status = el("p", null, "hc-quiet round-status");
     const actions = el("footer", null, "round-actions");
-    const back = el("button", "戻る", "button");
-    back.disabled = index === 0;
-    back.onclick = () => {index--; render();};
-    actions.append(back);
-    const batchableKinds = new Set(["own_unreacted", "rx_period"]);
+    const previous = el("button", "戻る", "button");
+    previous.disabled = state.index === 0;
+    previous.onclick = back;
+    actions.append(previous);
+    overlay.append(head, body, status, actions);
+    const api = {body, status, actions, close, back, forward, go, render,
+                 current: () => turn === state.turn && overlay.isConnected && !state.closed,
+                 syncCount: count => {state.count = count; state.index = Math.min(state.index, Math.max(0, count - 1));}};
+    await draw(state.index, api);
+  }
+  render();
+  return {close, forward, back};
+}
+
+async function showRoundScreen(items, labels, actionLabels) {
+  const queue = items.filter(item => item.message_id);
+  if (!queue.length) return;
+  const undoStack = [];
+  const batchableKinds = new Set(["own_unreacted", "rx_period"]);
+  stepScreen("巡回", queue.length, async (index, frame) => {
+    const item = queue[index];
+    frame.body.append(el("h2", `${item.patient_name || `患者ID ${item.project_id}`} — ${labels[item.kind] || item.kind}`));
+    frame.body.append(el("p", `${item.reason} — 検出 ${postTime(item.first_seen_at)}`, "hc-quiet"));
+    const evidence = el("div", null, "round-evidence");
+    evidence.append(el("p", "投稿を読込中…", "empty"));
+    frame.body.append(evidence);
     const batchItems = queue.filter(candidate => candidate.project_id === item.project_id && candidate.item_id && candidate.message_id && batchableKinds.has(candidate.kind));
     if (batchItems.length) {
       const batch = el("button", `この患者の新着${batchItems.length}件をまとめて確認`, "button round-batch");
       batch.onclick = async () => {
         batch.disabled = true;
-        const result = await submitRoundBatch(item.project_id, batchItems, status);
+        const result = await submitRoundBatch(item.project_id, batchItems, frame.status);
         if (result?.applied) {
           for (const entry of result.entries || []) {
             const done = batchItems.find(candidate => candidate.message_id === entry.message_id);
             if (done) undoStack.push({item: done, commandId: entry.entry_command_id});
           }
           for (const done of batchItems) queue.splice(queue.indexOf(done), 1);
-          if (!queue.length) close();
-          else {index = Math.min(index, queue.length - 1); render();}
+          frame.syncCount(queue.length);
+          if (!queue.length) frame.close();
+          else frame.render();
         } else batch.disabled = false;
       };
-      actions.append(batch);
+      frame.actions.append(batch);
     }
     for (const [action, label] of Object.entries(actionLabels)) {
       const button = el("button", label, "button round-action");
       button.onclick = async () => {
-        const result = await submitRoundAction(item, action, button, status);
+        const result = await submitRoundAction(item, action, button, frame.status);
         if (result?.applied) {
           undoStack.push({item, commandId: result.commandId});
-          if (index < queue.length - 1) {index++; render();}
-          else close();
+          frame.forward();
+          if (index === queue.length - 1) frame.close();
         }
       };
-      actions.append(button);
+      frame.actions.append(button);
     }
     const undo = el("button", "やり直す", "button");
     undo.disabled = !undoStack.length;
     undo.onclick = async () => {
       const last = undoStack.pop();
       if (!last) return;
-      if (await withdrawRoundAction(last.item, last.commandId, status)) {
-        index = queue.indexOf(last.item);
-        render();
-      }
+      if (await withdrawRoundAction(last.item, last.commandId, frame.status)) frame.go(queue.indexOf(last.item));
     };
-    actions.append(undo);
-    overlay.append(head, body, status, actions);
+    frame.actions.append(undo);
     try {
       const [source, replies] = await Promise.all([
         api("evidence", {project: item.project_id, message: item.message_id}),
         api("thread", {project: item.project_id, message: item.message_id})
       ]);
-      if (!overlay.isConnected || queue[index] !== item) return;
+      if (!frame.current() || queue[index] !== item) return;
       evidence.replaceChildren(section("本文と根拠"));
       evidence.append(post(source.message, true));
       const thread = section("前後の投稿・返信");
@@ -1604,10 +1638,9 @@ async function showRoundScreen(items, labels, actionLabels) {
       if (source.message.reply_count > source.message.stored_replies) thread.append(el("p", "未取得の返信があります。", "state-note"));
       evidence.append(thread);
     } catch {
-      if (overlay.isConnected && queue[index] === item) evidence.replaceChildren(el("p", "投稿を読み込めませんでした。", "empty"));
+      if (frame.current() && queue[index] === item) evidence.replaceChildren(el("p", "投稿を読み込めませんでした。", "empty"));
     }
-  }
-  await render();
+  }, () => showToday());
 }
 
 async function showToday() {
@@ -1622,6 +1655,27 @@ async function showToday() {
   filter.value = hc.todayKind || "";
   filter.onchange = () => {hc.todayKind = filter.value; showToday();};
   host.append(el("label", "種類 ", "hc-quiet"), filter);
+  const carry = el("section", null, "hc-card-list");
+  host.append(carry);
+  if (opsAvailable()) {
+    api("ops/closing.carryover").then(data => {
+      carry.replaceChildren();
+      if (!data.count) return;
+      const card = el("article", null, "card");
+      card.append(el("h3", `前日からの残り ${data.count}件`));
+      const list = el("div", null, "card-actions");
+      for (const item of data.items || []) {
+        const open = el("button", `投稿 #${item.message_id}`, "button");
+        open.type = "button";
+        open.onclick = () => openLinkedMessage(item.project_id, item.message_id);
+        list.append(open);
+      }
+      card.append(list, el("p", "前日の締めで未確認のまま残った件です。臨床的な対応が残っているとは限りません。", "hc-quiet"));
+      carry.append(card);
+    }).catch(() => {
+      carry.replaceChildren(el("p", "前日からの残りを読み込めませんでした。通信か締めの記録を確認してください。", "empty state-note"));
+    });
+  }
   const roundStart = el("button", "巡回をはじめる", "button");
   roundStart.hidden = !opsAvailable();
   host.append(" ", roundStart);
@@ -1658,8 +1712,10 @@ async function showToday() {
     const marksByItem = {};
     for (const mark of marks.items) (marksByItem[mark.item_id] ||= {})[mark.action] = mark;
     const roundsByMessage = {};
+    const snapshotAt = data.snapshot?.generated_at ?? Number.POSITIVE_INFINITY;
     for (const row of rounds.items || []) {
       for (const confirmation of row.confirmations || []) {
+        if (confirmation.at <= snapshotAt) continue;
         const action = confirmation.state === "deferred_to_summary" ? "deferred" : confirmation.state;
         const current = (roundsByMessage[row.message_id] ||= {})[action];
         if (!current || confirmation.at > current.marked_at) {

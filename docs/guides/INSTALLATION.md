@@ -614,9 +614,12 @@ Hermes cron、手動crontab、旧抽出LaunchAgentを同時に登録しないで
 | `signals.med_exclude_names` | list[str] | なし | 薬剤判定から除外する語 |
 | `urgency_escalation.mode` | choice | `off`（版の既定に従う） | `off`/`shadow`/`on`。現在のLLM抽出で緊急度highの投稿の再確認候補（E1/E2）。`shadow`は送信せず監査のみ、`on`は`notify_target`へ通知。有効化は確認者・通知先の運用合意後 |
 | `urgency_escalation.room_cooldown_min` | num(>0) | — （mode が off 以外では必須） | 同じ部屋への再確認通知の冷却時間・分。未指定・不正値では機能が無効のままとなり、`check` がエラーを出す |
-| `urgency_escalation.after_min` / `repeat_min` | num(>0) | `30` / `60` | 初回表示から再確認までの分 / 再通知の間隔・分 |
+| `urgency_escalation.after_min` / `repeat_min` / `request_after_min` | num(>0) | `30` / `60` / `240` | 緊急の初回表示から再確認までの分 / 再通知の間隔・分 / 自事業所宛ての依頼に確認の記録がないまま再通知するまでの分 |
 | `urgency_escalation.max_repeats` / `max_per_day` | int(>=0) | `2` / `10` | 1投稿あたりの再通知回数 / 1日の上限 |
 | `urgency_escalation.source` | choice | `llm` | 判定元。`llm`のみ対応 |
+
+再通知は確認の記録を書き換えないため、「今日を締める」の未確認件数と二重には数えません。夜間だけ待たせる特別な時刻帯は設けていません。夜勤・当番のある運用では夜間の依頼も同じ待ち時間で確認の記録を促し、昼間だけの運用は機能自体を有効化しないか、待ち時間を事業所の運用に合わせて設定してください。
+
 | `vital_urgency.mode` | choice | `off` | `off`/`flag`/`high`。バイタル数値の決定論的閾値判定。`flag` は閾値超過の測定値を確認用に記録・表示するのみ、`high` は緊急度を高にし閾値根拠を urgency_evidence にする。バイタル欄は測定対象・時制を保持しないため、本人以外の測定・条件節・過去報告・測定不能の文脈は近傍テキストのヒューリスティックで除外する（完全ではない）。有効化・閾値は臨床責任者の承認が前提 |
 | `vital_urgency.thresholds` | object | SpO2≤90 / SBP≤90 / SBP≥180 / BS≤70 | 閾値の上書き（`spo2_lte` / `sbp_lte` / `sbp_gte` / `bs_lte`） |
 | `local_llm.url` | str | `http://127.0.0.1:8080/v1/chat/completions` | ローカルLLMのエンドポイント（loopback http のみ — それ以外は `check` が拒否。別ポートの自前サーバを指せる） |

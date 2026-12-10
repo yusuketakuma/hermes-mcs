@@ -28,8 +28,9 @@ def render_parts(checked, db=None, cfg=None):
             "WHERE project_id=? AND message_id=?", (pid, mid)).fetchone()
     subject = "患者本人" if checked.get("subject") == "patient" else "対象人物は未確認"
     name = notify_signal_text.patient_heading(db, pid) if db is not None and positive(pid) else "患者記録"
+    request_notice = checked.get("notice_kind") == "request"
     parts = {"containers": [
-        {"type": "heading", "text": "🚨 緊急度高・再確認候補"},
+        {"type": "heading", "text": "📨 自事業所宛ての依頼・再確認候補" if request_notice else "🚨 緊急度高・再確認候補"},
         {"type": "text", "rule": True, "text": f"{name} · {subject}"}], "footer": []}
     reasons = checked.get("reasons")
     seen = set()
@@ -44,7 +45,7 @@ def render_parts(checked, db=None, cfg=None):
             if len(seen) == 2:
                 break
     if not seen:
-        parts["containers"].append({"type": "text", "text": "緊急理由の引用は未取得"})
+        parts["containers"].append({"type": "text", "text": "依頼理由の引用は未取得" if request_notice else "緊急理由の引用は未取得"})
     sender = (notify_card_identity.inline_text(message["sender_name"], 24) if message else "") or "発信者未取得"
     organization = (notify_card_identity.inline_text(message["organization"], 24) if message else "") or "所属未取得"
     # the same stored post time (and missing-time word) the preview header shows
@@ -62,13 +63,13 @@ def render_parts(checked, db=None, cfg=None):
     # much of the patient, sender and quotation it carries
     privacy = notify_preview.preview_privacy(cfg)
     if privacy == "minimal":
-        parts["preview_text"] = "🚨 緊急度高 MCS: 再確認候補"
+        parts["preview_text"] = ("📨 自事業所宛ての依頼 MCS: 再確認候補" if request_notice else "🚨 緊急度高 MCS: 再確認候補")
         return parts
     header = (notify_preview.preview_header(db, pid, message, privacy) if db is not None and positive(pid)
               else f"患者記録 / {organization if privacy != 'full' else f'{sender}（{organization}）'} / {posted}")
-    main = next((part["text"] for part in parts["containers"] if part["type"] == "quote"), "緊急理由の引用は未取得")
+    main = next((part["text"] for part in parts["containers"] if part["type"] == "quote"), "依頼理由の引用は未取得" if request_notice else "緊急理由の引用は未取得")
     if privacy != "full":
         main = "原文はMCSで確認"
-    parts["preview_text"] = "🚨 緊急度高 " + notify_preview.preview_line(
+    parts["preview_text"] = ("📨 自事業所宛ての依頼 " if request_notice else "🚨 緊急度高 ") + notify_preview.preview_line(
         header, f"再確認候補（{subject}）: {main}", limit=393)
     return parts

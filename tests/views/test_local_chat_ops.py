@@ -470,3 +470,23 @@ def test_closing_preview_confirm_and_history_are_resident_operations(env):
     status, raw3 = call(env.server, "GET", "/api/ops/closing.history", cookie=env.cookie)
     assert status == 200 and json.loads(raw3)["items"] == []
     assert call(env.server, "POST", "/api/ops/closing.preview", {}, cookie=None)[0] == 403
+
+
+def test_closing_carryover_returns_only_ids_and_scopes(env):
+    from datetime import datetime, timedelta
+    import closing_view
+    yesterday = (datetime.fromtimestamp(time.time(), closing_view.JST).date() - timedelta(days=1)).isoformat()
+    db = sqlite3.connect(env.live)
+    db.execute(
+        "INSERT INTO daily_closings(close_date,version,actor,command_id,input_hash,counts_json,"
+        "unconfirmed_json,uncounted_json,at) VALUES(?,1,'homecare:1','carry-command','hash','{}','[100]','[]',?)",
+        (yesterday, time.time()))
+    db.commit()
+    db.close()
+    status, raw = call(env.server, "GET", "/api/ops/closing.carryover", cookie=env.cookie)
+    answer = json.loads(raw)
+    assert status == 200 and answer["items"] == [{"message_id": 100, "project_id": 1}]
+    assert "合成記録" not in raw.decode()
+    env.server.allowed = {2}
+    answer = json.loads(call(env.server, "GET", "/api/ops/closing.carryover", cookie=env.cookie)[1])
+    assert answer["items"] == [] and answer["count"] == 0

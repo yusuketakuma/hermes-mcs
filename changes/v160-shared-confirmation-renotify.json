@@ -1,0 +1,23 @@
+{
+  "category": "added",
+  "title": "自事業所宛ての依頼の再通知と確認状態の共有を追加",
+  "summary": "自事業所宛ての依頼があり、既定4時間たっても確認の記録がない投稿を、既存の再確認通知へ載せます。確認・担当・外部対応の記録は通知カードと常駐画面の両方に表示し、記録がないだけの投稿を未確認と断定しません。",
+  "upgrade": "再通知自体は従来どおり既定で無効です。有効化している環境では、依頼の待ち時間は urgency_escalation.request_after_min（分、既定240）で変えられます。通知 worker・Hermes gateway・LINE WORKS アダプターを使っている環境では、版の反映に再起動が必要です。",
+  "details": [
+    "依頼は抽出結果の requests のうち、自事業所の職種・施設語または設定した宛先語に向けられたものです。自分の予定は対象外です。",
+    "カード確認・カード担当・MCS の返信やスタンプ・巡回確認・外部対応のいずれかがあれば再通知しません。",
+    "緊急度高の既存の再確認条件は変えません。依頼だけの投稿は request_after_min を使います。",
+    "再通知は確認の記録を書き換えないため、「今日を締める」の未確認件数と二重には数えません。",
+    "夜間だけ待たせる時刻帯は設けず、昼夜とも request_after_min で判定します。"
+  ],
+  "refs": [
+    "mcs/notify/notify_urgent.py",
+    "mcs/notify/alert_view.py",
+    "mcs/notify/notify_card_footer.py",
+    "mcs/views/local_chat_view.py",
+    "mcs/views/local_chat/app.js",
+    "tests/notify/test_notify_urgent.py",
+    "tests/notify/test_notify_card_footer.py",
+    "docs/guides/INSTALLATION.md"
+  ]
+}

@@ -500,6 +500,8 @@ class ChatHandler(BaseHTTPRequestHandler):
             local_chat_rounds.marks(self, query)
         elif route == "api/ops/closing.history":
             local_chat_closing.history(self, query)
+        elif route == "api/ops/closing.carryover":
+            local_chat_closing.carryover(self, query)
         elif route == "api/requests":
             local_chat_requests.read(self, query)
         elif route.startswith("api/hc/"):

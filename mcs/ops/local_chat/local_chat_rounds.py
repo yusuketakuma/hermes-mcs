@@ -237,19 +237,16 @@ def marks(handler, query):
         try:
             marks = ",".join("?" for _ in ids)
             rows = db.execute(
-                f"""SELECT message_id,actor,state,command_id,at FROM round_confirmations
+                f"""SELECT message_id,project_id,actor,state,command_id,at FROM round_confirmations
                      WHERE withdrawn_at IS NULL AND message_id IN ({marks}) ORDER BY at""",
                 ids).fetchall()
-            projects = db.execute(
-                f"SELECT message_id,project_id FROM messages WHERE message_id IN ({marks})", ids).fetchall()
         finally:
             db.close()
     except (OSError, sqlite3.Error):
         handler._error(503, "ledger_unavailable")
         return
-    found_projects = {row["message_id"]: row["project_id"] for row in projects}
     if handler.server.allowed is not None and any(
-            found_projects.get(row["message_id"]) not in handler.server.allowed for row in rows):
+            row["project_id"] not in handler.server.allowed for row in rows):
         handler._error(403, "project_not_allowed")
         return
     grouped = {mid: [] for mid in ids}

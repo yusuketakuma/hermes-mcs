@@ -195,7 +195,7 @@ def _urgency_escalation(v):
     import notify_urgent
     if notify_urgent.settings({"urgency_escalation": v}) is None:
         return ("通知条件が不足しています。sourceは\"llm\"とし、room_cooldown_minを"
-                "指定してください。after_min/repeat_min/room_cooldown_minは"
+                "指定してください。after_min/repeat_min/request_after_min/room_cooldown_minは"
                 "正の数、max_repeats/max_per_dayは0以上の整数で指定してください")
     return None
 

@@ -504,6 +504,8 @@ class _PageReads:
         self.actors = reaction_actor_summaries(db, [row["message_id"] for row in rows
                                                     if not row.get("reaction_actors")],
                                                now=view.meta["generated_at"])
+        import confirmation_view
+        self.confirmations = confirmation_view.confirmation_states(db, ids, as_of=view.meta["generated_at"])
         self.files = {}
         for r in db.execute(f"SELECT attachment_id,message_id FROM attachments WHERE message_id IN ({marks}) "
                             "ORDER BY attachment_id", ids):
@@ -579,6 +581,9 @@ def _message(view, row, reads):
     result["stamps"] = _stamps(metadata, actors)
     result["flags"] = flags(metadata, view._identity()[0])
     result["summary_state"] = "done" if result["summary_lines"] else _summary_state(db, mid, reads)
+    confirmation_state = reads.confirmations.get(mid, {})
+    result["confirmations"] = confirmation_state.get("confirmations", [])
+    result["confirmation_indeterminate"] = confirmation_state.get("indeterminate", False)
     result["urgency"] = _urgency(urgency)
     result["last_reply"] = None if row.get("parent_id") else _last_reply(view, row, reads)
     result["attachments_ocr"] = _attachments_ocr(db, row["project_id"], [] if deleted else reads.files.get(mid, []),
