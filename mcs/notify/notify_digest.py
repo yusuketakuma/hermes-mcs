@@ -770,7 +770,17 @@ def maybe_enqueue(ledger, cfg, now=None) -> int:
             and notify_periodic_summary.morning_brief_committed(db, day))
     except Exception:
         brief_suppressed = False
-    suppress = brief_suppressed or (s["skip_when_quiet"] and snap.get("quiet_morning") is True)
+    quiet_suppressed = s["skip_when_quiet"] and snap.get("quiet_morning") is True
+    periodic_block = (cfg or {}).get("periodic_summary")
+    periodic_expected = isinstance(periodic_block, dict) and periodic_block.get("enabled") is True
+    if (quiet_suppressed and periodic_expected and snap.get("new_posts_24h")
+            and not brief_suppressed):
+        # With the brief enabled, ordinary new posts do not count against a quiet
+        # morning because the brief carries them. If that brief is not committed,
+        # they are not carried anywhere yet, so the digest must fall back instead
+        # of treating the morning as quiet.
+        quiet_suppressed = False
+    suppress = brief_suppressed or quiet_suppressed
     with db:
         db.execute("BEGIN IMMEDIATE")
         if last_digest()[0] != seen:

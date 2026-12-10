@@ -113,8 +113,8 @@ def record_project_ids(record) -> list[int]:
     ids.update(int(pid) for pid in (record.get("project_counts") or {}))
     brief = record.get("morning_brief")
     if isinstance(brief, dict):
-        ids.update(pid for row in brief.get("visits", [])
-                   if type((pid := row.get("project_id"))) is int)
+        ids.update(row["project_id"] for row in brief.get("visits", [])
+                   if type(row.get("project_id")) is int)
         ids.update(pid for key in ("late_projects", "due_projects", "urgent_projects", "addressed_projects")
                    for pid in brief.get(key, []) if type(pid) is int)
     return sorted(ids)
@@ -132,11 +132,18 @@ def _brief_from_snapshot(snap) -> dict:
     visits = [{key: row.get(key) for key in ("project_id", "visit_time", "place_kind", "absence_kind", "flags", "counts")}
               for row in ((snap.get("today_visits") or {}).get("items") or [])
               if type(row.get("project_id")) is int]
+    def counts_by_pid(values):
+        counts = {}
+        for pid in values:
+            counts[str(pid)] = counts.get(str(pid), 0) + 1
+        return counts
+
     return {"date": snap.get("date"), "visits": visits,
-            "late_projects": sorted(set(late)), "late_count": len(late),
-            "due_projects": sorted(set(due)), "due_count": len(due),
-            "urgent_projects": sorted(set(urgent)), "urgent_count": len(urgent),
+            "late_projects": sorted(set(late)), "late_count": len(late), "late_counts": counts_by_pid(late),
+            "due_projects": sorted(set(due)), "due_count": len(due), "due_counts": counts_by_pid(due),
+            "urgent_projects": sorted(set(urgent)), "urgent_count": len(urgent), "urgent_counts": counts_by_pid(urgent),
             "addressed_projects": sorted(set(addressed)), "addressed_count": len(addressed),
+            "addressed_counts": counts_by_pid(addressed),
             "stale_alerts": action.get("stale_alerts", 0),
             "ocr_unacknowledged": ocr.get("unacknowledged_failed", 0),
             "ocr_state": ocr.get("state"), "quiet_morning": snap.get("quiet_morning") is True}
@@ -255,10 +262,11 @@ def render_text(db, record, *, subtext: bool = False, places=None, privacy="full
         counts.append(f"その他 {record['other']}")
     brief = record.get("morning_brief") if isinstance(record.get("morning_brief"), dict) else None
     title = "🗒 MCS 朝のまとめ" if brief else "🗒 MCS まとめ配信"
-    new_counts = f"新着 {record['total']}件" + ("　｜　" + "　".join(counts) if counts else "")
+    count_text = "　".join(counts)
+    new_counts = f"新着 {record['total']}件" + ("　｜　" + count_text if count_text else "")
     if brief:
         action_total = sum(brief.get(key, 0) for key in ("late_count", "due_count", "urgent_count", "addressed_count")) + len(brief.get("visits", []))
-        second = f"要対応 {action_total}件　｜　{new_counts}" if record["total"] else f"要対応 {action_total}件"
+        second = f"要対応 {action_total}件　｜　{new_counts}"
     else:
         second = new_counts if record["total"] else "記録された新しい投稿はありません。"
     lines = [markup.title(f"{title}　{slot.month}/{slot.day}（{'月火水木金土日'[slot.weekday()]}）{slot:%H:%M}"), second]
@@ -271,8 +279,6 @@ def render_text(db, record, *, subtext: bool = False, places=None, privacy="full
             lines.append(markup.entry("📅", markup.literal(who), f"{row.get('visit_time') or '時刻未定'}訪問",
                                       markup.literal(_brief_reasons(row))))
         for pid in sorted(actioned - visiting):
-            if privacy == "minimal":
-                continue
             who = _display_who(db, pid, places, privacy)
             reasons = []
             if pid in brief.get("late_projects", []):
@@ -328,7 +334,7 @@ def _homecare_places(record, now):
         return {}, state == "unreadable"
     try:
         return homecare_mcs_context.projects(
-            homecare, {entry["project_id"] for entry in record["entries"]}, on_date=on_date), False
+            homecare, set(record_project_ids(record)), on_date=on_date), False
     except notify_homecare.READ_ERRORS:
         return {}, True
     finally:
@@ -444,6 +450,14 @@ def text_without_archived(db, payload, archived) -> str | None:
             rows = [pid for pid in brief.get(key, []) if pid not in archived]
             brief_omitted += len(brief.get(key, [])) - len(rows)
             brief[key] = rows
+            count_key = key.replace("_projects", "_counts")
+            count_name = key.replace("_projects", "_count")
+            counts = brief.get(count_key) if isinstance(brief.get(count_key), dict) else {}
+            for pid in archived:
+                value = counts.pop(str(pid), 0)
+                if type(value) is int and type(brief.get(count_name)) is int:
+                    brief[count_name] = max(0, brief[count_name] - value)
+            brief[count_key] = counts
     record.update(entries=kept, total=record["total"] - omitted,
                   archived_omitted=omitted + brief_omitted)
     return render_text(db, record, subtext=render.get("subtext") is True, places=places,

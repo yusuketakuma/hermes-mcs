@@ -37,6 +37,7 @@ def _brief_item(view, brief, allowed):
         return None, 0
     rows, outside = [], 0
     visits = brief.get("visits") if isinstance(brief.get("visits"), list) else []
+    visit_ids = {row.get("project_id") for row in visits if type(row.get("project_id")) is int}
     for row in visits:
         pid = row.get("project_id")
         if type(pid) is not int:
@@ -47,11 +48,10 @@ def _brief_item(view, brief, allowed):
         rows.append({"kind": "visit", "project_id": pid, "visit_time": row.get("visit_time"),
                      "name": project_display_name(view.db, pid) or None,
                      "flags": row.get("flags") or [], "counts": row.get("counts") or {}})
-    visiting = {row["project_id"] for row in rows}
     actioned = sorted({pid for key in ("late_projects", "due_projects", "urgent_projects", "addressed_projects")
                        for pid in brief.get(key, []) if type(pid) is int})
     for pid in actioned:
-        if pid in visiting:
+        if pid in visit_ids:
             continue
         if allowed is not None and pid not in allowed:
             outside += 1
