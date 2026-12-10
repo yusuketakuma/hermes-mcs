@@ -340,8 +340,8 @@ def make_matching_cases() -> dict:
 
 
 def make_boundary_cases() -> list[dict]:
-    def case(case_id, today, prescriptions, expected):
-        return {"case_id": case_id, "today": today, "prescriptions": prescriptions, "expected": expected}
+    def case(case_id, today, entries, expected):
+        return {"case_id": case_id, "today": today, "prescriptions": entries, "expected": expected}
 
     return [
         case("OUT-001", "2028-01-10", [{"issued_on": "2028-01-01", "days": 14, "institution": "医療機関記号A", "lines": [{"kind": "daily", "days": 14}]}], {"supply_end_on": "2028-01-14", "next_prescription_on": "2028-01-15", "flags": []}),
@@ -379,7 +379,7 @@ def make_visit_schedule_dataset() -> dict:
             "status": ("suspended" if index == 10 else "ended" if index == 11 else "active"),
         })
 
-    prescriptions = []
+    synthetic_entries = []
     for index, patient in enumerate(patients):
         if index % 5 == 0:
             series = [("2027-11-06", 28), ("2027-12-04", 28), ("2028-01-01", 28)]
@@ -410,7 +410,7 @@ def make_visit_schedule_dataset() -> dict:
                     "usage": ("朝食後" if position % 4 == 1 else "昼食後" if position % 4 == 2 else "夕食後" if position % 4 == 3 else "眠前"),
                     "days": days,
                 })
-            prescriptions.append({
+            synthetic_entries.append({
                 "prescription_id": f"RX{index + 1:03d}-{script_index}",
                 "patient_id": patient["patient_id"],
                 "issued_on": issued_on,
@@ -421,7 +421,7 @@ def make_visit_schedule_dataset() -> dict:
                 "cancelled": index == 12,
                 "lines": lines,
             })
-    prescriptions.append({
+    synthetic_entries.append({
         "prescription_id": "RX-LEAP-001",
         "patient_id": "HC001",
         "issued_on": "2028-02-28",
@@ -473,7 +473,7 @@ def make_visit_schedule_dataset() -> dict:
         "staff": [{"staff_id": f"STF-SYN-V{index:02d}", "display_name": f"職員記号V-{index:02d}", "role": "pharmacist" if index <= 5 else "office"} for index in range(1, 9)],
         "patients": patients,
         "facilities_ref": "evaluation/v150_homecare/facility_synthetic.json",
-        "prescriptions": prescriptions,
+        "prescriptions": synthetic_entries,
         "prescription_outlook_boundary_cases": make_boundary_cases(),
         "schedule_examples": schedule_examples,
         "inference_examples": inference_examples,
