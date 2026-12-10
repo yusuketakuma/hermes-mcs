@@ -1,1 +1,16 @@
-{"category":"changed","title":"患者コンテキストの品質確認の保留を観測で見分けられるようにする","summary":"患者コンテキストの品質確認で、同じページの再試行が上限に達するなどして保留になったとき、観測の詳細が一時的な再試行待ちとは別の retry_held になります。保留の判定や再選択の動きは変わりません。","upgrade":"常駐の抽出ワーカー（Hermes の gateway、または standalone の抽出 worker）の再起動で適用されます。patient_context_quality_controller.py と patient_context_refresh_state.py は意味解析の候補指紋の対象なので指紋が変わります。意味解析の fact_source が shadow・canonical なら承認の再確認が要ります（legacy は不要）。合格の規則は変わりません。","details":["再試行時刻を待っているだけの場合は、これまでどおり retry_wait です。","再試行6回または失敗分類で保留になった場合は retry_held です。","品質確認の戻り値は deferred のままで、概要や原文の公開条件は変わりません。"],"refs":["mcs/patients/patient_context_quality_controller.py","mcs/patients/patient_context_refresh_state.py","tests/patients/test_patient_summary_quality.py"]}
+{
+  "category": "changed",
+  "title": "患者コンテキストの品質確認の保留を観測で見分けられるようにする",
+  "summary": "患者コンテキストの品質確認で、同じページの再試行が上限に達するなどして保留になったとき、観測の詳細が一時的な再試行待ちとは別の retry_held になります。保留の判定や再選択の動きは変わりません。",
+  "upgrade": "常駐の抽出ワーカー（Hermes の gateway、または standalone の抽出 worker）の再起動で適用されます。patient_context_quality_controller.py と patient_context_refresh_state.py は意味解析の候補指紋の対象なので指紋が変わります。意味解析の fact_source が shadow・canonical なら承認の再確認が要ります（legacy は不要）。合格の規則は変わりません。",
+  "details": [
+    "再試行時刻を待っているだけの場合は、これまでどおり retry_wait です。",
+    "再試行6回または失敗分類で保留になった場合は retry_held です。",
+    "品質確認の戻り値は deferred のままで、概要や原文の公開条件は変わりません。"
+  ],
+  "refs": [
+    "mcs/patients/patient_context_quality_controller.py",
+    "mcs/patients/patient_context_refresh_state.py",
+    "tests/patients/test_patient_summary_quality.py"
+  ]
+}

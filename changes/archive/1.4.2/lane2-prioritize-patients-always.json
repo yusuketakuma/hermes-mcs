@@ -1,1 +1,15 @@
-{"category":"changed","title":"意味解析の待ち行列で患者の優先を常に有効にする","summary":"夜間の意味解析の待ち行列では、クラウドを使えるかどうかに関係なく、患者の活動の優先順が常に効きます。従来はクラウド経路が開いている回だけ患者の優先が効き、クラウドの有無で処理の順が変わっていました。ローカルを基本とする方針に合わせ、処理の順は利用する処理先に依存しなくなりました。あわせて、1回に処理する件数もクラウド経路の有無で変わらなくなりました。","upgrade":"抽出の常駐処理（Hermes の gateway、または standalone の抽出 worker）の再起動後に有効になります。設定変更は不要です。保存済みの抽出結果・意味解析結果は変わりません。extract_llm_resident.py は意味解析の候補指紋の対象なので指紋が変わります。意味解析の fact_source が shadow・canonical なら承認の再確認が要ります（legacy は不要）。","details":["抽出QCの2回目の共通か（lp5-qc-second-local）に含まれる実装上の変更で、意図の記録を分けて残すものです。","extract_llm_resident の夜間レーンの実行で prioritize_patients は常に True になり、最古優先の回でも到着順の回でも患者の活動順が効きます。","クラウド経路が開いている回に1回の処理件数を広げる仕組みはなくなり、件数は経路の有無にかかわらず同じです。"],"refs":["mcs/extract/llm/extract_llm_resident.py","tests/semantic/test_semantic_cloud.py"]}
+{
+  "category": "changed",
+  "title": "意味解析の待ち行列で患者の優先を常に有効にする",
+  "summary": "夜間の意味解析の待ち行列では、クラウドを使えるかどうかに関係なく、患者の活動の優先順が常に効きます。従来はクラウド経路が開いている回だけ患者の優先が効き、クラウドの有無で処理の順が変わっていました。ローカルを基本とする方針に合わせ、処理の順は利用する処理先に依存しなくなりました。あわせて、1回に処理する件数もクラウド経路の有無で変わらなくなりました。",
+  "upgrade": "抽出の常駐処理（Hermes の gateway、または standalone の抽出 worker）の再起動後に有効になります。設定変更は不要です。保存済みの抽出結果・意味解析結果は変わりません。extract_llm_resident.py は意味解析の候補指紋の対象なので指紋が変わります。意味解析の fact_source が shadow・canonical なら承認の再確認が要ります（legacy は不要）。",
+  "details": [
+    "抽出QCの2回目の共通か（lp5-qc-second-local）に含まれる実装上の変更で、意図の記録を分けて残すものです。",
+    "extract_llm_resident の夜間レーンの実行で prioritize_patients は常に True になり、最古優先の回でも到着順の回でも患者の活動順が効きます。",
+    "クラウド経路が開いている回に1回の処理件数を広げる仕組みはなくなり、件数は経路の有無にかかわらず同じです。"
+  ],
+  "refs": [
+    "mcs/extract/llm/extract_llm_resident.py",
+    "tests/semantic/test_semantic_cloud.py"
+  ]
+}

@@ -1,1 +1,17 @@
-{"category":"fixed","title":"患者コンテキストの健康観測が tick では時間切れになる残りの問題を修正","summary":"患者コンテキストの健康観測で、抽出の進捗を数える際に同じメタ情報を繰り返し読み直す回数を減らし、tick の観測でも時間内に終わりやすくなりました。数え方と健康記録へ出る項目は変わりません。","upgrade":"追加の操作は不要です。更新後の常駐処理から適用されます。意味解析の fact_source が shadow・canonical なら承認の再確認が要る（legacy は不要）。","details":["抽出済みかどうかの判定で、厳密な版の一致が決まっている行には版の書式や JSON の形の確認を重ねて行わないようにしました。判定の意味は変わりません。","抽出不足のやり直しが要るかの判定で、事実の数が閾値に達した時点で数えるのをやめるようにしました。閾値未満の数え結果はこれまでと同じです。","大きな合成データで修正前後の件数が一致することと、観測の上限時間内に終わることを確かめる回帰テストを足しました。"],"refs":["mcs/core/extraction_predicates.py","mcs/extract/llm/extract_llm_qc.py","mcs/extract/llm/extract_quality.py","tests/ops/test_patient_context_observation.py"]}
+{
+  "category": "fixed",
+  "title": "患者コンテキストの健康観測が tick では時間切れになる残りの問題を修正",
+  "summary": "患者コンテキストの健康観測で、抽出の進捗を数える際に同じメタ情報を繰り返し読み直す回数を減らし、tick の観測でも時間内に終わりやすくなりました。数え方と健康記録へ出る項目は変わりません。",
+  "upgrade": "追加の操作は不要です。更新後の常駐処理から適用されます。意味解析の fact_source が shadow・canonical なら承認の再確認が要る（legacy は不要）。",
+  "details": [
+    "抽出済みかどうかの判定で、厳密な版の一致が決まっている行には版の書式や JSON の形の確認を重ねて行わないようにしました。判定の意味は変わりません。",
+    "抽出不足のやり直しが要るかの判定で、事実の数が閾値に達した時点で数えるのをやめるようにしました。閾値未満の数え結果はこれまでと同じです。",
+    "大きな合成データで修正前後の件数が一致することと、観測の上限時間内に終わることを確かめる回帰テストを足しました。"
+  ],
+  "refs": [
+    "mcs/core/extraction_predicates.py",
+    "mcs/extract/llm/extract_llm_qc.py",
+    "mcs/extract/llm/extract_quality.py",
+    "tests/ops/test_patient_context_observation.py"
+  ]
+}

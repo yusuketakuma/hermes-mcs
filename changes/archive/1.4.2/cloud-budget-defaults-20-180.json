@@ -1,1 +1,22 @@
-{"category":"changed","title":"クラウドLLMの既定予算を Anthropic・OpenAI それぞれ1日20ドル・1か月180ドルにする","summary":"クラウドLLMの費用上限の既定値を、Anthropic・OpenAI のそれぞれ1日20ドル・1か月180ドル（合計1日40ドル・1か月360ドル）に変えました。これまでは各社1日40ドル・1か月175ドル（合計1日80ドル・1か月350ドル）でした。新規導入では新しい既定値が設定ファイルに書き込まれます。日・月の合計上限を設定ファイルに書いていない環境でも、新しい既定値で判定します。","upgrade":"更新時に、設定値が旧既定値と完全一致する項目だけを新しい既定値へ自動移行します（合計は日80→40ドル・月350→360ドル、各社は日40→20ドル・月175→180ドル）。旧既定値と異なる値・0・nullは変えません。移行後の組が設定検査を通らない場合は移行しません。移行対象外の値を新しい既定値へ変えるには `mcs cloud-llm budget`（合計）と `mcs cloud-llm providers`（提供元別）で設定し直してください。Hermes gateway（standalone では常駐処理）の再起動後に有効です。cloud_policy.py は意味解析の候補指紋の対象なので指紋が変わります。semantic.fact_source が canonical の環境では評価と承認のやり直しが要り、shadow では確認し直しが要ります。legacy（既定）では不要です。v1.4.2 では既にほかの変更でこの指紋が変わるため、この変更だけで追加の再承認は生じません。","details":["既定値の根拠: 所有者の指定（Anthropic 日20ドル・月180ドル、OpenAI 日20ドル・月180ドル）。合計の既定値は各社の合計（日40ドル・月360ドル）とし、提供元別の既定値の合計が合計上限を超えない組にしています（設定検査は提供元別予算の合計が合計上限を超える設定を拒否します）。","更新時の自動移行は、provider_settings の単一ファイル形式になっている設定だけを対象にします。合計・提供元別・日・月の各値を個別に照合し、旧既定値と一致する値だけを換えます。移行後の設定全体が従来の検査（提供元別予算の合計が合計上限以下であること等）を通らない場合は、どの値も書き換えません。","旧形式（legacy/split）の環境では、更新ツールが先に単一ファイル形式へ移行し、その後で同じ条件を適用します。","新規導入の初期値（provider_settings._initial_budgets）と、合計上限を省略したときの既定値（cloud_policy の DEFAULT_DAILY_COST_LIMIT_USD / DEFAULT_MONTHLY_COST_LIMIT_USD）の両方を変えています。提供元別の予算を設定していない既存環境の判定は変わりません（合計上限だけが適用されます）。","1日の件数の上限（daily_request_budget）はこれまでどおり既定では設けません。"],"refs":["mcs/llm/cloud_policy.py","mcs/core/provider_settings.py","docs/guides/CLOUD_LLM.md","mcs/ops/update/update_migrations.py","mcs/ops/update/update_runtime_migration.py","mcs/ops/update/update_recovery.py","docs/guides/UPGRADE_AGENT.md"]}
+{
+  "category": "breaking",
+  "title": "クラウドLLMの既定予算を Anthropic・OpenAI それぞれ1日20ドル・1か月180ドルにする",
+  "summary": "クラウドLLMの費用上限の既定値を、Anthropic・OpenAI のそれぞれ1日20ドル・1か月180ドル（合計1日40ドル・1か月360ドル）に変えました。これまでは各社1日40ドル・1か月175ドル（合計1日80ドル・1か月350ドル）でした。新規導入では新しい既定値が設定ファイルに書き込まれます。日・月の合計上限を設定ファイルに書いていない環境でも、新しい既定値で判定します。",
+  "upgrade": "更新時に、設定値が旧既定値と完全一致する項目だけを新しい既定値へ自動移行します（合計は日80→40ドル・月350→360ドル、各社は日40→20ドル・月175→180ドル）。旧既定値と異なる値・0・nullは変えません。移行後の組が設定検査を通らない場合は移行しません。移行対象外の値を新しい既定値へ変えるには `mcs cloud-llm budget`（合計）と `mcs cloud-llm providers`（提供元別）で設定し直してください。Hermes gateway（standalone では常駐処理）の再起動後に有効です。cloud_policy.py は意味解析の候補指紋の対象なので指紋が変わります。semantic.fact_source が canonical の環境では評価と承認のやり直しが要り、shadow では確認し直しが要ります。legacy（既定）では不要です。v1.4.2 では既にほかの変更でこの指紋が変わるため、この変更だけで追加の再承認は生じません。",
+  "details": [
+    "既定値の根拠: 所有者の指定（Anthropic 日20ドル・月180ドル、OpenAI 日20ドル・月180ドル）。合計の既定値は各社の合計（日40ドル・月360ドル）とし、提供元別の既定値の合計が合計上限を超えない組にしています（設定検査は提供元別予算の合計が合計上限を超える設定を拒否します）。",
+    "更新時の自動移行は、provider_settings の単一ファイル形式になっている設定だけを対象にします。合計・提供元別・日・月の各値を個別に照合し、旧既定値と一致する値だけを換えます。移行後の設定全体が従来の検査（提供元別予算の合計が合計上限以下であること等）を通らない場合は、どの値も書き換えません。",
+    "旧形式（legacy/split）の環境では、更新ツールが先に単一ファイル形式へ移行し、その後で同じ条件を適用します。",
+    "新規導入の初期値（provider_settings._initial_budgets）と、合計上限を省略したときの既定値（cloud_policy の DEFAULT_DAILY_COST_LIMIT_USD / DEFAULT_MONTHLY_COST_LIMIT_USD）の両方を変えています。提供元別の予算を設定していない既存環境の判定は変わりません（合計上限だけが適用されます）。",
+    "1日の件数の上限（daily_request_budget）はこれまでどおり既定では設けません。"
+  ],
+  "refs": [
+    "mcs/llm/cloud_policy.py",
+    "mcs/core/provider_settings.py",
+    "docs/guides/CLOUD_LLM.md",
+    "mcs/ops/update/update_migrations.py",
+    "mcs/ops/update/update_runtime_migration.py",
+    "mcs/ops/update/update_recovery.py",
+    "docs/guides/UPGRADE_AGENT.md"
+  ]
+}

@@ -1,1 +1,14 @@
-{"category":"fixed","title":"復旧ツールが桁あふれの数値を含むJSONを本体と同じく拒否","summary":"独立の復旧ツールが、1e999 のように桁あふれして無限大になる数値を含む JSON を受け入れないようになりました。本体の設定読取りと同じ規則になります。","upgrade":"deployment/ の編集は稼働中の環境へ自動では反映されません。復旧ツールの写しは導入・更新の手順で配られます。","details":["通常の整数・有限の小数の扱いは変わりません。","NaN・Infinity の文字列や重複したキーを拒否する既存の動作も変わりません。"],"refs":["deployment/recovery/mcs_recover.py","tests/meta/test_mcs_recover.py"]}
+{
+  "category": "fixed",
+  "title": "復旧ツールが桁あふれの数値を含むJSONを本体と同じく拒否",
+  "summary": "独立の復旧ツールが、1e999 のように桁あふれして無限大になる数値を含む JSON を受け入れないようになりました。本体の設定読取りと同じ規則になります。",
+  "upgrade": "deployment/ の編集は稼働中の環境へ自動では反映されません。復旧ツールの写しは導入・更新の手順で配られます。",
+  "details": [
+    "通常の整数・有限の小数の扱いは変わりません。",
+    "NaN・Infinity の文字列や重複したキーを拒否する既存の動作も変わりません。"
+  ],
+  "refs": [
+    "deployment/recovery/mcs_recover.py",
+    "tests/meta/test_mcs_recover.py"
+  ]
+}

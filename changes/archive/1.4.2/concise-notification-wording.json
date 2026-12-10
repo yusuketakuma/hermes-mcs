@@ -1,1 +1,30 @@
-{"category":"changed","title":"通知カードと患者情報の日本語を簡潔化","summary":"新しく作る通知カード、患者の記録まとめ、訪問前確認、日次サマリーの定型文を短くしました。例: 「本文で確認が必要」は「要確認」、「依頼候補の返信状況」は「依頼候補・返信」に変わります。数値、薬剤名、日付、否定、予定、伝聞、対象者の区別は従来どおり表示します。","upgrade":"Hermes gateway と各アダプターの再起動後に有効になります（standalone では定期処理の再起動後）。設定の変更や追加操作は不要です。既存カードは編集・再投稿せず、新規カードだけが表示形式12・13の簡潔な文言を使います。mcs/views/structured_view.py は意味解析の候補指紋の対象なので、この更新で候補指紋が変わります。承認済み（fact_source=canonical）の環境では承認を更新するまで意味解析が止まり、shadow では保存済みの結果と品質確認の合格記録が現行として再利用されなくなります。","details":["通知カードは新しい CONCISE_LAYOUT=12 を追加し、返信カード形式12・通常カード形式13だけが簡潔な文言を使います。既存カードの形式は変えないため、表示指紋がこの変更だけで動くことはありません。","カード本文では、確認が必要な範囲を「🔎 要確認」、家族・他者を「👪 家族・他者」、予定と記録を「📅 予定/記録」と示します。未確認の薬剤・依頼、緊急度の確認、閾値超過の見出しも短くしました。","患者の記録まとめでは「集約資料なし」「変更前の根拠」「依頼候補の返信」などの説明を短くし、訪問前確認では未解消シグナルの空状態と件数注記を短くしました。","患者画面と日次まとめでは「返信の記録なし」を「返信記録なし」に短くしました。記録が見つからないことと、返信がなかったことの区別は変えません。","日次サマリーでは絞込みエラー、本人ID不明、スタンプ記録不明、処方期限の注記を短くしました。返信の記録なしを未対応と断定しない表現は維持しています。","合成データの前後例: 「🔎 本文で確認が必要 1件: 受診/検査(対象:家族)」→「🔎 要確認 1件: 受診/検査(家族)」、「ほか: 介護・受診/検査・訪問の記載 3件」→「ほか: 介護・受診/検査・訪問 3件」、「判定済みの範囲に未解消のシグナルは見つかりませんでした。」→「判定済み範囲: 未解消シグナルなし。」","Slack画面例ギャラリーを現在の簡潔な文言に合わせて再生成しました。"],"refs":["mcs/notify/notify_card_identity.py","mcs/notify/notify_cards.py","mcs/notify/notify_render.py","mcs/views/structured_view.py","mcs/views/post_summary_tiers.py","mcs/notify/notify_patient_summary.py","mcs/views/patient_context_view.py","mcs/views/patient_brief.py","mcs/notify/notify_digest.py","tests/views/test_post_summary_tiers.py","tests/notify/test_card_delivery_and_view_regressions.py","mcs/views/local_chat_vocabulary.py","mcs/views/local_chat/app.js"]}
+{
+  "category": "changed",
+  "title": "通知カードと患者情報の日本語を簡潔化",
+  "summary": "新しく作る通知カード、患者の記録まとめ、訪問前確認、日次サマリーの定型文を短くしました。例: 「本文で確認が必要」は「要確認」、「依頼候補の返信状況」は「依頼候補・返信」に変わります。数値、薬剤名、日付、否定、予定、伝聞、対象者の区別は従来どおり表示します。",
+  "upgrade": "Hermes gateway と各アダプターの再起動後に有効になります（standalone では定期処理の再起動後）。設定の変更や追加操作は不要です。既存カードは編集・再投稿せず、新規カードだけが表示形式12・13の簡潔な文言を使います。mcs/views/structured_view.py は意味解析の候補指紋の対象なので、この更新で候補指紋が変わります。承認済み（fact_source=canonical）の環境では承認を更新するまで意味解析が止まり、shadow では保存済みの結果と品質確認の合格記録が現行として再利用されなくなります。",
+  "details": [
+    "通知カードは新しい CONCISE_LAYOUT=12 を追加し、返信カード形式12・通常カード形式13だけが簡潔な文言を使います。既存カードの形式は変えないため、表示指紋がこの変更だけで動くことはありません。",
+    "カード本文では、確認が必要な範囲を「🔎 要確認」、家族・他者を「👪 家族・他者」、予定と記録を「📅 予定/記録」と示します。未確認の薬剤・依頼、緊急度の確認、閾値超過の見出しも短くしました。",
+    "患者の記録まとめでは「集約資料なし」「変更前の根拠」「依頼候補の返信」などの説明を短くし、訪問前確認では未解消シグナルの空状態と件数注記を短くしました。",
+    "患者画面と日次まとめでは「返信の記録なし」を「返信記録なし」に短くしました。記録が見つからないことと、返信がなかったことの区別は変えません。",
+    "日次サマリーでは絞込みエラー、本人ID不明、スタンプ記録不明、処方期限の注記を短くしました。返信の記録なしを未対応と断定しない表現は維持しています。",
+    "合成データの前後例: 「🔎 本文で確認が必要 1件: 受診/検査(対象:家族)」→「🔎 要確認 1件: 受診/検査(家族)」、「ほか: 介護・受診/検査・訪問の記載 3件」→「ほか: 介護・受診/検査・訪問 3件」、「判定済みの範囲に未解消のシグナルは見つかりませんでした。」→「判定済み範囲: 未解消シグナルなし。」",
+    "Slack画面例ギャラリーを現在の簡潔な文言に合わせて再生成しました。"
+  ],
+  "refs": [
+    "mcs/notify/notify_card_identity.py",
+    "mcs/notify/notify_cards.py",
+    "mcs/notify/notify_render.py",
+    "mcs/views/structured_view.py",
+    "mcs/views/post_summary_tiers.py",
+    "mcs/notify/notify_patient_summary.py",
+    "mcs/views/patient_context_view.py",
+    "mcs/views/patient_brief.py",
+    "mcs/notify/notify_digest.py",
+    "tests/views/test_post_summary_tiers.py",
+    "tests/notify/test_card_delivery_and_view_regressions.py",
+    "mcs/views/local_chat_vocabulary.py",
+    "mcs/views/local_chat/app.js"
+  ]
+}

@@ -1,1 +1,16 @@
-{"category":"fixed","title":"旧policyの監査で空要約の再処理が保留され続ける問題を修正","summary":"空の要約を監査するとき、同じ入力でも別のpolicy_fingerprintで書かれた監査行を、現在の処理の直前監査として扱わないようにしました。policyが読めない行はこれまでどおりfail-closedで保持します。policy変更後の新着がaudit_empty_unverifiedの入力保留へ繰り返し戻ることを防ぎます。","upgrade":"常駐の意味解析drainの再起動で適用されます。semantic_job_audit.pyは意味解析の候補指紋の対象なので指紋が変わります。semantic.fact_sourceがshadow・canonicalなら承認の再確認が要ります（legacyは不要）。既存jobの再seedは不要です。","details":["別policyと証明できる監査行は、現在policyの空要約監査を止めません。","policy_fingerprintを読めない監査行は、これまでどおり直前監査候補に含めてfail-closedを維持します。","summary_not_sentの1時間backoffはJev再消費を防ぐ既存設計のため変更していません。","合成テストはtests/semantic/test_optional_empty_summary.pyに残しています。"],"refs":["mcs/semantic/semantic_job_audit.py","tests/semantic/test_optional_empty_summary.py"]}
+{
+  "category": "fixed",
+  "title": "旧policyの監査で空要約の再処理が保留され続ける問題を修正",
+  "summary": "空の要約を監査するとき、同じ入力でも別のpolicy_fingerprintで書かれた監査行を、現在の処理の直前監査として扱わないようにしました。policyが読めない行はこれまでどおりfail-closedで保持します。policy変更後の新着がaudit_empty_unverifiedの入力保留へ繰り返し戻ることを防ぎます。",
+  "upgrade": "常駐の意味解析drainの再起動で適用されます。semantic_job_audit.pyは意味解析の候補指紋の対象なので指紋が変わります。semantic.fact_sourceがshadow・canonicalなら承認の再確認が要ります（legacyは不要）。既存jobの再seedは不要です。",
+  "details": [
+    "別policyと証明できる監査行は、現在policyの空要約監査を止めません。",
+    "policy_fingerprintを読めない監査行は、これまでどおり直前監査候補に含めてfail-closedを維持します。",
+    "summary_not_sentの1時間backoffはJev再消費を防ぐ既存設計のため変更していません。",
+    "合成テストはtests/semantic/test_optional_empty_summary.pyに残しています。"
+  ],
+  "refs": [
+    "mcs/semantic/semantic_job_audit.py",
+    "tests/semantic/test_optional_empty_summary.py"
+  ]
+}

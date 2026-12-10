@@ -1,1 +1,13 @@
-{"category":"changed","title":"通知カードの表示処理を共通経路に集約","summary":"Slack・Discord・LINE WORKSの通知カードの見え方は変わりません。内部では、処理状態のヘッダー、実行経路のロゴ、状態ラベル、表示順の検証を共通関数に集約し、接続先ごとに実装がずれにくくしました。","upgrade":"Hermes gateway と LINE WORKS アダプターの再起動後に有効になります（standalone では定期処理の再起動後）。設定の変更や追加操作は不要です。既存のカード表示の文字列とレイアウトは変わりません。","details":["処理状態ヘッダーの prefix、表示対象の実行経路、状態ごとの短い記号、文字列への展開を1つの表示モデルにまとめ、Slack・Discord・LINE WORKS が同じ結果から描画します。","実行経路の公開ロゴURLの対応づけを接続の共通部にまとめ、Slack の image/context、Discord の thumbnail、LINE WORKS の Flex icon が同じ対応を使います。","状態ラベルの表と visible_providers・provider_sequence の検証を共通関数にまとめ、表示順の検査が接続先と配送部でずれないようにしました。","表示版1〜4の合成カードについて、Slack・Discord・LINE WORKS・文字列表現の出力を固定するテストを集約前に追加し、集約後も同じ出力であることを確認しています。"],"refs":["#851","mcs/notify/processing_route.py","mcs/notify/notify_part_order.py","adapters/common/provider_assets.py","adapters/common/spec.py","adapters/slack/presentation.py","adapters/discord/cards.py","adapters/lineworks/cards.py","tests/notify/test_display_consolidation_freeze.py"]}
+{
+  "category": "changed",
+  "title": "通知カードの表示処理を共通経路に集約",
+  "summary": "Slack・Discord・LINE WORKSの通知カードの見え方は変わりません。内部では、処理状態のヘッダー、実行経路のロゴ、状態ラベル、表示順の検証を共通関数に集約し、接続先ごとに実装がずれにくくしました。",
+  "upgrade": "Hermes gateway と LINE WORKS アダプターの再起動後に有効になります（standalone では定期処理の再起動後）。設定の変更や追加操作は不要です。既存のカード表示の文字列とレイアウトは変わりません。",
+  "details": [
+    "処理状態ヘッダーの prefix、表示対象の実行経路、状態ごとの短い記号、文字列への展開を1つの表示モデルにまとめ、Slack・Discord・LINE WORKS が同じ結果から描画します。",
+    "実行経路の公開ロゴURLの対応づけを接続の共通部にまとめ、Slack の image/context、Discord の thumbnail、LINE WORKS の Flex icon が同じ対応を使います。",
+    "状態ラベルの表と visible_providers・provider_sequence の検証を共通関数にまとめ、表示順の検査が接続先と配送部でずれないようにしました。",
+    "表示版1〜4の合成カードについて、Slack・Discord・LINE WORKS・文字列表現の出力を固定するテストを集約前に追加し、集約後も同じ出力であることを確認しています。"
+  ],
+  "refs": ["#851", "mcs/notify/processing_route.py", "mcs/notify/notify_part_order.py", "adapters/common/provider_assets.py", "adapters/common/spec.py", "adapters/slack/presentation.py", "adapters/discord/cards.py", "adapters/lineworks/cards.py", "tests/notify/test_display_consolidation_freeze.py"]
+}

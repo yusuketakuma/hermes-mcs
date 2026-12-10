@@ -1,1 +1,10 @@
-{"category":"fixed","title":"意味解析の検証失敗の記録が書込み競合で落ちる問題を修正","summary":"クラウドの意味解析の応答が検証に落ちた記録は、ほかの書き手と重なっても待って保存するようになりました。記録の失敗でジョブ全体が不要に再試行へ回ることを減らします。","upgrade":"追加操作は不要です。semantic.fact_source が shadow または canonical の環境では、意味解析の候補指紋が変わるため保存済み結果と品質確認の再確認が必要です。legacy では不要です。","details":["検証失敗の記録を始めるトランザクションを BEGIN IMMEDIATE にし、読取り後の書込み昇格で busy timeout を待たずに失敗する経路を避ける。"],"refs":["mcs/semantic/semantic_transport.py"]}
+{
+  "category": "fixed",
+  "title": "意味解析の検証失敗の記録が書込み競合で落ちる問題を修正",
+  "summary": "クラウドの意味解析の応答が検証に落ちた記録は、ほかの書き手と重なっても待って保存するようになりました。記録の失敗でジョブ全体が不要に再試行へ回ることを減らします。",
+  "upgrade": "追加操作は不要です。semantic.fact_source が shadow または canonical の環境では、意味解析の候補指紋が変わるため保存済み結果と品質確認の再確認が必要です。legacy では不要です。",
+  "details": [
+    "検証失敗の記録を始めるトランザクションを BEGIN IMMEDIATE にし、読取り後の書込み昇格で busy timeout を待たずに失敗する経路を避ける。"
+  ],
+  "refs": ["mcs/semantic/semantic_transport.py"]
+}
