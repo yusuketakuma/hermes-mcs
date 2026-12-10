@@ -50,13 +50,13 @@
 ![旧版で届いた初回履歴まとめの画面例](docs/screenshots/slack-gallery/09-initial-history.png)
 旧版の表示例です。現在は初回履歴の通知を送りません。
 
-<!-- R8-SLOT: 朝の配信 -->
-<!-- R8-SLOT: 定期まとめ -->
-<!-- R8-SLOT: 患者コンテキスト詳細 -->
-<!-- R8-SLOT: 検索結果 -->
-<!-- R8-SLOT: 既読・スタンプ操作 -->
-<!-- R8-SLOT: ローカル患者ワークスペース -->
-<!-- R8-SLOT: 初期設定・診断 -->
+<!-- R8-SLOT: 朝の配信 docs/screenshots/slack-gallery/10-morning-brief.png docs/screenshots/lineworks-gallery/03-morning-brief.png -->
+<!-- R8-SLOT: 定期まとめ docs/screenshots/slack-gallery/11-periodic-summary.png -->
+<!-- R8-SLOT: 患者コンテキスト詳細 docs/screenshots/slack-gallery/12-patient-context-detail.png -->
+<!-- R8-SLOT: 検索結果（devin1のR8一覧では未確定） -->
+<!-- R8-SLOT: 既読・スタンプ操作（devin1のR8一覧では未確定） -->
+<!-- R8-SLOT: ローカル患者ワークスペース docs/screenshots/local-chat/01-patient-workspace.png -->
+<!-- R8-SLOT: 初期設定・診断 docs/screenshots/setup-check.png -->
 
 ### Discord・LINE WORKS
 
