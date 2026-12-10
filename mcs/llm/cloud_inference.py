@@ -705,6 +705,10 @@ class CloudInferenceUnit:
                     self.possibly_sent = True
                     raise cloud_client.CloudNotSent("budget_exceeded", "cloud_unit_unresolved") from None
             saved = self.dispatch(recover, result=True)
+            if saved is not None and _terminal_loss(self) is not None:
+                # Terminal cloud loss ends the unit instead of newly adopting
+                # cloud work after the loss; the settled request is superseded.
+                saved = None
             if saved is not None:
                 self._effect_started = True   # a recovered paid answer is used
                 evidence, answer = saved
