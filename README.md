@@ -24,39 +24,44 @@
 ### Slack：通知から確認・担当・タスクまで
 
 ![Slackの全体像：元投稿と返信それぞれのカードに画像・PDFをまとめた画面例](docs/screenshots/slack-gallery/01-overview.png)
+
 元の投稿と返信を、同じ会話の流れの中で確認できます。
 
 ![Slack通知カード：要約・原文・スタンプ・操作を表示する画面例](docs/screenshots/slack-gallery/02-notification.png)
+
 要約と原文、確認・担当の状態を1枚のカードで見ます。
 
 ![Slackのスタンプ操作：メニューを開き種類を選ぶ画面例](docs/screenshots/slack-gallery/03-actions.png)
+
 スタンプの確認と送信を同じエリアで行います。
 
 ![Slackのタスク入力フォーム](docs/screenshots/slack-gallery/04-task-form.png)
+
 下書きに担当・期限・理由を入力します。
 
 ![Slackのタスク確認画面](docs/screenshots/slack-gallery/05-task-preview.png)
+
 `確定する`まで登録しません。
 
 ![Slackの本人向けタスク一覧：対応中・完了を記録する画面例](docs/screenshots/slack-gallery/06-task-list.png)
+
 スレッドのタスクを、人が対応中・完了へ進めます。
 
 ![Slackの本人向け患者情報と別スレッド検索の画面例](docs/screenshots/slack-gallery/07-patient-summary.png)
+
 薬・予定・未完了タスクと、同じ患者の別スレッドをたどります。
 
 ![本人の緊急度再確認候補を元スレッドに追加する画面例](docs/screenshots/slack-gallery/08-urgent-notice.png)
+
 急ぎの再確認候補は根拠と確認先を示して元のスレッドへ追加します。
 
-![旧版で届いた初回履歴まとめの画面例](docs/screenshots/slack-gallery/09-initial-history.png)
-旧版の表示例です。現在は初回履歴の通知を送りません。
+<!-- R8-SLOT: 朝の配信 docs/screenshots/slack-gallery/10-morning-brief.png docs/screenshots/lineworks-gallery/03-morning-brief.png / 定期まとめ docs/screenshots/slack-gallery/11-periodic-summary.png / 患者コンテキスト詳細 docs/screenshots/slack-gallery/12-patient-context-detail.png -->
+<!-- R8-SLOT: 検索結果 docs/screenshots/slack-gallery/13-search-results.png / 既読・スタンプ操作 docs/screenshots/slack-gallery/14-stamp-actions.png -->
+<!-- R8-SLOT: ローカル患者ワークスペース docs/screenshots/local-chat/01-patient-workspace.png / 初期設定・診断 docs/screenshots/setup-check.png -->
 
-<!-- R8-SLOT: 朝の配信 docs/screenshots/slack-gallery/10-morning-brief.png docs/screenshots/lineworks-gallery/03-morning-brief.png -->
-<!-- R8-SLOT: 定期まとめ docs/screenshots/slack-gallery/11-periodic-summary.png -->
-<!-- R8-SLOT: 患者コンテキスト詳細 docs/screenshots/slack-gallery/12-patient-context-detail.png -->
-<!-- R8-SLOT: 検索結果 docs/screenshots/slack-gallery/13-search-results.png -->
-<!-- R8-SLOT: 既読・スタンプ操作 docs/screenshots/slack-gallery/14-stamp-actions.png -->
-<!-- R8-SLOT: ローカル患者ワークスペース docs/screenshots/local-chat/01-patient-workspace.png -->
-<!-- R8-SLOT: 初期設定・診断 docs/screenshots/setup-check.png -->
+![旧版で届いた初回履歴まとめの画面例](docs/screenshots/slack-gallery/09-initial-history.png)
+
+旧版の表示例です。現在は初回履歴の通知を送りません。
 
 ### Discord・LINE WORKS
 
@@ -77,24 +82,31 @@ LINE WORKSでは共有トークルームへ連続投稿し、入力や確認は�
 **現時点では日常業務での利用を推奨していません。** 薬局のMacで、訪問前の確認、当日予定、訪問後の記録、処方歴を扱う画面です。
 
 ![患者の訪問時の情報](docs/screenshots/visit-pharmacy/01-visit-sheet.png)
+
 訪問先・連絡先・次回の予定・前回の記録・直近の処方を確認できます。
 
 ![当日の訪問予定](docs/screenshots/visit-pharmacy/04-visits.png)
+
 当日の予定を時刻順に確認し、訪問カードから患者情報へ戻れます。
 
 ![携帯画面の訪問予定](docs/screenshots/visit-pharmacy/05-mobile-visits.png)
+
 スマートフォン幅でも訪問予定を確認できます。
 
 ![訪問記録の入力](docs/screenshots/visit-pharmacy/02-register.png)
+
 患者台帳と訪問記録を患者ごとに更新します。
 
 ![処方歴の確認](docs/screenshots/visit-pharmacy/03-prescription.png)
+
 処方日・医療機関・処方医ごとに薬剤の明細を確認できます。
 
 ![職員と権限の管理](docs/screenshots/visit-pharmacy/06-staff.png)
+
 職員の資格・管理者権限・在籍状態を管理します。
 
 ![MCSタイムライン](docs/screenshots/visit-pharmacy/07-timeline.png)
+
 保存済みの投稿を患者別にたどり、原文で確認できます。
 
 ### 運用確認

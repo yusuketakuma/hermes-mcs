@@ -12,7 +12,7 @@
       ]
     },
     "demos": {
-      "notes": "所有者の指示に合わせて画像を増やし、Slack 9枚、Discord 2枚、LINE WORKS 2枚、訪問薬剤管理 7枚、signals-cli、view-statusを機能ごと・操作段階ごとに並べました。画像はすべて完全合成で、実患者・実投稿・秘密値を含みません。R8で追加される画像の場所はHTMLコメントのslotとして確保し、devin1から届いた確定ファイル名をすべてコメントへ記録し、未作成ファイルへのリンクは張っていません。",
+      "notes": "所有者の指示に合わせて画像を増やし、Slack 9枚、Discord 2枚、LINE WORKS 2枚、訪問薬剤管理 7枚、signals-cli、view-statusを機能ごと・操作段階ごとに並べました。画像はすべて完全合成で、実患者・実投稿・秘密値を含みません。R8で追加される画像の場所はHTMLコメントのslotとして確保し、devin1から届いた確定ファイル名をすべてコメントへ記録し、未作成ファイルへのリンクは張っていません。画像とキャプションの間は空行で区切り、旧版の初回履歴画像はSlack節の最後へ置いています。",
       "sources": [
         "README.md",
         "docs/screenshots/slack-gallery/README.md",
