@@ -1,15 +1,1 @@
-{
-  "category": "changed",
-  "title": "通知保留の集計で配送計画表の全件読取りを避ける",
-  "summary": "通知の保留件数を調べる処理は、配送計画の本文・公開ファイル・編集確認用に残る計画を別々に数え、公開ファイルの計画には索引を使います。集計の項目と値の意味は変わりません。",
-  "upgrade": "台帳を次に開いたときに索引を作ります。常駐処理を更新手順で入れ替えると、次の診断から適用されます。設定の変更は不要です。",
-  "details": [
-    "既存の台帳でも表の形は変わらず、索引の追加だけです。",
-    "診断が読み取る件数や、保留の判定条件は変わりません。"
-  ],
-  "refs": [
-    "mcs/notify/notify_recovery_guidance.py",
-    "mcs/core/ledger_schema.py",
-    "tests/notify/test_v129_recovery_outlook.py"
-  ]
-}
+{"category":"changed","title":"通知保留の集計で配送計画表の全件読取りを避ける","summary":"通知の保留件数を調べる処理は、配送計画の本文・公開ファイル・編集確認用に残る計画を別々に数え、公開ファイルの計画には索引を使います。集計の項目と値の意味は変わりません。","upgrade":"台帳を次に開いたときに索引を作ります。常駐処理を更新手順で入れ替えると、次の診断から適用されます。設定の変更は不要です。","details":["既存の台帳でも表の形は変わらず、索引の追加だけです。","診断が読み取る件数や、保留の判定条件は変わりません。"],"refs":["mcs/notify/notify_recovery_guidance.py","mcs/core/ledger_schema.py","tests/notify/test_v129_recovery_outlook.py"]}

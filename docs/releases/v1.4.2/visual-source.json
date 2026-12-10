@@ -12,7 +12,7 @@
   "kind": "synthetic explanatory diagram",
   "source": "docs/releases/v1.4.2/fixes-overview-v142.svg",
   "code": [
-    "mcs/semantic/cloud_inference.py",
+    "mcs/llm/cloud_inference.py",
     "mcs/extract/llm/extract_llm_runner.py",
     "mcs/semantic/semantic_drain.py",
     "mcs/patients/patient_context_quality_controller.py",

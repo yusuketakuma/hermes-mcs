@@ -1,16 +1,1 @@
-{
-  "category": "fixed",
-  "title": "返信の多いSlackスレッドでも通知カードを更新",
-  "summary": "Slackの返信履歴は、1ページ200件のままcursorで最大10ページ・20秒まで読み、全ページがそろった場合だけ更新の判断に使います。返信が200件を超えるスレッドでも、完全に読める範囲ではカードの更新が止まらなくなりました。",
-  "upgrade": "Hermes gatewayの再起動で適用されます。20秒・10ページを超える履歴や、途切れたcursor・重複したtsがある履歴では、これまでどおり配送結果を不明として保持します。",
-  "details": [
-    "完全と確認できない履歴では、新しい投稿も未送信の判断もしません。",
-    "途中のページの取得に失敗した場合は、その履歴全体を失敗として扱います。",
-    "手引きの1回取得という記述を新しい上限つきのページ読取りに合わせました。"
-  ],
-  "refs": [
-    "adapters/slack/delivery.py",
-    "tests/adapters/slack/test_mcs_slack_updates.py",
-    "hermes_plugin/README.md"
-  ]
-}
+{"category":"fixed","title":"返信の多いSlackスレッドでも通知カードを更新","summary":"Slackの返信履歴は、1ページ200件のままcursorで最大10ページ・20秒まで読み、全ページがそろった場合だけ更新の判断に使います。返信が200件を超えるスレッドでも、完全に読める範囲ではカードの更新が止まらなくなりました。","upgrade":"Hermes gatewayの再起動で適用されます。20秒・10ページを超える履歴や、途切れたcursor・重複したtsがある履歴では、これまでどおり配送結果を不明として保持します。","details":["完全と確認できない履歴では、新しい投稿も未送信の判断もしません。","途中のページの取得に失敗した場合は、その履歴全体を失敗として扱います。","手引きの1回取得という記述を新しい上限つきのページ読取りに合わせました。"],"refs":["adapters/slack/delivery.py","tests/adapters/slack/test_mcs_slack_updates.py","hermes_plugin/README.md"]}

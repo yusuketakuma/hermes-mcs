@@ -1,17 +1,1 @@
-{
-  "category": "fixed",
-  "title": "再処理の滞留で患者コンテキスト走査が進まない問題を修正",
-  "summary": "再処理専用で通知しない意味解析が滞留していても、患者コンテキストの走査は完了した単位を従来どおり最大3回まで続け、夜間の条件を満たすレーン2も加わります。利用者へ通知できる新着の意味解析や新着の抽出があるときは、従来どおり走査より先に処理します。",
-  "upgrade": "抽出・意味解析のワーカーを再起動すると適用されます。設定の変更は不要です。`extract_llm_resident.py` は `semantic_candidate.candidate_fingerprint` の入力なので、`semantic.fact_source` が `shadow` または `canonical` の環境では方針 fingerprint が変わり、保存済みの semantic 結果と品質確認の承認の再確認が必要です。`legacy` の環境ではこの再確認は不要です。",
-  "details": [
-    "患者コンテキストの走査が譲る意味解析は、health の user_facing_pending と同じく `semantic_due_selection._ARRIVAL_FIRST_SQL` で通知対象の新着と判定される job だけにしました。`reprocess_only` かつ `notification_free` の再処理だけの滞留では、走査の開始・継続・レーン2参加を止めません。",
-    "走査前と完了した単位の後の判定、レーン2の参加判定で同じ数え方を使います。走査時間の上限（直近1時間の lane 時間の70%）と1サイクル最大8回の制限、新着の抽出を優先する規則は変えません。",
-    "抽出QCの job は患者コンテキストの走査が譲る相手に含めません。通常の抽出・semantic/QCの処理順そのものは変えません。"
-  ],
-  "refs": [
-    "mcs/extract/llm/extract_llm_resident.py",
-    "tests/extract/llm/test_resident_lane_fairness.py",
-    "docs/specs/patient-context.md",
-    "docs/guides/USER_GUIDE.md"
-  ]
-}
+{"category":"fixed","title":"再処理の滞留で患者コンテキスト走査が進まない問題を修正","summary":"再処理専用で通知しない意味解析が滞留していても、患者コンテキストの走査は完了した単位を従来どおり最大3回まで続け、夜間の条件を満たすレーン2も加わります。利用者へ通知できる新着の意味解析や新着の抽出があるときは、従来どおり走査より先に処理します。","upgrade":"抽出・意味解析のワーカーを再起動すると適用されます。設定の変更は不要です。`extract_llm_resident.py` は `semantic_candidate.candidate_fingerprint` の入力なので、`semantic.fact_source` が `shadow` または `canonical` の環境では方針 fingerprint が変わり、保存済みの semantic 結果と品質確認の承認の再確認が必要です。`legacy` の環境ではこの再確認は不要です。","details":["患者コンテキストの走査が譲る意味解析は、health の user_facing_pending と同じく `semantic_due_selection._ARRIVAL_FIRST_SQL` で通知対象の新着と判定される job だけにしました。`reprocess_only` かつ `notification_free` の再処理だけの滞留では、走査の開始・継続・レーン2参加を止めません。","走査前と完了した単位の後の判定、レーン2の参加判定で同じ数え方を使います。走査時間の上限（直近1時間の lane 時間の70%）と1サイクル最大8回の制限、新着の抽出を優先する規則は変えません。","抽出QCの job は患者コンテキストの走査が譲る相手に含めません。通常の抽出・semantic/QCの処理順そのものは変えません。"],"refs":["mcs/extract/llm/extract_llm_resident.py","tests/extract/llm/test_resident_lane_fairness.py","docs/specs/patient-context.md","docs/guides/USER_GUIDE.md"]}

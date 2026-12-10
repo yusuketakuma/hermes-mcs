@@ -1,17 +1,1 @@
-{
-  "category": "fixed",
-  "title": "運用通知の送り先が無い構成を警告し表示を実態に合わせる",
-  "summary": "まとめ配信がSlack宛で運用通知の送り先が未設定のとき、診断に警告が出るようになり、設定確認と settings 表示は「患者通知と同じ」ではなく「なし」を示します。実際の送信規則は変わりません。",
-  "upgrade": "設定コマンドと診断を次回の更新手順で入れ替えると適用されます。運用通知を受け取る場合は notify_system_target を設定してください。",
-  "details": [
-    "この構成では run_failed を含む運用通知は、これまでどおり送信されません。",
-    "運用通知の送り先を明示した構成の表示と送信は変わりません。"
-  ],
-  "refs": [
-    "mcs/ops/diagnostics/environment_diagnostics.py",
-    "mcs/ops/setup/setup_wizard.py",
-    "mcs/ops/settings_cli.py",
-    "tests/ops/test_setup_save_confirmation.py",
-    "tests/ops/test_settings_cli.py"
-  ]
-}
+{"category":"fixed","title":"運用通知の送り先が無い構成を警告し表示を実態に合わせる","summary":"まとめ配信がSlack宛で運用通知の送り先が未設定のとき、診断に警告が出るようになり、設定確認と settings 表示は「患者通知と同じ」ではなく「なし」を示します。実際の送信規則は変わりません。","upgrade":"設定コマンドと診断を次回の更新手順で入れ替えると適用されます。運用通知を受け取る場合は notify_system_target を設定してください。","details":["この構成では run_failed を含む運用通知は、これまでどおり送信されません。","運用通知の送り先を明示した構成の表示と送信は変わりません。"],"refs":["mcs/ops/diagnostics/environment_diagnostics.py","mcs/ops/setup/setup_wizard.py","mcs/ops/settings_cli.py","tests/ops/test_setup_save_confirmation.py","tests/ops/test_settings_cli.py"]}

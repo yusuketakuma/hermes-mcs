@@ -1,14 +1,1 @@
-{
-  "category": "changed",
-  "title": "対応待ちの同期の所要時間を実行結果に記録",
-  "summary": "収集の派生段の最後に行う対応待ちの同期について、所要時間が実行結果に出るようになりました。同期の内容や失敗時の扱いは変わりません。",
-  "upgrade": "収集の定期処理を次回の更新手順で入れ替えると適用されます。設定の変更は不要です。",
-  "details": [
-    "実行結果の stage_elapsed_s に derive_followup_items が1つ増えます。",
-    "対応待ちの同期はこれまでどおり期限を超えていても行い、例外は errors に記録して収集を続けます。"
-  ],
-  "refs": [
-    "mcs/ingest/run_derive.py",
-    "tests/ingest/test_derive_transaction_ownership.py"
-  ]
-}
+{"category":"changed","title":"対応待ちの同期の所要時間を実行結果に記録","summary":"収集の派生段の最後に行う対応待ちの同期について、所要時間が実行結果に出るようになりました。同期の内容や失敗時の扱いは変わりません。","upgrade":"収集の定期処理を次回の更新手順で入れ替えると適用されます。設定の変更は不要です。","details":["実行結果の stage_elapsed_s に derive_followup_items が1つ増えます。","対応待ちの同期はこれまでどおり期限を超えていても行い、例外は errors に記録して収集を続けます。"],"refs":["mcs/ingest/run_derive.py","tests/ingest/test_derive_transaction_ownership.py"]}

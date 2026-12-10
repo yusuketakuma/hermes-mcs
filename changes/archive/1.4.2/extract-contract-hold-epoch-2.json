@@ -1,14 +1,1 @@
-{
-  "category": "changed",
-  "title": "抽出の保留の世代を上げ、保留中の投稿を1回だけ再試行する",
-  "summary": "ローカル抽出の形式失敗を分割へ収束させる変更（a935bf078）で、保留中の投稿を再試行すると結果が変わり得るため、抽出の保留の世代（HOLD_EPOCH）を1から2へ上げました。更新後に起動すると、保留中の投稿は1回だけ再試行されます。保存済みの抽出結果とページの抽出結果はそのまま残り、全件の再抽出は行われません。",
-  "upgrade": "抽出の常駐処理（Hermes の gateway、または standalone の抽出 worker）の再起動後に有効になります。保留中の投稿は1回だけ自動で再試行され、再試行の結果が変わらない投稿は保留のまま残ります。設定変更は不要です。extract_llm_source_contract.py は意味解析の候補指紋の対象なので指紋が変わります。意味解析の fact_source が shadow・canonical なら承認の再確認が要ります（legacy は不要）。",
-  "details": [
-    "491da68da（応答形式の判定を対象別にする）、f2220dd8f（抽出QCの2回目）、cc810bff0（呼出しの計測）、79fc85935（呼出しの整理）は保存済みの成功した結果を変えないため、 tests/extract/test_attachment_contract_generation.py の REVIEWED/PINNED の記録だけを更新しました。",
-    "a935bf078 は失敗の経路を変えるため、 extract_llm_source_contract.HOLD_EPOCH を上げています。GENERATION は上げていないので、保存済みのページの抽出が全件やり直しになることはありません。"
-  ],
-  "refs": [
-    "mcs/extract/llm/extract_llm_source_contract.py",
-    "tests/extract/test_attachment_contract_generation.py"
-  ]
-}
+{"category":"changed","title":"抽出の保留の世代を上げ、保留中の投稿を1回だけ再試行する","summary":"ローカル抽出の形式失敗を分割へ収束させる変更（a935bf078）で、保留中の投稿を再試行すると結果が変わり得るため、抽出の保留の世代（HOLD_EPOCH）を1から2へ上げました。更新後に起動すると、保留中の投稿は1回だけ再試行されます。保存済みの抽出結果とページの抽出結果はそのまま残り、全件の再抽出は行われません。","upgrade":"抽出の常駐処理（Hermes の gateway、または standalone の抽出 worker）の再起動後に有効になります。保留中の投稿は1回だけ自動で再試行され、再試行の結果が変わらない投稿は保留のまま残ります。設定変更は不要です。extract_llm_source_contract.py は意味解析の候補指紋の対象なので指紋が変わります。意味解析の fact_source が shadow・canonical なら承認の再確認が要ります（legacy は不要）。","details":["491da68da（応答形式の判定を対象別にする）、f2220dd8f（抽出QCの2回目）、cc810bff0（呼出しの計測）、79fc85935（呼出しの整理）は保存済みの成功した結果を変えないため、 tests/extract/test_attachment_contract_generation.py の REVIEWED/PINNED の記録だけを更新しました。","a935bf078 は失敗の経路を変えるため、 extract_llm_source_contract.HOLD_EPOCH を上げています。GENERATION は上げていないので、保存済みのページの抽出が全件やり直しになることはありません。"],"refs":["mcs/extract/llm/extract_llm_source_contract.py","tests/extract/test_attachment_contract_generation.py"]}

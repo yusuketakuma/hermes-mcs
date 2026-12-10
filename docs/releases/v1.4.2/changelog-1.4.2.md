@@ -14,7 +14,7 @@
 
 図は合成の説明図で、実画面や測定結果ではありません。
 
-> 更新前の確認：追加操作は不要です。Hermes 経路では gateway と worker の再起動後、standalone 経路では通知プロセスの再起動後に有効になります。
+> 更新前の確認：Hermes gateway と worker、standalone の常駐処理、LINE WORKS アダプターを再起動してください。semantic.fact_source が shadow または canonical の環境では候補の再評価・再承認が必要で、canonical は再承認まで意味解析が止まります（legacy は不要）。鍵がない新規導入では意味解析はローカルAIの assist、クラウドの既定予算は各社1日20ドル・1か月180ドルです。
 
 ### 新機能
 
@@ -200,115 +200,12 @@
 
 ### 更新時の注意
 
-- 追加操作は不要です。汚れフラグだけの更新は15分間隔で完全コピーと検証が走ることがあり、大きな台帳では夜間でも15分ごとにI/Oが増える場合があります。15分未満では従来どおり公開を待ちます。
-
-- LINE WORKS アダプターの再起動で適用されます。設定の変更は不要です。
-
-- 追加操作は不要です。網羅率の引継ぎは最長3時間で、それより古い値は未測定として表示されます。通知保留部品の表示は診断専用で、通知の送受信条件は変わりません。
-
-- 追加操作は不要です。既定動作の変更として、バックアップやDB保守を始めるには、健全性の作成と公開の予備（35秒）に加えて、台帳の大きさに応じたスナップショット検証の時間と30秒を残せることが必要になります。延期されたときは従来どおり backup_skipped=deadline または保守の延期理由で記録され、次回以降の定期処理で再試行されます。
-
-- 意味解析を実行するワーカー（Hermes の gateway、または standalone の worker）の再起動で適用されます。semantic_drain.py は意味解析の候補指紋の対象なので指紋が変わります。意味解析の fact_source が shadow・canonical なら承認の再確認が要ります（legacy は不要）。設定の変更は不要です。
-
-- Hermes の gateway、または standalone の定期処理の再起動で適用されます。常駐の抽出処理でも同じ抽出コードを使うため再起動が必要です。extract_llm_runner.py は意味解析の候補指紋の対象なので指紋が変わります。意味解析の fact_source が shadow・canonical なら承認の再確認が要ります（legacy は不要）。設定の変更は不要です。
-
-- 収集の定期処理を次回の更新手順で入れ替えると適用されます。設定の変更は不要です。
-
-- 常駐の抽出ワーカー（Hermes の gateway、または standalone の抽出 worker）の再起動で適用されます。patient_context_quality_controller.py と patient_context_refresh_state.py は意味解析の候補指紋の対象なので指紋が変わります。意味解析の fact_source が shadow・canonical なら承認の再確認が要ります（legacy は不要）。合格の規則は変わりません。
-
-- 常駐の抽出ワーカー（Hermes の gateway、または standalone の抽出 worker）の再起動で適用されます。attachment_ocr.py は意味解析の候補指紋の対象なので指紋が変わります。意味解析の fact_source が shadow・canonical なら承認の再確認が要ります（legacy は不要）。設定の変更は不要です。
-
-- 次回の更新処理から適用されます。今回停止している常駐処理がある場合は、mcs recover の確認と通常の復旧手順に従ってください。
-
-- 設定コマンドと診断を次回の更新手順で入れ替えると適用されます。運用通知を受け取る場合は notify_system_target を設定してください。
-
-- deployment/ の編集は稼働中の環境へ自動では反映されません。復旧ツールの写しは導入・更新の手順で配られます。
-
-- 台帳を次に開いたときに索引を作ります。常駐処理を更新手順で入れ替えると、次の診断から適用されます。設定の変更は不要です。
-
-- 通知の常駐処理を次回の更新手順で入れ替えると適用されます。設定の変更は不要です。
-
-- Hermes gatewayの再起動で適用されます。20秒・10ページを超える履歴や、途切れたcursor・重複したtsがある履歴では、これまでどおり配送結果を不明として保持します。
-
-- 追加操作は不要です。semantic.fact_source が shadow または canonical の環境では、意味解析の候補指紋が変わるため保存済み結果と品質確認の再確認が必要です。legacy では不要です。
-
-- 追加の操作は不要です。抽出ワーカーの再起動で反映されます。意味解析の fact_source が shadow・canonical の場合は、候補指紋が変わるので承認の再確認が要ります（legacy は不要です）。
-
-- 追加操作は不要です。
-
-- 追加操作は不要です。設定・DB の形は変わりません。data/ocr_alert_acknowledgements/ と data/notification_cancellations/ に既に残っている before-*.db は、自動では消しません。残っている受付の receipt は古い置き場所の名前のままで検証を通り、同じ command ID での再実行もこれまでどおり受け付けます。ログの控えが100本を超えている環境では、更新後に初めてログを切り替えたときに、古い方から100本を超える分が消えます。
-
-- 抽出のワーカー（Hermes の gateway、または standalone の抽出 worker）の再起動で適用されます。設定の変更は不要です。保留中の投稿は、保留の期限が過ぎたあとローカル LLM で再抽出されます。本番で止まっている件数からの推測では約26件（10患者）を GPU で作り直します。クラウドへの送信と課金は発生しません。extract_llm_context.py・extract_llm_engine.py・extract_llm_prepare.py・extract_llm_runner.py・extract_llm_pass_guards.py は意味解析の候補指紋（semantic_candidate._MODULES）の対象なので、指紋が変わります。semantic.fact_source が shadow または canonical の環境では、適用前に設定を確認し、新しい候補で評価と承認をやり直してください。legacy の環境では再確認は不要です。
-
-- 追加操作は不要です。常駐処理へ更新が反映されると、期限切れのリースは300秒以上の間隔を空けた保守処理1回につき64件まで削除されます。意味解析の fact_source が shadow・canonical なら承認の再確認が要ります（legacy は不要）。
-
-- 抽出ワーカー（患者コンテキストを処理するレーン）と、クラウドを使う設定では患者コンテキストの専用子を再起動すると適用されます。設定の変更は不要です。続けて処理する単位も1単位ずつ別の周回なので、処理期限・受付の確認と、レーンが新着の抽出や実行時刻の来た意味解析に先を譲る判定は単位ごとに働きます。クラウドの経路の資料などの監査は品質確認を伴い、これまでどおりその確認の上限と遮断に従います。`patient_context_schedule.py` は `semantic_candidate.candidate_fingerprint` の入力なので、`semantic.fact_source` が `shadow` または `canonical` の環境では方針 fingerprint が変わり、保存済みの semantic 結果と品質確認の承認の再確認が必要です。`legacy` の環境ではこの再確認は不要です。
-
-- 抽出ワーカー（患者コンテキストを処理するレーン）と、クラウドを使う設定では患者コンテキストの専用子を再起動すると適用されます。設定の変更は不要です。保持は元の処理期限までで、期限を延ばしません。期限の直前に終わった推論はこれまでどおり次の周回でやり直します。`patient_context_refresh_save.py` は `semantic_candidate.candidate_fingerprint` の入力なので、`semantic.fact_source` が `shadow` または `canonical` の環境では方針 fingerprint が変わり、保存済みの semantic 結果と品質確認の承認の再確認が必要です。`legacy` の環境ではこの再確認は不要です。
-
-- 常駐の抽出ワーカー（Hermes の gateway、または standalone の抽出 worker）の再起動で適用されます。extract_llm_resident.py は意味解析の候補指紋の対象なので指紋が変わります。意味解析の fact_source が shadow・canonical なら承認の再確認が要ります（legacy は不要）。設定の変更は不要です。
-
-- 更新時に、設定値が旧既定値と完全一致する項目だけを新しい既定値へ自動移行します（合計は日80→40ドル・月350→360ドル、各社は日40→20ドル・月175→180ドル）。旧既定値と異なる値・0・nullは変えません。移行後の組が設定検査を通らない場合は移行しません。移行対象外の値を新しい既定値へ変えるには `mcs cloud-llm budget`（合計）と `mcs cloud-llm providers`（提供元別）で設定し直してください。Hermes gateway（standalone では常駐処理）の再起動後に有効です。cloud_policy.py は意味解析の候補指紋の対象なので指紋が変わります。semantic.fact_source が canonical の環境では評価と承認のやり直しが要り、shadow では確認し直しが要ります。legacy（既定）では不要です。v1.4.2 では既にほかの変更でこの指紋が変わるため、この変更だけで追加の再承認は生じません。
-
-- Hermes gateway と各アダプターの再起動後に有効になります（standalone では定期処理の再起動後）。設定の変更や追加操作は不要です。既存カードは編集・再投稿せず、新規カードだけが表示形式12・13の簡潔な文言を使います。mcs/views/structured_view.py は意味解析の候補指紋の対象なので、この更新で候補指紋が変わります。承認済み（fact_source=canonical）の環境では承認を更新するまで意味解析が止まり、shadow では保存済みの結果と品質確認の合格記録が現行として再利用されなくなります。
-
-- Hermes gateway と各アダプターの再起動後に有効になります（standalone では定期処理の再起動後）。設定の変更や追加操作は不要です。mcs/semantic/semantic_llm.py と mcs/semantic/semantic_render.py は意味解析の候補指紋の対象なので、この更新で候補指紋が変わります。承認済み（fact_source=canonical）の環境では承認を更新するまで意味解析が止まり、shadow では保存済みの結果と品質確認の合格記録が現行として再利用されなくなります。fact_source=legacy の環境では追加操作は不要です。要約プロンプトを変えるため bundle_fingerprint も変わります。完了済みの投稿は再要約されませんが、未完了・再試行中のものは新しい指紋で処理されます。
-
-- 抽出のワーカー（Hermes の gateway、または standalone の抽出 worker）の再起動で適用されます。設定の変更は不要です。extract_llm_prepare.py は意味解析の候補指紋（semantic_candidate._MODULES）の対象なので指紋が変わります。意味解析の fact_source が shadow・canonical なら承認の再確認が要ります（legacy は不要）。
-
-- 追加の操作は不要です。更新後の常駐処理から適用されます。意味解析の fact_source が shadow・canonical なら承認の再確認が要る（legacy は不要）。
-
-- 追加操作は不要です。Hermes 経路では gateway と worker の再起動後、standalone 経路では通知プロセスの再起動後に有効になります。
-
-- 追加操作は不要です。経路設定ファイルが読めない場合は従来どおり設定のダイジェストへ内容を畳まず、通常ファイルの内容だけが対象です。
-
-- 抽出・意味解析のワーカーを再起動すると適用されます。設定の変更は不要です。保留中のジョブは、入力待ちの抑止が最初の保留から6時間の上限に達すると、次の1時間ごとの確認で選び直され、新しい判定で処理されます。更新の時点で上限を過ぎているジョブは、次の確認から処理が始まります。1件あたりのモデル呼出しは、修復の結果が残っていない投稿で修復なしの要約1回、以前の入力の監査で止まっていた投稿で修復1回までです。修復の返金や2回目の修復はありません。`semantic_job_audit.py`・`semantic_summary_stages.py`・`semantic_render.py` は `semantic_candidate.candidate_fingerprint` の入力です。そのため `semantic.fact_source` が `shadow` または `canonical` の環境では方針 fingerprint が変わり、保存済みの semantic 結果と品質確認の承認を再確認する必要があります。`legacy` の環境ではこの再確認は不要です。
-
-- 抽出の常駐処理（Hermes の gateway、または standalone の抽出 worker）の再起動後に有効になります。保留中の投稿は1回だけ自動で再試行され、再試行の結果が変わらない投稿は保留のまま残ります。設定変更は不要です。extract_llm_source_contract.py は意味解析の候補指紋の対象なので指紋が変わります。意味解析の fact_source が shadow・canonical なら承認の再確認が要ります（legacy は不要）。
-
-- 抽出・意味解析のワーカーの再起動後に有効になります。設定の変更や追加操作は不要です。意味解析の fact_source が shadow・canonical なら承認の再確認が要る（legacy は不要）。
-
-- 抽出の常駐処理（Hermes の gateway、または standalone の抽出 worker）の再起動後に有効になります。設定変更は不要です。保存済みの抽出結果・意味解析結果は変わりません。extract_llm_resident.py は意味解析の候補指紋の対象なので指紋が変わります。意味解析の fact_source が shadow・canonical なら承認の再確認が要ります（legacy は不要）。
-
-- 設定の変更は不要です。Hermes gateway（standalone では MCS の常駐処理）の再起動後に有効になります。意味解析の候補指紋の対象のコードが変わるため、semantic.fact_source が canonical の承認済み環境では、現行の評価手順で評価証拠を作り直して承認を更新するまで意味解析が止まります。shadow の環境では、保存済みの意味解析結果と品質確認の合格（PASS）記録は現行として再利用されず、確認し直しが要ります。legacy（既定）では再確認は不要です。
-
-- 設定の変更は不要です。適用後、患者コンテキストを処理する常駐の処理（抽出のレーン、外部AIの専用子、gateway）を再起動してください。患者コンテキストの作業と状態のファイルは意味解析の候補指紋の対象なので、semantic.fact_source が shadow または canonical の環境では承認を1回取り直してください。legacy の環境では不要です。保存形式は変わりません。
-
-- Hermes gateway（standalone では MCS の常駐処理）の再起動後に有効になります。設定変更は不要です。キーを戻すか利用期間を延ばすと、まだ置き換えていない有料要求の回答はクラウド回復時に再送なしで回収できます。置き換え済みの要求はローカル結果を正本に保ち、クラウドへ再送しません。キー欠落や期限切れだけでは cloud-llm resume は不要です。認証・支払いの停止や cloud-llm stop が残る場合は、利用明細を確認して cloud-llm resume --confirm-human で再開してください。今回の変更には semantic_candidate._MODULES の対象ファイルが含まれるため候補指紋が変わります。semantic.fact_source が canonical の環境では現行の評価手順で承認し直すまで意味解析が止まります。shadow の環境では保存済みの意味解析結果と品質確認の合格記録が現行として再利用されません。legacy では再確認は不要です。
-
-- 抽出の常駐処理（Hermes の gateway、または standalone の抽出 worker）の再起動後に有効になります。設定変更は不要です。既存の抽出結果・監査結果・クラウドの支払済み結果は残り、支払済み結果の回収は続きます。今回変更した extract_llm 系のファイルは semantic_candidate._MODULES の候補指紋の対象なので候補指紋が変わります。semantic.fact_source が canonical の環境では、現行の評価手順で承認を更新するまで意味解析は止まります。shadow の環境では保存済みの意味解析結果と品質確認の合格記録は現行として再利用されません。legacy（既定）では追加操作は不要です。
-
-- 明示したsemantic.mode=offは変わりません。意味解析を止める場合はsemantic.mode=offを設定してください。候補指紋の計算が変わるため、fact_source=canonicalを承認済みの環境は1回だけ承認を更新するまで意味解析が止まります。shadowでは保存済みの結果と品質確認の合格記録が現行として再利用されません。
-
-- 追加操作は不要です。利用する場合は semantic.judge を local に設定してください。mode を省略すると local 指定そのものが opt-in となり assist として動きます。実モデルでの同等性は未確認なので既定は jev のままです。候補指紋の対象が変わるため、承認済み（fact_source=canonical）の環境では承認を更新するまで意味解析が止まります。shadow では保存済みの結果と品質確認の合格記録を現行として再利用しません。
-
-- Hermes gateway と LINE WORKS アダプターの再起動後に有効になります（standalone では定期処理の再起動後）。設定の変更や追加操作は不要です。既存のカード表示の文字列とレイアウトは変わりません。
-
-- 抽出・意味解析のワーカーを再起動すると適用されます。設定の変更は不要です。`extract_llm_resident.py` は `semantic_candidate.candidate_fingerprint` の入力なので、`semantic.fact_source` が `shadow` または `canonical` の環境では方針 fingerprint が変わり、保存済みの semantic 結果と品質確認の承認の再確認が必要です。`legacy` の環境ではこの再確認は不要です。
-
-- 追加操作は不要です。運用通知を患者通知とは別の通知先へ送る構成を推奨するため、notify_system_targetが未設定または患者通知先と同じ場合は診断で警告が出ます。LINE WORKSだけの構成では運用通知を別ルームへ分けられないため、必要なら別サービスの通知先を設定してください。
-
-- 設定の変更は不要です。適用後、患者コンテキストを処理する常駐の処理（抽出のレーン、外部AIの専用子、gateway）を再起動してください。品質確認の制御と状態のファイルは意味解析の候補指紋の対象なので、semantic.fact_source が shadow または canonical の環境では、承認を1回取り直してください。legacy の環境では不要です。
-
-- 設定の変更は不要です。適用後、常駐の処理（抽出のレーン、外部AIの専用子、gateway）をすべて再起動してください。古い処理が残っていると、ローカルで修復した行を不正として扱い、その患者の修復と再確認が止まります（誤った内容は公開しません）。修復の採用にはJevのキーが必要です。患者コンテキストと品質確認の制御のファイルは意味解析の候補指紋の対象なので、semantic.fact_source が shadow または canonical の環境では、承認を1回取り直してください。legacy の環境では不要です。 適用後、保留中の原文はそれぞれ1回だけ見直されます。回答済みの確認の再送とローカルのLLMの呼出しはありません。区間を終えた外部AIの修復の候補だけは、Jevの確認を新しく受けます。
-
-- 設定の変更は不要です。適用後、患者コンテキストを処理する常駐の処理（抽出のレーン、外部AIの専用子、gateway）を再起動してください。この版より前に patient_context_original_unit_unverified で保留になった原文は、自動では再開しません（再開の規則の版を上げていないためです）。患者コンテキストの作業と状態のファイルは意味解析の候補指紋の対象なので、semantic.fact_source が shadow または canonical の環境では、承認を1回取り直してください。legacy の環境では不要です。
-
-- 自動公開を運用するには、environment `mcs-release-publish` またはrepositoryのActions variableに `MCS_PUBLISH_API_BASE`・`MCS_RELEASE_POLICY_SHA256`・`MCS_VERIFIER_CLOSURE_SHA256`・`MCS_PUBLISH_TOOLCHAIN_SHA256` を設定してください。secretへ既に設定している場合は追加操作は不要です。これらの値は秘密値ではありません。
-
-- 患者コンテキストを処理する常駐処理（Hermes の gateway、または standalone の抽出 worker）の再起動後に有効になります。設定変更や追加操作は不要です。既存の走査と概況は残り、入れ替わる場合も古い行は履歴として残ります。今回変更した patient_context_refresh 系と patient_context_artifacts.py は semantic_candidate._MODULES の対象なので候補指紋が変わります。semantic.fact_source が shadow または canonical の環境では、保存済み semantic 結果と品質確認承認の再確認が必要です。legacy では不要です。
-
-- 設定の変更は不要です。Hermes gateway（standalone では MCS の常駐処理）の再起動後に有効になります。指紋の作り方と、指紋の対象のコード（semantic_candidate.py・cloud_profile_contract.py）が変わるため、既存の承認は更新後に1回だけ一致しなくなります。semantic.fact_source が canonical の環境では、現行の評価手順で評価証拠を作り直して承認し直してください。それまで意味解析は legacy・off として止まります。shadow の環境では方針の指紋（policy_fingerprint）が変わるため、保存済みの意味解析結果と品質確認の合格（PASS）記録は現行として再利用されず、確認し直しが要ります。legacy（既定）では再確認は不要です。一度確認すれば、以後は mode を切り替えても再確認は要りません。
-
-- gateway または standalone の送信処理が次回判定したときから、チャンネルの不透明なID・種別・判定時刻だけを data/slack_state/channel_kinds.json へ保存します。診断は保存済みの記録だけを読み、Slackへ新しく問い合わせずトークンも読みません。外部共有からの復旧案内は従来どおりで、共有解除後にgatewayを再起動してください。
-
-- 常駐の意味解析drainの再起動で適用されます。semantic_job_audit.pyは意味解析の候補指紋の対象なので指紋が変わります。semantic.fact_sourceがshadow・canonicalなら承認の再確認が要ります（legacyは不要）。既存jobの再seedは不要です。pytestはこのMacでは実行していません。
-
-- 常駐の患者コンテキスト処理の再起動で適用されます。既存の患者データは移行不要です。pytestはこのMacでは実行していません。patient_contextの処理 module は意味解析の候補指紋の対象なので指紋が変わります。semantic.fact_sourceがshadow・canonicalなら承認の再確認が要ります（legacyは不要）。
-
-- 常駐の患者コンテキスト処理の再起動で適用されます。未決の有料要求を無条件で上書きするものではなく、既存のsupersede履歴確認と置換記録を使います。pytestはこのMacでは実行していません。patient_contextの処理 module は意味解析の候補指紋の対象なので指紋が変わります。semantic.fact_sourceがshadow・canonicalなら承認の再確認が要ります（legacyは不要）。
-
-- 常駐の意味解析drainを再起動すると選択順へ適用されます。semantic_due_selection.pyは意味解析の候補指紋の対象なので指紋が変わります。semantic.fact_sourceがshadow・canonicalなら承認の再確認が要ります（legacyは不要）。既存jobの再seedは不要です。pytestはこのMacでは実行していません。
+- Hermes gateway と抽出・意味解析の worker、standalone の常駐処理、LINE WORKS アダプターを再起動してください。deployment/ の復旧ツールの写しは、導入・更新手順で入れ替えるまで反映されません。
+- semantic.fact_source が shadow または canonical の環境では、抽出・意味解析の候補指紋が変わるため、新しい候補で評価と承認をやり直してください。canonical では再承認まで意味解析が止まります。legacy ではこの再確認は不要です。
+- 外部APIの鍵がない新規導入では、意味解析をローカルAIで assist として実行します。クラウドLLMの既定予算は Anthropic・OpenAI それぞれ1日20ドル・1か月180ドルです。明示した off・上限・対象設定は維持します。
+- semantic.judge=local を使う場合は、実モデルでのJev同等性が未確認であることを確認してから明示設定してください。既定は従来どおり jev です。運用通知を分ける場合は notify_system_target を確認してください。
+- 自動公開を運用する場合は、Actions variable または environment `mcs-release-publish` に `MCS_PUBLISH_API_BASE`・`MCS_RELEASE_POLICY_SHA256`・`MCS_VERIFIER_CLOSURE_SHA256`・`MCS_PUBLISH_TOOLCHAIN_SHA256` を設定してください。不足すると公開処理は開始前に止まります。
+- そのほかの保存形式・既存の抽出結果・通知カードに後方互換のない移行はありません。保留中だった投稿や患者コンテキストは、再起動後の通常処理で順に再試行されます。
 
 ### 技術詳細
 

@@ -1,17 +1,1 @@
-{
-  "category": "security",
-  "title": "Discord 表示で URL の後の記法を文字として扱う",
-  "summary": "Discord に出す利用者由来の本文で、URL の直後に Markdown の区切り記号が続く場合も、その記号を装飾やリンクの記法として解釈しないようにしました。URL 自体はこれまでどおり使えます。",
-  "upgrade": "追加操作は不要です。Hermes 経路では gateway と worker の再起動後、standalone 経路では通知プロセスの再起動後に有効になります。",
-  "details": [
-    "URL をそのまま残す範囲を、空白・山括弧・角括弧・縦棒・バッククォート・バックスラッシュを含まない部分までに限定しました。",
-    "角括弧・縦棒・バッククォート・バックスラッシュをそのまま含む URL は、途中から全角表示になります。この場合、リンクとして認識されるのは記号の手前までです。",
-    "表示の文字数を変えない全角置換の仕組みは変えていません。"
-  ],
-  "refs": [
-    "adapters/common/text.py",
-    "mcs/notify/presentation/present_discord.py",
-    "tests/adapters/common/test_card_buttons_render.py",
-    "tests/notify/test_present_transports.py"
-  ]
-}
+{"category":"security","title":"Discord 表示で URL の後の記法を文字として扱う","summary":"Discord に出す利用者由来の本文で、URL の直後に Markdown の区切り記号が続く場合も、その記号を装飾やリンクの記法として解釈しないようにしました。URL 自体はこれまでどおり使えます。","upgrade":"追加操作は不要です。Hermes 経路では gateway と worker の再起動後、standalone 経路では通知プロセスの再起動後に有効になります。","details":["URL をそのまま残す範囲を、空白・山括弧・角括弧・縦棒・バッククォート・バックスラッシュを含まない部分までに限定しました。","角括弧・縦棒・バッククォート・バックスラッシュをそのまま含む URL は、途中から全角表示になります。この場合、リンクとして認識されるのは記号の手前までです。","表示の文字数を変えない全角置換の仕組みは変えていません。"],"refs":["adapters/common/text.py","mcs/notify/presentation/present_discord.py","tests/adapters/common/test_card_buttons_render.py","tests/notify/test_present_transports.py"]}
