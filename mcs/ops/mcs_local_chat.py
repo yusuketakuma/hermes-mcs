@@ -31,6 +31,7 @@ import local_chat_requests
 import local_chat_closing
 import local_chat_rounds
 import local_chat_stamps
+import local_chat_system
 import local_chat_view
 import local_chat_vocabulary
 import periodic_summary_view
@@ -507,6 +508,8 @@ class ChatHandler(BaseHTTPRequestHandler):
             local_chat_closing.history(self, query)
         elif route == "api/ops/closing.carryover":
             local_chat_closing.carryover(self, query)
+        elif route == "api/ops/system.status":
+            local_chat_system.status(self, query)
         elif route == "api/requests":
             local_chat_requests.read(self, query)
         elif route.startswith("api/hc/"):

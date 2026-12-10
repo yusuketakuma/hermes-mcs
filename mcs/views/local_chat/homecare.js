@@ -542,20 +542,42 @@ async function showClosingHistory() {
   hcMain(officePage("closing", card("直近14日の締め", [table, el("p", "締めの記録は、臨床的な対応が完了したことを意味しません。", "state-note")], {wide: true})));
 }
 
-function showOfficeSystem() {
-  closeDetail(); markPatient(null);
+async function showOfficeSystem() {
+  const current = hcScreen(); closeDetail(); markPatient(null);
   shell.heading("システムの状態", "患者名を出さない動作状態");
+  hcMain(el("p", "システムの状態を読込中…", "empty"));
+  let data = null, failed = false;
+  try {data = await api("ops/system.status");}
+  catch {failed = true;}
+  if (!current()) return;
+  if (failed) {hcMain(el("p", "システムの状態を読み込めませんでした。", "empty state-note")); return;}
+  const operation = data?.operation || {}, queues = operation.queues || {};
+  const queueCount = key => queues[key]?.pending == null ? "未確認" : `${queues[key].pending}件`;
+  const healthAge = operation.recorded_at == null || operation.observed_at == null ? null
+    : Math.max(0, Math.round(operation.observed_at - operation.recorded_at));
   const rows = [
     ["常駐画面", hc.resident ? "有効" : "無効"],
     ["職員セッション", hc.user ? `${hc.user.name}で利用中` : "なし"],
-    ["スナップショット", state.snapshotAt ? postTime(state.snapshotAt) : "未取得"],
+    ["スナップショット", data?.snapshot?.generated_at ? postTime(data.snapshot.generated_at) : "未取得"],
+    ["取得できていない患者", data?.patients ? `${data.patients.not_complete}件（対象${data.patients.total}件）` : "未確認"],
+    ["要約・意味チェックの待ち", queueCount("semantic_jobs")],
+    ["抽出品質チェックの待ち", queueCount("extract_qc_jobs")],
+    ["通知の待ち", queueCount("notify")],
+    ["運用記録", healthAge == null ? "未確認" : `${healthAge}秒前`],
+    ["前回未完了の検出", operation.last_interrupt?.count_24h == null ? "未確認" : `24時間で${operation.last_interrupt.count_24h}件`],
     ["スタンプ送信", hc.stamps === true ? "利用可" : "利用不可"],
     ["まとめ配信", hc.summary ? "有効" : "無効"],
     ["通知先の設定", hc.routes ? "あり" : "なし"],
   ];
   const {table, body} = rowTable(["項目", "状態"]);
-  for (const row of rows) body.append(expandRow(row, () => el("span"), 2));
-  hcMain(officePage("system", card("システムの状態", [table], {wide: true})));
+  for (const row of rows) {
+    const line = el("tr");
+    line.append(el("th", row[0]), el("td", row[1]));
+    body.append(line);
+  }
+  const notes = (operation.lines || []).map(line => el("p", line, "hc-quiet"));
+  hcMain(officePage("system", card("システムの状態", [table], {wide: true}),
+    card("運用のお知らせ", notes.length ? notes : [el("p", "運用のお知らせはありません。", "hc-quiet")], {wide: true})));
 }
 
 function showOffice(options = {}) {

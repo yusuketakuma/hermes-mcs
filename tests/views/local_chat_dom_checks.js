@@ -1790,6 +1790,22 @@ function checkResidencyDisplay() {
     address: "合成市1-2-3", residence: "旧入力 101", current_residency: null});
   assert.match(content(homeCard), /合成市1-2-3　旧入力 101/);
 }
+async function checkOfficeSystem() {
+  sandbox.api = async kind => {
+    assert.equal(kind, "ops/system.status");
+    return {snapshot: {generated_at: 1793491200}, patients: {total: 3, not_complete: 1},
+      operation: {recorded_at: 100, observed_at: 160, queues: {semantic_jobs: {pending: 2}, extract_qc_jobs: {pending: 1}, notify: {pending: 4}},
+        last_interrupt: {count_24h: 0}, lines: ["運用記録: 正常", "  通知の記録上の待ち件数: 4"]}};
+  };
+  await vm.runInContext("showOfficeSystem()", sandbox);
+  const text = content(document.getElementById("panel-view"));
+  assert.match(text, /取得できていない患者/);
+  assert.match(text, /1件（対象3件）/);
+  assert.match(text, /要約・意味チェックの待ち/);
+  assert.match(text, /2件/);
+  assert.match(text, /運用記録: 正常/);
+  assert.doesNotMatch(text, /合成 花子/);
+}
 async function checkPatientBoard() {
   const day = "2026-11-03";
   sandbox.api = async kind => {
@@ -1825,7 +1841,7 @@ async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); aw
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkOpenMcsMissingKeepsTarget(); await checkSummaryScreen(); await checkTodayScreen();
   await checkGroupLinkScreens();
-  await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); checkResidencyDisplay(); await checkPatientBoard(); await checkModulePatientTab();
+  await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientBoard(); await checkModulePatientTab();
   assert.deepEqual(storageUses, [], "browser storage used");
   console.log("local chat DOM contracts passed");}
 main().catch(error => {console.error(error); process.exitCode = 1;});

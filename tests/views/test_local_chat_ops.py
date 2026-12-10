@@ -487,6 +487,26 @@ def test_closing_preview_confirm_and_history_are_resident_operations(env):
     assert call(env.server, "POST", "/api/ops/closing.preview", {}, cookie=None)[0] == 403
 
 
+def test_system_status_returns_counts_and_operational_lines_without_patient_names(env):
+    now = time.time()
+    (env.server.access_log_dir / "health.json").write_text(json.dumps({
+        "at": now, "overall": "ok", "unread_at": now, "collection": "incomplete",
+        "semantic_jobs": {"pending": 2, "oldest_age_s": 30},
+        "extract_qc_jobs": {"pending": 1, "oldest_age_s": 20},
+        "notify": {"pending": 3, "oldest_age_s": 10},
+        "run": {"last_interrupt": {"status": "recorded", "reason": None, "detected_at": None, "count_24h": 0}},
+        "backup": {"state": "disabled", "local": {"state": "missing"}}}))
+    status, raw = call(env.server, "GET", "/api/ops/system.status", cookie=env.cookie)
+    answer = json.loads(raw)
+    assert status == 200
+    assert answer["patients"] == {"total": 1, "not_complete": 1}
+    assert answer["operation"]["queues"]["semantic_jobs"]["pending"] == 2
+    assert answer["operation"]["queues"]["notify"]["pending"] == 3
+    assert any("意味チェック" in line for line in answer["operation"]["lines"])
+    assert "合成 花子" not in raw.decode() and "合成記録" not in raw.decode()
+    assert len(answer["operation"]["lines"]) == len(set(answer["operation"]["lines"]))
+
+
 def test_closing_carryover_returns_only_ids_and_scopes(env):
     from datetime import datetime, timedelta
     import closing_view
