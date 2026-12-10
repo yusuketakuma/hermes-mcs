@@ -438,6 +438,20 @@ def _overview_input_matches(db, pid, cfg, meta, snapshot, *, read=None):
     return same_sources and pinned['source_sig'] == meta.get('source_sig')
 
 
+def _overview_route_consistent(db, pid, cfg, meta, *, read=None):
+    """Whether one stored overview's backend and source signature belong to the same route."""
+    route = _publication_route(cfg, meta)
+    if route is None or not valid_hash(meta.get('source_sig')):
+        return False
+    try:
+        pinned = patient_context_refresh_sources._snapshot(
+            db, pid, cfg or {}, hydrate=False, route=route,
+            source_keys=meta.get('source_scope'), read=read)
+    except (ValueError, TypeError, KeyError, sqlite3.Error, RuntimeError):
+        return False
+    return pinned['source_sig'] == meta.get('source_sig')
+
+
 def _overview_quality_snapshot(cfg, meta, snapshot, overview_bound):
     """The artifact's own quality route when it is reused, else the live generation route."""
     if not overview_bound:
@@ -774,10 +788,12 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
     overview_bound = (_overview_input_matches(db, pid, cfg, meta, snapshot, read=read)
                       or _bound_signature_matches(db, pid, cfg, meta, snapshot, snapshots, read=read))
     scans_unchanged = _scans_unchanged(db, pid, meta, snapshot["sources"], stored, source_keys)
-    reuse_candidate = bool(old and overview_bound and _reuse_route(cfg, meta) is not None
-                           and meta.get("summary_checked") is True
-                           and meta.get("publication_requested", meta.get("published")) == patient_context_refresh_state.options(cfg)["publication"]
-                           and scans_unchanged and not progress.get("summary_pending", False))
+    reusable_input = bool(old and overview_bound and meta.get("summary_checked") is True
+                          and meta.get("publication_requested", meta.get("published")) == patient_context_refresh_state.options(cfg)["publication"]
+                          and scans_unchanged and not progress.get("summary_pending", False))
+    route_consistent = reusable_input and _overview_route_consistent(db, pid, cfg, meta, read=read)
+    reuse_route = _reuse_route(cfg, meta) if route_consistent else None
+    reuse_candidate = bool(reusable_input and route_consistent and reuse_route is not None)
     quality_snapshot = _overview_quality_snapshot(cfg, meta, snapshot, reuse_candidate)
     quality_input_key = _summary_quality_input_keys(
         db, pid, cfg, quality_snapshot,
@@ -823,7 +839,7 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
             [cfg, patient_context_refresh_state._quality_assessment_code_for_config(cfg)])
     summary_needed = (not old or not overview_bound
                     # Same route test as the display (`current` above): A->B->A must rebuild, not stay hidden.
-                    or _reuse_route(cfg, meta) is None
+                    or reuse_route is None or not route_consistent
                     or meta.get("publication_requested", meta.get("published")) != patient_context_refresh_state.options(cfg)["publication"]
                     or meta.get("summary_checked") is not True
                     or bool(quality_required and not meta.get("quality_audit_key"))

@@ -463,6 +463,70 @@ def test_cloud_mode_on_to_local_mode_reuses_finished_cloud_overview(runtime, clo
     assert not local_calls
 
 
+@pytest.mark.parametrize("start,end", [("on", "off"), ("off", "on")])
+def test_cloud_mode_config_switch_reuse_keeps_display(runtime, cloud, monkeypatch, start, end):
+    led, clock, _ = runtime
+    cloud[1][0] = start
+    monkeypatch.setitem(CFG, 'cloud_llm', {'mode': start, 'project_ids': [1], 'provider': 'anthropic',
+                                           'routes': ['patient_context']})
+    if start == 'off':
+        monkeypatch.setitem(CFG, 'extract', {'patient_context': {'enabled': True, 'publication': False}})
+    seed(led, body="見出しのない完全合成の居住記録。")
+    drain(runtime)
+    before = patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
+    assert bool(before) == (start == 'on')
+    row = led.db.execute("SELECT meta, content FROM artifacts WHERE kind=? AND project_id=1 ORDER BY artifact_id DESC LIMIT 1",
+                         (patient_context_refresh_state.KIND,)).fetchone()
+    started_meta, started_doc = json.loads(row[0]), json.loads(row[1])
+    cloud[1][0] = end
+    CFG['cloud_llm'] = {'mode': end, 'project_ids': [1], 'provider': 'anthropic',
+                        'routes': ['patient_context']}
+    if start == 'off':
+        CFG['extract'] = {'patient_context': {'enabled': True, 'publication': True}}
+    clock.wall += 3 * 60 * 60
+    clock.mono += 3 * 60 * 60
+    _, _, pending = patient_context_refresh_readiness._pending(led.db, 1, CFG)
+    assert pending['A']
+    drain(runtime)
+    assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
+    row = led.db.execute("SELECT meta, content FROM artifacts WHERE kind=? AND project_id=1 ORDER BY artifact_id DESC LIMIT 1",
+                         (patient_context_refresh_state.KIND,)).fetchone()
+    reused_meta, reused_doc = json.loads(row[0]), json.loads(row[1])
+    assert (reused_meta.get('provider') is None) == (started_meta.get('provider') is None)
+    assert reused_doc['generated_at'] == started_doc['generated_at']
+    _, _, pending = patient_context_refresh_readiness._pending(led.db, 1, CFG)
+    assert not pending['A']
+
+
+def test_mixed_overview_route_meta_rebuilds_without_quality_error(runtime, cloud, monkeypatch):
+    led, clock, _ = runtime
+    monkeypatch.setitem(CFG, 'cloud_llm', {'mode': 'on', 'project_ids': [1], 'provider': 'anthropic',
+                                           'routes': ['patient_context']})
+    seed(led, body="見出しのない完全合成の居住記録。")
+    drain(runtime)
+    cloud[1][0] = 'off'
+    CFG['cloud_llm'] = {'mode': 'off', 'project_ids': [1], 'provider': 'anthropic',
+                        'routes': ['patient_context']}
+    off_snapshot = patient_context_refresh_sources._snapshot(led.db, 1, CFG, hydrate=False)
+    row = led.db.execute("SELECT artifact_id,meta FROM artifacts WHERE kind=? AND project_id=1 ORDER BY artifact_id DESC LIMIT 1",
+                         (patient_context_refresh_state.KIND,)).fetchone()
+    meta = json.loads(row[1])
+    assert meta.get('provider') is not None and meta['source_sig'] != off_snapshot['source_sig']
+    meta['source_sig'] = off_snapshot['source_sig']
+    led.db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=?", (json.dumps(meta), row[0]))
+    led.db.commit()
+    led.artifact_add(patient_context_refresh_state.QUALITY_FAIL, '{}', project_id=1,
+                     meta=_summary_failure_meta(led, clock))
+    live = patient_context_refresh_sources._snapshot(led.db, 1, CFG, hydrate=False)
+    assert patient_context_refresh_selection._generation_plan(led.db, 1, CFG, live, clock.wall) is not None
+    clock.wall += 3 * 60 * 60
+    clock.mono += 3 * 60 * 60
+    drain(runtime)
+    assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
+    _, _, pending = patient_context_refresh_readiness._pending(led.db, 1, CFG)
+    assert not pending['A']
+
+
 def test_cloud_regeneration_after_mode_switch_keeps_summary_quality_required(runtime, cloud):
     led, clock, _ = runtime
     cloud[1][0] = 'off'

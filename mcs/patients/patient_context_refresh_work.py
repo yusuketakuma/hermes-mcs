@@ -82,6 +82,8 @@ def _work_overview(u):
     u.facts = facts
     old, old_meta = patient_context_refresh_state._latest(ledger.db, patient_context_refresh_state.KIND, pid)
     overview_bound = patient_context_refresh_readiness._overview_input_matches(ledger.db, pid, cfg, old_meta, snapshot)
+    route_consistent = False
+    reuse_route = None
     changed = patient_context_refresh_state._facts_sig(facts)
     if generation_plan is None or generation_plan['input_key'] != _generation_input(snapshot, facts):
         raise patient_context_refresh_state.Deferred('patient_context_source_changed')
@@ -91,12 +93,15 @@ def _work_overview(u):
     same_backend = (not facts or u.mode != "on" or old_meta.get("local_fallback") is True
                     or old_meta.get("provider") == snapshot["route"]["provider"]
                     or not cloud_sources_ready and not old_meta.get("provider"))
-    same = (old.get("facts_sig") == changed and overview_bound
-            and patient_context_refresh_readiness._reuse_route(cfg, old_meta) is not None
-            and same_backend)
-    if (same_backend and old_meta.get("quality_audit_key") and overview_bound
+    if old and overview_bound and same_backend:
+        route_consistent = patient_context_refresh_readiness._overview_route_consistent(
+            ledger.db, pid, cfg, old_meta)
+        if route_consistent:
+            reuse_route = patient_context_refresh_readiness._reuse_route(cfg, old_meta)
+    same = old.get("facts_sig") == changed and overview_bound and route_consistent and reuse_route is not None and same_backend
+    if (same_backend and old_meta.get("quality_audit_key") and overview_bound and route_consistent
             and old_meta.get("scan_sig") == u.frozen_scan_sig
-            and patient_context_refresh_readiness._reuse_route(cfg, old_meta) is not None
+            and reuse_route is not None
             and patient_context_refresh_sources._summary_valid(
                 ledger.db, pid, old, {context_plan.source_key(s): s for s in snapshot["sources"]}, allow_historical=True)):
         same = True
@@ -121,6 +126,7 @@ def _work_overview(u):
             kept = u.cloud_stop(("pre_send", "local_pinned"), False, u.cloud_history('summary', None, None))
             u.guard_local_input('summary', None, json.dumps(payload, ensure_ascii=False), allow=kept[2])
         u.saved_route(old_meta)
+        meta["source_sig"] = quality_snapshot["source_sig"]
         for key in ("quality_repair_ref", "cloud_receipts"):
             if key in old_meta:
                 meta[key] = old_meta[key]
@@ -132,8 +138,10 @@ def _work_overview(u):
     if same and quality_required:
         u.generation_quality = True
         try:
+            u.quality_route = quality_snapshot["route"]
             quality_status, quality_result = u.quality_step(
-                ledger, pid, cfg, workday_id, old, u.deadline, u.generation_admit, base_meta=old_meta)
+                ledger, pid, cfg, workday_id, old, u.deadline, u.generation_admit, base_meta=old_meta,
+                quality_route=u.quality_route)
             repaired = None
             if quality_status == "candidate":
                 if quality_result.get("repair_ref") is not None:
@@ -149,7 +157,8 @@ def _work_overview(u):
                     "facts_total": len(quality_result["facts"]),
                     "truncated": len(quality_result["facts"]) > len(selected_facts)}
                 quality_status, quality_result = u.quality_step(
-                    ledger, pid, cfg, workday_id, repaired, u.deadline, u.generation_admit, base_doc=old, base_meta=old_meta)
+                    ledger, pid, cfg, workday_id, repaired, u.deadline, u.generation_admit, base_doc=old, base_meta=old_meta,
+                    quality_route=u.quality_route)
         except (patient_context_refresh_state.Deferred, ValueError, RuntimeError) as exc:
             raise patient_context_refresh_state.Deferred(
                 "summary_quality_unavailable:" + (_quality_unavailable_detail(exc) or type(exc).__name__)) from None
@@ -195,7 +204,7 @@ def _work_overview(u):
                 "temporal_view": {key: projected[key] for key in ("groups", "relations")},
                 "facts_total": total, "truncated": total > len(facts),
                 "as_of": now, "generated_at": old.get("generated_at", now) if same else now,
-                "source_sig": snapshot["source_sig"],
+                "source_sig": quality_snapshot["source_sig"] if same else snapshot["source_sig"],
                 "coverage": patient_context_refresh_sources._coverage(
                     ledger.db, pid, snapshot["sources"], snapshot["route"], facts, cfg=cfg)}
 

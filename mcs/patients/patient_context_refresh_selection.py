@@ -124,6 +124,7 @@ def _generation_plan(db, pid, cfg, snapshot, now, *, cohort=False):
     overview_bound = patient_context_refresh_readiness._overview_input_matches(db, pid, cfg, meta, hydrated)
     same = (bool(old) and old.get('facts_sig') == patient_context_refresh_state._facts_sig(facts)
         and overview_bound
+        and patient_context_refresh_readiness._overview_route_consistent(db, pid, cfg, meta)
         and patient_context_refresh_readiness._reuse_route(cfg, meta) is not None)
     quality_snapshot = patient_context_refresh_readiness._overview_quality_snapshot(cfg, meta, hydrated, same)
     if quality_snapshot is not hydrated:

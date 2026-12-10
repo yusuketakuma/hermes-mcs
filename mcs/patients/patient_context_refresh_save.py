@@ -62,7 +62,7 @@ def _quality_proofs(u, reader):
     if u.quality_identity is not None:
         refreshed_quality = patient_context_refresh_sources._quality_capture(
             reader.db, pid, u.cfg, u.workday_id, result["summary"], u.quality_identity["assessment"],
-            result["temporal_view"], source_keys=u.source_keys)
+            result["temporal_view"], route=getattr(u, "quality_route", None), source_keys=u.source_keys)
         if refreshed_quality["identity"] != u.quality_identity:
             return None
     return source_pass_content, refreshed_quality
