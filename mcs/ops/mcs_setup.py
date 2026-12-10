@@ -915,7 +915,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(fn=cmd_slack_channels, yes=True)
     p = sub.add_parser("features", help='任意機能のセットアップ案内を表示するかを選びます（CSDCは現在既定で省略）')
     p.set_defaults(fn=cmd_features, yes=False)
-    p = sub.add_parser("backup", help='暗号化外部バックアップのpolicyと定期実行設定を対話で作ります（クラウド保存は未実装）')
+    p = sub.add_parser("backup", help='暗号化外部バックアップのpolicyと定期実行設定を対話で作ります')
     p.set_defaults(fn=cmd_backup, yes=False)
     p = sub.add_parser("browser", help='専用Chromeを開き、本人がMCSへログインしたことを確認します')
     p.set_defaults(fn=cmd_browser, yes=True)
