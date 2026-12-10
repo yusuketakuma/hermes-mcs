@@ -16,6 +16,7 @@
     "mcs/patients/patient_context_refresh_work.py",
     "mcs/patients/patient_context_refresh_save.py",
     "mcs/patients/patient_context_refresh_unit.py",
-    "mcs/patients/patient_context_refresh.py"
+    "mcs/patients/patient_context_refresh.py",
+    "mcs/patients/patient_context_progress.py"
   ]
 }

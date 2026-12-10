@@ -82,7 +82,25 @@ def _work_overview(u):
     u.facts = facts
     old, old_meta = patient_context_refresh_state._latest(ledger.db, patient_context_refresh_state.KIND, pid)
     overview_bound = patient_context_refresh_readiness._overview_input_matches(ledger.db, pid, cfg, old_meta, snapshot)
-    quality_snapshot = patient_context_refresh_readiness._overview_quality_snapshot(cfg, old_meta, snapshot, overview_bound)
+    changed = patient_context_refresh_state._facts_sig(facts)
+    if generation_plan is None or generation_plan['input_key'] != _generation_input(snapshot, facts):
+        raise patient_context_refresh_state.Deferred('patient_context_source_changed')
+    summary_scans = patient_context_refresh_sources._current_scans(
+        ledger.db, pid, snapshot["sources"], snapshot["route"], cfg=cfg)
+    cloud_sources_ready = all(scan.get("_provider_contract") for scan in summary_scans.values())
+    same_backend = (not facts or u.mode != "on" or old_meta.get("local_fallback") is True
+                    or old_meta.get("provider") == snapshot["route"]["provider"]
+                    or not cloud_sources_ready and not old_meta.get("provider"))
+    same = (old.get("facts_sig") == changed and overview_bound
+            and patient_context_refresh_readiness._reuse_route(cfg, old_meta) is not None
+            and same_backend)
+    if (same_backend and old_meta.get("quality_audit_key") and overview_bound
+            and old_meta.get("scan_sig") == u.frozen_scan_sig
+            and patient_context_refresh_readiness._reuse_route(cfg, old_meta) is not None
+            and patient_context_refresh_sources._summary_valid(
+                ledger.db, pid, old, {context_plan.source_key(s): s for s in snapshot["sources"]}, allow_historical=True)):
+        same = True
+    quality_snapshot = patient_context_refresh_readiness._overview_quality_snapshot(cfg, old_meta, snapshot, same)
     if quality_snapshot is not snapshot and patient_context_quality_receipts._summary_quality_failure_recorded(ledger.db, pid):
         borrowed = ledger.db.in_transaction
         if not borrowed:
@@ -96,24 +114,6 @@ def _work_overview(u):
     u.quality_required = patient_context_quality_receipts._summary_quality_required(
         ledger.db, pid, quality_snapshot, u.summary_input_key)
     quality_required = u.quality_required
-    changed = patient_context_refresh_state._facts_sig(facts)
-    if generation_plan is None or generation_plan['input_key'] != _generation_input(snapshot, facts):
-        raise patient_context_refresh_state.Deferred('patient_context_source_changed')
-    summary_scans = patient_context_refresh_sources._current_scans(
-        ledger.db, pid, snapshot["sources"], snapshot["route"], cfg=cfg)
-    cloud_sources_ready = all(scan.get("_provider_contract") for scan in summary_scans.values())
-    same_backend = (not facts or u.mode != "on" or old_meta.get("local_fallback") is True
-                    or old_meta.get("provider") == snapshot["route"]["provider"]
-                    or not cloud_sources_ready and not old_meta.get("provider"))
-    same = (old.get("facts_sig") == changed and overview_bound
-            and patient_context_refresh_readiness._publication_route(cfg, old_meta) is not None
-            and same_backend)
-    if (same_backend and old_meta.get("quality_audit_key") and overview_bound
-            and old_meta.get("scan_sig") == u.frozen_scan_sig
-            and patient_context_refresh_readiness._publication_route(cfg, old_meta) is not None
-            and patient_context_refresh_sources._summary_valid(
-                ledger.db, pid, old, {context_plan.source_key(s): s for s in snapshot["sources"]}, allow_historical=True)):
-        same = True
     if same:
         if old_meta.get('local_fallback') is True:
             payload, _, _, _ = context_selection.summary_input(facts, snapshot['source_sig'])

@@ -175,7 +175,7 @@ def _legacy_publication_snapshot(db, pid, cfg, doc, meta, snapshot):
             or not any((s.get('first_seen') or 0) > cutoff for s in snapshot['sources'])):
         return None
     prior = patient_context_refresh_sources._snapshot(db, pid, cfg, hydrate=False,
-        route=snapshot['route'], cutoff=cutoff)
+        route=_publication_route(cfg, meta) or snapshot['route'], cutoff=cutoff)
     return prior if prior['source_sig'] == meta.get('source_sig') else None
 
 
@@ -279,7 +279,7 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
     cloud_extraction_ready = _cloud_extraction_ready(db, pid, cfg)
     complete = (not patient_context_refresh_state._out_of_scope(snapshot) and patient_context_refresh_state.options(cfg)["enabled"] and acquired_empty
                 and counts["eligible"] == counts["audited"] + counts["skipped"] and not counts["incomplete"]
-                and (source_keys is not None and progress.get('source_sig') != snapshot['source_sig']
+                and (source_keys is not None and not progress_current
                      or not progress.get("held") and not progress.get("failure")) and current
                 and snapshot["dependencies"]["complete"] and (source_keys is not None or snapshot["acquisition"]["complete"])
                 and cloud_extraction_ready and snapshot["attachment_coverage"]["complete"])
@@ -293,7 +293,7 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
                     and acquired_empty and counts["eligible"] == counts["audited"] + counts["skipped"] + gaps
                     and (usable or not counts["eligible"])
                     and not counts["incomplete"]
-                    and (source_keys is not None and progress.get('source_sig') != snapshot['source_sig']
+                    and (source_keys is not None and not progress_current
                          or not progress.get("held") and not progress.get("failure"))
                     and current and patient_context_refresh_state.options(cfg)["publication"]
                     and not scope.get("is_archived") and snapshot["dependencies"]["complete"]
@@ -307,7 +307,7 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
                         and acquired_empty
                         and counts["eligible"] == publishable and (usable or not counts["eligible"])
                         and not counts["incomplete"]
-                        and (progress.get('source_sig') != snapshot['source_sig']
+                        and (not progress_current
                              or not progress.get("held") and not progress.get("failure"))
                         and current
                         and patient_context_refresh_state.options(cfg)["publication"]
@@ -380,22 +380,29 @@ def _publication_route(cfg, meta):
     if context_artifacts.provenance(meta) is None or meta.get("contract") != contract:
         return None
     provider = meta.get("provider") if meta.get("provider") is not None else meta.get("route_provider")
-    if provider is not None:
-        if _saved_cloud_contract(provider) != provider:
-            return None
-        cloud_cfg = cfg.get("cloud_llm") if isinstance(cfg, dict) else None
-        if (isinstance(cloud_cfg, dict) and any(key in cloud_cfg for key in
-                ("provider", "model", "effort", "profile", "provider_order", "profiles"))):
-            try:
-                if cloud_inference.cloud_provider_contract(
-                        cfg, route="patient_context", purpose="patient_context") != provider:
-                    return None
-            except (cloud_inference.CloudFallback, ValueError, TypeError, KeyError):
-                return None
+    if provider is not None and _saved_cloud_contract(provider) != provider:
+        return None
     route = {"contract": contract, "provider": provider, "local_model": None, "local_model_pinned": False}
     if cfg is not None:
         route.update(local_model=local_llm.resolve(cfg)[1], local_model_pinned=True)
     return route if context_artifacts.route_accepts(route, meta) else None
+
+
+def _reuse_route(cfg, meta):
+    """The artifact route when it may be reused for new work under the current provider contract."""
+    route = _publication_route(cfg, meta)
+    if route is None:
+        return None
+    provider = route.get('provider')
+    if provider is not None:
+        try:
+            current = cloud_inference.cloud_provider_contract(
+                cfg if cfg is not None else {}, route="patient_context", purpose="patient_context")
+        except (cloud_inference.CloudFallback, ValueError, TypeError, KeyError):
+            return None
+        if current != provider:
+            return None
+    return route
 
 
 def _overview_input_matches(db, pid, cfg, meta, snapshot, *, read=None):
@@ -438,7 +445,12 @@ def _overview_quality_snapshot(cfg, meta, snapshot, overview_bound):
     route = _publication_route(cfg, meta)
     if route is None:
         return snapshot
-    return {**snapshot, 'route': route, 'source_sig': meta.get('source_sig') or snapshot['source_sig']}
+    quality = {**snapshot, 'route': route, 'source_sig': meta.get('source_sig') or snapshot['source_sig']}
+    if meta.get('source_scope') is None:
+        quality.pop('source_scope', None)
+    else:
+        quality['source_scope'] = list(meta['source_scope'])
+    return quality
 
 
 def context_view_input(db, pid, *, cfg=None):
@@ -635,8 +647,6 @@ def _bound_signature_matches(db, pid, cfg, record, snapshot, snapshots, *, read=
         return False
     if recorded_scope == selected_scope and valid_hash(record.get('input_sig')):
         return record.get('input_sig') == snapshot.get('input_sig')
-    if recorded_scope == selected_scope:
-        return record.get('source_sig') == snapshot['source_sig']
     keys = tuple(context_plan.source_key(source) for source in snapshot['sources'])
     if selected_scope is not None and selected_scope != keys:
         return False
@@ -652,7 +662,23 @@ def _bound_signature_matches(db, pid, cfg, record, snapshot, snapshots, *, read=
     same_sources = tuple(context_plan.source_key(source) for source in bound['sources']) == keys
     if valid_hash(record.get('input_sig')):
         return same_sources and record.get('input_sig') == bound.get('input_sig')
-    return same_sources and record.get('source_sig') == bound['source_sig']
+    if same_sources and record.get('source_sig') == bound['source_sig']:
+        return True
+    # Rows written before input_sig still bind to one side of a cloud-mode switch.
+    # Reconstruct the opposite side of the same configured contract; provider and
+    # model changes therefore still fail closed instead of reusing the retry state.
+    alternate = dict(snapshot['route'])
+    try:
+        alternate['provider'] = (None if snapshot['route'].get('provider') is not None else
+                                 cloud_inference.cloud_provider_contract(
+                                     cfg if cfg is not None else {}, route="patient_context",
+                                     purpose="patient_context"))
+        other = patient_context_refresh_sources._snapshot(
+            db, pid, cfg, hydrate=False, route=alternate, source_keys=recorded_scope, read=read)
+    except (ValueError, TypeError, KeyError, sqlite3.Error, RuntimeError, cloud_inference.CloudFallback):
+        return False
+    other_sources = tuple(context_plan.source_key(source) for source in other['sources'])
+    return other_sources == keys and record.get('source_sig') == other['source_sig']
 
 
 def _summary_quality_wait(progress, cfg, snapshot, scans, overview, now):
@@ -748,7 +774,11 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
     overview_bound = (_overview_input_matches(db, pid, cfg, meta, snapshot, read=read)
                       or _bound_signature_matches(db, pid, cfg, meta, snapshot, snapshots, read=read))
     scans_unchanged = _scans_unchanged(db, pid, meta, snapshot["sources"], stored, source_keys)
-    quality_snapshot = _overview_quality_snapshot(cfg, meta, snapshot, overview_bound)
+    reuse_candidate = bool(old and overview_bound and _reuse_route(cfg, meta) is not None
+                           and meta.get("summary_checked") is True
+                           and meta.get("publication_requested", meta.get("published")) == patient_context_refresh_state.options(cfg)["publication"]
+                           and scans_unchanged and not progress.get("summary_pending", False))
+    quality_snapshot = _overview_quality_snapshot(cfg, meta, snapshot, reuse_candidate)
     quality_input_key = _summary_quality_input_keys(
         db, pid, cfg, quality_snapshot,
         patient_context_refresh_state.workday_window(
@@ -793,7 +823,7 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
             [cfg, patient_context_refresh_state._quality_assessment_code_for_config(cfg)])
     summary_needed = (not old or not overview_bound
                     # Same route test as the display (`current` above): A->B->A must rebuild, not stay hidden.
-                    or _publication_route(cfg, meta) is None
+                    or _reuse_route(cfg, meta) is None
                     or meta.get("publication_requested", meta.get("published")) != patient_context_refresh_state.options(cfg)["publication"]
                     or meta.get("summary_checked") is not True
                     or bool(quality_required and not meta.get("quality_audit_key"))

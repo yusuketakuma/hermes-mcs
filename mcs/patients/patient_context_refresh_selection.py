@@ -122,10 +122,10 @@ def _generation_plan(db, pid, cfg, snapshot, now, *, cohort=False):
         facts, _ = patient_context_refresh_sources._all_facts(db, pid, hydrated, workday_id, cfg=cfg)
     old, meta = patient_context_refresh_state._latest(db, patient_context_refresh_state.KIND, pid)
     overview_bound = patient_context_refresh_readiness._overview_input_matches(db, pid, cfg, meta, hydrated)
-    quality_snapshot = patient_context_refresh_readiness._overview_quality_snapshot(cfg, meta, hydrated, overview_bound)
     same = (bool(old) and old.get('facts_sig') == patient_context_refresh_state._facts_sig(facts)
         and overview_bound
-        and patient_context_refresh_readiness._publication_route(cfg, meta) is not None)
+        and patient_context_refresh_readiness._reuse_route(cfg, meta) is not None)
+    quality_snapshot = patient_context_refresh_readiness._overview_quality_snapshot(cfg, meta, hydrated, same)
     if quality_snapshot is not hydrated:
         if patient_context_quality_receipts._summary_quality_failure_recorded(db, pid):
             owns_read = not db.in_transaction
