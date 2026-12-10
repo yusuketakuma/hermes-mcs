@@ -1370,7 +1370,7 @@ def _quality_settled(st):
             **({"_candidate_ref":source_candidate_ref,"_source_chunks_sig":initial["chunks_sig"]}
                if purpose == "source" else {})}
     if st.skip_reason is not None:
-        if patient_context_quality_receipts._has_prior_quality_failure(ledger.db, pid, purpose='source' if purpose == 'source' else None):
+        if (patient_context_quality_receipts._has_prior_quality_failure(ledger.db, pid, purpose='source') if purpose == 'source' else patient_context_quality_receipts._summary_prior_quality_failure(ledger.db, pid, identity.get('input_key'))):
             return st.skip_blocked_status(), identity
         if purpose == "source":
             # A question still without its answer is not skipped: the source stays out until it is answered.
@@ -1490,7 +1490,7 @@ def _quality_not_evaluated(st, outcome, page_key):
     current = st.current
     reason = semantic_audit.jev_skip_reason(getattr(st.client, "last_error", None))
     if reason is not None:
-        if patient_context_quality_receipts._has_prior_quality_failure(ledger.db, pid, purpose='source' if purpose == 'source' else None):
+        if (patient_context_quality_receipts._has_prior_quality_failure(ledger.db, pid, purpose='source') if purpose == 'source' else patient_context_quality_receipts._summary_prior_quality_failure(ledger.db, pid, identity.get('input_key'))):
             return st.skip_blocked_status(), identity
         st.skip_reason = reason
         try:

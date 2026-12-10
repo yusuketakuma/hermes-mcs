@@ -127,12 +127,16 @@ def _empty_claims(run, t):
 # judged another input; a row whose meta cannot be read might be of this input
 # and counts. A policy left unreadable still counts: it proves no exclusion.
 _PRIOR_AUDIT_SCOPE = (
-    "CASE WHEN json_valid(meta) THEN CASE WHEN json_type(meta)='object' THEN "
-    "CASE WHEN json_type(meta,'$.fingerprint')='text' AND " + valid_meta_pred('meta') + " "
-    "THEN json_extract(meta,'$.fingerprint')=? AND " + current_meta_pred('meta') + " "
-    "AND CASE WHEN json_type(meta,'$.policy_fingerprint')='text' "
-    "THEN json_extract(meta,'$.policy_fingerprint')=? ELSE 1 END "
-    "ELSE 1 END ELSE 1 END ELSE 1 END")
+    "CASE WHEN json_valid(meta) AND json_type(meta)='object' "
+    "AND json_type(meta,'$.fingerprint')='text' "
+    "AND (" + valid_meta_pred('meta') + ")=1 "
+    "THEN CASE WHEN json_extract(meta,'$.fingerprint')=? "
+    "AND (" + current_meta_pred('meta') + ")=1 "
+    "AND (CASE WHEN json_type(meta,'$.policy_fingerprint')='text' "
+    "THEN json_extract(meta,'$.policy_fingerprint')=? ELSE 1 END)=1 "
+    "AND (CASE WHEN json_type(meta,'$.invalidated') IN ('integer','true') "
+    "AND json_extract(meta,'$.invalidated')=1 THEN 0 ELSE 1 END)=1 "
+    "THEN 1 ELSE 0 END ELSE 1 END")
 
 
 def _prior_audit_bound(run, t):
