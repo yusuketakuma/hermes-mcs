@@ -24,6 +24,7 @@
     "mcs/notify/alert_view.py",
     "mcs/notify/notify_render.py",
     "mcs/core/mcs_config.py",
+    "adapters/slack/presentation.py",
     "tests/views/test_patient_directory.py",
     "tests/views/test_local_chat.py",
     "tests/notify/test_notify_card_footer.py",

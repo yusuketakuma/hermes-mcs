@@ -1,4 +1,6 @@
 """完全合成の再確認候補で対象・引用・時点と通知形式を検証する。"""
+import json
+
 import pytest
 
 import alert_view
@@ -135,6 +137,13 @@ def test_alert_link_uses_the_followup_item_identifier(led):
     text = notify_render.parts_text(parts)
     assert "画面で開く: https://mac-mini.example.ts.net/#item=" + "d" * 32 in text
     assert "#item=100" not in text
+    from adapters.slack.presentation import render_parts as slack_blocks
+    rendered = json.dumps(slack_blocks(parts), ensure_ascii=False)
+    assert "<https://mac-mini.example.ts.net/#item=" + "d" * 32 + "|画面で開く>" in rendered
+    from adapters.discord.cards import _zones
+    assert any("画面で開く" in line for line in _zones({"kind": "signal", "parts": parts}, str)[1])
+    from present_lineworks import parts_text as lineworks_text, urgent_room_head
+    assert "画面で開く" in lineworks_text(urgent_room_head(parts))
     parts = alert_view.render_parts({"project_id": 1, "message_id": 100, "subject": "patient", "observed_at": NOW},
                                     led.db, {"remote_access": cfg["remote_access"]})
     assert "画面で開く" not in notify_render.parts_text(parts)
