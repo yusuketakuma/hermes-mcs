@@ -198,8 +198,9 @@ def case(db, case_id):
 
 
 def _case_shape(db, row):
-    patient = db.execute("SELECT name,kana FROM patients WHERE patient_id=?", (row["patient_id"],)).fetchone()
-    row["patient_name"] = patient["name"] if patient else None
+    if "patient_name" not in row:
+        patient = db.execute("SELECT name,kana FROM patients WHERE patient_id=?", (row["patient_id"],)).fetchone()
+        row["patient_name"] = patient["name"] if patient else None
     row["settlement_amount"] = settlement_amount(row)
     return row
 
