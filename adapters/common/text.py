@@ -11,6 +11,76 @@ import re
 from . import forms
 
 from discord_escape import escape_md as escape_md
+
+
+ERR_JA = {
+    "stamp_own_changed": "スタンプの状態が変わったため、この操作は送信しませんでした。",
+    "unknown_token": "この操作は無効化されました（カードが更新された可能性があります）。",
+    "token_expired": "操作の有効期限が切れています。最新のカードでやり直してください。",
+    "stale_ui": "カードが更新されました。最新の表示で操作してください。",
+    "stale_source": "原資料が更新されました。最新の表示で操作してください。",
+    "card_revoked": "このカードは取り下げ済みです。",
+    "card_stopped": "担当・当番の変更により、このカードは更新を止めています。",
+    "card_not_found": "対象カードが見つかりません。",
+    "manifest_invalid": "表示内容が変わったため確定できません。最新の表示で操作してください。",
+    "scope_mismatch": "この環境のカードではありません。",
+    "stale_task": "タスクが更新されました。最新の一覧でやり直してください。",
+    "request_not_found": "対象のタスクが見つかりません。",
+    "request_not_open": "このタスクは既に終了しています。",
+    "interactive_off": "現在インタラクティブ通知は停止中です。",
+    "signal_changed": "対象の候補が更新されました。最新のカードでやり直してください。",
+    "source_changed": "元の投稿が更新されました。最新のカードでやり直してください。",
+    "source_missing": "対象の投稿が見つかりません。",
+    "source_incomplete": "対象の投稿データが不完全です。",
+    "command_id_conflict": "同じIDで内容の異なる要求が検出されました。",
+    "bad_page": "そのページは存在しません。",
+    "reason_required": "理由の入力が必要です。",
+    "action_retired": "保留ボタンは廃止されました。カードを最新の表示に更新します。",
+    "extraction_changed": "抽出結果が更新されたため報告できません。最新のカードでやり直してください。",
+    "action_not_applicable": "この投稿では利用できない操作です。最新のカードでやり直してください。",
+    "intervention_cursor_changed": "介入の履歴が変わったため、最新のカードから開き直してください。",
+    "actor_mismatch": "この表示は操作した本人だけが使えます。元のカードから開き直してください。",
+    "origin_mismatch": "このカードのボタンではありません。最新のカードから操作してください。",
+    "card_missing": "対象カードが見つかりません。",
+    "signal_not_open": "この候補はすでに閉じられています。最新のカードを確認してください。",
+    "signal_not_found": "対象の候補が見つかりません。",
+    "signal_corrupt": "候補の記録を読み取れないため処理できません。管理者に連絡してください。",
+    "project_mismatch": "対象の患者が見つかりません。最新のカードでやり直してください。",
+    "project_not_found": "対象の患者が見つかりません。最新のカードでやり直してください。",
+    "payload_changed": "抽出結果が更新されたため報告できません。最新のカードでやり直してください。",
+    "unsupported_inference_version": "この解析記録の版では再試行できません。管理者に連絡してください。",
+    "stamp_not_allowed": "MCSスタンプは設定された担当者だけが操作できます。",
+    "stamp_target_changed": "対象の投稿かスタンプの状態が変わりました。最新のカードからやり直してください。",
+    "stamp_target_invalid": "このカードにはスタンプを付けられる投稿がありません。",
+    "stamp_result_unknown": forms.STAMP_RESULT_PENDING,
+    "stamp_witness_capacity": "この投稿のスタンプ操作の記録が上限に達しました。管理者に連絡してください。",
+    "stamp_restore_hold": "データの復元を確認中のため、スタンプ操作を一時停止しています。",
+    "stamp_witness_invalid": "スタンプ操作の記録を確認できないため停止しました。管理者に連絡してください。",
+    "stamp_intent_expired": "確定から時間がたったため送信しませんでした。最新のカードからやり直してください。",
+    "stamp_observation_required": "現在のスタンプ状態を確認できないため送信しませんでした。少し待ってからやり直してください。",
+    "stamp_type_invalid": "選べないスタンプの種類です。",
+    "stamp_operation_invalid": "選んだ操作はこの投稿では実行できません（取消するスタンプがありません）。",
+    "stamp_account_mismatch": "MCSのログイン中のアカウントが設定と一致しないため送信しませんでした。",
+    "stamp_server_rejected": "MCSがスタンプ操作を受け付けませんでした。MCSの画面で状態を確認してください。",
+    "stamp_reconcile_expired": "送信から1時間以上たった時点で、MCS上の自分のスタンプが操作どおりの状態になっていなかったため、この操作を終了しました。再送はしていません。必要な場合はもう一度操作してください。",
+    "stamp_receipt_invalid": "承認の記録を確認できないため送信しませんでした。",
+}
+# a dispatch exception may land before or after the commit: say neither
+CRASH_TEXT = ("処理中にエラーが発生しました。最新のカードで結果を確認してからやり直してください。"
+              "続く場合は管理者に連絡してください。")
+UNKNOWN_ERROR_TEXT = "この操作は完了できませんでした。最新のカードからやり直してください。"
+
+
+RECEIPT_TEXT = "受け付けました。結果は反映後に表示されます。"
+# Admission is not completion: only a fresh MCS readback says confirmed.
+STAMP_STATE_TEXT = {
+    "queued": "MCSスタンプを受け付けました。MCSでの反映を確認中です（自動では再送しません）。",
+    "unknown": "MCSスタンプの送信結果を確認中です。自動では再送しません。MCSから自分のスタンプの状態を取得できない間は、1時間を過ぎても確認を続けます。",
+    "confirmed": "MCSスタンプを反映しました（MCSで確認済み）。",
+}
+STAMP_REJECTED_TEXT = "MCSスタンプを反映できませんでした。最新のカードで状態を確認してください。"
+
+
 def _applied_text(result: dict) -> str:
     """Say what was applied, so several receipts in one DM stay matchable."""
     rid, action = result.get("request_id"), result.get("action")
