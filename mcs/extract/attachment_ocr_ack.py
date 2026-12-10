@@ -102,7 +102,7 @@ def _failure_target(db, artifact_id):
             or source['message_id'] != row['message_id']
             or meta.get('attachment_id') != source['attachment_id']
             or not attachment_ocr._matching(doc, source)
-            or doc.get('state') != 'failed' or doc.get('reason') != 'output_schema_table_overlap'
+            or doc.get('state') != 'failed' or not _acknowledgeable_reason(doc)
             or type(doc.get('attempts')) is not int or not 1 <= doc['attempts'] <= 3):
         raise ValueError('ocr_ack_target_invalid')
     latest = attachment_ocr._latest(db, source)
@@ -215,9 +215,18 @@ def observe_failure(db, attachment_id):
     return source, prior, pending
 
 
-def exhausted_overlap(prior):
-    """Whether a current failure is the exhausted table-overlap kind an operator can acknowledge."""
-    return (prior.get('reason') == 'output_schema_table_overlap'
+def _acknowledgeable_reason(doc):
+    """Whether a failed OCR record is of a kind an operator may acknowledge."""
+    reason = doc.get('reason')
+    if reason == 'output_schema_table_overlap':
+        return True
+    return (reason == 'input_limits'
+            and doc.get('input_limits_version') == attachment_ocr.INPUT_LIMITS_VERSION)
+
+
+def exhausted_acknowledgeable(prior):
+    """Whether a current failure is an exhausted kind an operator can acknowledge."""
+    return (_acknowledgeable_reason(prior)
             and type(prior.get('attempts')) is int and prior['attempts'] == 3)
 
 
@@ -254,7 +263,7 @@ def failure_counts(db, *, cfg=None, deadline=None):
                 reasons[reason] = reasons.get(reason, 0) + 1
             if type(prior.get('attempts')) is int and prior['attempts'] == 3:
                 counts['exhausted_failed'] += 1
-                if exhausted_overlap(prior):
+                if exhausted_acknowledgeable(prior):
                     try:
                         current = target(db, prior['artifact_id'])
                         proof = current['proof']

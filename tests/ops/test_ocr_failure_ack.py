@@ -88,6 +88,27 @@ def test_ack_keeps_exact_failure_coverage_and_future_retry_evidence(case):
     assert (case.data / receipt['backup']).is_file()
 
 
+def test_input_limits_exhausted_failure_is_acknowledgeable(case):
+    changed = {**case.doc, 'reason': 'input_limits', 'input_limits_version': ocr.INPUT_LIMITS_VERSION}
+    with case.db:
+        case.db.execute('UPDATE artifacts SET content=? WHERE artifact_id=?',
+                        (json.dumps(changed), case.artifact))
+    receipt = operator.apply(case.root, request(case))
+    assert receipt['outcome'] == 'applied'
+    counts = observed(case)
+    assert counts['acknowledged_exhausted'] == 1
+    assert counts['failure_reason_counts'] == {'input_limits': 1}
+
+
+def test_input_limits_from_another_input_contract_is_not_eligible(case):
+    changed = {**case.doc, 'reason': 'input_limits', 'input_limits_version': 'synthetic-old'}
+    with case.db:
+        case.db.execute('UPDATE artifacts SET content=? WHERE artifact_id=?',
+                        (json.dumps(changed), case.artifact))
+    with pytest.raises(ValueError, match='ocr_ack_target_invalid'):
+        plan(case)
+
+
 def test_replay_never_reacknowledges_new_failure_or_creates_backup(case):
     req = request(case)
     first = operator.apply(case.root, req)
