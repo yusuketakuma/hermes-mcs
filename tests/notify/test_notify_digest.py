@@ -682,3 +682,61 @@ def test_quiet_morning_is_recorded_as_suppressed_by_default(led):
 def test_quiet_morning_opt_out_still_sends(led):
     assert notify_digest.maybe_enqueue(led, ON, now=T) == 1
     assert _digests(led)[0]["state"] == "pending"
+
+
+def test_morning_snapshot_visits_respect_scope_and_archive(led, monkeypatch):
+    import notify_morning_brief
+    for pid, archived in ((1, 0), (2, 0), (3, 1)):
+        _patient(led, pid, archived=archived)
+    monkeypatch.setattr(notify_morning_brief, "_visit_rows", lambda day: ([
+        {"project_id": pid, "visit_time": "09:00", "place_kind": "patient_room",
+         "absence_kind": "hospital", "patient_id": pid + 10}
+        for pid in (1, 2, 3)], "ok"))
+    snap = notify_morning_brief.snapshot(led.db, {}, T - 100, T, ok=lambda pid: pid != 2)
+    assert [row["project_id"] for row in snap["today_visits"]["items"]] == [1]
+
+
+def test_visit_rows_include_facility_rounds_once(monkeypatch):
+    import homecare_links
+    import homecare_rounds
+    import homecare_visits
+    import notify_morning_brief
+    monkeypatch.setattr(homecare_links, "current_rows", lambda hc: [
+        {"patient_id": 11, "project_id": 1, "kind": "facility"}])
+    visit = {"visit_id": 5, "patient_id": 11, "status": "planned", "start_time": "10:00",
+             "kind": "care", "absence_kind": None}
+    monkeypatch.setattr(homecare_rounds, "for_day", lambda hc, day: [
+        {"status": "planned", "visits": [visit]}])
+    monkeypatch.setattr(homecare_visits, "for_day", lambda hc, day: [visit])
+    monkeypatch.setattr(notify_homecare, "read_with_state", lambda fn, default: (fn(object()), "ok"))
+    rows, state = notify_morning_brief._visit_rows("2026-10-01")
+    assert state == "ok" and [row["project_id"] for row in rows] == [1]
+    assert rows[0]["place_kind"] == "facility" and rows[0]["visit_time"] == "10:00"
+
+
+def test_morning_stamp_gaps_break_quiet_health(led):
+    import notify_morning_brief
+    _patient(led, 1)
+    _seen(led, 100, T - 60)
+    _seen(led, 101, T - 50)
+    led.db.execute("INSERT INTO message_metadata(message_id,source,content,checked_at,last_error) "
+                   "VALUES(101,'capture','not-json',?,NULL)", (T - 40,))
+    led.db.commit()
+    snap = notify_morning_brief.snapshot(
+        led.db, {"periodic_summary": {"enabled": True}}, T - 100, T)
+    assert snap["health"]["stamps"] == {"unfetched": 1, "invalid": 1}
+    assert snap["quiet_morning"] is False
+
+
+def test_private_digest_view_keeps_new_posts_when_compact(led):
+    _patient(led, 1)
+    _seen(led, 100, T - 60)
+    snapshot = {"periodic_bridge": {"enabled": True, "counts": {"pharmacy": 1}, "total_listed": 1},
+                "today_visits": {}, "health": {"ocr": {}}, "delta": {}}
+    private = notify_digest.parts_text(notify_digest.build(
+        led.db, ON, T - 100, T, notify_digest.parse_scope(""), private=True,
+        snapshot_data=snapshot), "plain")
+    public = notify_digest.parts_text(notify_digest.build(
+        led.db, ON, T - 100, T, notify_digest.parse_scope(""), private=False,
+        snapshot_data=snapshot), "plain")
+    assert "新着（患者別" in private and "新着（患者別" not in public
