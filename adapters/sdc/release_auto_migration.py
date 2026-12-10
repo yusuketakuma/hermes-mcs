@@ -9,6 +9,7 @@ file実体のarchive/replace自体はM7のrecovery入口が行い、ここはint
 """
 import json
 
+from .contract_primitives import check
 from . import release_auto_contract as contract
 
 SCHEMA = 'mcs.release-owner-migration.v3'
@@ -24,8 +25,7 @@ class MigrationError(ValueError):
 
 
 def _check(ok, code='INVALID'):
-    if not ok:
-        raise MigrationError(code)
+    check(ok, MigrationError, code)
 
 
 def _parse(raw):

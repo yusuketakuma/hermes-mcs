@@ -5,6 +5,7 @@ import secrets
 import time
 import uuid
 
+from .contract_primitives import uuid4 as _uuid, sha256_canonical
 from .connector import Connector
 from .protocol import endpoint, sign_support
 from .support_contract import canonical, validate_preview
@@ -30,16 +31,8 @@ def _require(value, code='SDC_SUPPORT_RESPONSE_INVALID'):
         raise SupportClientError(code)
 
 
-def _uuid(value):
-    try:
-        parsed = uuid.UUID(value) if type(value) is str else None
-        return parsed is not None and parsed.version == 4 and str(parsed) == value
-    except ValueError:
-        return False
-
-
 def _hash(value):
-    return hashlib.sha256(canonical(value, max_bytes=16384).encode('ascii')).hexdigest()
+    return sha256_canonical(value, 16384, canonical)
 
 
 def _profile_binding(snapshot, *, now_ms):

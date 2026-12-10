@@ -9,8 +9,10 @@ import base64
 import binascii
 import re
 
+from .contract_primitives import exact_fields, integer
+from .contract_primitives import check
 from . import restart_contract as restart
-from .support_contract import MAX_SAFE_INTEGER, canonical, parse_canonical
+from .support_contract import canonical, parse_canonical
 
 INSPECTION = '/v2/support/restarts/inspections/report'
 PREVIEW = '/v2/support/restarts/cases/preview'
@@ -43,12 +45,11 @@ _OPERATION_STATES = ('proposed', 'approved', 'queued', 'locally_admitted', 'gran
 
 
 def _check(ok):
-    if not ok:
-        raise ValueError('SDC_RESTART_CONTROL_INVALID')
+    check(ok, ValueError, 'SDC_RESTART_CONTROL_INVALID')
 
 
 def _integer(value, minimum=0):
-    return type(value) is int and minimum <= value <= MAX_SAFE_INTEGER
+    return integer(value, minimum)
 
 
 def _matches(value, pattern):
@@ -56,7 +57,7 @@ def _matches(value, pattern):
 
 
 def _fields(value, names):
-    _check(type(value) is dict and set(value) == set(names))
+    _check(exact_fields(value, names))
 
 
 def _input(value):
