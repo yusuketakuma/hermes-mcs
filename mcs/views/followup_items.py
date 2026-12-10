@@ -28,7 +28,7 @@ def retention_s(cfg):
     return (days if type(days) is int and days > 0 else RETENTION_DAYS) * 86400
 
 
-def _external_handled(db):
+def external_handled_targets(db):
     """Current targets closed by a human's off-MCS handling record.
 
     The record is not a dismissal. It suppresses only the exact target generation it
@@ -69,7 +69,7 @@ def _desired(db, now, cfg=None):
     import followup_queue
     import self_identity
     latest = signal_store.latest_signal_states(db)
-    external_signals, external_loops, external_tasks = _external_handled(db)
+    external_signals, external_loops, external_tasks = external_handled_targets(db)
     rows = {}
     archived = {r[0] for r in db.execute("SELECT project_id FROM patients WHERE COALESCE(is_archived,0)!=0")}
     patient_ids = {r[0] for r in db.execute("SELECT project_id FROM patients")}
