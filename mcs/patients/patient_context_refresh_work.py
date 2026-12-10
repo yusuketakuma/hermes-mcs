@@ -97,7 +97,7 @@ def _work_overview(u):
         route_consistent = patient_context_refresh_readiness._overview_route_consistent(
             ledger.db, pid, cfg, old_meta)
         if route_consistent:
-            reuse_route = patient_context_refresh_readiness._reuse_route(cfg, old_meta)
+            reuse_route = patient_context_refresh_readiness._snapshot_reuse_route(cfg, old_meta, snapshot)
     same = old.get("facts_sig") == changed and overview_bound and route_consistent and reuse_route is not None and same_backend
     if (same_backend and old_meta.get("quality_audit_key") and overview_bound and route_consistent
             and old_meta.get("scan_sig") == u.frozen_scan_sig

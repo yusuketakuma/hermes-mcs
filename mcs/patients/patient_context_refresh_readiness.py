@@ -388,21 +388,35 @@ def _publication_route(cfg, meta):
     return route if context_artifacts.route_accepts(route, meta) else None
 
 
-def _reuse_route(cfg, meta):
+_CURRENT_PROVIDER_UNRESOLVED = object()
+
+
+def _reuse_route(cfg, meta, current_provider=_CURRENT_PROVIDER_UNRESOLVED):
     """The artifact route when it may be reused for new work under the current provider contract."""
     route = _publication_route(cfg, meta)
     if route is None:
         return None
     provider = route.get('provider')
     if provider is not None:
-        try:
-            current = cloud_inference.cloud_provider_contract(
-                cfg if cfg is not None else {}, route="patient_context", purpose="patient_context")
-        except (cloud_inference.CloudFallback, ValueError, TypeError, KeyError):
-            return None
+        if current_provider is _CURRENT_PROVIDER_UNRESOLVED:
+            try:
+                current = cloud_inference.cloud_provider_contract(
+                    cfg if cfg is not None else {}, route="patient_context", purpose="patient_context")
+            except (cloud_inference.CloudFallback, ValueError, TypeError, KeyError):
+                return None
+        else:
+            current = current_provider
         if current != provider:
             return None
     return route
+
+
+def _snapshot_reuse_route(cfg, meta, snapshot):
+    """The reuse route, using the current snapshot's already resolved cloud contract when there is one."""
+    provider = snapshot["route"].get("provider")
+    if provider is not None:
+        return _reuse_route(cfg, meta, provider)
+    return _reuse_route(cfg, meta)
 
 
 def _overview_input_matches(db, pid, cfg, meta, snapshot, *, read=None):
@@ -792,7 +806,7 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
                           and meta.get("publication_requested", meta.get("published")) == patient_context_refresh_state.options(cfg)["publication"]
                           and scans_unchanged and not progress.get("summary_pending", False))
     route_consistent = reusable_input and _overview_route_consistent(db, pid, cfg, meta, read=read)
-    reuse_route = _reuse_route(cfg, meta) if route_consistent else None
+    reuse_route = _snapshot_reuse_route(cfg, meta, snapshot) if route_consistent else None
     reuse_candidate = bool(reusable_input and route_consistent and reuse_route is not None)
     quality_snapshot = _overview_quality_snapshot(cfg, meta, snapshot, reuse_candidate)
     quality_input_key = _summary_quality_input_keys(

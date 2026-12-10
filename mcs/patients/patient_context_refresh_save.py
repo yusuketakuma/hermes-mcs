@@ -574,7 +574,7 @@ def _save_overview(u):
     proof_changed = (prior_meta.get("summary_checked") is not True
         or not patient_context_refresh_readiness._overview_input_matches(ledger.db, pid, cfg, prior_meta, snapshot)
         or prior_meta.get("scan_sig") != u.frozen_scan_sig
-        or patient_context_refresh_readiness._reuse_route(cfg, prior_meta) is None
+        or patient_context_refresh_readiness._snapshot_reuse_route(cfg, prior_meta, snapshot) is None
         or prior_doc.get("facts_sig") != result.get("facts_sig")
         or prior_doc.get("summary") != result.get("summary"))
     saved_scans = patient_context_refresh_sources._current_scans(ledger.db, pid, snapshot["sources"], snapshot["route"], cfg=cfg)
