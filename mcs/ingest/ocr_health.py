@@ -269,7 +269,9 @@ def _attachment_ocr_status(data: str, cfg: dict | None, now: float, until=None) 
                     or not valid_hash(value.get('failure_cohort'))
                     or any(type(count) is not int or count < 0 for count in ack_detail.values())
                     or ack_detail['acknowledged_exhausted'] > value['exhausted_failed']
-                    or ack_detail['acknowledged_exhausted'] > value['failure_reason_counts'].get('output_schema_table_overlap', 0)
+                    or ack_detail['acknowledged_exhausted'] > sum(
+                        value['failure_reason_counts'].get(key, 0)
+                        for key in ('output_schema_table_overlap', 'input_limits'))
                     or ack_detail['unacknowledged_pending_failed'] != value['pending_failed'] - ack_detail['acknowledged_exhausted']):
                 raise ValueError('ocr_status_invalid')
         policy_detail = {key: value[key] for key in policy_fields if key in value}

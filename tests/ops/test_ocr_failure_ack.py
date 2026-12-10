@@ -88,6 +88,30 @@ def test_ack_keeps_exact_failure_coverage_and_future_retry_evidence(case):
     assert (case.data / receipt['backup']).is_file()
 
 
+def test_input_limits_exhausted_failure_is_acknowledgeable(case):
+    changed = {**case.doc, 'reason': 'input_limits', 'input_limits_version': ocr.INPUT_LIMITS_VERSION}
+    with case.db:
+        case.db.execute('UPDATE artifacts SET content=? WHERE artifact_id=?',
+                        (json.dumps(changed), case.artifact))
+    receipt = operator.apply(case.root, request(case))
+    assert receipt['outcome'] == 'applied'
+    counts = observed(case)
+    assert counts['acknowledged_exhausted'] == 1
+    assert counts['failure_reason_counts'] == {'input_limits': 1}
+
+
+@pytest.mark.parametrize('version', ['synthetic-old', True, None])
+def test_input_limits_from_another_input_contract_is_not_eligible(case, version):
+    changed = {**case.doc, 'reason': 'input_limits'}
+    if version is not None:
+        changed['input_limits_version'] = version
+    with case.db:
+        case.db.execute('UPDATE artifacts SET content=? WHERE artifact_id=?',
+                        (json.dumps(changed), case.artifact))
+    with pytest.raises(ValueError, match='ocr_ack_target_invalid'):
+        plan(case)
+
+
 def test_replay_never_reacknowledges_new_failure_or_creates_backup(case):
     req = request(case)
     first = operator.apply(case.root, req)
@@ -342,6 +366,19 @@ def test_live_health_keeps_gap_failed_but_only_repeated_ocr_alert_is_held(case):
     _health(case.root, overall='degraded', reasons=['attachment_ocr_processing_failed', 'notification_held'])
     report = health_watch.evaluate(str(case.root), 1001, cfg=CFG)
     assert report['alert'] and 'notification_held' in report['state_reasons']
+
+
+def test_input_limits_live_health_keeps_gap_failed_without_repeated_alert(case):
+    changed = {**case.doc, 'reason': 'input_limits', 'input_limits_version': ocr.INPUT_LIMITS_VERSION}
+    with case.db:
+        case.db.execute('UPDATE artifacts SET content=? WHERE artifact_id=?',
+                        (json.dumps(changed), case.artifact))
+    operator.apply(case.root, request(case))
+    _status(case.data, **observed(case))
+    report = ocr_health.attachment_ocr_health(str(case.data), CFG, 1000)
+    assert report['state'] == 'failed'
+    assert report['reason'] == 'attachment_ocr_acknowledged_gap'
+    assert report['alert_required'] is False
 
 
 @pytest.mark.parametrize('updates', [{'failed': 1}, {'reason': 'runtime_unavailable'},
