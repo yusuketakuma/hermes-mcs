@@ -81,8 +81,14 @@ def _journal_files(dirs, check_deadline, max_bytes, max_rows, *, missing_ok=Fals
             file_rows: dict[str, list] = {}
             tainted = False
             # an OSError propagates: an inaccessible journal can contain an
-            # effect lost by the restored DB, so the global restore hold stays
-            with open(os.path.join(state_dir, name), "rb") as fh:
+            # effect lost by the restored DB, so the global restore hold stays.
+            # A file compacted away between listdir and open is skipped instead:
+            # its effects were already merged before the unlink.
+            try:
+                fh = open(os.path.join(state_dir, name), "rb")
+            except FileNotFoundError:
+                continue
+            with fh:
                 while True:
                     check_deadline()
                     raw = fh.readline() if max_bytes is None else fh.readline(max_bytes - bytes_read + 1)
