@@ -840,6 +840,7 @@ async function checkScreenRegistryAndHash() {
   await run("restoreScreenFromHash()");
   assert.equal(run("hc.mode"), "patients");
   assert.equal(params().get("project"), "205");
+
   sandbox.location.hash = "#screen=patients&view=mcs&project=205";
   assert.equal(run("rememberedId()"), 205);
 
@@ -1746,6 +1747,7 @@ async function checkTodayScreen() {
     if (kind === "ops/round.marks") return {items: []};
     if (kind === "ops/closing.carryover") return {count: 0, items: []};
     if (kind === "ops/closing.history") return {items: []};
+    if (kind === "ops/receipt") return {receipt: {outcome: "applied"}};
     if (kind === "evidence") return {message: {message_id: 100, patient_name: "合成 花子", body_text: "合成本文", body_state: "full", stamps: [], metadata_flags: []}};
     if (kind === "thread") return {items: []};
     return {items: []};
@@ -1754,7 +1756,6 @@ async function checkTodayScreen() {
   sandbox.opsPost = async (route, body) => route.endsWith("preview")
     ? {payload: {...body, command_id: `cmd-${++command}`}, payload_hash: "hash"}
     : {receipt: {command_id: body.payload.command_id, payload_hash: body.payload_hash}};
-  sandbox.fetch = async () => ({json: async () => ({receipt: {outcome: "applied"}})});
   await run("showToday()");
   button(byId("panel-view"), "巡回をはじめる").onclick();
   await tick(); await tick();

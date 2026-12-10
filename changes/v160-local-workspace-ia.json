@@ -23,12 +23,18 @@
     "mcs/notify/notify_card_footer.py",
     "mcs/notify/alert_view.py",
     "mcs/notify/notify_render.py",
+    "mcs/notify/presentation/present_lineworks.py",
+    "mcs/views/confirmation_view.py",
+    "mcs/views/local_chat_view.py",
     "mcs/core/mcs_config.py",
     "adapters/slack/presentation.py",
     "tests/views/test_patient_directory.py",
     "tests/views/test_local_chat.py",
     "tests/notify/test_notify_card_footer.py",
     "tests/notify/test_alert_view.py",
-    "tests/views/local_chat_dom_checks.js"
+    "tests/views/local_chat_dom_checks.js",
+    "tests/views/test_local_chat_mcs_coverage.py",
+    "tests/notify/test_lineworks_urgency_room.py",
+    "tests/homecare/test_homecare.py"
   ]
 }

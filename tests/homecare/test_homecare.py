@@ -811,7 +811,7 @@ def test_resident_mcs_reads_are_recorded_before_they_are_answered(server, tmp_pa
     answers = {"patients": {"items": [{"project_id": 1}, {"project_id": 7}]}, "timeline": {"items": []},
                "drugs": {"items": []}}
 
-    def response(snapshot, allowed, route, query):
+    def response(snapshot, allowed, route, query, homecare_path=None):
         if "project=2" in query:
             raise ValueError("project_not_allowed")
         return answers[route]
@@ -1691,7 +1691,7 @@ def test_unpublished_snapshot_reads_fail_closed_as_unavailable(tmp_path):
     unpublished = tmp_path / "unpublished.db"
     sqlite3.connect(unpublished).close()
     handler = chat.ChatHandler.__new__(chat.ChatHandler)
-    handler.server = SimpleNamespace(snapshot=unpublished, allowed=None)
+    handler.server = SimpleNamespace(snapshot=unpublished, allowed=None, homecare=None)
     sent = []
     handler._send = lambda *args: sent.append(args)
     handler._mcs("patients", "")

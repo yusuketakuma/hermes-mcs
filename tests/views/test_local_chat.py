@@ -227,7 +227,7 @@ def test_reads_write_nothing_to_the_snapshot(snapshot, monkeypatch):
 
 def handler(path, headers=None):
     obj = chat.ChatHandler.__new__(chat.ChatHandler)
-    obj.server = SimpleNamespace(server_port=8765, token="synthetic-capability", snapshot="unused", allowed={1}, tailnet_host=None)
+    obj.server = SimpleNamespace(server_port=8765, token="synthetic-capability", snapshot="unused", allowed={1}, tailnet_host=None, homecare=None)
     obj.path = path
     obj.headers = Message()
     for name, value in (headers if headers is not None else [("Host", "127.0.0.1:8765")]):
@@ -264,7 +264,7 @@ def test_assets_are_static_and_patient_text_is_not_html():
 
 def test_http_errors_do_not_echo_paths_queries_or_exception(monkeypatch):
     obj, result = handler("/synthetic-capability/api/patients?q=private")
-    monkeypatch.setattr(chat, "response", lambda *args: (_ for _ in ()).throw(ValueError("private")))
+    monkeypatch.setattr(chat, "response", lambda *args, **kwargs: (_ for _ in ()).throw(ValueError("private")))
     obj.do_GET()
     assert result == [(400, b'{"error": "bad_request"}', "application/json")]
 
@@ -272,7 +272,7 @@ def test_http_errors_do_not_echo_paths_queries_or_exception(monkeypatch):
 @pytest.mark.parametrize("code", ["search_query_empty", "bad_search_filter", "search_cursor_invalid"])
 def test_http_passes_fixed_search_codes(monkeypatch, code):
     obj, result = handler("/synthetic-capability/api/sources?project=1&q=")
-    monkeypatch.setattr(chat, "response", lambda *args: (_ for _ in ()).throw(ValueError(code)))
+    monkeypatch.setattr(chat, "response", lambda *args, **kwargs: (_ for _ in ()).throw(ValueError(code)))
     obj.do_GET()
     assert result == [(400, json.dumps({"error": code}).encode(), "application/json")]
 
@@ -280,7 +280,7 @@ def test_http_passes_fixed_search_codes(monkeypatch, code):
 def test_http_unreadable_settings_are_unavailable_not_defaults(monkeypatch):
     import mcs_util
     obj, result = handler("/synthetic-capability/api/registered?project=1")
-    monkeypatch.setattr(chat, "response", lambda *args: (_ for _ in ()).throw(
+    monkeypatch.setattr(chat, "response", lambda *args, **kwargs: (_ for _ in ()).throw(
         mcs_util.ProviderSettingsUnreadable("provider_settings_unreadable")))
     obj.do_GET()
     assert result == [(503, b'{"error": "config_unreadable"}', "application/json")]

@@ -500,12 +500,12 @@ class _PageReads:
             "AND posted_at_ts IS NULL", [project, *roots])} if roots else set()
         self.revisions = (observed_revisions(db, project, message_ids=ids)
                           if ids and table_exists(db, "message_revisions") else {})
-        # who pressed each stamp on the posts the view did not already read (it reads one's own posts)
-        self.actors = reaction_actor_summaries(db, [row["message_id"] for row in rows
-                                                    if not row.get("reaction_actors")],
-                                               now=view.meta["generated_at"])
+        # The same batched actor read supplies both the stamp display and confirmation evidence.
+        self.actors = reaction_actor_summaries(db, ids, now=view.meta["generated_at"])
         import confirmation_view
-        self.confirmations = confirmation_view.confirmation_states(db, ids, as_of=view.meta["generated_at"])
+        self.confirmations = confirmation_view.confirmation_states(
+            db, ids, as_of=view.meta["generated_at"],
+            stamp_states={mid: self.actors[mid]["state"] for mid in ids})
         self.files = {}
         for r in db.execute(f"SELECT attachment_id,message_id FROM attachments WHERE message_id IN ({marks}) "
                             "ORDER BY attachment_id", ids):

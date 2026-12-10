@@ -234,10 +234,11 @@ def stamp_observation_states(db, message_ids, *, now=None):
     return {mid: stamp_read.reaction_actor_summaries(db, ids, now=now)[mid]["state"] for mid in ids}
 
 
-def confirmation_states(db, message_ids, *, as_of):
+def confirmation_states(db, message_ids, *, as_of, stamp_states=None):
     """Per-message records plus whether missing evidence makes “no record” indeterminate."""
     records = confirmations(db, message_ids, as_of=as_of)
-    stamps = stamp_observation_states(db, message_ids, now=as_of)
+    stamps = (stamp_observation_states(db, message_ids, now=as_of) if stamp_states is None
+              else {mid: stamp_states.get(mid, "unavailable") for mid in records})
     return {mid: {"confirmations": records[mid],
                   "indeterminate": stamps.get(mid) in ("not_fetched", "failed", "stale", "unavailable"),
                   "stamp_observation": stamps.get(mid, "not_fetched")}

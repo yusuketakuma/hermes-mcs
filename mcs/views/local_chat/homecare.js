@@ -1445,10 +1445,9 @@ async function submitRoundAction(item, action, button, status) {
     const answer = await opsPost("api/ops/round.confirm", {payload: sent.payload, payload_hash: sent.payload_hash});
     button.textContent = `${button.textContent} — 送信待ち`;
     status.textContent = "送信待ちです。まだ確認済みではありません。記録を確認しています。";
-    const query = new URLSearchParams({command_id: answer.receipt.command_id, payload_hash: answer.receipt.payload_hash});
     return await new Promise(resolve => pollUntil(async attempt => {
       let receipt = {};
-      try {receipt = (await (await fetch(`api/ops/receipt?${query}`, {credentials: "same-origin"})).json()).receipt || {};} catch {}
+      try {receipt = (await api("ops/receipt", {command_id: answer.receipt.command_id, payload_hash: answer.receipt.payload_hash})).receipt || {};} catch {}
       if (receipt.outcome === "applied") {
         button.textContent = button.textContent.replace(" — 送信待ち", "済み");
         status.textContent = "記録されました。";
@@ -1480,10 +1479,9 @@ async function submitRoundBatch(projectId, batchItems, status) {
     const sent = await opsPost("api/ops/round.preview", {project_id: projectId, item_ids: batchItems.map(item => item.item_id)});
     const answer = await opsPost("api/ops/round.confirm", {payload: sent.payload, payload_hash: sent.payload_hash});
     status.textContent = "まとめて確認は送信待ちです。まだ確認済みではありません。記録を確認しています。";
-    const query = new URLSearchParams({command_id: answer.receipt.command_id, payload_hash: answer.receipt.payload_hash});
     return await new Promise(resolve => pollUntil(async attempt => {
       let receipt = {};
-      try {receipt = (await (await fetch(`api/ops/receipt?${query}`, {credentials: "same-origin"})).json()).receipt || {};} catch {}
+      try {receipt = (await api("ops/receipt", {command_id: answer.receipt.command_id, payload_hash: answer.receipt.payload_hash})).receipt || {};} catch {}
       if (receipt.outcome === "applied") {
         status.textContent = `${batchItems.length}件をまとめて確認しました。`;
         resolve({applied: true, entries: sent.payload.entries});
@@ -1509,10 +1507,9 @@ async function withdrawRoundAction(item, commandId, status) {
   const sent = await opsPost("api/ops/round.preview", {project_id: item.project_id, message_id: item.message_id, confirmation_command_id: commandId});
   const answer = await opsPost("api/ops/round.confirm", {payload: sent.payload, payload_hash: sent.payload_hash});
   status.textContent = "やり直しを受理しました。記録を確認しています。";
-  const query = new URLSearchParams({command_id: answer.receipt.command_id, payload_hash: answer.receipt.payload_hash});
   return await new Promise(resolve => pollUntil(async attempt => {
     let receipt = {};
-    try {receipt = (await (await fetch(`api/ops/receipt?${query}`, {credentials: "same-origin"})).json()).receipt || {};} catch {}
+    try {receipt = (await api("ops/receipt", {command_id: answer.receipt.command_id, payload_hash: answer.receipt.payload_hash})).receipt || {};} catch {}
     if (receipt.outcome === "applied") {status.textContent = "やり直しました。"; resolve(true); return true;}
     if (receipt.outcome === "rejected") {status.textContent = `やり直せませんでした（${receipt.error || "理由不明"}）。`; resolve(false); return true;}
     if (attempt < 75) return false;
@@ -1536,10 +1533,9 @@ async function submitClosing(button, status) {
     if (!globalThis.confirm(`今日を締めますか？\n${lines.join("\n")}`)) {button.disabled = false; return;}
     const answer = await opsPost("api/ops/closing.confirm", {payload: preview.payload, payload_hash: preview.payload_hash});
     status.textContent = "締めを受理しました。記録を確認しています。";
-    const query = new URLSearchParams({command_id: answer.receipt.command_id, payload_hash: answer.receipt.payload_hash});
     pollUntil(async attempt => {
       let receipt = {};
-      try {receipt = (await (await fetch(`api/ops/receipt?${query}`, {credentials: "same-origin"})).json()).receipt || {};} catch {}
+      try {receipt = (await api("ops/receipt", {command_id: answer.receipt.command_id, payload_hash: answer.receipt.payload_hash})).receipt || {};} catch {}
       if (receipt.outcome === "applied") {status.textContent = "今日を締めました。"; return true;}
       if (receipt.outcome === "rejected") {
         button.disabled = false;
@@ -2621,7 +2617,7 @@ async function initHomecare() {
     state.onSelect = showLinkedPharmacyPatient;
     state.onSearch = () => (hc.mode === "patients" && hc.patientView === "mcs" ? loadPatients() : hc.patientView === "unified" ? loadUnifiedPatients().catch(fail) : loadHcPatients().catch(fail));
     const startupHash = startupHashParams();
-    if (!hc.staff.length && !startupHash.get("screen") && !startupHash.get("mode") && !startupHash.get("project")) setScreen("office", {section: "staff"});
+    if (!hc.staff.length && !startupHash.get("screen") && !startupHash.get("mode") && !startupHash.get("project") && !startupHash.get("item")) setScreen("office", {section: "staff"});
     else restoreScreenFromHash().catch(fail);
   } catch (error) {fail(error);}
 }
