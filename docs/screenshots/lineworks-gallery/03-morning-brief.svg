@@ -36,8 +36,8 @@
 <text x="82" y="583.1999999999999" font-size="13" fill="#66716f">※ 添付のみ 1件（中身は未読） ／ 08:00以降は次回（12:15）</text>
 <text x="44" y="627.9999999999999" font-size="16" fill="#087f5b" font-weight="bold">朝ブリーフがない日</text>
 <text x="44" y="661.9999999999999" font-size="16" fill="#202124">要対応も新着もない静かな朝は送信しません。送った1通の中で、</text>
-<text x="44" y="687.5999999999999" font-size="16" fill="#202124">訪問・期限切れ・自分宛と、看護・薬局などの新着を分けて示し</text>
-<text x="44" y="713.1999999999999" font-size="16" fill="#202124">ます。</text>
+<text x="44" y="687.5999999999999" font-size="16" fill="#202124">訪問・期限切れ・自分宛と、服薬状況・薬局などの新着を分けて</text>
+<text x="44" y="713.1999999999999" font-size="16" fill="#202124">示します。</text>
 <rect x="588" y="292" width="444" height="112" rx="9" fill="#fff" stroke="#d5e1e5"/>
 <text x="606" y="328" font-size="18" fill="#202124" font-weight="bold">⚠ 要対応を先に</text>
 <text x="640" y="360" font-size="15" fill="#66716f">訪問・期限切れ・緊急・自分宛</text>

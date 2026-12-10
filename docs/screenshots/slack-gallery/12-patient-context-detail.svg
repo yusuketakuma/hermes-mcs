@@ -35,14 +35,14 @@
 <text x="668" y="377" font-size="17" fill="#202124" font-weight="bold">🧾 既存の要約</text>
 <text x="696" y="400" font-size="15" fill="#66716f">🧾から詳細へ進む</text>
 <rect x="192" y="485" width="142" height="42" rx="8" fill="#fff" stroke="#9fd7c7"/>
-<text x="263" y="512" font-size="15" fill="#087f5b" text-anchor="end">患者さんの全体像</text>
+<text x="263" y="512" font-size="11" fill="#087f5b" text-anchor="end">患者さんの全体像</text>
 <rect x="350" y="485" width="142" height="42" rx="8" fill="#fff" stroke="#dce2dd"/>
-<text x="421" y="512" font-size="15" fill="#202124" text-anchor="end">前回から変わったこと</text>
+<text x="421" y="512" font-size="11" fill="#202124" text-anchor="end">前回から変わったこと</text>
 <rect x="508" y="485" width="142" height="42" rx="8" fill="#fff" stroke="#dce2dd"/>
-<text x="579" y="512" font-size="15" fill="#202124" text-anchor="end">連絡・返答の確認</text>
+<text x="579" y="512" font-size="11" fill="#202124" text-anchor="end">訪問前の確認ノート</text>
 <rect x="666" y="485" width="142" height="42" rx="8" fill="#fff" stroke="#dce2dd"/>
-<text x="737" y="512" font-size="15" fill="#202124" text-anchor="end">訪問前の確認ノート</text>
+<text x="737" y="512" font-size="11" fill="#202124" text-anchor="end">連絡・返答の確認</text>
 <rect x="824" y="485" width="142" height="42" rx="8" fill="#fff" stroke="#dce2dd"/>
-<text x="895" y="512" font-size="15" fill="#202124" text-anchor="end">経過タイムライン</text>
+<text x="895" y="512" font-size="11" fill="#202124" text-anchor="end">記録の食い違い</text>
 <text x="192" y="580" font-size="16" fill="#66716f">表示は本人向けです。進捗は処理の完了ではなく、未取得・未確認は行を残します。</text>
 </svg>
