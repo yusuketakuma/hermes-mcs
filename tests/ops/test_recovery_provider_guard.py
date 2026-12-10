@@ -384,10 +384,16 @@ def _settled(data, *, remnants=True, authority=None, common=COMMON):
     return directory
 
 
-def _checkout(monkeypatch, watchdog, *, head=HEAD, missing=(), foreign=(), untracked="", v3_reader=False):
+def _checkout(monkeypatch, watchdog, *, head=HEAD, missing=(), foreign=(), untracked="", v3_reader=False,
+              split_modules=None):
+    if split_modules is None:
+        split_modules = watchdog._PROVIDER_SETTINGS_SPLIT_READERS
+
     def git(args, *_a, **_k):
         if args[0] == "cat-file":
-            return subprocess.CompletedProcess(args, 1 if args[2].split(":", 1)[1] in missing else 0, "", "")
+            path = args[2].split(":", 1)[1]
+            split_missing = path in watchdog._PROVIDER_SETTINGS_SPLIT_READERS and path not in split_modules
+            return subprocess.CompletedProcess(args, 1 if path in missing or split_missing else 0, "", "")
         if args[0] == "ls-files":
             return subprocess.CompletedProcess(args, 0, untracked, "")
         if args[0] == "grep":
@@ -663,6 +669,16 @@ def test_split_checkout_tolerates_only_rendered_standalone_wrappers(watchdog, mo
     # Standalone services renders <root>/scripts/*.sh, the checkout in the default layout.
     _checkout(monkeypatch, watchdog, missing=missing, untracked=untracked)
     assert (watchdog._split_checkout_hold({"sha": HEAD}) == "provider_checkout_hold") is held
+
+
+def test_split_checkout_requires_complete_split_reader_layout(watchdog, monkeypatch):
+    modules = watchdog._PROVIDER_SETTINGS_SPLIT_READERS
+    _checkout(monkeypatch, watchdog, split_modules=())
+    assert watchdog._split_checkout_hold({"sha": HEAD}) is None
+    _checkout(monkeypatch, watchdog, split_modules=modules)
+    assert watchdog._split_checkout_hold({"sha": HEAD}) is None
+    _checkout(monkeypatch, watchdog, split_modules=modules[1:])
+    assert watchdog._split_checkout_hold({"sha": HEAD}) == "provider_checkout_hold"
 
 
 def test_split_rollback_is_left_to_target_updater(watchdog, monkeypatch):

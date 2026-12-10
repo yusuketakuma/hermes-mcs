@@ -451,6 +451,8 @@ _SPLIT_SOURCE_ROOTS = ("mcs", "mcs_standalone", "adapters", "hermes_plugin",
                        "lineworks_adapter", "deployment", "scripts", "install.sh", "pyproject.toml")
 _SPLIT_READERS = ("mcs/core/mcs_util.py", "mcs/core/provider_settings.py", "mcs/core/mcs_config.py",
                   "mcs/core/safe_io.py", "mcs/llm/cloud_policy.py", "mcs/semantic/semantic_jev.py")
+_PROVIDER_SETTINGS_SPLIT_READERS = ("mcs/core/provider_settings_files.py", "mcs/core/provider_settings_model.py",
+                                    "mcs/core/provider_settings_read.py", "mcs/core/provider_settings_write.py")
 
 
 def _file_identity(value):
@@ -718,7 +720,14 @@ def _split_checkout_hold(applying, *, single=False, head=None):
     head = mcs_recovery_core._head() if head is None else head
     if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", head) is None:
         return "provider_checkout_hold"
-    for name in _SPLIT_READERS:
+    readers = list(_SPLIT_READERS)
+    split_layout = False
+    for name in _PROVIDER_SETTINGS_SPLIT_READERS:
+        probe = mcs_recovery_core._git(["cat-file", "-e", head + ":" + name])
+        split_layout = split_layout or probe is not None and probe.returncode == 0
+    if split_layout:
+        readers.extend(_PROVIDER_SETTINGS_SPLIT_READERS)
+    for name in readers:
         found = mcs_recovery_core._git(["cat-file", "-e", head + ":" + name])
         if found is None or found.returncode != 0:
             return "provider_checkout_hold"
@@ -736,7 +745,8 @@ def _split_checkout_hold(applying, *, single=False, head=None):
     forward = isinstance(applying, dict) and applying.get("sha") == head
     if single or forward:
         capability = mcs_recovery_core._git(["grep", "-q", "-E", "-e", "^SINGLE_FILE_AUTHORITY_VERSION = 3$",
-                                             head, "--", "mcs/core/provider_settings.py"])
+                                             head, "--", "mcs/core/provider_settings.py",
+                                             "mcs/core/provider_settings_model.py"])
         if (capability is None or capability.returncode not in (0, 1)
                 or single and capability.returncode != 0):
             return "provider_checkout_hold"

@@ -355,6 +355,35 @@ def _split_source_extras(trees=()) -> list[str]:
             if path and path not in wrappers and not (path.endswith(".pyc") and "__pycache__" in path.split("/"))]
 
 
+_PROVIDER_SETTINGS_SPLIT_MODULES = frozenset({
+    "mcs/core/provider_settings_files.py",
+    "mcs/core/provider_settings_model.py",
+    "mcs/core/provider_settings_read.py",
+    "mcs/core/provider_settings_write.py",
+})
+_PROVIDER_SETTINGS_LEGACY_READERS = frozenset({"mcs/core/provider_settings.py", "mcs/core/mcs_config.py"})
+_SPLIT_READER_REQUIRED = frozenset({
+    "mcs/core/mcs_util.py", "mcs/core/provider_settings.py", "mcs/core/mcs_config.py",
+    "mcs/core/safe_io.py", "mcs/llm/cloud_policy.py", "mcs/semantic/semantic_jev.py"})
+
+
+def _split_provider_settings_layout(tree) -> bool:
+    return bool(_PROVIDER_SETTINGS_SPLIT_MODULES & {path for _, _, _, path in tree})
+
+
+def _provider_settings_readers(tree):
+    readers = _PROVIDER_SETTINGS_LEGACY_READERS
+    if _split_provider_settings_layout(tree):
+        readers = readers | _PROVIDER_SETTINGS_SPLIT_MODULES
+    return readers
+
+
+def _split_reader_required(tree):
+    if _split_provider_settings_layout(tree):
+        return _SPLIT_READER_REQUIRED | _PROVIDER_SETTINGS_SPLIT_MODULES
+    return _SPLIT_READER_REQUIRED
+
+
 def _split_target_source_matches(target: str, *, allow_reviewed_rollback=False) -> bool:
     """Verify runtime source identity, or an explicitly reviewed rollback tree.
 
@@ -374,13 +403,11 @@ def _split_target_source_matches(target: str, *, allow_reviewed_rollback=False) 
         raw = json.dumps(candidate, ensure_ascii=True, separators=(",", ":")).encode("ascii")
         if not allow_reviewed_rollback or hashlib.sha256(raw).hexdigest() not in _PROVIDER_ROLLBACK_SOURCE_WITNESSES:
             return False
-        readers = {"mcs/core/provider_settings.py", "mcs/core/mcs_config.py"}
-        if ([entry for entry in current if entry[3] in readers]
-                != [entry for entry in candidate if entry[3] in readers]):
+        if ([entry for entry in current if entry[3] in _provider_settings_readers(current)]
+                != [entry for entry in candidate if entry[3] in _provider_settings_readers(candidate)]):
             return False
-    required = {"mcs/core/mcs_util.py", "mcs/core/provider_settings.py", "mcs/core/mcs_config.py",
-                "mcs/core/safe_io.py", "mcs/llm/cloud_policy.py", "mcs/semantic/semantic_jev.py"}
-    if any(not required.issubset({path for _, _, _, path in tree}) for tree in (current, candidate)):
+    if any(not _split_reader_required(tree).issubset({path for _, _, _, path in tree})
+           for tree in (current, candidate)):
         return False
     # Ignore index hide flags and metadata caches: hash each actual file.
     if _git_out(["status", "--porcelain=v1", "-z", "--untracked-files=no", "--", *_SPLIT_SOURCE_ROOTS]):
