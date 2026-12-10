@@ -14,6 +14,7 @@
     "巡回・依頼などの人の操作は、通常の収集でもネットワーク取得の前に取り込むため、受領が収集完了まで遅れません。",
     "受領前の巡回操作は「送信待ち」と表示し、確認済みとして数えません。",
     "mcs_stats の operational preset と daily_closing stat が、最新版の締めだけを母数に未確認ゼロの日の割合を出します。",
+    "C1 引渡しの集計レコードにも daily_closing を登録し、締めの日数・版・分類別の件数と未確認ゼロの日の割合だけを数値として渡します。注記や理由の文は機械レコードに残りません。",
     "巡回確認は対話コマンド入口 cmd_int に置き、commands-only の短い経路で受領します。cmd_int がない構成だけ、従来の cmd 入口へ退避します。"
   ],
   "refs": [
@@ -31,6 +32,7 @@
     "mcs/views/local_chat_view.py",
     "mcs/notify/notify_card_footer.py",
     "mcs/views/mcs_stats.py",
+    "mcs/export/export_schema.py",
     "tests/views/test_mcs_stats.py",
     "mcs/ingest/run_check.py",
     "tests/ingest/test_run_check_lifecycle.py",

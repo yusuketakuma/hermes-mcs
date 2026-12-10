@@ -558,7 +558,7 @@ async function showOfficeSystem() {
   const rows = [
     ["常駐画面", hc.resident ? "有効" : "無効"],
     ["職員セッション", hc.user ? `${hc.user.name}で利用中` : "なし"],
-    ["スナップショット", data?.snapshot?.generated_at ? postTime(data.snapshot.generated_at) : "未取得"],
+    ["スナップショット", data?.snapshot?.generated_at ? postTime(data.snapshot.generated_at) : acquisitionLabel("not_fetched")],
     ["取得できていない患者", data?.patients ? `${data.patients.not_complete}件（対象${data.patients.total}件）` : "未確認"],
     ["要約・意味チェックの待ち", queueCount("semantic_jobs")],
     ["抽出品質チェックの待ち", queueCount("extract_qc_jobs")],
