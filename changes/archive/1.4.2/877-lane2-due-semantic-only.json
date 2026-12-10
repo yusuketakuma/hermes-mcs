@@ -7,7 +7,7 @@
     "レーン2は最初の抽出ターンで backlog を処理してから走査へ参加し、その後はレーン1と同じ 70% の走査割合上限を使います。",
     "新しい抽出や期限の来たユーザー向け意味解析がある場合は1ターン譲りますが、その待ちが続いても走査へ参加できます。再処理専用の意味解析と品質確認の backlog は、患者コンテキスト走査を止めません。",
     "抽出結果の持ち越しは走査の前に保存する既存の順序を維持します。",
-    "pytest はこのMacでは実行していません。合成テストは tests/extract/llm/test_resident_lane_fairness.py に残しています。"
+    "合成テストは tests/extract/llm/test_resident_lane_fairness.py に残しています。"
   ],
   "refs": [
     "mcs/extract/llm/extract_llm_resident.py",

@@ -1,0 +1,24 @@
+{
+  "artifacts": [
+    {
+      "path": "docs/releases/v1.4.2/fixes-overview-v142.svg",
+      "sha256": "a4e144d38c2e6778a6b65c43b1099914f7a2528753d958c64ddc011e27d45b72"
+    },
+    {
+      "path": "docs/releases/v1.4.2/fixes-overview-v142.png",
+      "sha256": "4f6f95235a6b3032a6b3852c2b918117e70602e212a17fb8895cf786552ad56a"
+    }
+  ],
+  "kind": "synthetic explanatory diagram",
+  "source": "docs/releases/v1.4.2/fixes-overview-v142.svg",
+  "code": [
+    "mcs/llm/cloud_inference.py",
+    "mcs/extract/llm/extract_llm_runner.py",
+    "mcs/semantic/semantic_drain.py",
+    "mcs/patients/patient_context_quality_controller.py",
+    "mcs/ingest/run_check.py"
+  ],
+  "renderer": "macOS sips, 800x430",
+  "visual_check": "Generated at 800x430; the full-size PNG was inspected for missing or overlapping labels. Small-width rendering was not separately inspected in this worktree.",
+  "publication": "tag公開前のため releases/download/v1.4.2/ への到達・表示は未確認。公開後に確認する"
+}
