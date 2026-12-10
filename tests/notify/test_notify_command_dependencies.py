@@ -299,3 +299,30 @@ def test_invalid_receipt_is_quarantined_and_existing_attempt_echo_gate_remains(
     assert not receipt["applied"] and receipt["error"] == "payload_hash_mismatch"
     assert led.db.execute("SELECT state FROM notification_delivery_attempts WHERE attempt_id=?",
                           (f"{9000:016x}",)).fetchone()["state"] == "granted"
+
+
+def test_cmd_int_applies_resident_round_confirmation_as_local_screen(led, tmp_path):
+    import mcs_requests
+
+    root = tmp_path / "data"
+    queue = root / "cmd_int"
+    queue.mkdir(parents=True)
+    notify_spool.ensure_dirs(str(root))
+    source_hash = "ab" * 32
+    led.db.execute("INSERT INTO messages(message_id,project_id,content_hash,body_state) VALUES(100,1,?,'full')",
+                   (source_hash,))
+    led.db.commit()
+    command_id = _uuid(6100)
+    payload = {"version": 1, "cmd": "ops.round_confirmation", "command_id": command_id,
+               "actor": "homecare:1", "human_confirmed": True, "project_id": 1,
+               "message_id": 100, "state": "confirmed", "source_hash": source_hash,
+               "reason": "合成の確認"}
+    assert notify_cmds.validate_int(payload) is None
+    mcs_requests.enqueue(payload, str(queue))
+    result = {"errors": []}
+    assert notify_cmds.drain_int_commands(led, result, CFG, str(root)) == 1
+    assert result["errors"] == []
+    row = led.db.execute("SELECT actor,state,command_id FROM round_confirmations").fetchone()
+    assert tuple(row) == ("homecare:1", "confirmed", command_id)
+    receipt = led.db.execute("SELECT outcome FROM command_receipts WHERE command_id=?", (command_id,)).fetchone()
+    assert receipt["outcome"] == "applied"

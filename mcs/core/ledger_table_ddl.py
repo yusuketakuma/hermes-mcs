@@ -344,6 +344,9 @@ CREATE TABLE IF NOT EXISTS patient_day_marks(
   updated_at REAL NOT NULL,
   PRIMARY KEY(project_id,day,kind));
 CREATE INDEX IF NOT EXISTS idx_patient_day_marks_day ON patient_day_marks(day,project_id);
+CREATE TABLE IF NOT EXISTS patient_day_marks_state(
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS daily_closings(
   closing_id INTEGER PRIMARY KEY AUTOINCREMENT,
   close_date TEXT NOT NULL,

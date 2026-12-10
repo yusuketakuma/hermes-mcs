@@ -46,19 +46,21 @@ def env(tmp_path):
     store.close()
     inbox = root / "data" / "cmd"
     inbox.mkdir()
+    cmd_int = root / "data" / "cmd_int"
+    cmd_int.mkdir()
     homecare = root / "homecare.db"
     registry = homecare_catalog.registry(("pharmacy",))
     homecare_store.connect(homecare, registry.modules).close()
     server = SimpleNamespace(server_port=8765, token="cap", csrf="synthetic-csrf", snapshot=snapshot,
                              allowed=None, homecare=homecare, homecare_registry=registry, route_settings=None,
-                             tailnet_host=TAILNET, cmd_int=None, access_log_dir=root / "data",
+                             tailnet_host=TAILNET, cmd_int=cmd_int, access_log_dir=root / "data",
                              command_inbox=inbox, live_ledger=live, denials=chat.DenialRecords())
     import homecare_sessions
     db = homecare_store.connect(homecare, registry.modules)
     token = homecare_sessions.issue_enrollment(db, first_admin=True)
     session, staff = homecare_sessions.redeem(db, token, "nurse@example.invalid", registry=registry, name="合成 薬剤師")
     db.close()
-    return SimpleNamespace(server=server, cookie=session, staff=staff, inbox=inbox, live=live, snapshot=snapshot)
+    return SimpleNamespace(server=server, cookie=session, staff=staff, inbox=inbox, cmd_int=cmd_int, live=live, snapshot=snapshot)
 
 
 def call(server, method, path, body=None, cookie=None, login="nurse@example.invalid", capability=False):
@@ -421,8 +423,9 @@ def test_round_preview_and_confirm_enqueue_a_server_built_operation(env):
                         {"payload": payload, "payload_hash": answer["payload_hash"]}, cookie=env.cookie)
     outcome = json.loads(raw2)
     assert status == 200 and outcome["receipt"]["outcome"] == "queued"
-    queued = list(env.inbox.glob("*.json"))
+    queued = list(env.cmd_int.glob("*.json"))
     assert len(queued) == 1 and json.loads(queued[0].read_text())["command_id"] == payload["command_id"]
+    assert not list(env.inbox.glob("*.json"))
 
 
 def test_round_operations_reject_browser_actor_bad_state_and_missing_session(env):

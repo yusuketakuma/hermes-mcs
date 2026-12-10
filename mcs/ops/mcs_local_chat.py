@@ -182,7 +182,12 @@ def response(snapshot, allowed, route, query, *, homecare_path=None):
             return periodic_summary_view.summaries(view, allowed, cursor=cursor)
         if route == "board":
             import patient_board
-            return patient_board.board(view, allowed)
+            db = homecare_store.connect_readonly(homecare_path) if homecare_path is not None else None
+            try:
+                return patient_board.board(view, allowed, homecare_db=db)
+            finally:
+                if db is not None:
+                    db.close()
         if route == "item":
             if not (message and message.isascii() and message.isdigit()):
                 raise ValueError("bad_arguments")

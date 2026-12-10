@@ -2,18 +2,19 @@
   "category": "added",
   "title": "巡回・1日の締め・全患者ボードを追加",
   "summary": "常駐画面の職員セッションで、対応待ちを1件ずつ確認・担当・まとめへ回す・外部対応済みにでき、記録は receipt つきで原本DBに残ります。患者ごとの一括確認はサーバーが許可する種類だけです。1日の締めは入力集合と状態を固定して版として残し、全患者ボードは患者×直近7日の変化を印で表示します。",
-  "upgrade": "原本DBは起動時の移行で round_confirmations・daily_closings・patient_day_marks を追加します。既存のデータは変えません。常駐画面の巡回と締めを使うには、職員セッションのある端末で開いてください。",
+  "upgrade": "原本DBは起動時の移行で round_confirmations・daily_closings・patient_day_marks・patient_day_marks_state を追加します。既存のデータは変えません。常駐画面の巡回と締めを使うには、職員セッションのある端末で開いてください。巡回の確認は対話コマンドの入口へ送るため、配置の cmd_int 取込みを止めないでください。",
   "details": [
     "巡回の操作は preview・confirm と receipt の経路を通り、カードのある担当は通知カードの担当記録へ、カードのない担当は巡回の記録へ残ります。",
     "緊急・依頼・シグナルは一括確認できません。やり直しは記録を消さず取消時刻を残します。",
     "一括確認の対象は、緊急・依頼・シグナルの証拠が付いていない情報共有の投稿だけです。",
     "締めは同じ日の再締めを新しい版として残し、未確認の投稿は翌日の対象に引き継ぎます。",
-    "全患者ボードは投稿本文を読まず、取り込み時に作った patient_day_marks と台帳の訪問予定から印を作ります。",
+    "全患者ボードは投稿本文を読まず、取り込み時に作った patient_day_marks と台帳の訪問予定から印を作ります。過去の日は取得完了時刻または履歴確認で区切り、確かめられない日を「未」、取得不全を「?」と区別します。",
     "前日の締めで残った未確認は、翌日の「今日」の先頭に投稿 ID へのリンクとして出ます。",
     "巡回で記録した確認は、受領後に原本DBの受領記録だけを読み、次のスナップショットを待たずに画面へ重ねて出します。",
     "巡回・依頼などの人の操作は、通常の収集でもネットワーク取得の前に取り込むため、受領が収集完了まで遅れません。",
     "受領前の巡回操作は「送信待ち」と表示し、確認済みとして数えません。",
-    "mcs_stats の operational preset と daily_closing stat が、最新版の締めだけを母数に未確認ゼロの日の割合を出します。"
+    "mcs_stats の operational preset と daily_closing stat が、最新版の締めだけを母数に未確認ゼロの日の割合を出します。",
+    "巡回確認は対話コマンド入口 cmd_int に置き、commands-only の短い経路で受領します。cmd_int がない構成だけ、従来の cmd 入口へ退避します。"
   ],
   "refs": [
     "mcs/views/confirmation_view.py",
@@ -33,6 +34,10 @@
     "tests/views/test_mcs_stats.py",
     "mcs/ingest/run_check.py",
     "tests/ingest/test_run_check_lifecycle.py",
-    "tests/views/test_local_chat_ops.py"
+    "tests/views/test_local_chat_ops.py",
+    "mcs/notify/notify_cmds.py",
+    "scripts/development/measure_command_ingest_latency.py",
+    "tests/notify/test_notify_command_dependencies.py",
+    "docs/development/SNAPSHOT_FRESHNESS_V160.md"
   ]
 }

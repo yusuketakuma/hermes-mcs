@@ -204,7 +204,8 @@ def confirm(handler, body):
         handler._error(503, "access_log_unavailable")
         return
     try:
-        receipt = mcs_requests.enqueue(payload, str(handler.server.command_inbox))
+        inbox = handler.server.cmd_int if handler.server.cmd_int is not None else handler.server.command_inbox
+        receipt = mcs_requests.enqueue(payload, str(inbox))
     except (OSError, ValueError):
         handler._audit("command", payload["cmd"], project_id=payload["project_id"], outcome="enqueue_failed")
         handler._error(503, "enqueue_failed")
@@ -217,7 +218,8 @@ def local_gate(handler, *, write=False):
     server = handler.server
     if not server.tailnet_host:
         return 404
-    if handler.user is None or server.command_inbox is None or not server.command_inbox.is_dir():
+    inbox = server.cmd_int if server.cmd_int is not None else server.command_inbox
+    if handler.user is None or inbox is None or not inbox.is_dir():
         return 403
     if write and not handler._csrf_ok():
         return 403

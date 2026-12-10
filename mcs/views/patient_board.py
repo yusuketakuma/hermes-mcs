@@ -7,10 +7,11 @@ from snapshot_access import table_exists
 
 JST = timezone(timedelta(hours=9))
 KIND_LABELS = {"mention": "宛", "signal": "シ", "urgent": "緊", "task": "依", "rx_period": "薬",
+               "rx_change": "薬", "admission": "入", "discharge": "退", "transfer": "移", "fall": "倒",
                "own_unreacted": "返", "notify_review": "通", "visit": "訪"}
 
 
-def board(view, allowed, *, now=None):
+def board(view, allowed, *, homecare_db=None, now=None):
     """Rows for every patient in scope, seven JST day cells, no post bodies or counts of posts.
 
     ``state`` is ``incomplete`` whenever the patient's fetch is incomplete, so an empty cell can
@@ -20,7 +21,8 @@ def board(view, allowed, *, now=None):
     today = datetime.fromtimestamp(now, JST).date()
     days = [(today - timedelta(days=offset)).isoformat() for offset in range(6, -1, -1)]
     params = []
-    sql = """SELECT project_id,patient_name,fetch_state,fetch_reason,COALESCE(is_archived,0) AS is_archived
+    sql = """SELECT project_id,patient_name,fetch_state,fetch_reason,COALESCE(is_archived,0) AS is_archived,
+                    coverage_ts,last_complete_fetch
              FROM patients WHERE 1=1"""
     if allowed is not None:
         import scope_temp
@@ -34,6 +36,8 @@ def board(view, allowed, *, now=None):
             " AND project_id IN (" + ",".join("?" for _ in ids) + ")",
             [days[0], days[-1], *ids]).fetchall()
         for row in rows:
+            if row["kind"] == "post":
+                continue  # stored for longer clinical review; this board never turns into a post counter
             try:
                 refs = json.loads(row["source_refs"] or "[]")
             except (TypeError, ValueError, RecursionError):
@@ -41,13 +45,39 @@ def board(view, allowed, *, now=None):
             marks.setdefault(row["project_id"], {}).setdefault(row["day"], []).append(
                 {"kind": row["kind"], "label": KIND_LABELS.get(row["kind"], row["kind"]),
                  "count": row["count"], "refs": refs})
+    if homecare_db is not None and patients:
+        links = {}
+        for row in homecare_db.execute(
+                """SELECT l.patient_id,l.project_id FROM patient_mcs_links l
+                   JOIN (SELECT patient_id,project_id,max(link_id) AS link_id FROM patient_mcs_links
+                         GROUP BY patient_id,project_id) latest USING(link_id)
+                   WHERE l.action='link'""").fetchall():
+            links.setdefault(row["patient_id"], set()).add(row["project_id"])
+        rows = homecare_db.execute(
+            """SELECT patient_id,visit_date,visit_id FROM visits
+               WHERE visit_date BETWEEN ? AND ? AND status='planned'""", (days[0], days[-1])).fetchall()
+        patient_ids = {patient["project_id"] for patient in patients}
+        for row in rows:
+            for project_id in links.get(row["patient_id"], set()) & patient_ids:
+                marks.setdefault(project_id, {}).setdefault(row["visit_date"], []).append(
+                    {"kind": "visit", "label": KIND_LABELS["visit"], "count": 1,
+                     "refs": [{"visit_id": row["visit_id"]}]})
     items = []
     for patient in patients:
         cells = []
         by_day = marks.get(patient["project_id"], {})
+        verified_until = max(patient["coverage_ts"] or 0, patient["last_complete_fetch"] or 0)
         for day in days:
-            cells.append({"date": day, "marks": by_day.get(day, []),
-                          "state": "incomplete" if patient["fetch_state"] != "complete" else "complete"})
+            day_end = (datetime.fromisoformat(day).replace(tzinfo=JST) + timedelta(days=1)).timestamp()
+            if patient["fetch_state"] != "complete":
+                state = "incomplete"
+            elif day == today.isoformat():
+                state = "open"
+            elif day_end <= verified_until:
+                state = "complete"
+            else:
+                state = "unverified"
+            cells.append({"date": day, "marks": by_day.get(day, []), "state": state})
         items.append({"project_id": patient["project_id"], "patient_name": patient["patient_name"],
                       "is_archived": bool(patient["is_archived"]), "fetch_state": patient["fetch_state"],
                       "fetch_reason": patient["fetch_reason"], "days": cells})

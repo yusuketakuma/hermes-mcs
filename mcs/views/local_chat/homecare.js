@@ -2420,6 +2420,7 @@ async function showPatientBoard() {
     for (const day of patient.days || []) {
       const cell = el("td");
       if (day.state === "incomplete") cell.append(el("span", "？", "board-missing"));
+      if (day.state === "unverified") cell.append(el("span", "未", "board-missing"));
       for (const mark of day.marks || []) {
         const chipNode = el("button", `${mark.label}${mark.count > 1 ? mark.count : ""}`, `board-mark board-${mark.kind}`);
         chipNode.type = "button";
@@ -2433,7 +2434,7 @@ async function showPatientBoard() {
     body.append(row);
   }
   table.append(body);
-  host.append(table, el("p", "印: 宛=宛先の確認 シ=シグナル 緊=緊急 依=期限のある作業 薬=処方期間 返=反応待ち。? は流入を数えられていない患者です。", "hc-quiet"));
+  host.append(table, el("p", "印: 宛=宛先の確認 シ=シグナル 緊=緊急 依=期限のある作業 薬=処方 入=入院 退=退院 移=移動 倒=転倒 返=反応待ち 訪=訪問予定。? は流入を数えられていない患者、未 はその日までを確かめられない過去の日です。", "hc-quiet"));
 }
 
 async function showPatientsScreen(options = {}) {
