@@ -40,7 +40,8 @@ _COMPATIBILITY_IMPORTS = (deepcopy, nullcontext, datetime, timezone, fcntl, hash
 
 
 # Pure settings shapes and change-record documents.
-SINGLE_FILE_AUTHORITY_VERSION = _model_impl.SINGLE_FILE_AUTHORITY_VERSION
+# v1.4.2 update/recovery grep this exact line before trusting a split checkout.
+SINGLE_FILE_AUTHORITY_VERSION = 3
 PROVIDERS = _model_impl.PROVIDERS
 CLOUD_PROVIDERS = _model_impl.CLOUD_PROVIDERS
 LEGACY_PROFILES_PROVIDER = _model_impl.LEGACY_PROFILES_PROVIDER
