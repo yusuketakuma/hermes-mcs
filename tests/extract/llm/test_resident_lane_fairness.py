@@ -23,7 +23,8 @@ def _run_context_lane(monkeypatch, tmp_path, lane, extracted, *, context_result=
     monkeypatch.setattr(module, "time", clock)
     monkeypatch.setattr(module, "HOME", str(tmp_path))
     monkeypatch.setattr(module, "_writer_current", lambda **kw: True)
-    monkeypatch.setattr(module, "_open_resident_ledger", lambda _: SimpleNamespace(close=lambda: None))
+    monkeypatch.setattr(module, "_open_resident_ledger",
+                        lambda _: SimpleNamespace(db=None, close=lambda: None))
     monkeypatch.setattr(module, "load_config", lambda: {})
     monkeypatch.setattr(module, "legacy_admissions", lambda *a: None)
     monkeypatch.setattr(module, "_recent_arrivals", lambda _: set())
@@ -91,6 +92,112 @@ def test_incomplete_context_scan_continues_to_next_unit_until_cycle_bound(
     bound = extract_llm_resident._CONTEXT_SCAN_CYCLE_MAX
     assert events[:bound] == ["context"] * bound
     assert events[bound:bound + 2] == ["extract", "semantic"]
+
+
+def _prime_extraction_floor(module, monkeypatch, meter_holder):
+    """Make lane 2 start one ten-second extraction pass below the rolling-half floor."""
+    real_meter = module._ContextScanShare
+
+    def meter_factory(started, **kwargs):
+        meter = real_meter(started, **kwargs)
+        if kwargs.get("cap") == module._EXTRACTION_SHARE_FLOOR:
+            meter.started -= meter.window_s
+            meter.periods.append((-1780.0, 0.0))
+            meter_holder.append(meter)
+        return meter
+
+    monkeypatch.setattr(module, "circuit_open_s", lambda db: 0.0)
+    monkeypatch.setattr(module, "disk_free_mb", lambda db: None)
+    monkeypatch.setattr(module, "_ContextScanShare", meter_factory)
+
+
+def test_lane2_defers_semantic_until_extraction_share_floor(monkeypatch, tmp_path):
+    """Lane 2 serves no semantic pass while its rolling extraction share is below half."""
+    order = []
+    meter_holder = []
+
+    def prepare(module):
+        import llm_slot_schedule
+        monkeypatch.setattr(llm_slot_schedule, "night", lambda: False)
+        monkeypatch.setattr(module, "_extraction_pending", lambda led, **kw: True)
+        _prime_extraction_floor(module, monkeypatch, meter_holder)
+
+        def extract(*args, **kwargs):
+            order.append("extract")
+            module.time.sleep(10)
+            return {"done": 1, "failed": 0, "left": 1, "selected": 1, "carry": []}
+
+        def semantic(*args, **kwargs):
+            order.append("semantic")
+            meter_holder[0].periods.clear()
+            return {"errors": [], "progressed": 1,
+                    "job_metrics": [{"kind": "semantic", "status": "done"}]}
+
+        monkeypatch.setattr(module, "run_pending", extract)
+        monkeypatch.setattr(module, "_background_semantic", semantic)
+
+    _run_context_lane(monkeypatch, tmp_path, "2", BUSY, prepare=prepare)
+    assert order[:3] == ["extract", "extract", "semantic"]
+
+
+def test_lane2_extraction_floor_bypasses_empty_recent_window(monkeypatch, tmp_path):
+    """Below the floor lane 2 does not narrow selection to an empty recent-arrival window."""
+    admitted = []
+    meter_holder = []
+
+    def prepare(module):
+        import llm_slot_schedule
+        monkeypatch.setattr(llm_slot_schedule, "night", lambda: False)
+        monkeypatch.setattr(module, "_extraction_pending",
+                            lambda led, **kw: not kw.get("recent_only", False))
+        _prime_extraction_floor(module, monkeypatch, meter_holder)
+
+        def extract(*args, **kwargs):
+            admitted.append(kwargs.get("admitted_ids"))
+            module.time.sleep(10)
+            return {"done": 1, "failed": 0, "left": 1, "selected": 1, "carry": []}
+
+        def semantic(*args, **kwargs):
+            meter_holder[0].periods.clear()
+            return {"errors": [], "progressed": 1,
+                    "job_metrics": [{"kind": "semantic", "status": "done"}]}
+
+        monkeypatch.setattr(module, "run_pending", extract)
+        monkeypatch.setattr(module, "_background_semantic", semantic)
+
+    _run_context_lane(monkeypatch, tmp_path, "2", BUSY, prepare=prepare)
+    assert len(admitted) >= 3
+    assert admitted[-1] is None
+
+
+def test_lane2_extraction_floor_keeps_live_recent_priority(monkeypatch, tmp_path):
+    """The backfill bypass opens only when the recent window has no selectable work."""
+    admitted = []
+    meter_holder = []
+
+    def prepare(module):
+        import llm_slot_schedule
+        monkeypatch.setattr(llm_slot_schedule, "night", lambda: False)
+        monkeypatch.setattr(module, "_extraction_pending", lambda led, **kw: True)
+        monkeypatch.setattr(module, "_recent_arrivals", lambda led: {123})
+        _prime_extraction_floor(module, monkeypatch, meter_holder)
+
+        def extract(*args, **kwargs):
+            admitted.append(kwargs.get("admitted_ids"))
+            module.time.sleep(10)
+            return {"done": 1, "failed": 0, "left": 1, "selected": 1, "carry": []}
+
+        def semantic(*args, **kwargs):
+            meter_holder[0].periods.clear()
+            return {"errors": [], "progressed": 1,
+                    "job_metrics": [{"kind": "semantic", "status": "done"}]}
+
+        monkeypatch.setattr(module, "run_pending", extract)
+        monkeypatch.setattr(module, "_background_semantic", semantic)
+
+    _run_context_lane(monkeypatch, tmp_path, "2", BUSY, prepare=prepare)
+    assert len(admitted) >= 3
+    assert admitted[-1] == {123}
 
 
 def test_run_lock_context_deferral_keeps_extraction_turn(monkeypatch, tmp_path):
