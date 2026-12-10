@@ -326,3 +326,14 @@ def test_discord_card_text_is_escaped_but_prefixes_are_not(monkeypatch):
     face = "\n".join(c.content for c in inner if hasattr(c, "content"))
     assert face.startswith("## 💬")
     assert "＊＊太字＊＊ ［x］(https://e.invalid) # 見出し" in face
+
+@pytest.mark.parametrize("raw", [
+    "https://a.invalid/x[偽リンク](https://evil.invalid)",
+    "https://a.invalid/[click](https://evil.invalid/)",
+    "[https://a.invalid](https://evil.invalid/)",
+    "https://a.invalid/x]tail",
+])
+def test_masked_link_brackets_do_not_join_the_url(raw):
+    out = discord_cards.escape_md(raw)
+    assert "](https://evil.invalid" not in out
+    assert len(out) == len(raw)

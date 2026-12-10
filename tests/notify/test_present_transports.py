@@ -233,3 +233,14 @@ def test_lineworks_card_split_keeps_whole_posts():
     assert head[:-len(present_lineworks.MORE)].count("合成 職員") == \
         head[:-len(present_lineworks.MORE)].count("・")       # no post cut in half
     assert rest.startswith("09-24") and SECTION_RULE not in head[-30:]
+
+@pytest.mark.parametrize("raw", [
+    "https://a.invalid/x[偽リンク](https://evil.invalid)",
+    "https://a.invalid/[click](https://evil.invalid/)",
+    "[https://a.invalid](https://evil.invalid/)",
+    "https://a.invalid/x]tail",
+])
+def test_masked_link_brackets_do_not_join_the_url(raw):
+    out = present_discord.literal(raw)
+    assert "](https://evil.invalid" not in out
+    assert len(out) == len(raw)
