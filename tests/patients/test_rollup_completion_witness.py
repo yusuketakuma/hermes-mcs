@@ -537,3 +537,13 @@ def test_future_reply_rejects_old_proof_then_normal_scan_repairs_it(saved):
     assert after['recent_requests'][0]['reply_state'] == 'done'
     assert rollup_scan.scan_dirty_projects(ledger, cfg=cfg).dirty == ()
     assert rollup_coverage.completion_coverage(ledger.db, 1, cfg)['current']
+
+def test_completion_read_write_returns_unverified(saved, monkeypatch):
+    ledger, cfg, _, _ = saved
+    def write(db, *_args, **_kwargs):
+        db.execute("UPDATE patients SET patient_name='合成の変更' WHERE project_id=1")
+        return {}
+    monkeypatch.setattr(rollup_coverage, "_completion_coverage_snapshot", write)
+    result = rollup_coverage.completion_coverage(ledger.db, 1, cfg)
+    assert result["current"] is False and result["status"] == "unverified"
+

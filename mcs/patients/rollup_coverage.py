@@ -99,6 +99,10 @@ def completion_coverage(db, project_id: int, cfg) -> dict:
         if db.total_changes != changes or db.execute('PRAGMA data_version').fetchone()[0] != version:
             return {**result, 'current': False, 'status': 'unverified'}
         return result
+    except RuntimeError as error:
+        if str(error) == 'rollup_completion_read_changed':
+            return {**result, 'current': False, 'status': 'unverified'}
+        raise
     except (ValueError, TypeError, KeyError, OverflowError, RecursionError, sqlite3.Error):
         return {**result, 'current': False, 'status': 'unverified'}
 
