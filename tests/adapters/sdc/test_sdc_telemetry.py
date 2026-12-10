@@ -1,9 +1,11 @@
 """Synthetic-only checks for fixed telemetry collectors and the report envelope."""
 import json
+from types import SimpleNamespace
 
 from adapters.sdc.telemetry import (LOG_WINDOW_SECONDS, MAX_LOG_ENTRIES, MAX_REPORT_BYTES,
                                     SECTIONS, build_report, collect_errors, collect_hardware, collect_logs,
-                                    collect_mcs, collect_operations, collect_sections, latest_error_at)
+                                    collect_mcs, collect_operations, collect_performance, collect_sections,
+                                    latest_error_at)
 
 NOW = 1792713600.0
 
@@ -156,3 +158,62 @@ def test_collect_release_uses_fixed_version_facts():
                        'installed_commit': 'a1b2c3', 'loaded_commit': 'd4e5f6',
                        'python_version': '3.13.7', 'macos_version': '15.3'}
     assert collect_release({'mode': 'unknown'}) is None
+
+
+def test_collect_operations_keeps_non_active_sdc_states(monkeypatch):
+    monkeypatch.setattr('adapters.sdc.telemetry._sysctl', lambda *args, **kwargs: None)
+    for state in ('suspended', 'revoked', 'pending'):
+        section = collect_operations({}, {'state': state}, boot_time=None)
+        assert section['services'] == [{'name': 'sdc', 'state': state}]
+
+
+def test_log_collection_skips_only_overflowing_timestamps(tmp_path):
+    path = tmp_path / 'mcs.log'
+    error_at = NOW - 60
+    lines = [json.dumps({'event': 'extract_loop_error', 'ts': 1e308}).encode(),
+             json.dumps({'event': 'extract_loop_error', 'ts': 10 ** 307}).encode(),
+             b'{"event": "extract_loop_error", "ts": ' + b'9' * 310 + b'}',
+             json.dumps({'event': 'extract_loop_error', 'ts': error_at}).encode()]
+    path.write_bytes(b'\n'.join(lines) + b'\n')
+    logs = collect_logs(str(path), now=NOW)
+    assert [entry['at'] for entry in logs['entries']] == [int(error_at * 1000)]
+    assert collect_errors(str(path), now=NOW)['total'] == 1
+    assert latest_error_at(str(path), now=NOW) == int(error_at * 1000)
+
+
+def test_json_recursion_is_treated_as_malformed_input(tmp_path, monkeypatch):
+    log = tmp_path / 'mcs.log'
+    log.write_bytes(json.dumps({'event': 'extract_loop_error', 'ts': NOW - 60}).encode() + b'\n')
+    health = tmp_path / 'health.json'
+    health.write_text(json.dumps({'overall': 'ok', 'disk_free_mb': 10}), encoding='utf-8')
+
+    def deep(*args, **kwargs):
+        raise RecursionError('maximum recursion depth exceeded')
+
+    monkeypatch.setattr('adapters.sdc.telemetry.json', SimpleNamespace(loads=deep, dumps=json.dumps))
+    assert collect_logs(str(log), now=NOW)['entries'] == []
+    assert collect_mcs(str(health), now=NOW) is None
+    assert collect_performance(str(health)) is None
+
+
+def test_log_entry_in_the_current_millisecond_is_kept(tmp_path):
+    path = tmp_path / 'mcs.log'
+    path.write_bytes(json.dumps({'event': 'extract_loop_error', 'ts': NOW + 0.0008}).encode() + b'\n')
+    assert [entry['at'] for entry in collect_logs(str(path), now=NOW)['entries']] == [int(NOW * 1000)]
+
+
+def test_huge_integers_never_break_other_sections(tmp_path, monkeypatch):
+    monkeypatch.setattr('adapters.sdc.telemetry._sysctl', lambda *args, **kwargs: None)
+    data = tmp_path / 'data'
+    data.mkdir()
+    huge = '9' * 310
+    (data / 'mcs.log').write_bytes(b'{"event": "extract_loop_error", "ts": ' + huge.encode() + b'}\n')
+    (data / 'health.json').write_text('{"overall": "ok", "last_ok_at": ' + huge + ', "disk_free_mb": ' + huge
+                                      + ', "ledger_bytes": 10}', encoding='utf-8')
+    sections = collect_sections({'mode': 'hermes', 'mcs_process': 'running'}, {'state': 'active'},
+                                data_dir=str(data), clock=lambda: NOW)
+    assert sections['logs']['entries'] == [] and sections['errors']['total'] == 0
+    assert sections['mcs']['health_overall'] == 'ok' and 'last_ok_age_seconds' not in sections['mcs']
+    assert sections['performance'] == {'schema_version': 'sdc.telemetry.performance.v1', 'ledger_bytes': 10}
+    assert sections['operations']['services'] == [{'name': 'mcs', 'state': 'running'}, {'name': 'sdc', 'state': 'running'}]
+    assert collect_operations({}, {}, boot_time=10 ** 310) is None
