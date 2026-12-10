@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="980" viewBox="0 0 1100 980" font-family="Noto Sans CJK JP,Hiragino Sans,Yu Gothic,Droid Sans Fallback,sans-serif">
+<title>読んだ確認を、対象の投稿へ1回で。 — 架空のSlack表示例</title>
+<desc>架空の名前・投稿・数値を使った説明図。実データ・実投稿の匿名化例は使用していません。実画面のキャプチャではありません。</desc>
+<rect x="0" y="0" width="1100" height="980" rx="0" fill="#f6f4ef"/>
+<text x="28" y="34" font-size="14" fill="#087f5b" font-weight="bold">HERMES-MCS  /  SLACK  /  14</text>
+<text x="28" y="76" font-size="32" fill="#202124" font-weight="bold">読んだ確認を、対象の投稿へ1回で。</text>
+<text x="28" y="107" font-size="18" fill="#66716f">観測済みスタンプと送信操作を分け、取消しも同じ場所から行います。</text>
+<rect x="24" y="134" width="1052" height="765" rx="12" fill="#fff" stroke="#dce2dd"/>
+<rect x="24" y="134" width="142" height="765" rx="12" fill="#351638"/>
+<rect x="148" y="134" width="18" height="765" rx="0" fill="#351638"/>
+<text x="44" y="176" font-size="22" fill="#fff" font-weight="bold">MCSデモ</text>
+<text x="44" y="218" font-size="14" fill="#cbbfcf">チャンネル</text>
+<rect x="34" y="232" width="122" height="36" rx="6" fill="#64406a"/>
+<text x="44" y="256" font-size="15" fill="#fff"># mcs-demo</text>
+<text x="44" y="300" font-size="14" fill="#cbbfcf">説明用データ</text>
+<path d="M166 194 L1076 194" stroke="#e1e5e2" fill="none"/>
+<text x="192" y="172" font-size="22" fill="#202124" font-weight="bold"># mcs-demo</text>
+<text x="1050" y="172" font-size="15" fill="#66716f" text-anchor="end">架空の表示例</text>
+<text x="28" y="935" font-size="16" fill="#66716f">説明用の画面イメージ。実際の配置はSlackのバージョン・設定で異なります。</text>
+<text x="28" y="960" font-size="15" fill="#087f5b">実データ不使用 / 画像内の操作はできません</text>
+<rect x="192" y="228" width="36" height="36" rx="8" fill="#087f5b"/>
+<text x="201" y="254" font-size="22" fill="#fff" font-weight="bold">M</text>
+<text x="240" y="244" font-size="19" fill="#202124" font-weight="bold">MCS</text>
+<rect x="292" y="228" width="38" height="20" rx="4" fill="#edf0ee"/>
+<text x="298" y="243" font-size="11" fill="#66716f">APP</text>
+<text x="343" y="244" font-size="14" fill="#66716f">10:02</text>
+<text x="240" y="283" font-size="21" fill="#202124" font-weight="bold">💬 山田 花子（あおぞら）</text>
+<text x="240" y="317" font-size="16" fill="#66716f">10-01〜 · 1投稿 · 📎 2 · @自分宛て</text>
+<path d="M240 330.6 L1010 330.6" stroke="#d5dcd7" fill="none"/>
+<text x="240" y="358.6" font-size="15" fill="#66716f">10-01 09:40 佐藤さん（訪問看護・あおぞら）</text>
+<text x="240" y="380.6" font-size="18" fill="#202124">残薬の確認を依頼。服薬カレンダーの写真を共有</text>
+<rect x="232" y="391.40000000000003" width="786" height="38" rx="8" fill="#f3f6f4" stroke="#dce2dd"/>
+<text x="240" y="413.40000000000003" font-size="16" fill="#66716f">▸ 原文（46字）</text>
+<path d="M240 435.00000000000006 L1010 435.00000000000006" stroke="#d5dcd7" fill="none"/>
+<text x="240" y="463.00000000000006" font-size="15" fill="#66716f" font-weight="bold">観測済み</text>
+<text x="332" y="463.00000000000006" font-size="17" fill="#087f5b">👀2 田中・佐藤　🙆1 鈴木</text>
+<text x="740" y="463.00000000000006" font-size="15" fill="#66716f">10-01 10:00時点</text>
+<rect x="240" y="497.00000000000006" width="220" height="40" rx="6" fill="#fff" stroke="#a9b5ae"/>
+<text x="254" y="524.0" font-size="18" fill="#202124">スタンプを押す… ▾</text>
+<text x="478" y="524.0" font-size="15" fill="#66716f">対象はこのカードの投稿だけ</text>
+<rect x="240" y="561.0" width="330" height="213" rx="8" fill="#fff" stroke="#aebbb2"/>
+<text x="258" y="595.0" font-size="18" fill="#202124">👀 見ました</text>
+<text x="258" y="634.0" font-size="18" fill="#087f5b">🙆 承知 ✓（取消）</text>
+<text x="258" y="673.0" font-size="18" fill="#202124">🙏 感謝</text>
+<text x="258" y="712.0" font-size="18" fill="#202124">👍 いいね</text>
+<text x="258" y="751.0" font-size="18" fill="#202124">✅ 完了</text>
+<polygon points="582,633.0 614,645.0 582,657.0" fill="#087f5b"/>
+<rect x="632" y="561.0" width="378" height="213" rx="8" fill="#f8fcfb" stroke="#9fd7c7"/>
+<text x="650" y="595.0" font-size="15" fill="#66716f" font-weight="bold">送信後の表示（説明図）</text>
+<text x="650" y="634.0" font-size="17" fill="#202124">👀2 田中・佐藤</text>
+<text x="650" y="673.0" font-size="17" fill="#087f5b" font-weight="bold">🙆2 鈴木・自分 ✓</text>
+<text x="650" y="712.0" font-size="16" fill="#66716f">もう一度選ぶと取消</text>
+<text x="650" y="751.0" font-size="14" fill="#66716f">ボタン期限・権限は送信前に再検証</text>
+<text x="240" y="808.0" font-size="17" fill="#66716f">スタンプ送信は操作者1人とMCSアカウントを設定したときだけ有効です。読取りのスタンプ表示は、</text>
+<text x="240" y="835.2" font-size="17" fill="#66716f">送信を設定しない画面にも残ります。</text>
+</svg>

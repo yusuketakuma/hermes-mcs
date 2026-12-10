@@ -142,6 +142,6 @@ GitHub 上の AI 実装（Claude Code Action・Copilot・Dots/Codex）は `docs/
 
 MCS の医療・介護チャットを収集・解析するローカルシステム。詳細は `README.md`・`SECURITY.md`・
 `docs/development/REPOSITORY_STRUCTURE.md`。このMacへの導入・更新・復旧の依頼は開発作業ではない。
-`README.md` 冒頭「AIエージェントへ」から `docs/guides/SETUP_AGENT.md`（新規）か
+`docs/guides/AGENT_START.md` の分岐から `docs/guides/SETUP_AGENT.md`（新規）か
 `docs/guides/UPGRADE_AGENT.md`（導入済み・復旧）を選んで従う。
 

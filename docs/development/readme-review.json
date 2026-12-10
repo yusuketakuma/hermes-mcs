@@ -2,63 +2,66 @@
   "version": "1.4.3",
   "sections": {
     "features": {
-      "notes": "v1.4.3の5件の変更記録をREADMEの機能説明と照合しました。朝ブリーフへの合流・完全に静かな朝の省略・即時通知を残す境界は、READMEの「新しい連絡をまとめて確認する」行に既に記載されています。意味要約の出力上限とlane2の抽出時間下限、Hermes送信失敗の原因コードは内部の処理効率と診断性の修正で、利用者が選ぶ新機能ではないため機能表への追加は不要と判断しました。",
+      "notes": "READMEを利用者向けの入口として再構成し、収集・通知・患者の記録・タスク・添付OCR・運用診断・訪問薬剤管理を目的別の短い表に集約しました。朝のまとめや即時通知の境界は機能表に残し、内部実装の詳細はガイドへ逃がしています。v1.4.3の変更と矛盾する機能説明はありません。",
       "sources": [
         "README.md",
         "CHANGELOG.md",
-        "changes/archive/1.4.3/v150-morning-delivery-consolidated.json",
-        "changes/archive/1.4.3/v143-summary-output-bounded.json",
-        "changes/archive/1.4.3/v143-extract-lane-floor.json",
-        "changes/archive/1.4.3/update-notice-send-json-diagnosis.json",
-        "docs/guides/SETTINGS.md",
-        "docs/guides/USER_GUIDE.md"
-      ]
-    },
-    "demos": {
-      "notes": "通知カードの操作・画面構成・画面例の生成対象は変わりません。v1.4.3では通知カードそのものではなく、朝の配信の集約方法と内部処理が変わるため、READMEの画面例は差し替え不要と判断しました。リリース説明図morning-brief-v143は完全合成の説明図で、実患者・実投稿・実画面を使っていません。READMEから直接は参照せず、CHANGELOGとGitHub Releaseに載せます。",
-      "sources": [
-        "docs/screenshots/slack-gallery/README.md",
-        "docs/screenshots/lineworks-gallery/README.md",
-        "docs/releases/v1.4.3/visual-source.json",
-        "docs/releases/v1.4.3/morning-brief-v143.svg",
-        "CHANGELOG.md"
-      ]
-    },
-    "quickstart": {
-      "notes": "導入手順・更新コマンド・初期設定の流れに変更はありません。既存環境ではHermes gatewayとworker、standaloneの常駐処理の再起動で適用されます。4つの朝配信設定は既定オンですが、無効化方法はSETTINGS.mdとUSER_GUIDE.mdにあり、READMEの導入分岐を増やす必要はありません。更新時の注意はCHANGELOGへ記載しました。",
-      "sources": [
-        "README.md",
-        "CHANGELOG.md",
-        "docs/guides/UPGRADE_AGENT.md",
-        "docs/guides/SETUP_AGENT.md",
-        "docs/guides/SETTINGS.md",
         "docs/guides/USER_GUIDE.md",
+        "docs/guides/SETTINGS.md",
         "changes/archive/1.4.3/v150-morning-delivery-consolidated.json"
       ]
     },
+    "demos": {
+      "notes": "所有者の指示に合わせて画像を増やし、Slack 9枚、Discord 2枚、LINE WORKS 2枚、訪問薬剤管理 7枚、signals-cli、view-statusを機能ごと・操作段階ごとに並べました。画像はすべて完全合成で、実患者・実投稿・秘密値を含みません。R8の画像8枚を実リンクへ差し替え、画像とキャプションの間は空行で区切り、旧版の初回履歴画像はSlack節の最後へ置いています。",
+      "sources": [
+        "README.md",
+        "docs/screenshots/slack-gallery/README.md",
+        "docs/screenshots/slack-gallery/assets.json",
+        "docs/screenshots/lineworks-gallery/README.md",
+        "docs/screenshots/lineworks-gallery/assets.json",
+        "docs/screenshots/discord-card.svg",
+        "docs/screenshots/discord-thread.svg",
+        "docs/screenshots/signals-cli.svg",
+        "docs/screenshots/view-status.svg"
+      ]
+    },
+    "quickstart": {
+      "notes": "導入手順は必要なもの・4コマンド・3段階に短縮し、詳細はEASY_SETUPとINSTALLATIONへ逃がしました。AIエージェント向けの分岐と依頼文はdocs/guides/AGENT_START.mdへ移し、README冒頭には相対リンクとraw URLだけを残しています。参照元のAGENTS.md、CLAUDE.md、SETUP_AGENT.md、EASY_SETUP.md、LOCAL_AGENT_INSTALL.md、docs/README.mdを新しい導線へ合わせました。",
+      "sources": [
+        "README.md",
+        "docs/guides/AGENT_START.md",
+        "docs/guides/EASY_SETUP.md",
+        "docs/guides/INSTALLATION.md",
+        "docs/guides/SETUP_AGENT.md",
+        "docs/guides/UPGRADE_AGENT.md",
+        "docs/guides/LOCAL_AGENT_INSTALL.md",
+        "AGENTS.md",
+        "CLAUDE.md",
+        "docs/README.md"
+      ]
+    },
     "safety": {
-      "notes": "朝ブリーフは患者名や本文をartifactへ保存せず、表示時のprivacyとアーカイブ除外は新着一覧と同じ基準です。まとめ配信の専用宛先と患者通知・運用通知の分離は変わりません。Hermes送信失敗の原因コードは経路・宛先・自由文を含まない固定値で、出力過長の要約は自動公開せず要確認へ残します。READMEの安全境界とデータ行き先の説明は現行のまま使えます。",
+      "notes": "データの行き先と安全は折りたたまず本文へ残し、Macへの保存、通知先とロック画面への患者情報表示、外部AIが任意で匿名化なしであること、人承認、暫定集約、保存完了後の既読化を短く示しました。詳細はSECURITY.md、CLOUD_LLM.md、COMPLIANCE.mdへリンクしています。",
       "sources": [
         "README.md",
         "SECURITY.md",
+        "docs/guides/CLOUD_LLM.md",
+        "docs/guides/COMPLIANCE.md",
+        "docs/guides/USER_GUIDE.md",
         "changes/archive/1.4.3/v150-morning-delivery-consolidated.json",
-        "changes/archive/1.4.3/update-notice-send-json-diagnosis.json",
-        "changes/archive/1.4.3/v143-summary-output-bounded.json",
-        "docs/guides/USER_GUIDE.md"
+        "changes/archive/1.4.3/v143-summary-output-bounded.json"
       ]
     },
     "docs": {
-      "notes": "READMEの対象版は生成器でv1.4.3へ更新しました。CHANGELOGには比較表・合成の説明図・更新時の注意を記載し、同じ本文からrelease-notes-1.4.3.mdとrelease-title-1.4.3.txtをexportしました。医薬品マスターはclaudeが2026-12-10 18:40:31 JSTに公式download menuを確認し、20261203版・19,464件で同梱版と一致し新版がないことをdocs/specs/official-drug-master.mdへ記録しました。Release添付URLはtag公開前のため到達・表示は未確認です。",
+      "notes": "READMEのドキュメント表を利用者向けの目的別リンクへ再構成し、AIエージェント向け資料はAGENT_STARTを入口に追加しました。README_MAINTENANCE.mdも新しい構成・画像方針・AGENT_START分離に合わせて更新しました。ローカルリンクとアンカーはreadme_release.pyとoperator docs consistency testで確認します。",
       "sources": [
         "README.md",
-        "CHANGELOG.md",
-        "docs/releases/v1.4.3/changelog-1.4.3.md",
-        "docs/releases/v1.4.3/release-notes-1.4.3.md",
-        "docs/releases/v1.4.3/release-title-1.4.3.txt",
-        "docs/releases/v1.4.3/visual-source.json",
-        "docs/specs/official-drug-master.md",
-        "resources/drug-master/README.md",
-        "scripts/development/check_drug_master_bundle.py"
+        "docs/README.md",
+        "docs/development/README_MAINTENANCE.md",
+        "docs/development/readme-review.json",
+        "docs/guides/AGENT_START.md",
+        "tests/meta/test_operator_docs_consistency.py",
+        "scripts/development/readme_release.py"
       ]
     }
   }

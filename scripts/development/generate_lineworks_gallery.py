@@ -154,7 +154,45 @@ def task_confirm():
     return s.finish()
 
 
-SCREENS = {"01-delivery": delivery, "02-task-confirm": task_confirm}
+
+def morning_brief():
+    s = TalkScreen(3, "朝の1通に、要対応と新着をまとめる。",
+                   "日次サマリーと定期まとめを朝ブリーフへ集約。静かな朝は送りません。")
+    s.panel(24, "① まとめ配信トークルーム", "8時の朝ブリーフ / 架空の例")
+    s.panel(568, "② 読み方", "要対応と臨床区分を分けて確認")
+    s.bot(44, 245)
+    y = s.block(66, 286, [
+        ("🗒 MCS 朝のまとめ　12/10（木）08:00", INK, True, 19),
+        ("要対応 5件　｜　新着 5件", MUTED, False, 14),
+        ("📋 服薬状況 2　💊 薬局 2", MUTED, False, 14),
+        ("📅 山田 花子 10:00訪問", INK, True),
+        ("本日期限タスク・直近新着", INK, False),
+        ("⚠ サンプル 太郎 要対応", INK, True),
+        ("期限切れタスク・自分宛返信記録なし", INK, False),
+        ("📋 山田 花子 07:52", INK, True),
+        ("残薬確認の依頼", INK, False),
+        ("💊 テスト さくら 07:41", INK, True),
+        ("服薬カレンダー確認", INK, False),
+        ("※ 添付のみ 1件（中身は未読） ／ 08:00以降は次回（12:15）", MUTED, False, 13)])
+    s.text(44, y + 34, "朝ブリーフがない日", 16, GREEN, True)
+    s.paragraph(44, y + 68, "要対応も新着もない静かな朝は送信しません。送った1通の中で、"
+                "訪問・期限切れ・自分宛と、服薬状況・薬局などの新着を分けて示します。", 468, 16, INK)
+    rows = [("⚠", "要対応を先に", "訪問・期限切れ・緊急・自分宛"),
+            ("🗒", "新着は区分ごと", "服薬状況・薬局・入院など"),
+            ("※", "読めないものは残す", "添付のみ・本文未取得を件数で表示")]
+    yy = 292
+    for icon, head, body in rows:
+        s.rect(588, yy, 444, 112, "#fff", 9, "#d5e1e5")
+        s.text(606, yy + 36, icon + " " + head, 18, INK, True)
+        s.paragraph(640, yy + 68, body, 370, 15, MUTED)
+        yy += 130
+    s.paragraph(588, yy + 16, "患者名・投稿・時刻はすべて架空です。実際の行はまとめ配信の保存文を"
+                "LINE WORKSのFlexメッセージへ描き分けます。", 444, 15, MUTED)
+    return s.finish()
+
+
+SCREENS = {"01-delivery": delivery, "02-task-confirm": task_confirm,
+           "03-morning-brief": morning_brief}
 
 
 def export_png(path, svg):

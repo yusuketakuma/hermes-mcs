@@ -87,10 +87,11 @@ class Screen:
     def line(self, x1, y1, x2, y2, color="#e3e7e4"):
         self.parts.append(f'<path d="M{x1} {y1} L{x2} {y2}" stroke="{color}" fill="none"/>')
 
-    def text(self, x, y, value, size=19, color=INK, bold=False, end=False):
+    def text(self, x, y, value, size=19, color=INK, bold=False, end=False, middle=False):
+        anchor = "middle" if middle else "end" if end else None
         self.parts.append(f'<text x="{x}" y="{y}" font-size="{size}" fill="{color}"'
                           + (' font-weight="bold"' if bold else "")
-                          + (' text-anchor="end"' if end else "")
+                          + (f' text-anchor="{anchor}"' if anchor else "")
                           + f'>{escape(value)}</text>')
 
     def paragraph(self, x, y, value, width=770, size=19, color=INK, bold=False):
@@ -452,11 +453,155 @@ def initial_history():
     return s.finish()
 
 
+
+def _panel_lines(s, x, y, width, title, rows, fill="#fff", stroke="#dce2dd", step=42):
+    s.rect(x, y, width, 54 + step * len(rows), fill, 12, stroke)
+    s.text(x + 18, y + 34, title, 19, INK, True)
+    yy = y + 68
+    for icon, head, body in rows:
+        s.text(x + 18, yy, icon + " " + head, 17, INK, True)
+        s.text(x + 46, yy + 23, body, 15, MUTED)
+        yy += step
+    return y + 54 + step * len(rows)
+
+
+def morning_brief():
+    s = Screen(10, "朝の1通で、要対応と新着を一緒に確認。", "日次サマリーと定期まとめを朝ブリーフへ集約。静かな朝は送りません。", 800)
+    s.text(192, 235, "これまで", 17, MUTED, True)
+    _panel_lines(s, 192, 265, 250, "日次サマリー", [("📊", "件数中心", "新着や未確認の数")], "#fff")
+    _panel_lines(s, 192, 395, 250, "定期まとめ", [("🗒", "臨床区分", "服薬状況・薬局などのまとめ")], "#fff")
+    s.parts.append('<polygon points="455,415 482,430 455,445" fill="#66716f"/>')
+    s.text(588, 235, "v1.4.3の朝ブリーフ", 17, GREEN, True)
+    rows = [("⚠", "要対応 3件", "期限切れ1・本日期限1・自分宛1"),
+            ("📅", "山田 花子 10:00訪問", "本日期限タスク・直近新着"),
+            ("⚠", "サンプル 太郎 要対応", "期限切れタスク・自分宛返信記録なし"),
+            ("🗒", "新着 5件", "📋 服薬状況2　💊 薬局2　その他1"),
+            ("・", "静かな朝", "要対応も新着もない朝は送信しません")]
+    _panel_lines(s, 500, 265, 510, "🗒 MCS 朝のまとめ　12/10（木）08:00", rows, "#f8fcfb", "#9fd7c7", 54)
+    s.text(192, 620, "朝に見る場所を1つに絞り、確認が必要な日だけ通知します。", 18, INK, True)
+    s.paragraph(192, 656, "件数だけを保存し、患者名や本文は通知を描く時点で既存の表示権限に従います。", 760, 16, MUTED)
+    return s.finish()
+
+
+def periodic_summary():
+    s = Screen(11, "昼と夕のまとめで、未読の山を残さない。", "臨床区分ごとの新着、添付のみ・本文未取得を分けて表示します。", 900)
+    rows = [("🔄", "処方変更 1", "残薬確認の依頼"),
+            ("📋", "服薬状況 2", "服薬カレンダー確認 / 残薬の連絡"),
+            ("🏥", "入院 1", "入院予定の共有"),
+            ("・", "添付のみ 1件", "中身は未読。ないとは断定しません")]
+    _panel_lines(s, 192, 225, 620, "🗒 MCS まとめ配信　12/10（木）12:15", rows)
+    for i, label in enumerate(("前回までの新着だけ", "24時間より前は対象外", "次回 18:15")):
+        s.rect(192 + i * 250, 525, 230, 52, "#f3f6f4", 8, "#dce2dd")
+        s.text(207 + i * 250, 557, label, 15, GREEN if i == 0 else MUTED)
+    s.paragraph(192, 625, "未確認OCR失敗・添付のみ・本文未取得は件数で残し、内容のないものを『なし』と断定しません。", 780, 16, MUTED)
+    return s.finish()
+
+
+def patient_context_detail():
+    s = Screen(12, "患者の背景と進捗を、原資料へ戻りながら確認。", "本人向け表示で、取得範囲と変更の根拠を追えます。", 760)
+    _panel_lines(s, 192, 225, 420, "患者の記録まとめ", [
+        ("👤", "背景", "病名・ADL・生活環境"),
+        ("📈", "前回からの変化", "新しい記録と変更箇所"),
+        ("🔎", "原資料を検索", "投稿・添付OCRへ戻る")])
+    _panel_lines(s, 650, 225, 360, "進捗と範囲", [
+        ("👤", "文脈 73%", "処理は未完成でも確認済みの範囲を表示"),
+        ("・", "未取得あり", "読めない範囲は残して表示"),
+        ("🧾", "既存の要約", "🧾から詳細へ進む")])
+    labels = ("患者さんの全体像", "前回から変わったこと", "訪問前の確認ノート", "連絡・返答の確認", "記録の食い違い")
+    for i, label in enumerate(labels):
+        row, col = divmod(i, 3)
+        x = 192 + col * 250
+        y = 470 + row * 58
+        s.rect(x, y, 230, 42, "#fff", 8, "#9fd7c7" if i == 0 else "#dce2dd")
+        s.text(x + 115, y + 27, label, 15, GREEN if i == 0 else INK, middle=True)
+    s.paragraph(192, 615, "表示は本人向けです。進捗は処理の完了ではなく、未取得・未確認は行を残します。", 780, 16, MUTED)
+    return s.finish()
+
+
+
+def search_results():
+    s = Screen(13, "探したい言葉から、原資料へ戻る。",
+               "患者と語句を絞った本人向け検索。未取得の範囲は残して示します。", 1000)
+    x, y = s.app(private=True)
+    s.text(x, y, "山田 花子 — 「残薬」の検索結果", 23, INK, True)
+    y += 40
+    s.rect(x, y, 500, 42, "#f8faf9", 7, "#a9b5ae")
+    s.text(x + 14, y + 28, "残薬", 18, INK)
+    s.text(x + 455, y + 28, "×", 18, MUTED)
+    s.button(x + 516, y, "検索", 104, True)
+    y += 64
+    y = s.paragraph(x, y, "表示2件（続きあり）（取得済み原資料・新しい投稿順）", 770, 18)
+    s.text(x, y + 2, "MCSで患者ルームを開く", 17, "#1264a3")
+    y += 46
+    rows = [
+        ("1", "10-01 09:40 投稿#701", "看護師",
+         "次回訪問時に残薬を確認してください。服薬カレンダーの写真を共有します。"),
+        ("2", "09-28 14:20 投稿#697の添付OCR 1ページ", "薬剤師",
+         "残薬の確認結果を共有します。アムロジピンは残り3日分です。"),
+    ]
+    for number, when, who, text in rows:
+        s.rect(x - 8, y - 8, 786, 150, "#f8faf9", 8, "#dce2dd")
+        s.text(x, y + 18, number, 18, GREEN, True)
+        s.text(x + 34, y + 18, when, 16, MUTED)
+        s.text(x + 600, y + 18, who, 16, MUTED)
+        s.paragraph(x + 34, y + 48, text, 700, 18)
+        s.button(x + 34, y + 96, "原資料を開く", 176)
+        s.button(x + 224, y + 96, "スレッドへ", 150)
+        y += 168
+    y = s.paragraph(x, y + 4, "まだ調べていない範囲があります。「続きを検索」で進めます。", 770, 17, MUTED)
+    y = s.paragraph(x, y - 2, "この範囲にOCR未完了・確認不能の添付が1件あります。", 770, 17, GREEN)
+    y += 8
+    s.button(x, y, "続きを検索", 162)
+    s.button(x + 176, y, "条件を変える", 177)
+    s.button(x + 367, y, "患者情報", 140)
+    return s.finish()
+
+
+def stamp_actions():
+    s = Screen(14, "読んだ確認を、対象の投稿へ1回で。",
+               "観測済みスタンプと送信操作を分け、取消しも同じ場所から行います。", 980)
+    x, y = s.app()
+    s.text(x, y, "💬 山田 花子（あおぞら）", 21, INK, True)
+    y += 34
+    y = s.paragraph(x, y, "10-01〜 · 1投稿 · 📎 2 · @自分宛て", 770, 16, MUTED)
+    y = s.rule(x, y, 770)
+    y = s.paragraph(x, y, "10-01 09:40 佐藤さん（訪問看護・あおぞら）", 770, 15, MUTED)
+    y = s.paragraph(x, y - 2, "残薬の確認を依頼。服薬カレンダーの写真を共有", 770, 18)
+    y = s.fold(x, y, 770, 16)
+    y = s.rule(x, y, 770)
+    s.text(x, y, "観測済み", 15, MUTED, True)
+    s.text(x + 92, y, "👀2 田中・佐藤　🙆1 鈴木", 17, GREEN)
+    s.text(x + 500, y, "10-01 10:00時点", 15, MUTED)
+    y += 34
+    s.button(x, y, "スタンプを押す… ▾", 220)
+    s.text(x + 238, y + 27, "対象はこのカードの投稿だけ", 15, MUTED)
+    y += 64
+    labels = ("👀 見ました", "🙆 承知 ✓（取消）", "🙏 感謝", "👍 いいね", "✅ 完了")
+    s.rect(x, y, 330, 18 + 39 * len(labels), "#fff", 8, "#aebbb2")
+    for i, label in enumerate(labels):
+        s.text(x + 18, y + 34 + i * 39, label, 18, GREEN if i == 1 else INK)
+    s.parts.append(f'<polygon points="{x + 342},{y + 72} {x + 374},{y + 84} {x + 342},{y + 96}" fill="{GREEN}"/>')
+    x2 = x + 392
+    s.rect(x2, y, 378, 18 + 39 * len(labels), "#f8fcfb", 8, "#9fd7c7")
+    s.text(x2 + 18, y + 34, "送信後の表示（説明図）", 15, MUTED, True)
+    s.text(x2 + 18, y + 73, "👀2 田中・佐藤", 17, INK)
+    s.text(x2 + 18, y + 112, "🙆2 鈴木・自分 ✓", 17, GREEN, True)
+    s.text(x2 + 18, y + 151, "もう一度選ぶと取消", 16, MUTED)
+    s.text(x2 + 18, y + 190, "ボタン期限・権限は送信前に再検証", 14, MUTED)
+    y += 18 + 39 * len(labels) + 34
+    y = s.paragraph(x, y, "スタンプ送信は操作者1人とMCSアカウントを設定したときだけ有効です。"
+                    "読取りのスタンプ表示は、送信を設定しない画面にも残ります。", 770, 17, MUTED)
+    return s.finish()
+
+
 SCREENS = {"01-overview": overview, "02-notification": notification,
            "03-actions": menu, "04-task-form": task_form,
            "05-task-preview": task_preview, "06-task-list": task_list,
            "07-patient-summary": patient_summary, "08-urgent-notice": urgent_notice,
-           "09-initial-history": initial_history}
+           "09-initial-history": initial_history,
+           "10-morning-brief": morning_brief, "11-periodic-summary": periodic_summary,
+           "12-patient-context-detail": patient_context_detail,
+           "13-search-results": search_results, "14-stamp-actions": stamp_actions}
 
 
 def verify_png(path, svg):

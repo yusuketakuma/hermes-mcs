@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="800" viewBox="0 0 1100 800" font-family="Noto Sans CJK JP,Hiragino Sans,Yu Gothic,Droid Sans Fallback,sans-serif">
+<title>初期設定と診断 — 架空の端末表示例</title>
+<desc>mcs setup check と mcs doctor の出力構造に基づく完全合成の説明図。実機・実設定・秘密値は使用していません。</desc>
+<rect width="1100" height="800" fill="#f6f4ef"/>
+<text x="28" y="34" font-size="14" fill="#087f5b" font-family="Noto Sans CJK JP,Hiragino Sans,Yu Gothic,Droid Sans Fallback,sans-serif" font-weight="bold">HERMES-MCS  /  SETUP + DIAGNOSTICS</text>
+<text x="28" y="78" font-size="31" fill="#202124" font-family="Noto Sans CJK JP,Hiragino Sans,Yu Gothic,Droid Sans Fallback,sans-serif" font-weight="bold">初期設定の確認と、読取り専用の診断。</text>
+<text x="28" y="112" font-size="17" fill="#66716f" font-family="Noto Sans CJK JP,Hiragino Sans,Yu Gothic,Droid Sans Fallback,sans-serif">設定値と稼働状態を分けて確認し、秘密値の中身は表示しません。</text>
+<rect x="48" y="150" width="1004" height="566" rx="12" fill="#20262b"/>
+<rect x="48" y="150" width="1004" height="44" rx="12" fill="#31383f"/>
+<circle cx="76" cy="172" r="7" fill="#ff5f57"/>
+<circle cx="100" cy="172" r="7" fill="#febc2e"/>
+<circle cx="124" cy="172" r="7" fill="#28c840"/>
+<text x="150" y="178" font-size="15" fill="#d7dde3" font-family="Menlo,Monaco,monospace">mcs setup / doctor（合成例）</text>
+<text x="78" y="222" font-size="15" fill="#9fd7c7" font-family="Menlo,Monaco,monospace" font-weight="bold">$ mcs setup check</text>
+<text x="78" y="244" font-size="15" fill="#e8edf0" font-family="Menlo,Monaco,monospace">  情報: 実行方法: hermes</text>
+<text x="78" y="266" font-size="15" fill="#e8edf0" font-family="Menlo,Monaco,monospace">  情報: 朝の配信: まとめ配信に合流（日次サマリーは抑止）</text>
+<text x="78" y="288" font-size="15" fill="#7ee0a3" font-family="Menlo,Monaco,monospace" font-weight="bold">設定確認: 正常</text>
+<text x="78" y="310" font-size="15" fill="#9fd7c7" font-family="Menlo,Monaco,monospace" font-weight="bold">$ mcs settings</text>
+<text x="78" y="332" font-size="15" fill="#e8edf0" font-family="Menlo,Monaco,monospace" font-weight="bold">通知:</text>
+<text x="78" y="354" font-size="15" fill="#e8edf0" font-family="Menlo,Monaco,monospace">  朝の配信: まとめ配信に合流（日次サマリーは抑止）</text>
+<text x="78" y="376" font-size="15" fill="#e8edf0" font-family="Menlo,Monaco,monospace">  daily_digest.compact_with_periodic: true</text>
+<text x="78" y="398" font-size="15" fill="#e8edf0" font-family="Menlo,Monaco,monospace">  daily_digest.skip_when_quiet: true</text>
+<text x="78" y="420" font-size="15" fill="#e8edf0" font-family="Menlo,Monaco,monospace">  periodic_summary.morning_brief: true</text>
+<text x="78" y="442" font-size="15" fill="#e8edf0" font-family="Menlo,Monaco,monospace">  periodic_summary.morning_brief_suppress_digest: true</text>
+<text x="78" y="464" font-size="15" fill="#aeb8c2" font-family="Menlo,Monaco,monospace">認証情報は内容を表示せず、登録の有無だけを確認しています。</text>
+<text x="78" y="486" font-size="15" fill="#9fd7c7" font-family="Menlo,Monaco,monospace" font-weight="bold">$ mcs doctor --probe services</text>
+<text x="78" y="508" font-size="15" fill="#e8edf0" font-family="Menlo,Monaco,monospace">動作診断: 実行方法=hermes、Python=3.14、SQLite=3.x</text>
+<text x="78" y="530" font-size="15" fill="#7ee0a3" font-family="Menlo,Monaco,monospace">  設定: 正常</text>
+<text x="78" y="552" font-size="15" fill="#7ee0a3" font-family="Menlo,Monaco,monospace">  常駐処理: 正常</text>
+<text x="78" y="574" font-size="15" fill="#f5c76a" font-family="Menlo,Monaco,monospace">  保存データ: 未確認</text>
+<text x="78" y="596" font-size="15" fill="#aeb8c2" font-family="Menlo,Monaco,monospace">追加診断: --probe llm（AI）、--probe data（保存データ）</text>
+<rect x="72" y="666" width="952" height="36" rx="8" fill="#2b343b" stroke="#46525c"/>
+<text x="92" y="690" font-size="15" fill="#d7dde3" font-family="Noto Sans CJK JP,Hiragino Sans,Yu Gothic,Droid Sans Fallback,sans-serif">読取り専用: doctor は状態を変えません。要修正・注意あり・未確認を区別します。</text>
+<text x="28" y="742" font-size="16" fill="#66716f" font-family="Noto Sans CJK JP,Hiragino Sans,Yu Gothic,Droid Sans Fallback,sans-serif">架空の端末表示例。実機のパス・患者名・認証情報は含みません。</text>
+<text x="28" y="770" font-size="15" fill="#087f5b" font-family="Noto Sans CJK JP,Hiragino Sans,Yu Gothic,Droid Sans Fallback,sans-serif">実データ不使用 / 画像内のコマンドは実行できません</text>
+</svg>

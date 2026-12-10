@@ -34,5 +34,25 @@
   "09-initial-history": {
     "svg": "9020549dc70eb325e101462d33649ecfafe9ff080e64a416db714176c1e2f215",
     "png": "3a100224ee15fd346623c72c157eb9905b4c6ddb4bda051088c8725c90e90303"
+  },
+  "10-morning-brief": {
+    "svg": "292f525d908dca09dbe363df87386d6643fb7b056720b1143a5047c03082144d",
+    "png": "389dbe3bb09532a18978ec2f9799a1c4eb7cf9f746f63f58db71e15e56599022"
+  },
+  "11-periodic-summary": {
+    "svg": "80f188705225a3df70c7b96337f36ae50d7903e3aaab3ab45bcb28c69375ae45",
+    "png": "33282a5abb13063e484350c27217efdabc46a7f801d7c0a82472b79f6444c5f3"
+  },
+  "12-patient-context-detail": {
+    "svg": "c840cc08440b4ce3f00fc222d41ca3cfe21c05811341d12d01c9e551ad382aa0",
+    "png": "0aee6d1ef46e7062b52ba72e70e31d307e78d0748e0805d97d64c524d8144f8e"
+  },
+  "13-search-results": {
+    "svg": "804df4197c15a42ef17c0d0b7a3a126f660d36e3f90a376d422ff34d5c199751",
+    "png": "4795ada8f5785325ce5f3a402bfea2f040b4a60d14f1de66130f910d38994bf8"
+  },
+  "14-stamp-actions": {
+    "svg": "a4789f68d15aec61f717f74e046e1c273417e4a3152933cddc9c714b21ce7bf4",
+    "png": "53b9b2ff28fb5454a8d215ed398e668fc665d8a8ebc0a59c9bb4eb8b32f381cc"
   }
 }
