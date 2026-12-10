@@ -461,6 +461,11 @@ def _summary_superseded(db, project_id, message_id, summary_id, fingerprint, pol
     return False
 
 
+# a malformed id first, then pause, then rollout scope — the send gate's order;
+# permission never participates here
+_SEND_GATE_ORDER = ("invalid_project", "paused", "scope")
+
+
 def enforce_block_reason(db, scfg: dict, project_id) -> str | None:
     """The reason semantic content must not ride this send, or None.
 
@@ -468,14 +473,16 @@ def enforce_block_reason(db, scfg: dict, project_id) -> str | None:
     reaches ``paused``. Each caller maps the reason to its own outcome."""
     if scfg["mode"] != "enforce" or scfg["summary_mode"] != "enforce":
         return "semantic_not_enforce"
-    if type(project_id) is not int or project_id <= 0:
-        return "payload_invalid"
+    import semantic_patient_gate
     from mcs_queries import paused
-    if paused(db, project_id):
-        return "semantic_paused"
-    if scfg["project_ids"] is not None and project_id not in scfg["project_ids"]:
-        return "project_out_of_scope"
-    return None
+    valid = type(project_id) is int and project_id > 0
+    gate = semantic_patient_gate.patient_gate(
+        _SEND_GATE_ORDER, project_valid=valid,
+        # a malformed id never reaches the pause read, exactly as before
+        paused=valid and paused(db, project_id),
+        in_scope=(scfg["project_ids"] is None or project_id in scfg["project_ids"]))
+    return {"invalid_project": "payload_invalid", "paused": "semantic_paused",
+            "scope": "project_out_of_scope"}.get(gate)
 
 
 class _SourceUnverified(Exception):

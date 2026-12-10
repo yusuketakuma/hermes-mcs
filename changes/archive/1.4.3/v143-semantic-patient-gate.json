@@ -1,0 +1,19 @@
+{
+  "category": "changed",
+  "title": "意味解析の患者単位の判定を1つの共有ロジックに統合",
+  "summary": "意味解析の実行・再処理・送信ゲートが患者ごとに行う判定（一時停止・範囲・権限・不正なID）を、固定コードを返す1つの共有ロジックにまとめました。動作の順序や結果は従来と同じです。",
+  "upgrade": "追加操作は不要です。意味解析の候補指紋が変わります。fact_source=canonical（承認済み）の環境では承認を更新するまで意味解析が止まります。fact_source=shadow では保存済みの結果と品質確認の合格記録が現行として再利用されなくなります。",
+  "details": [
+    "4か所（drain ループ・実行ガード・再処理の状態観察・送信ゲート）でばらばらだった患者単位の判定を、固定コード（paused/scope/permission/invalid_project）を返す純関数 semantic_patient_gate.patient_gate に統合しました。",
+    "各呼出元の評価の順序（一時停止が先か、権限が先か、不正なIDの先行拒否か）と、権限を見るかどうかは従来のままです。条件が重なったときの優先順は呼出元ごとに変わりません。",
+    "挙動を変えない統合であり、利用者向けの動作変更はありません。"
+  ],
+  "refs": [
+    "mcs/semantic/semantic_patient_gate.py",
+    "mcs/semantic/semantic_drain.py",
+    "mcs/semantic/semantic_runtime.py",
+    "mcs/semantic/semantic_store.py",
+    "mcs/semantic/semantic_send_gate.py",
+    "mcs/semantic/semantic_reprocess.py"
+  ]
+}

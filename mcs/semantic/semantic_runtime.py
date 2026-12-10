@@ -699,6 +699,10 @@ def execution_marker_state(payload_pl, expected_generation):
     return 'unverifiable'
 
 
+# paused first, then permission, then rollout scope — guard's long-standing order
+_GUARD_GATE_ORDER = ("paused", "permission", "scope")
+
+
 def guard(ledger, token: JobToken, *, deadline: float,
           expected_config_generation: str | None,
           expected_mode: str, cfg_path: str | None = None,
@@ -709,7 +713,11 @@ def guard(ledger, token: JobToken, *, deadline: float,
     if time.monotonic() >= deadline:
         raise RuntimeBudget(stage)
     from mcs_queries import paused
-    if paused(ledger.db, token.project_id):
+    import semantic_patient_gate
+    # paused is judged before the execution marker, exactly as before; the
+    # permission and scope facts join at their own later points below
+    if semantic_patient_gate.patient_gate(
+            _GUARD_GATE_ORDER, paused=paused(ledger.db, token.project_id)) == "paused":
         raise RuntimeOff(stage)
     payload_pl = parse_payload({'payload': token.payload_raw})
     if execution_marker_state(payload_pl, expected_execution_generation) in (
@@ -717,7 +725,10 @@ def guard(ledger, token: JobToken, *, deadline: float,
         raise RuntimeStale(stage + ':execution')
     scope = ledger.db.execute('SELECT fetch_reason FROM patients WHERE project_id=?',
                               (token.project_id,)).fetchone()
-    if scope is not None and scope[0] in ('forbidden', 'permission_denied', 'access_revoked'):
+    if semantic_patient_gate.patient_gate(
+            _GUARD_GATE_ORDER,
+            permission_denied=scope is not None and scope[0] in (
+                'forbidden', 'permission_denied', 'access_revoked')) == "permission":
         raise RuntimeOff(stage + ':permission')
     if cfg_path is not None and load_cfg is not None and parse_cfg is not None:
         current_cfg = load_cfg(cfg_path)
@@ -728,7 +739,9 @@ def guard(ledger, token: JobToken, *, deadline: float,
             # a review withdrawn mid-job stops the next Jev request, not local work
             raise RuntimeOff(stage + ":jev_review")
         projects = current_scfg.get('project_ids')
-        if projects is not None and token.project_id not in projects:
+        if semantic_patient_gate.patient_gate(
+                _GUARD_GATE_ORDER,
+                in_scope=projects is None or token.project_id in projects) == "scope":
             raise RuntimeOff(stage + ':scope')
         if (expected_config_generation is not None
                 and config_generation(current_cfg)
