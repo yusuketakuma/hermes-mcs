@@ -277,23 +277,6 @@ def _extraction_pending(ledger, *, recent_only: bool, admitted_ids=None, shard=N
         terminal_cloud_loss=terminal_loss)
 
 
-def _extraction_probe_key(admitted_ids, shard, recent_only: bool):
-    admitted = None if admitted_ids is None else frozenset(admitted_ids)
-    return recent_only, admitted, shard
-
-
-def _cached_extraction_pending(ledger, cache, *, recent_only: bool,
-                               admitted_ids=None, shard=None) -> bool:
-    key = _extraction_probe_key(admitted_ids, shard, recent_only)
-    if cache is not None and key in cache:
-        return cache[key]
-    answer = _extraction_pending(ledger, recent_only=recent_only,
-                                 admitted_ids=admitted_ids, shard=shard)
-    if cache is not None:
-        cache[key] = answer
-    return answer
-
-
 def _semantic_pending(ledger, *, due_only: bool) -> bool:
     """Whether user-facing semantic work the scan yields to is pending.
 
@@ -333,11 +316,11 @@ def _probe(ledger, check) -> bool:
     return answer
 
 
-def _context_priority_pending(ledger, probe_cache=None, **selection) -> bool:
+def _context_priority_pending(ledger, **selection) -> bool:
     """Whether the scan must first yield to a fresh extraction or a due semantic job.
     ``selection`` is the lane's admission and shard (``_extraction_pending``)."""
-    return _probe(ledger, lambda: (_cached_extraction_pending(
-        ledger, probe_cache, recent_only=True, **selection)
+    return _probe(ledger, lambda: (_extraction_pending(
+        ledger, recent_only=True, **selection)
         or _semantic_pending(ledger, due_only=True)))
 
 
@@ -750,7 +733,7 @@ def _main() -> int:
             extraction_share = _ContextScanShare(time.monotonic(), cap=_EXTRACTION_SHARE_FLOOR)
             lane2_scan_ready = extract_llm_call_context._SLOT_OVERRIDE != local_llm.LANES[2]
 
-            def lane2_extraction_floor(adm, probe_cache=None) -> bool:
+            def lane2_extraction_floor(adm) -> bool:
                 """Whether lane 2 must spend its next pass boundary on extraction."""
                 if args.lane != 2 or not args.semantic:
                     return False
@@ -758,8 +741,8 @@ def _main() -> int:
                     free = disk_free_mb(led.db)
                     return (not circuit_open_s(led.db)
                             and not (free is not None and free < disk_floor_mb())
-                            and _cached_extraction_pending(
-                                led, probe_cache, recent_only=False,
+                            and _extraction_pending(
+                                led, recent_only=False,
                                 admitted_ids=adm, shard=shard))
                 return (extraction_share.allow_scan(time.monotonic())
                         and _probe(led, available_extraction))
@@ -817,7 +800,6 @@ def _main() -> int:
                     total["stopped"] = "stop_after"
                     break
                 try:
-                    extraction_probe_cache = {}
                     # Lane 3 serves patient context always; lanes 1/2 do at night. Lane 2
                     # joins after its first extraction turn, then follows lane 1's share cap.
                     # Extraction and due semantic priority can defer a scan for one turn, but not starve it.
@@ -836,8 +818,7 @@ def _main() -> int:
                         scan_priority_yielded = False
                         context_scan_cycle = 0
                     elif not scan_priority_yielded:
-                        if _context_priority_pending(led, probe_cache=extraction_probe_cache,
-                                                     **selection):
+                        if _context_priority_pending(led, **selection):
                             scan_now = False
                             scan_priority_yielded = True
                     if context_lane and local_role[0] is None:
@@ -863,7 +844,7 @@ def _main() -> int:
                                 continue
                         if stop is None or time.monotonic() < stop:
                             adm, _vpol = _admitted()
-                            if not lane2_extraction_floor(adm, extraction_probe_cache):
+                            if not lane2_extraction_floor(adm):
                                 sem, ran_semantic = semantic_pass()
                             if sem and sem.get("run_lock_lost") in ("held", "updated"):
                                 _settle_carry(led, carry, write=False)
@@ -968,8 +949,7 @@ def _main() -> int:
                             scan_more = _context_scan_may_remain(context_refresh)
                         if (scan_more and context_scan_cycle < _CONTEXT_SCAN_CYCLE_MAX
                                 and scan_share.allow_scan(time.monotonic())
-                                and not _context_priority_pending(
-                                    led, probe_cache=extraction_probe_cache, **selection)):
+                                and not _context_priority_pending(led, **selection)):
                             pause(1)
                             continue
                         context_turns = 0
@@ -993,15 +973,15 @@ def _main() -> int:
                     oldest_turn = (args.semantic and semantic_has_worked
                                    and semantic_recent_turns >= _SEMANTIC_RECENT_TURNS)
                     recent_window = semantic_priority and not oldest_turn
-                    extraction_floor = lane2_extraction_floor(adm, extraction_probe_cache)
+                    extraction_floor = lane2_extraction_floor(adm)
                     if extraction_floor:
                         # A starved lane must not keep narrowing selection to an
                         # arrival window with no claimable work: ordinary backfill
                         # is the only work that can raise the share. Live recent
                         # extraction still keeps the window and its priority.
                         recent_window = (recent_window
-                                         and _probe(led, lambda: _cached_extraction_pending(
-                                             led, extraction_probe_cache, recent_only=True,
+                                         and _probe(led, lambda: _extraction_pending(
+                                             led, recent_only=True,
                                              admitted_ids=adm, shard=shard)))
                     # Continuous semantic success keeps extending the arrival
                     # window, so a recent-only turn can run forever and an
@@ -1068,8 +1048,7 @@ def _main() -> int:
                     extraction_clock_advanced = elapsed > 0
                     semantic_extraction_floor = (extraction_floor
                                                  and extraction_clock_advanced
-                                                 and lane2_extraction_floor(
-                                                     adm, extraction_probe_cache))
+                                                 and lane2_extraction_floor(adm))
                     if args.semantic and not jev_drain and not carry and not semantic_extraction_floor:
                         # Work with a local-model stage keeps one job per extraction.
                         # A pass that committed rows with more left, or finished

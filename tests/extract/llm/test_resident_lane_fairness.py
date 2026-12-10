@@ -200,31 +200,85 @@ def test_lane2_extraction_floor_keeps_live_recent_priority(monkeypatch, tmp_path
     assert admitted[-1] == {123}
 
 
-def test_lane2_extraction_floor_checks_availability_once_per_turn(monkeypatch, tmp_path):
-    """The before/after pass-boundary checks share one extraction-existence probe."""
-    probes = []
-    extracts = []
+def test_arrival_during_context_scan_keeps_the_live_recent_window(monkeypatch, tmp_path):
+    """An arrival found only after the scan started is re-probed before lane 2 chooses
+    its extraction window: the pre-scan answer must not decide that pass boundary."""
+    admitted = []
+    state = {"arrived": False}
+
+    def prepare(module):
+        def pending(led, **kw):
+            return state["arrived"]
+
+        monkeypatch.setattr(module, "_extraction_pending", pending)
+        monkeypatch.setattr(module, "_recent_arrivals", lambda led: {123})
+        scan = module._background_context_refresh
+
+        def scan_with_arrival(*args, **kwargs):
+            state["arrived"] = True
+            return scan(*args, **kwargs)
+
+        def extract(*args, **kwargs):
+            admitted.append(kwargs.get("admitted_ids"))
+            return {"done": 1, "failed": 0, "left": 1, "selected": 1, "carry": []}
+
+        monkeypatch.setattr(module, "_background_context_refresh", scan_with_arrival)
+        monkeypatch.setattr(module, "run_pending", extract)
+        monkeypatch.setattr(module, "_background_semantic", lambda *args, **kwargs: {
+            "errors": [], "progressed": 1,
+            "job_metrics": [{"kind": "semantic", "status": "done"}]})
+
+    _run_context_lane(monkeypatch, tmp_path, "2", BUSY,
+                      context_result={"status": "complete", "done": 0}, prepare=prepare)
+    assert len(admitted) >= 2
+    assert admitted[1] == {123}
+
+
+def test_context_scan_rechecks_fresh_extraction_before_the_next_unit(monkeypatch, tmp_path):
+    """The continuation probe after a long context scan must see extraction that arrived
+    during that scan instead of reusing the scan's pre-start answer."""
+    state = {"arrived": False}
+
+    def prepare(module):
+        monkeypatch.setattr(module, "_extraction_pending",
+                            lambda led, **kw: state["arrived"] and kw.get("recent_only"))
+        monkeypatch.setattr(module, "_semantic_pending", lambda led, *, due_only: False)
+        scan = module._background_context_refresh
+
+        def scan_with_arrival(*args, **kwargs):
+            state["arrived"] = True
+            return scan(*args, **kwargs)
+
+        monkeypatch.setattr(module, "_background_context_refresh", scan_with_arrival)
+
+    failed = {"status": "failed", "done": 0, "lane": "B"}
+    events = [name for name, _, _ in _run_context_lane(
+        monkeypatch, tmp_path, "3", BUSY, context_result=failed, prepare=prepare)]
+    assert events[:2] == ["context", "extract"]
+
+
+def test_lane2_extraction_floor_rechecks_availability_after_the_last_item(monkeypatch, tmp_path):
+    """When the extraction pass drains the last selectable row, the post-pass probe must
+    see that and let semantic run instead of carrying the pre-pass 'work remains' answer."""
+    order = []
+    state = {"pending": True}
     meter_holder = []
 
     def prepare(module):
         import llm_slot_schedule
         monkeypatch.setattr(llm_slot_schedule, "night", lambda: False)
-
-        def pending(led, **kw):
-            probes.append(kw.get("recent_only"))
-            return True
-
-        monkeypatch.setattr(module, "_extraction_pending", pending)
+        monkeypatch.setattr(module, "_extraction_pending",
+                            lambda led, **kw: state["pending"])
         _prime_extraction_floor(module, monkeypatch, meter_holder)
 
         def extract(*args, **kwargs):
-            extracts.append("extract")
+            order.append("extract")
+            state["pending"] = False
             module.time.sleep(10)
-            return {"done": 1, "failed": 0, "left": 1, "selected": 1, "carry": []}
+            return {"done": 1, "failed": 0, "left": 0, "selected": 1, "carry": []}
 
         def semantic(*args, **kwargs):
-            meter_holder[0].periods.clear()
-            module.time.sleep(25)
+            order.append("semantic")
             return {"errors": [], "progressed": 1,
                     "job_metrics": [{"kind": "semantic", "status": "done"}]}
 
@@ -232,8 +286,7 @@ def test_lane2_extraction_floor_checks_availability_once_per_turn(monkeypatch, t
         monkeypatch.setattr(module, "_background_semantic", semantic)
 
     _run_context_lane(monkeypatch, tmp_path, "2", BUSY, prepare=prepare)
-    assert len(extracts) == 2
-    assert probes == [False] * len(extracts)
+    assert order[:2] == ["extract", "semantic"]
 
 
 def test_run_lock_context_deferral_keeps_extraction_turn(monkeypatch, tmp_path):
