@@ -5,6 +5,10 @@ import hashlib
 import json
 import re
 
+from .contract_primitives import check, scoped_identity
+from .contract_primitives import exact_fields, hex_lower
+
+
 MAX_SAFE_INTEGER = 2**53 - 1
 MAX_BODY = 16384
 SUPPORT_CONSENT = 'sdc-support-consent-v1'
@@ -26,8 +30,7 @@ _UUID = r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'
 
 
 def _check(ok, code='SUPPORT_INVALID_CONTRACT'):
-    if not ok:
-        raise ValueError(code)
+    check(ok, ValueError, code)
 
 
 def canonical(value, max_bytes=8192):
@@ -120,7 +123,7 @@ def _input(value):
 
 
 def _fields(value, names):
-    _check(type(value) is dict and set(value) == set(names))
+    _check(exact_fields(value, names))
 
 
 def _matches(value, pattern):
@@ -128,15 +131,11 @@ def _matches(value, pattern):
 
 
 def _hex(value):
-    return _matches(value, r'[0-9a-f]{64}')
+    return hex_lower(value)
 
 
 def _scope(value):
-    for key in ('tenant', 'installation'):
-        _check(_matches(value[key], r'[a-z0-9][a-z0-9_-]{0,63}'))
-    for key in ('device_id', 'case_id'):
-        _check(_matches(value[key], _UUID))
-    _check(_matches(value['environment'], r'[a-z0-9_-]{1,32}'))
+    _check(scoped_identity(value, case_before_environment=True))
 
 
 def _epochs(value):

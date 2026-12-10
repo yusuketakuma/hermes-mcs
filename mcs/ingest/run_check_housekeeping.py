@@ -1,0 +1,93 @@
+"""run_check のローカル保全処理: 日次 backup、DB upkeep、prune、log rotation。
+
+このモジュールは writer Ledger や sqlite3 connection を開かない。呼び出し元の
+run_check が run lock を保持したまま、既存の local_backup / maintenance 処理へ
+対象パスと期限だけを渡す。
+"""
+import local_backup
+import maintenance
+
+
+def housekeeping(result, *, db, deadline):
+    """Daily backups (ledger, then home-care records), attachment and
+    pre-operation copy pruning and the daily database upkeep — each
+    failure lands in errors without failing the run. Backup and upkeep
+    start only when the watchdog leaves them time (M7), keeping the finish
+    snapshot's reserve; a skipped backup is recorded, not silently dropped."""
+    if deadline is not None:
+        import snapshots
+        deadline = snapshots.snapshot_work_deadline(deadline, db)
+    try:
+        skipped = (local_backup.daily_backup(db) if deadline is None
+                   else local_backup.daily_backup(db, deadline=deadline))
+        if skipped == "skipped_disk_low":
+            result["backup_skipped"] = "disk_low"
+        elif skipped == "skipped_deadline":
+            result["backup_skipped"] = "deadline"
+    except maintenance.MaintenanceError as e:
+        result["errors"].append(f"backup: {e}")
+    except Exception as e:
+        result["errors"].append(f"backup: {type(e).__name__}")
+    try:
+        skipped = local_backup.daily_homecare_backup(deadline=deadline)
+        if skipped:
+            result["homecare_backup_skipped"] = skipped.removeprefix("skipped_")
+    except maintenance.MaintenanceError as e:
+        result["errors"].append(f"homecare_backup: {e}")
+    except Exception as e:
+        result["errors"].append(f"homecare_backup: {type(e).__name__}")
+    try:
+        upkeep = maintenance.db_maintenance(db, deadline=deadline)
+        if upkeep:
+            result["db_maintenance"] = upkeep
+    except maintenance.MaintenanceError as e:
+        result["errors"].append(f"db_maintenance: {e}")
+    except Exception as e:
+        result["errors"].append(f"db_maintenance: {type(e).__name__}")
+    try:
+        pruned = maintenance.prune_attachments(db)
+        if pruned:
+            result["attachments_pruned"] = pruned
+    except Exception as e:
+        result["errors"].append(f"prune: {type(e).__name__}")
+    try:
+        # every housekeeping pass, not only after a published daily copy:
+        # a low disk skips that copy, and these old copies are what fills it
+        pruned = local_backup.prune_operation_backups(db, deadline=deadline)
+        if pruned:
+            result["operation_backups_pruned"] = pruned
+    except Exception as e:
+        result["errors"].append(f"operation_backup_prune: {type(e).__name__}")
+    try:
+        maintenance.prune_leftovers()
+    except Exception as e:
+        result["errors"].append(f"prune_leftovers: {type(e).__name__}")
+
+
+def rotate_logs(result) -> None:
+    """Every tick: housekeeping may be deferred for days by slow ticks,
+    and rotation is one lstat per log unless a log is over the cap."""
+    try:
+        rotated = maintenance.rotate_log()
+    except maintenance.MaintenanceError as e:
+        result["errors"].append(f"log_rotate: {e}")  # fixed reason token
+    except Exception as e:
+        result["errors"].append(f"log_rotate: {type(e).__name__}")
+    else:
+        if isinstance(rotated, dict) and rotated.get("reason"):
+            result["errors"].append(f"log_rotate: {rotated['reason']}")
+
+
+def overdue_housekeeping(result, *, backup_overdue, run_housekeeping, rotate_logs) -> None:
+    """Run the local-only housekeeping once its daily backup is overdue.
+
+    An MCS failure or crash ends the tick before housekeeping; a long outage or
+    manual re-login wait must not also stop the local daily backup. Once
+    it is overdue (no backup yet is not overdue), run the local-only
+    housekeeping — no MCS request, no send — and keep its errors."""
+    rotate_logs(result)
+    try:
+        if backup_overdue():
+            run_housekeeping(result)
+    except Exception as e:
+        result["errors"].append(f"housekeeping: {type(e).__name__}")

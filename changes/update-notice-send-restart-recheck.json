@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "Hermes再起動の直前に通知送信が始まることがある問題を修正",
+  "summary": "テキスト通知の各送信を始める直前にもHermes再起動の保留記録を確認し、再起動予定があれば送信子プロセスと送信中マーカーを作らず次回へ延期します。定期処理の開始時だけでは間に合わない競合を狭め、再起動と送信が重なったときに配送結果不明へ進むことを防ぎます。",
+  "upgrade": "追加操作は不要です。延期された通知は次回以降の定期処理で送信されます。",
+  "details": [
+    "LINE WORKS・standaloneの直接送信はHermes再起動の影響を受けないため、従来どおり送信します。",
+    "合成テストはtests/ingest/test_gateway_restart_pause.pyに残しています。"
+  ],
+  "refs": [
+    "mcs/notify/notify_flush.py",
+    "mcs/notify/notify_sender.py",
+    "tests/ingest/test_gateway_restart_pause.py"
+  ]
+}

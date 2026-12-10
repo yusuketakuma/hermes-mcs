@@ -105,6 +105,31 @@ def test_update_notice_waiter_rechecks_restart_and_sends_once_after_verify(
     ledger.close()
 
 
+def test_text_send_rechecks_restart_before_inflight_or_spawning(tmp_path, monkeypatch):
+    data = tmp_path / "data"
+    data.mkdir()
+    _receipt(data, {"status": "requested", "at": run_check.time.time()})
+    ledger = Ledger(str(data / "ledger.db"))
+    eid = ledger.outbox_add("update_notice", None, {
+        "text": "[MCS] 更新を適用しました: v9.9.9",
+        "notice_code": "applied", "tag": "v9.9.9"})
+    monkeypatch.setattr(notify_flush, "_config", lambda: {})
+    monkeypatch.setattr(notify_sender, "target", lambda *args: "synthetic")
+    monkeypatch.setattr(notify_sender, "send_argv", lambda *args, kind=None: ["hermes", "send"])
+    monkeypatch.setattr(notify_flush, "_format_event", lambda led, ev: ("synthetic update", []))
+    monkeypatch.setattr(notify_sender.subprocess, "run",
+                        lambda *args, **kwargs: pytest.fail("restart-pending send spawned"))
+
+    outcome = notify_flush.flush(ledger)
+
+    row = ledger.db.execute("SELECT state,attempts,progress FROM notify_outbox WHERE event_id=?", (eid,)).fetchone()
+    assert outcome["skipped"] == 1 and outcome["send_budget_insufficient"] == 1
+    progress = json.loads(row["progress"])
+    assert row["state"] == "pending" and row["attempts"] == 0
+    assert progress["next"] == 0 and progress["sent"] == [] and progress["sending"] is None
+    ledger.close()
+
+
 def test_command_worker_is_not_paused(tmp_path, monkeypatch, capsys):
     data = _point_run_check_at(tmp_path, monkeypatch)
     _receipt(data, {"status": "requested", "at": run_check.time.time()})

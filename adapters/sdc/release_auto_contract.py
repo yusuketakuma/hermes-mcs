@@ -11,6 +11,7 @@ import math
 import re
 from pathlib import Path
 
+from .contract_primitives import check
 from adapters.sdc.support_contract import MAX_BODY, MAX_SAFE_INTEGER, canonical
 
 SCHEMA = json.loads((Path(__file__).resolve().parent / 'contracts/mcs-auto/v3/contracts/contracts-v3.schema.json').read_text())
@@ -58,8 +59,7 @@ class PersistenceUnknown(BaseException):
 
 
 def _check(ok, code='CONTRACT_INVALID'):
-    if not ok:
-        raise ContractError(code)
+    check(ok, ContractError, code)
 
 
 def _same_json(a, b):

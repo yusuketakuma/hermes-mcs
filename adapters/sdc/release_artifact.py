@@ -14,6 +14,8 @@ import time
 import unicodedata
 import zlib
 
+from .contract_primitives import check
+
 CHUNK = 65536
 MAX_PACK_OBJECTS = 200000
 MAX_METADATA_BYTES = 16 * 1024 * 1024
@@ -32,8 +34,7 @@ class ArtifactError(ValueError):
 
 
 def _check(value, code='INVALID_PACK'):
-    if not value:
-        raise ArtifactError(code)
+    check(value, ArtifactError, code)
 
 
 def _time(deadline):

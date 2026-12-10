@@ -5,8 +5,8 @@ import os
 import re
 import secrets
 import stat
-import uuid
 
+from .contract_primitives import hex_lower, integer, uuid4 as _uuid
 from .keychain import KeychainError
 from .protocol import strict_json
 
@@ -26,20 +26,12 @@ def _invalid():
     raise ValueError('SDC_CREDENTIAL_STORE_INVALID')
 
 
-def _uuid(value):
-    try:
-        identifier = uuid.UUID(value) if type(value) is str else None
-        return identifier is not None and identifier.version == 4 and str(identifier) == value
-    except ValueError:
-        return False
-
-
 def _hash(value):
-    return type(value) is str and re.fullmatch('[0-9a-f]{64}', value) is not None
+    return hex_lower(value)
 
 
 def _integer(value):
-    return type(value) is int and 0 <= value <= MAX_INTEGER
+    return integer(value)
 
 
 def _bytes(value):

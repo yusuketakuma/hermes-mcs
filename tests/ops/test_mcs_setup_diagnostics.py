@@ -500,6 +500,18 @@ def test_check_flags_duplicate_key_and_nan_like_every_reader(monkeypatch, tmp_pa
     assert mcs_util.load_config(str(conf)) == {}
 
 
+def test_check_names_the_morning_delivery_form_in_one_line(monkeypatch, capsys):
+    _check_only(monkeypatch)
+    monkeypatch.setattr(mcs_setup, "_diagnostic_config", lambda: {
+        "mcs_login_id": "synthetic", "mcs_account_user_id": 77, "notify_target": "local",
+        "daily_digest": {"enabled": True},
+        "periodic_summary": {"enabled": True, "target": "slack:C22222222"}})
+    assert mcs_setup.cmd_check(None) == 0
+    out = capsys.readouterr().out
+    lines = [line for line in out.splitlines() if "朝の配信:" in line]
+    assert lines == ["  情報: 朝の配信: まとめ配信に合流（日次サマリーは抑止）"]
+
+
 def test_check_prints_prioritized_blocker_summary(monkeypatch, capsys):
     """Blockers end the output in priority order (runtime before config),
     each with a one-line fix."""

@@ -24,19 +24,63 @@ def _witness(tree):
         tree, ensure_ascii=True, separators=(",", ":")).encode("ascii")).hexdigest()
 
 
+_SPLIT_SETTINGS_MODULES = (
+    "mcs/core/provider_settings_files.py", "mcs/core/provider_settings_model.py",
+    "mcs/core/provider_settings_read.py", "mcs/core/provider_settings_write.py")
+
+
+def _patch_repo(monkeypatch, update, repo):
+    monkeypatch.setattr(update, "REPO", str(repo))
+    for module in (update_apply, update_cli, update_execution, update_lifecycle_context,
+                   update_preflight, update_recovery, update_repository, update_runtime_migration,
+                   update_services):
+        monkeypatch.setattr(module, 'REPO', update.REPO)
+
+
+def _write_split_settings_modules(repo):
+    for name in _SPLIT_SETTINGS_MODULES:
+        path = repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("# synthetic split settings reader\n")
+
+
+def test_reviewed_split_settings_modules_join_reader_closure(updater, tmp_path, monkeypatch):  # noqa: F811
+    repo, _ = _source_repo(tmp_path)
+    _patch_repo(monkeypatch, updater, repo)
+    _write_split_settings_modules(repo)
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "synthetic split settings layout")
+    split_base = _head(repo)
+    (repo / "mcs/ingest/consumer.py").write_text("# synthetic newer runtime outside settings\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "synthetic newer runtime")
+    witness = frozenset({_witness(updater._split_source_tree(split_base))})
+    monkeypatch.setattr(updater, "_PROVIDER_ROLLBACK_SOURCE_WITNESSES", witness)
+    monkeypatch.setattr(update_repository, '_PROVIDER_ROLLBACK_SOURCE_WITNESSES', witness)
+    assert updater._split_target_source_matches(split_base, allow_reviewed_rollback=True)
+    (repo / _SPLIT_SETTINGS_MODULES[0]).write_text("# synthetic changed split settings reader\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "synthetic changed split settings reader")
+    assert not updater._split_target_source_matches(split_base, allow_reviewed_rollback=True)
+
+
+def test_split_settings_modules_are_required_when_present(updater, tmp_path, monkeypatch):  # noqa: F811
+    repo, _ = _source_repo(tmp_path)
+    _patch_repo(monkeypatch, updater, repo)
+    _write_split_settings_modules(repo)
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "synthetic split settings layout")
+    target = _head(repo)
+    missing = [entry for entry in updater._split_source_tree(target)
+               if entry[3] != _SPLIT_SETTINGS_MODULES[0]]
+    monkeypatch.setattr(update_repository, '_split_source_tree', lambda _ref: missing)
+    assert not updater._split_target_source_matches(target)
+
+
 @pytest.fixture
 def reviewed_source(updater, tmp_path, monkeypatch):  # noqa: F811
     repo, previous = _source_repo(tmp_path)
-    monkeypatch.setattr(updater, "REPO", str(repo))
-    monkeypatch.setattr(update_apply, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_cli, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_execution, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_lifecycle_context, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_preflight, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_recovery, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_repository, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_runtime_migration, 'REPO', updater.REPO)
-    monkeypatch.setattr(update_services, 'REPO', updater.REPO)
+    _patch_repo(monkeypatch, updater, repo)
     monkeypatch.setattr(updater, "_PROVIDER_ROLLBACK_SOURCE_WITNESSES",
                         frozenset({_witness(updater._split_source_tree(previous))}))
     monkeypatch.setattr(update_repository, '_PROVIDER_ROLLBACK_SOURCE_WITNESSES', updater._PROVIDER_ROLLBACK_SOURCE_WITNESSES)

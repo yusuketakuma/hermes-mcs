@@ -8,6 +8,8 @@ import secrets
 import threading
 import uuid
 
+from .contract_primitives import check, sha256_canonical, copy_json as _copy, uuid4 as _uuid
+from .state_io import read_root_state, write_root_state
 from . import restart_contract as contract
 from . import restart_control as control
 from . import restart_state as consent
@@ -26,24 +28,11 @@ class RestartExecutionError(ValueError):
 
 
 def _check(ok, code='INVALID'):
-    if not ok:
-        raise RestartExecutionError(code)
-
-
-def _copy(value):
-    return json.loads(json.dumps(value, ensure_ascii=True, separators=(',', ':'), allow_nan=False))
+    check(ok, RestartExecutionError, code)
 
 
 def _hash(value):
-    return hashlib.sha256(canonical(value, max_bytes=16384).encode('ascii')).hexdigest()
-
-
-def _uuid(value):
-    try:
-        identifier = uuid.UUID(value) if type(value) is str else None
-        return identifier is not None and identifier.version == 4 and str(identifier) == value
-    except ValueError:
-        return False
+    return sha256_canonical(value, 16384, canonical)
 
 
 def _wire(path, body, now_ms):
@@ -121,17 +110,7 @@ def _validated(state):
 
 
 def _read(store):
-    try:
-        root = store.root_fingerprint()
-        state = store.read(NAME)
-        _check(state is not None, 'MISSING')
-        state = _validated(state)
-        _check(state['root_fingerprint'] == root, 'CONFLICT')
-        return state
-    except RestartExecutionError:
-        raise
-    except (OSError, ValueError, TypeError):
-        raise RestartExecutionError() from None
+    return read_root_state(store, NAME, _validated, RestartExecutionError)
 
 
 class _Alive:
@@ -169,18 +148,9 @@ def _hash_record(state):
 
 def _write(store, state, alive=None):
     _certain(store)
-    state = _validated(state)
-    try:
-        _check(store.root_fingerprint() == state['root_fingerprint'], 'CONFLICT')
-        store.write(NAME, state)
-        _check(store.root_fingerprint() == state['root_fingerprint'], 'CONFLICT')
-    except BaseException as error:
-        store._restart_execution_uncertain = True
-        if alive is not None:
-            alive.phase = 'UNCERTAIN'
-        if not isinstance(error, Exception):
-            raise
-        raise RestartExecutionError('UNCERTAIN') from None
+    state = write_root_state(store, NAME, state, _validated, RestartExecutionError, '_restart_execution_uncertain',
+                             on_error=(lambda: setattr(alive, 'phase', 'UNCERTAIN'))
+                             if alive is not None else None, pass_timeout=False)
     if alive is not None:
         alive.record_hash = _hash_record(state)
 

@@ -127,7 +127,6 @@ def test_format_downgrade_is_counted_on_the_answered_call(monkeypatch):
 
 
 def test_probe_is_counted_once_per_format_check(tmp_path, monkeypatch):
-    monkeypatch.setattr(extract_llm_provider, "_FMT_CACHE", {})
     monkeypatch.setattr(extract_llm, "_FMT_MODE", None)
     monkeypatch.setattr(extract_llm_provider, '_FMT_MODE', extract_llm._FMT_MODE)
     monkeypatch.setattr(extract_llm, "_FMT_TS", 0.0)
