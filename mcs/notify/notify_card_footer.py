@@ -307,7 +307,8 @@ def _footer(db, card, shown, generation, *, stamp_details, legacy_scope=False, c
         lines.append("⚠ 履歴取得未完了")
     if card["delivery_state"] == "revoked":
         lines.append("⛔ 取り下げ済み")
-    if card["kind"] == "thread" and positive(card["root_message_id"]):
+    if card["kind"] == "thread" and positive(card["root_message_id"]) and len(shown) == 1 \
+            and shown[0] == card["root_message_id"]:
         import notify_local_link
         link = notify_local_link.screen_link(db, cfg, card["project_id"], card["root_message_id"])
         if link is not None:

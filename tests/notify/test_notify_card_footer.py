@@ -15,13 +15,15 @@ def test_thread_card_link_is_optional_and_carries_no_patient_values(tmp_path):
                 "delivery_state": "active", "thread_state": "open"}
         cfg = {"remote_access": {"tailnet_host": "mac-mini.example.ts.net"},
                "notify": {"card_local_link": True}}
-        footer, _toggles = _footer(store.db, card, [], 1, stamp_details=True, cfg=cfg)
+        footer, _toggles = _footer(store.db, card, [123], 1, stamp_details=True, cfg=cfg)
         text = "\n".join(item["text"] for item in footer)
         assert "画面で開く: https://mac-mini.example.ts.net/#item=" + "c" * 32 in text
         assert "合成 花子" not in text
         assert "#item=123" not in text
-        footer, _toggles = _footer(store.db, card, [], 1, stamp_details=True,
+        footer, _toggles = _footer(store.db, card, [123], 1, stamp_details=True,
                                    cfg={"remote_access": cfg["remote_access"]})
+        assert not any("画面で開く" in item["text"] for item in footer)
+        footer, _toggles = _footer(store.db, card, [123, 124], 1, stamp_details=True, cfg=cfg)
         assert not any("画面で開く" in item["text"] for item in footer)
     finally:
         store.close()
