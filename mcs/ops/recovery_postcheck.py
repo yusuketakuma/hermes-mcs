@@ -71,23 +71,52 @@ def verify_pending(now: float | None = None) -> dict | None:
         return _record(cid, at, now, failed=["postcheck_sha_unknown"])
     try:
         import update_execution
-        errors = update_execution._postcheck(state, sha)
+        raw = update_execution._postcheck_core(state, sha, _ledger_readonly_errors())
     except Exception:
         # the check itself could not start: carry over to the next pass
         return {"deferred": cid}
-    return _record(cid, at, now, failed=list(errors))
+    # a recovery has no pre-update baseline: environment findings are recorded
+    # for information but never decide pass/fail (they predate the recovery)
+    failed = [e for e in raw if not e.startswith("new_env_error: ")]
+    info = [e.removeprefix("new_env_error: ") for e in raw if e.startswith("new_env_error: ")]
+    return _record(cid, at, now, failed=failed, info=info)
 
 
-def _record(cid: str, applied_at: float, now: float, *, failed: list) -> dict:
+def _ledger_readonly_errors() -> list:
+    """Read-only open probe: the recovery path never opens the ledger write-mode."""
+    import sqlite3
+    import update_execution
+    path = update_execution.LEDGER
+    try:
+        if not update_execution.os.path.isfile(path):
+            return []  # missing/invalid shapes are already reported by the core's stat checks
+        con = sqlite3.connect("file:" + path + "?mode=ro", uri=True)
+        try:
+            con.execute("SELECT count(*) FROM sqlite_master")
+        finally:
+            con.close()
+    except Exception:
+        return ["ledger_open_failed"]
+    return []
+
+
+def _record(cid: str, applied_at: float, now: float, *, failed: list, info: list | None = None) -> dict:
     recorded = json_state.read_dict(RESULT_FILE) or {}
     verified = recorded.get("verified")
+    info = info or []
     verified = list(verified) if isinstance(verified, list) else []
     if cid not in verified:
         verified.append(cid)
     entry = {"command_id": cid, "applied_at": applied_at, "checked_at": now,
              "result": "failed" if failed else "passed",
-             "errors": failed}
-    out = {"verified": verified[-20:], "last": entry}
+             "errors": failed, "environment": info or []}
+    # a newer recovery whose postcheck passes supersedes an older failure:
+    # the failure stops being current and the health alert clears
+    last = recorded.get("last")
+    if not failed and isinstance(last, dict) and last.get("result") == "failed" \
+            and isinstance(last.get("applied_at"), (int, float)) and last["applied_at"] < applied_at:
+        last = None
+    out = {"verified": verified[-20:], "last": entry if failed else (last if isinstance(last, dict) and last.get("result") == "failed" else entry)}
     tmp = RESULT_FILE + ".tmp"
     try:
         import json

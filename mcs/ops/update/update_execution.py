@@ -203,8 +203,24 @@ def _live_ledger_compatible(path: str) -> bool:
         return False
 
 
+def _ledger_write_open_error() -> list[str]:
+    """Write-mode open of the live ledger — update-time proof the updater can write."""
+    try:
+        db = ledger.Ledger(LEDGER)
+        db.db.close()
+    except Exception:
+        return ["ledger_open_failed"]
+    return []
+
+
 def _postcheck(state: dict, expect_sha: str) -> list[str]:
     """Positive verification — 'no new error' alone is never success."""
+    return _postcheck_core(state, expect_sha, _ledger_write_open_error())
+
+
+def _postcheck_core(state: dict, expect_sha: str, ledger_open_errors: list | None) -> list[str]:
+    """Shared postcheck body. ``ledger_open_errors`` None means the update-time
+    write-mode open; the recovery path passes its own read-only probe instead."""
     errors = []
     if _head_sha() != expect_sha:
         errors.append("head_mismatch")
@@ -222,11 +238,7 @@ def _postcheck(state: dict, expect_sha: str) -> list[str]:
         elif not _live_ledger_compatible(LEDGER):
             errors.append("ledger_invalid")
         else:
-            try:
-                db = ledger.Ledger(LEDGER)
-                db.db.close()
-            except Exception:
-                errors.append("ledger_open_failed")
+            errors.extend(ledger_open_errors or [])
     try:
         cfg = mcs_util.load_config()
         errs, _ = _check_environment(cfg)

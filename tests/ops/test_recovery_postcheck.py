@@ -28,7 +28,8 @@ def test_pending_entry_requires_settle(monkeypatch, tmp_path):
     # too fresh: nothing due
     assert recovery_postcheck.verify_pending(now=1000.0 + 3600) is None
     # settled: attempts verification
-    monkeypatch.setattr("update_execution._postcheck", lambda state, sha: [])
+    monkeypatch.setattr(recovery_postcheck, "_ledger_readonly_errors", lambda: [])
+    monkeypatch.setattr("update_execution._postcheck_core", lambda state, sha, ledger: [])
     out = recovery_postcheck.verify_pending(now=1000.0 + recovery_postcheck.SETTLE_S + 1)
     assert out is not None and out["result"] == "passed"
 
@@ -39,8 +40,9 @@ def test_verify_once_only(monkeypatch, tmp_path):
     monkeypatch.setattr(recovery_postcheck, "UPDATE_STATE", str(state_file))
     monkeypatch.setattr(recovery_postcheck, "RESULT_FILE", str(tmp_path / "rp.json"))
     calls = []
-    monkeypatch.setattr("update_execution._postcheck",
-                        lambda state, sha: calls.append(sha) or ["head_mismatch"])
+    monkeypatch.setattr(recovery_postcheck, "_ledger_readonly_errors", lambda: [])
+    monkeypatch.setattr("update_execution._postcheck_core",
+                        lambda state, sha, ledger: calls.append(sha) or ["head_mismatch"])
     now = 1000.0 + recovery_postcheck.SETTLE_S + 1
     out = recovery_postcheck.verify_pending(now=now)
     assert out["result"] == "failed" and out["errors"] == ["head_mismatch"]
@@ -68,10 +70,58 @@ def test_check_failure_carries_over(monkeypatch, tmp_path):
     monkeypatch.setattr(recovery_postcheck, "UPDATE_STATE", str(state_file))
     monkeypatch.setattr(recovery_postcheck, "RESULT_FILE", str(tmp_path / "rp.json"))
 
-    def boom(state, sha):
+    monkeypatch.setattr(recovery_postcheck, "_ledger_readonly_errors", lambda: [])
+    def boom(state, sha, ledger):
         raise RuntimeError("x")
-    monkeypatch.setattr("update_execution._postcheck", boom)
+    monkeypatch.setattr("update_execution._postcheck_core", boom)
     now = 1000.0 + recovery_postcheck.SETTLE_S + 1
     out = recovery_postcheck.verify_pending(now=now)
     assert out == {"deferred": "c1"}
     assert not os.path.exists(tmp_path / "rp.json")  # nothing recorded: retried later
+
+
+def test_env_errors_are_informational_not_failure(monkeypatch, tmp_path):
+    state_file = tmp_path / "update_state.json"
+    _write(state_file, _state())
+    monkeypatch.setattr(recovery_postcheck, "UPDATE_STATE", str(state_file))
+    monkeypatch.setattr(recovery_postcheck, "RESULT_FILE", str(tmp_path / "rp.json"))
+    monkeypatch.setattr(recovery_postcheck, "_ledger_readonly_errors", lambda: [])
+    monkeypatch.setattr("update_execution._postcheck_core",
+                        lambda state, sha, ledger: ["new_env_error: ocr_missing"])
+    now = 1000.0 + recovery_postcheck.SETTLE_S + 1
+    out = recovery_postcheck.verify_pending(now=now)
+    assert out["result"] == "passed" and out["environment"] == ["ocr_missing"]
+    assert recovery_postcheck.last_failed() is None
+
+
+def test_never_opens_write_mode_ledger(monkeypatch, tmp_path):
+    """The gate path: recovery verification must not reach the write-mode Ledger open."""
+    import inspect
+    src = inspect.getsource(recovery_postcheck.verify_pending) + \
+        inspect.getsource(recovery_postcheck._ledger_readonly_errors)
+    assert "ledger.Ledger(" not in src
+    import update_execution
+    core_src = inspect.getsource(update_execution._postcheck_core)
+    assert "ledger.Ledger(" not in core_src
+
+
+def test_pass_of_newer_recovery_clears_failure(monkeypatch, tmp_path):
+    result_file = tmp_path / "rp.json"
+    monkeypatch.setattr(recovery_postcheck, "RESULT_FILE", str(result_file))
+    monkeypatch.setattr(recovery_postcheck, "_ledger_readonly_errors", lambda: [])
+    state_file = tmp_path / "update_state.json"
+    monkeypatch.setattr(recovery_postcheck, "UPDATE_STATE", str(state_file))
+    # older recovery fails
+    _write(state_file, _state(cid="c1", sha="a", at=1000.0))
+    monkeypatch.setattr("update_execution._postcheck_core", lambda state, sha, ledger: ["head_mismatch"])
+    now = 1000.0 + recovery_postcheck.SETTLE_S + 1
+    assert recovery_postcheck.verify_pending(now=now)["result"] == "failed"
+    assert recovery_postcheck.last_failed() is not None
+    # newer recovery passes -> failure clears
+    _write(state_file, {"executed": {"c1": {"result": "applied", "at": 1000.0, "postcheck": "pending"},
+                                     "c2": {"result": "applied", "at": 2000.0, "postcheck": "pending"}},
+                        "applied": [{"command_id": "c1", "sha": "a"}, {"command_id": "c2", "sha": "b"}]})
+    monkeypatch.setattr("update_execution._postcheck_core", lambda state, sha, ledger: [])
+    out = recovery_postcheck.verify_pending(now=2000.0 + recovery_postcheck.SETTLE_S + 1)
+    assert out["result"] == "passed"
+    assert recovery_postcheck.last_failed() is None
