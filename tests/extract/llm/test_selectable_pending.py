@@ -137,3 +137,23 @@ def test_the_probe_registers_the_claim_binding_function_on_a_fresh_connection(db
         assert extract_llm_selection.selectable_pending(fresh) is True
     finally:
         fresh.close()
+
+
+def test_the_probe_uses_a_single_unordered_existence_query(db, monkeypatch):
+    seen = []
+    original = extract_llm_selection._selection_sql
+
+    def spy(*args, **kwargs):
+        sql = original(*args, **kwargs)
+        seen.append((sql, kwargs))
+        return sql
+
+    monkeypatch.setattr(extract_llm_selection, "_selection_sql", spy)
+    _post(db)
+    assert extract_llm_selection.selectable_pending(db) is True
+    assert len(seen) == 1
+    sql, kwargs = seen[0]
+    assert kwargs["existence"] is True
+    assert "SELECT 1" in sql
+    assert "ORDER BY m.posted_at_ts" not in sql
+    assert sql.rstrip().endswith("LIMIT ?")

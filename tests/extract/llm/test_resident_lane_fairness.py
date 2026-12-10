@@ -200,6 +200,42 @@ def test_lane2_extraction_floor_keeps_live_recent_priority(monkeypatch, tmp_path
     assert admitted[-1] == {123}
 
 
+def test_lane2_extraction_floor_checks_availability_once_per_turn(monkeypatch, tmp_path):
+    """The before/after pass-boundary checks share one extraction-existence probe."""
+    probes = []
+    extracts = []
+    meter_holder = []
+
+    def prepare(module):
+        import llm_slot_schedule
+        monkeypatch.setattr(llm_slot_schedule, "night", lambda: False)
+
+        def pending(led, **kw):
+            probes.append(kw.get("recent_only"))
+            return True
+
+        monkeypatch.setattr(module, "_extraction_pending", pending)
+        _prime_extraction_floor(module, monkeypatch, meter_holder)
+
+        def extract(*args, **kwargs):
+            extracts.append("extract")
+            module.time.sleep(10)
+            return {"done": 1, "failed": 0, "left": 1, "selected": 1, "carry": []}
+
+        def semantic(*args, **kwargs):
+            meter_holder[0].periods.clear()
+            module.time.sleep(25)
+            return {"errors": [], "progressed": 1,
+                    "job_metrics": [{"kind": "semantic", "status": "done"}]}
+
+        monkeypatch.setattr(module, "run_pending", extract)
+        monkeypatch.setattr(module, "_background_semantic", semantic)
+
+    _run_context_lane(monkeypatch, tmp_path, "2", BUSY, prepare=prepare)
+    assert len(extracts) == 2
+    assert probes == [False] * len(extracts)
+
+
 def test_run_lock_context_deferral_keeps_extraction_turn(monkeypatch, tmp_path):
     """A run-lock deferral does not start another scan immediately; the old waiting shape stays."""
     deferred = {"status": "deferred", "done": 0, "lane": "B", "reason": "run_lock"}
