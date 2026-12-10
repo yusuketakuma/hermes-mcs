@@ -257,6 +257,17 @@ def test_scan_uses_the_timestamp_when_the_ledger_posted_at_is_blank(db, ledger):
     assert case["requested_at"].endswith("+09:00") and event["posted_at"] == case["requested_at"]
 
 
+def test_an_identical_resend_does_not_open_a_second_concurrent_case(db, ledger):
+    actor = pharmacist(db)
+    row = patient(db, actor["staff_id"])
+    links.link(db, row["patient_id"], 11, actor=actor["staff_id"])
+    add_message(ledger, 1, 11, REQUEST, posted_at="2028-01-03T10:00:00+09:00")
+    add_message(ledger, 2, 11, REQUEST, posted_at="2028-01-04T10:00:00+09:00")
+    importing.scan_messages(ledger, db, REGISTRY, now=1700000000)
+    cases = cooperation.list_cases(db, patient_id=row["patient_id"])
+    assert len(cases) == 1 and len(cooperation.events_for_case(db, cases[0]["case_id"])) == 2
+
+
 def test_reports_for_different_visit_times_remain_separate_cases(db, ledger):
     actor = pharmacist(db)
     row = patient(db, actor["staff_id"])

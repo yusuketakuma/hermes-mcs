@@ -271,10 +271,9 @@ def _apply_case_event(db, registry, patient_id, parsed, source, now):
     if kind == "request":
         values = {"needed_by": _clip(parsed.get("needed_by"), 80), "reason": parsed.get("reason", "")[:500],
                   "request_details": parsed.get("request_details", "")[:500]}
-        # A re-posted identical request on the same day is evidence of the same case, not a second substitute visit.
+        # A re-posted identical request is evidence of the same open case, not a second concurrent visit.
         before = _latest_open_case(db, patient_id, ("requested", "accepted"))
-        if (before is not None and before["requested_at"][:10] == (source.get("posted_at") or "")[:10]
-                and all(before[field] == values[field] for field in values)):
+        if before is not None and all(before[field] == values[field] for field in values):
             return before["case_id"]
         row = _insert_case(db, registry, patient_id, {
             "status": "requested", "requested_at": source.get("posted_at") or "", **values,
