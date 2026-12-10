@@ -14,6 +14,8 @@
     "mcs/semantic/semantic_runtime.py",
     "mcs/semantic/semantic_store.py",
     "mcs/semantic/semantic_send_gate.py",
-    "mcs/semantic/semantic_reprocess.py"
+    "mcs/semantic/semantic_reprocess.py",
+    "mcs/semantic/semantic_candidate.py",
+    "tests/semantic/test_semantic_patient_gate.py"
   ]
 }

@@ -480,7 +480,9 @@ def enforce_block_reason(db, scfg: dict, project_id) -> str | None:
         _SEND_GATE_ORDER, project_valid=valid,
         # a malformed id never reaches the pause read, exactly as before
         paused=valid and paused(db, project_id),
-        in_scope=(scfg["project_ids"] is None or project_id in scfg["project_ids"]))
+        # a malformed id never reaches the scope membership test either:
+        # an unhashable one would raise there before its own code won
+        in_scope=(not valid or scfg["project_ids"] is None or project_id in scfg["project_ids"]))
     return {"invalid_project": "payload_invalid", "paused": "semantic_paused",
             "scope": "project_out_of_scope"}.get(gate)
 
