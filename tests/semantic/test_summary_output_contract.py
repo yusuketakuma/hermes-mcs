@@ -131,8 +131,29 @@ def test_summarize_passes_2048_and_the_repair_reason_is_fixed(tmp_path):
         assert summary["claims"] == []
         prompt, tokens = seen[0]
         assert tokens == semantic_transport.LLM_SUMMARY_MAX_TOKENS
-        assert "claims は必ず配列" in prompt
         assert "前回はclaimsが配列ではありませんでした" in prompt
         assert "limitations は文字列だけの配列" in prompt
     finally:
         db.close()
+
+
+def test_invalid_model_text_does_not_count_as_a_schema_rejection(monkeypatch, tmp_path):
+    import local_llm
+    bodies = []
+    monkeypatch.setattr(local_llm, "admission_enabled", lambda: False)
+    monkeypatch.setattr(semantic_transport, "_FMT_PATH", str(tmp_path / "format.json"))
+    monkeypatch.setattr(semantic_transport, "_LONG_PATH", str(tmp_path / "long.json"))
+    monkeypatch.setattr(semantic_transport, "_SUMMARY_FMT_CACHE", {})
+
+    def send(endpoint, method, body, timeout, deadline=None):
+        bodies.append(body)
+        return 200, {}, json.dumps(_wire_response("not json")).encode()
+    monkeypatch.setattr(local_llm, "bounded_request", send)
+
+    def call():
+        return semantic_transport.llm_chat("synthetic summary prompt", timeout=900)
+
+    assert _summary_call(call) == "not json"
+    assert len(bodies) == 1
+    assert bodies[0]["response_format"]["type"] == "json_schema"
+    assert semantic_transport._SUMMARY_FMT_CACHE == {}

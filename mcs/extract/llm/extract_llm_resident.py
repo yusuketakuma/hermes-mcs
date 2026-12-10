@@ -319,8 +319,9 @@ def _probe(ledger, check) -> bool:
 def _context_priority_pending(ledger, **selection) -> bool:
     """Whether the scan must first yield to a fresh extraction or a due semantic job.
     ``selection`` is the lane's admission and shard (``_extraction_pending``)."""
-    return _probe(ledger, lambda: (_extraction_pending(ledger, recent_only=True, **selection)
-                                   or _semantic_pending(ledger, due_only=True)))
+    return _probe(ledger, lambda: (_extraction_pending(
+        ledger, recent_only=True, **selection)
+        or _semantic_pending(ledger, due_only=True)))
 
 
 def _context_scan_may_remain(result: dict) -> bool:
@@ -740,8 +741,9 @@ def _main() -> int:
                     free = disk_free_mb(led.db)
                     return (not circuit_open_s(led.db)
                             and not (free is not None and free < disk_floor_mb())
-                            and _extraction_pending(led, recent_only=False,
-                                                    admitted_ids=adm, shard=shard))
+                            and _extraction_pending(
+                                led, recent_only=False,
+                                admitted_ids=adm, shard=shard))
                 return (extraction_share.allow_scan(time.monotonic())
                         and _probe(led, available_extraction))
             semantic_archive_turn = False
@@ -1043,7 +1045,9 @@ def _main() -> int:
                             carry = r.pop("carry") or []
                         return retire()
                     carry = r.pop("carry", None) or []  # internal; never logged
+                    extraction_clock_advanced = elapsed > 0
                     semantic_extraction_floor = (extraction_floor
+                                                 and extraction_clock_advanced
                                                  and lane2_extraction_floor(adm))
                     if args.semantic and not jev_drain and not carry and not semantic_extraction_floor:
                         # Work with a local-model stage keeps one job per extraction.

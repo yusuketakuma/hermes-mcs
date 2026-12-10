@@ -237,7 +237,8 @@ def _selection_sql(db, order: str, adm_sql: str, fresh: bool | None = None,
                    archived: bool | None = None, rehold: bool | None = None,
                    prioritize_patients: bool = False, bounded: bool = True,
                    cloud_followup: bool = False, include_projection: bool = True,
-                   include_protected_holds: bool = True, terminal_cloud_loss: bool = False) -> str:
+                   include_protected_holds: bool = True, terminal_cloud_loss: bool = False,
+                   existence: bool = False) -> str:
     """run_pending's due-row selection.
 
     Retry state is read through correlated subqueries instead of a
@@ -279,15 +280,18 @@ def _selection_sql(db, order: str, adm_sql: str, fresh: bool | None = None,
     # other source field re-selects the row even when the body hash is equal.
     # Live leases and paid-unknown holds carry no binding and keep the hash rule.
     inference_dependency_loss.register_source_binding_sql(db)
-    return f"""
-      SELECT m.message_id, m.project_id, {inference_dependency_loss.SOURCE_BINDING_COLUMNS},
+    projection = "1" if existence else f"""m.message_id, m.project_id, {inference_dependency_loss.SOURCE_BINDING_COLUMNS},
              ({_qc_flagged_sql()}) AS qc_src,
              ({_qc_cloud_followup_sql() if cloud_followup
                else _qc_followup_sql(include_open=terminal_cloud_loss)}) AS qc_cloud,
              ({_thin_pending_sql(db)}) AS thin_src,
              ({_human_flagged_sql()}) AS human_src,
              COALESCE((SELECT MAX(COALESCE(json_extract(e.meta,'$.attempts'),0))
-                       {_ERROR_ROWS_SQL}), 0) AS attempts
+                       {_ERROR_ROWS_SQL}), 0) AS attempts"""
+    ordering = ("" if existence else
+                f"ORDER BY {priority}m.posted_at_ts {order}, m.message_id {order}\n      ")
+    return f"""
+      SELECT {projection}
       FROM messages m
       WHERE {ELIGIBLE_MESSAGE}{adm_sql}{archived_sql}{fresh_sql}{rehold_sql}
         AND (? IS NULL OR m.message_id % ? = ?)
@@ -310,8 +314,7 @@ def _selection_sql(db, order: str, adm_sql: str, fresh: bool | None = None,
         AND ({pending})
         AND COALESCE((SELECT MAX(json_extract(e.meta,'$.next_try'))
                       {_ERROR_ROWS_SQL}), 0) <= ?
-      ORDER BY {priority}m.posted_at_ts {order}, m.message_id {order}
-      {'LIMIT ?' if bounded else ''}
+      {ordering}{'LIMIT ?' if bounded else ''}
     """
 
 
@@ -798,7 +801,8 @@ def selectable_pending(ledger, *, admitted_ids: set | None = None,
     if terminal_cloud_loss:
         terminal_cloud_loss = _terminal_loss_rows_exist(ledger.db)
     return ledger.db.execute(_selection_sql(ledger.db, "DESC", adm_sql,
-                                            terminal_cloud_loss=terminal_cloud_loss), (
+                                            terminal_cloud_loss=terminal_cloud_loss,
+                                            existence=True), (
         *adm_params,
         shard[1] if shard else None,
         shard[1] if shard else 1,
