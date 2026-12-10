@@ -82,6 +82,11 @@ def render_parts(checked, db=None, cfg=None, now=None):
     if positive(pid):
         parts["footer"].append({"type": "text", "text":
             f"原本確認: MCSで開く {project_url(pid)} · 投稿 #{mid}"})
+        import notify_local_link
+        kinds = ("urgent",) if not request_notice else ("mention", "task")
+        link = notify_local_link.screen_link(db, cfg, pid, mid, kinds=kinds) if db is not None else None
+        if link is not None:
+            parts["footer"].append({"type": "text", "text": f"画面で開く: {link}"})
     # the push/notification line: urgency first, so a lock screen tells
     # it apart from a routine request; notify.preview_privacy decides how
     # much of the patient, sender and quotation it carries

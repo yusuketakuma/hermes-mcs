@@ -139,6 +139,7 @@ def response(snapshot, allowed, route, query, *, homecare_path=None):
         raise ValueError("bad_query")
     project = hc.one_param(params, "project")
     message = hc.one_param(params, "message")
+    item = hc.one_param(params, "item")
     section = hc.one_param(params, "section")
     page = int(hc.one_param(params, "page", "0"))
     role = hc.one_param(params, "role", "")
@@ -149,6 +150,8 @@ def response(snapshot, allowed, route, query, *, homecare_path=None):
             or since is not None and (route not in ("brief", "panel") or not (since.isascii() and since.isdigit())):
         raise ValueError("bad_arguments")
     since = None if since is None else int(since)
+    if item is not None and route != "item":
+        raise ValueError("bad_arguments")
     if route != "patients" and sort != "activity" or kinds is not None and route != "followups":
         raise ValueError("bad_arguments")
     if route in ("sections", "drugs"):
@@ -159,7 +162,7 @@ def response(snapshot, allowed, route, query, *, homecare_path=None):
         if project is not None or message is not None or text:
             raise ValueError("bad_arguments")
     elif route == "item":
-        if project is not None or text or cursor:
+        if project is not None or message is not None or text or cursor:
             raise ValueError("bad_arguments")
     elif route == "people":
         if project is not None or message is not None:
@@ -190,13 +193,16 @@ def response(snapshot, allowed, route, query, *, homecare_path=None):
                 if db is not None:
                     db.close()
         if route == "item":
-            if not (message and message.isascii() and message.isdigit()):
+            if not (item and item.isascii() and len(item) == 32
+                    and all(char in "0123456789abcdef" for char in item)):
                 raise ValueError("bad_arguments")
-            row = view.db.execute("SELECT project_id FROM messages WHERE message_id=?", (int(message),)).fetchone()
-            if row is None:
+            row = view.db.execute(
+                "SELECT project_id,message_id FROM followup_items WHERE item_id=?", (item,)).fetchone()
+            if row is None or row["message_id"] is None:
                 raise ValueError("bad_request")
             local_chat_view.require_project(row["project_id"], allowed)
-            return {"snapshot": view.meta, "project_id": row["project_id"], "message_id": int(message)}
+            return {"snapshot": view.meta, "project_id": row["project_id"],
+                    "message_id": row["message_id"], "item_id": item}
         if route == "people":
             if homecare_path is None:
                 raise ValueError("bad_request")

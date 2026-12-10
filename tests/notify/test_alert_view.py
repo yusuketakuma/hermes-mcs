@@ -122,3 +122,19 @@ def test_card_fields_follow_screen_row_order(led):
     positions = [text.index(label) for label in ("種類:", "患者:", "場所:", "理由:", "経過:", "状態:")]
     assert positions == sorted(positions)
     assert "状態: 再確認候補" in text
+
+
+def test_alert_link_uses_the_followup_item_identifier(led):
+    _patient(led)
+    _msg(led, 100, body="本人は息苦しいと話しています。", ts=NOW - 3600)
+    with led.db:
+        led.db.execute("INSERT INTO followup_items(item_id,source_key,kind,project_id,message_id,priority,first_seen_at,last_seen_at,opened_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                       ("d" * 32, "urgent:100", "urgent", 1, 100, 3, 1.0, 1.0, 1.0))
+    cfg = {"remote_access": {"tailnet_host": "mac-mini.example.ts.net"}, "notify": {"card_local_link": True}}
+    parts = alert_view.render_parts({"project_id": 1, "message_id": 100, "subject": "patient", "observed_at": NOW}, led.db, cfg)
+    text = notify_render.parts_text(parts)
+    assert "画面で開く: https://mac-mini.example.ts.net/#item=" + "d" * 32 in text
+    assert "#item=100" not in text
+    parts = alert_view.render_parts({"project_id": 1, "message_id": 100, "subject": "patient", "observed_at": NOW},
+                                    led.db, {"remote_access": cfg["remote_access"]})
+    assert "画面で開く" not in notify_render.parts_text(parts)

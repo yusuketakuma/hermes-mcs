@@ -2516,9 +2516,9 @@ function setMode(mode, listOptions) {
 }
 async function restoreScreenFromHash() {
   const params = hashParams(), item = params.get("item");
-  if (/^\d+$/.test(item || "")) {
+  if (/^[0-9a-f]{32}$/.test(item || "")) {
     try {
-      const target = await api("item", {message: item});
+      const target = await api("item", {item});
       await setScreen("patients", {view: "mcs", project: target.project_id});
       return openLinkedMessage(target.project_id, target.message_id);
     } catch (error) {

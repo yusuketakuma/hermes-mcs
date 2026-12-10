@@ -308,11 +308,10 @@ def _footer(db, card, shown, generation, *, stamp_details, legacy_scope=False, c
     if card["delivery_state"] == "revoked":
         lines.append("⛔ 取り下げ済み")
     if card["kind"] == "thread" and positive(card["root_message_id"]):
-        import mcs_config
-        notify = cfg.get("notify") if isinstance(cfg, dict) and isinstance(cfg.get("notify"), dict) else {}
-        remote = mcs_config.remote_access(cfg or {})
-        if notify.get("card_local_link") is True and remote:
-            lines.append(f"画面で開く: https://{remote['tailnet_host']}/#item={card['root_message_id']}")
+        import notify_local_link
+        link = notify_local_link.screen_link(db, cfg, card["project_id"], card["root_message_id"])
+        if link is not None:
+            lines.append(f"画面で開く: {link}")
     # one footer item: every item costs a component slot on Discord
     out = [{"type": "text", "text": "\n".join(lines)}] if lines else []
     return out, {"acked": bool(ackers), "has_tasks": bool(tasks),

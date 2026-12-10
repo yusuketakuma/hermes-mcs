@@ -45,6 +45,10 @@ def snapshot(tmp_path):
             store.db.execute("INSERT INTO attachments(message_id,name,state,url,local_path,error) VALUES"
                              "(1,'合成資料.pdf','failed','https://private.invalid/signed','/private/file','download_failed'),"
                              "(122,'削除済み資料.pdf','failed',NULL,NULL,'download_failed')")
+            for item_id, pid, mid in (("a" * 32, 1, 1), ("b" * 32, 2, 123)):
+                store.db.execute("INSERT INTO followup_items(item_id,source_key,kind,project_id,message_id,priority,"
+                                 "first_seen_at,last_seen_at,opened_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                                 (item_id, "urgent:" + str(mid), "urgent", pid, mid, 3, 1.0, 1.0, 1.0))
             for mid, pid in ((1, 1), (122, 1), (123, 2)):
                 body = f"病名: 合成疾患{mid}\n合成記録 {mid} ﾛｷｿﾆﾝ <script>alert(1)</script>"
                 if mid == 1:
@@ -99,13 +103,15 @@ def test_every_detail_route_rejects_foreign_patient(snapshot, kind):
         chat.response(snapshot, {1}, kind, "project=2&message=123&q=合成")
 
 
-def test_item_route_resolves_message_without_project_argument(snapshot):
-    got = chat.response(snapshot, {1}, "item", "message=1")
-    assert got == {"snapshot": got["snapshot"], "project_id": 1, "message_id": 1}
+def test_item_route_resolves_followup_item_without_project_argument(snapshot):
+    got = chat.response(snapshot, {1}, "item", "item=" + "a" * 32)
+    assert got == {"snapshot": got["snapshot"], "project_id": 1, "message_id": 1, "item_id": "a" * 32}
     with pytest.raises(ValueError, match="project_not_allowed"):
-        chat.response(snapshot, {1}, "item", "message=123")
+        chat.response(snapshot, {1}, "item", "item=" + "b" * 32)
     with pytest.raises(ValueError, match="bad_arguments"):
-        chat.response(snapshot, {1}, "item", "project=1&message=1")
+        chat.response(snapshot, {1}, "item", "project=1&item=" + "a" * 32)
+    with pytest.raises(ValueError, match="bad_arguments"):
+        chat.response(snapshot, {1}, "item", "message=1")
 
 
 @pytest.mark.parametrize("kind", ["thread", "attachments", "evidence"])
