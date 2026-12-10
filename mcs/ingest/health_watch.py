@@ -70,6 +70,7 @@ _DELIVERY_CURRENT = {
 _DELIVERY_UNVERIFIED = "notification_delivery_unverified"
 _DELIVERY_UNRESOLVED = frozenset((*_DELIVERY_CURRENT.values(), _DELIVERY_UNVERIFIED))
 _RECORDED_DELIVERY_JA = {
+    "recovery_postcheck_failed": "復旧後の事後検証の失敗",
     "worker_start_unverified": "通知workerの起動を確認できない記録",
     "worker_start_failed": "通知workerの起動失敗",
     "worker_restart_required": "通知workerの再起動が必要との記録",

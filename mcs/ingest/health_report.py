@@ -1271,6 +1271,12 @@ def build_health(db, result: dict, status: str,
         disk_low=disk_low, backup_deferred=backup_deferred,
         backup_local_overdue=backup_local_overdue, access_bad=access_bad,
         heartbeat_bad=heartbeat_bad)
+    try:
+        import recovery_postcheck
+        if recovery_postcheck.last_failed() is not None:
+            state_reasons = list(state_reasons) + ["recovery_postcheck_failed"]
+    except Exception:
+        pass
     report = {
         "overall": overall, "run_status": status,
         "last_ok_at": last_ok_at,
