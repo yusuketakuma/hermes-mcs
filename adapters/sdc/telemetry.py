@@ -18,6 +18,7 @@ _TOKEN = re.compile(r'^[a-z0-9][a-z0-9_.-]{0,63}$')
 _EVENT = re.compile(r'^[a-z0-9][a-z0-9_.-]{0,63}$')
 _HEALTH_VALUES = {'ok', 'degraded', 'failed', 'unknown'}
 _RUN_VALUES = {'ok', 'partial', 'failed', 'session_expired', 'unknown'}
+_SERVICE_STATES = {'running', 'stopped', 'unknown', 'not_running', 'waiting', 'suspended', 'revoked', 'pending'}
 
 
 def _sysctl(name, *, timeout=2):
@@ -74,7 +75,7 @@ def collect_hardware():
 
 
 def _service_state(value):
-    return value if value in ('running', 'stopped', 'unknown', 'not_running', 'waiting') else 'unknown'
+    return value if value in _SERVICE_STATES else 'unknown'
 
 
 def collect_operations(facts, sdc_state, *, boot_time=None):
@@ -110,7 +111,8 @@ def _log_level(event):
 
 
 def _read_log_entries(path, *, now=None):
-    now_ms = int((time.time() if now is None else now) * 1000)
+    now_s = time.time() if now is None else now
+    now_ms = int(now_s * 1000)
     entries = []
     try:
         size = os.path.getsize(path)
@@ -125,7 +127,7 @@ def _read_log_entries(path, *, now=None):
             continue
         try:
             record = json.loads(line.decode('utf-8'))
-        except (ValueError, UnicodeDecodeError):
+        except (ValueError, UnicodeDecodeError, RecursionError):
             continue
         if not isinstance(record, dict):
             continue
@@ -133,6 +135,8 @@ def _read_log_entries(path, *, now=None):
         if not isinstance(event, str) or not _EVENT.fullmatch(event):
             continue
         if isinstance(stamp, bool) or not isinstance(stamp, (int, float)) or not math.isfinite(stamp) or stamp <= 0:
+            continue
+        if stamp > now_s:  # also keeps stamp * 1000 finite
             continue
         at = int(stamp * 1000)
         if at > now_ms or now_ms - at > LOG_WINDOW_SECONDS * 1000:
@@ -164,7 +168,7 @@ def collect_mcs(health_path, *, now=None):
         with open(health_path, 'rb') as stream:
             raw = stream.read(262144)
         health = json.loads(raw.decode('utf-8'))
-    except (OSError, ValueError, UnicodeDecodeError):
+    except (OSError, ValueError, UnicodeDecodeError, RecursionError):
         return None
     if not isinstance(health, dict):
         return None
@@ -213,7 +217,7 @@ def _read_health(health_path):
         with open(health_path, 'rb') as stream:
             raw = stream.read(262144)
         health = json.loads(raw.decode('utf-8'))
-    except (OSError, ValueError, UnicodeDecodeError):
+    except (OSError, ValueError, UnicodeDecodeError, RecursionError):
         return None
     return health if isinstance(health, dict) else None
 

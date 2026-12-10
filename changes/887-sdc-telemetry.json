@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "SDCテレメトリで停止中の状態が不明になり、異常な時刻の行で報告全体が欠ける問題を修正",
+  "summary": "中央へ送る稼働状況で、SDCの停止中・取消済み・登録待ちを、不明にまとめずにその状態のまま送ります。実行ログに極端に大きな時刻の行が混ざっていても、その行だけを読み飛ばし、ほかの行とほかの項目は通常どおり送ります。",
+  "upgrade": "追加操作は不要です。中央の契約（sdc.telemetry.operations.v1）はこれらの状態名をもともと受け付けるため、中央側の変更もありません。",
+  "details": [
+    "以前は、SDCの状態がsuspended・revoked・pendingのとき、services[].stateが常にunknownになっていました。",
+    "以前は、ログの時刻が1e308のような巨大な有限値だとミリ秒への換算で例外になり、その回のテレメトリが丸ごと送られませんでした。",
+    "Pythonの版によって深い入れ子のJSONで起きるRecursionErrorも、壊れた入力として扱い、その項目だけを欠けさせます。",
+    "合成テストはtests/adapters/sdc/test_sdc_telemetry.pyに残しています。"
+  ],
+  "refs": [
+    "#887",
+    "adapters/sdc/telemetry.py",
+    "tests/adapters/sdc/test_sdc_telemetry.py"
+  ]
+}
