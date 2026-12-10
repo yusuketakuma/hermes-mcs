@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "公開照合資料のソース一覧を実ファイルへ合わせる",
+  "summary": "公開前の照合資料（release-ownerのソース一覧）が実際のファイルと食い違い、公開の検査で止まる状態だったため、現在のソース一覧に合わせて作り直しました。実行時の動作は変わりません。",
+  "upgrade": "公開照合資料の更新に伴う、利用者の追加の操作はありません。",
+  "details": [
+    "v1.4.1からv1.4.2までのソース変更と、医薬品マスターのmanifestをsource inventoryへ反映します。",
+    "公開前の照合に使う資料だけを更新し、アプリケーションのコード・設定・保存形式は変更していません。"
+  ],
+  "refs": [
+    "deployment/sdc-release-owner.json",
+    "mcs/ops/release_owner_source.py"
+  ]
+}
