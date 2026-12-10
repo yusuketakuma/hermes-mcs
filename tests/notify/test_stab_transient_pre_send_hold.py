@@ -45,6 +45,16 @@ def test_sender_code_is_last_stderr_token(monkeypatch):
     assert not notify_flush._transient_pre_send(notify_sender.SendBudget("send_budget_insufficient"))
 
 
+def test_hermes_retryable_slack_transport_is_transient(monkeypatch):
+    payload = '{"error":"Slack send failed: synthetic transport","retryable":true}'
+    monkeypatch.setattr(notify_sender.subprocess, "run", lambda *a, **k: SimpleNamespace(
+        returncode=1, stdout=payload, stderr=""))
+    with pytest.raises(notify_sender.SendFailed) as caught:
+        notify_sender.send(["hermes", "send"], "合成通知")
+    assert caught.value.code == "slack_transport_not_sent"
+    assert notify_flush._transient_pre_send(caught.value)
+
+
 def test_failing_for_is_a_lower_bound_of_the_backoff_schedule():
     assert notify_flush._transient_failing_for(0) == 0
     assert notify_flush._transient_failing_for(5) == 60 + 120 + 240 + 480 + 960

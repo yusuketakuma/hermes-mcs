@@ -90,7 +90,7 @@ def hermes_free(cfg: dict, target: str | None) -> bool:
 
 
 def send_argv(cfg: dict, target: str, config_path: str, *, kind: str | None = None) -> list[str]:
-    """`hermes [-p profile] send --to <target> --quiet` argv, or the
+    """`hermes [-p profile] send --to <target> --quiet --json` argv, or the
     independent sender's equivalent (same sealed stdin contract).
     config_path is the caller-owned path identity, passed without reading it."""
     if hermes_free(cfg, target):
@@ -119,10 +119,10 @@ def send_argv(cfg: dict, target: str, config_path: str, *, kind: str | None = No
         except (OSError, ValueError, TypeError, RecursionError):
             raise SendFailed(role + '_profile_unverified') from None
         if created_profile is not None:
-            return argv + ['-p', created_profile, 'send', '--to', target, '--quiet']
+            return argv + ['-p', created_profile, 'send', '--to', target, '--quiet', '--json']
     if isinstance(profile, str) and re.fullmatch(r"[a-z0-9_-]+", profile):
         argv += ["-p", profile]
-    argv += ["send", "--to", target, "--quiet"]
+    argv += ["send", "--to", target, "--quiet", "--json"]
     return argv
 
 
@@ -150,6 +150,8 @@ def send_budget(deadline: float | None) -> float:
 
 class SendUncertain(OSError):
     """Delivery began but acceptance is unknown; never retry automatically."""
+
+    code = ""
 
 
 class SendUsage(Exception):
@@ -230,6 +232,98 @@ def direct_sender(argv: list[str]) -> bool:
     return len(argv) > 1 and argv[1].endswith(_DIRECT_ENTRIES)
 
 
+def _json_object(text: str) -> dict | None:
+    try:
+        payload = json.loads(text or "")
+    except (TypeError, ValueError, RecursionError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+# Hermes errors raised before send_message reaches a platform send. The
+# match produces only these fixed codes; the raw error (which can mention a
+# target) is never persisted by the outbox.
+_HERMES_PRE_SEND_PREFIXES = (
+    ("Could not resolve '", "hermes_target_unresolved"),
+    ("Invalid target '", "hermes_target_invalid"),
+    ("Target validator failed", "hermes_target_invalid"),
+    ("Target parser", "hermes_target_invalid"),
+    ("Unknown platform:", "hermes_platform_unknown"),
+    ("Unknown or unregistered plugin platform:", "hermes_platform_unknown"),
+    ("Failed to load gateway config:", "hermes_config_unreadable"),
+    ("No home channel set for", "hermes_home_channel_missing"),
+    ("No chat specified and no home channel set", "hermes_home_channel_missing"),
+    ("Slack users.list error:", "hermes_slack_user_resolution"),
+    ("Could not resolve Slack user", "hermes_slack_user_resolution"),
+    ("Slack user '", "hermes_slack_user_resolution"),
+    ("Slack user ID resolution failed", "hermes_slack_user_resolution"),
+    ("Slack conversations.open", "hermes_slack_user_resolution"),
+    ("Slack DM resolution failed", "hermes_slack_user_resolution"),
+    ("Refusing to send", "hermes_target_refused"),
+    ("No live adapter for platform", "hermes_platform_adapter_missing"),
+    ("send_message MEDIA delivery is currently only supported", "hermes_media_unsupported"),
+)
+
+_PLATFORM_NOT_CONFIGURED_RE = re.compile(r"Platform '[^']+' is not configured\.")
+_SLACK_API_ERROR_RE = re.compile(r"Slack API error: ([a-z0-9_]{2,54})")
+_SLACK_TOKEN_NOT_CONFIGURED_RE = re.compile(
+    r"Slack send failed: [A-Z0-9_]*TOKEN not configured")
+
+
+def _hermes_error(payload: dict | None) -> str:
+    error = payload.get("error") if isinstance(payload, dict) else None
+    return error if isinstance(error, str) else ""
+
+
+def _hermes_pre_send_code(payload: dict | None) -> str | None:
+    """Stable code when Hermes proved the send never reached a platform post."""
+    error = _hermes_error(payload)
+    if not error:
+        return None
+    if isinstance(payload, dict) and any(payload.get(key) for key in (
+            "success", "message_id", "delivered_message_ids", "media_dropped")):
+        return None
+    if error == "Interrupted":
+        return "hermes_interrupted"
+    if error == "Send failed: name '_run_async' is not defined":
+        return "hermes_async_runner_missing"
+    if _SLACK_TOKEN_NOT_CONFIGURED_RE.fullmatch(error):
+        return "slack_bot_token_not_configured"
+    if _PLATFORM_NOT_CONFIGURED_RE.match(error):
+        return "hermes_platform_not_configured"
+    for prefix, code in _HERMES_PRE_SEND_PREFIXES:
+        if error.startswith(prefix):
+            return code
+    # Standalone platform senders use retryable=True as their explicit
+    # nothing-reached-the-chat marker (Hermes gateway/platforms/_shared.py).
+    if payload is not None and payload.get("retryable") is True:
+        if error.startswith("Slack send failed:"):
+            return "slack_transport_not_sent"
+        if error.startswith("Discord "):
+            return "discord_not_sent"
+        if error.startswith("Teams "):
+            return "teams_not_sent"
+        return "hermes_not_sent"
+    return None
+
+
+def _hermes_uncertain_code(payload: dict | None, returncode: int) -> str:
+    """Privacy-safe diagnostic class for a nonzero send whose outcome stays unknown."""
+    error = _hermes_error(payload)
+    match = _SLACK_API_ERROR_RE.fullmatch(error)
+    if match:
+        return "slack_api_" + match[1]
+    if error.startswith("Slack send failed:"):
+        return "slack_send_failed"
+    if error.startswith("Adapter send failed:"):
+        return "adapter_send_failed"
+    if error.startswith("Plugin standalone send failed:"):
+        return "plugin_standalone_send_failed"
+    if error:
+        return "hermes_send_error"
+    return f"hermes_exit_{returncode}"
+
+
 def send(argv: list[str], content: str,
           files: list[tuple[str, str]] | None = None,
           deadline: float | None = None,
@@ -274,6 +368,17 @@ def send(argv: list[str], content: str,
     except OSError as e:
         raise SendFailed("hermes send could not start") from e
     detail = (r.stderr or r.stdout or "").strip()[:400]
+    if (r.returncode == 2 and not direct and "--json" in argv
+            and "unrecognized arguments" in (r.stderr or "") and "--json" in (r.stderr or "")):
+        retry_argv = [arg for arg in argv if arg != "--json"]
+        try:
+            r = subprocess.run(retry_argv, input=body, text=True,
+                               capture_output=True, timeout=send_budget(deadline))
+        except subprocess.TimeoutExpired as e:
+            raise SendUncertain("hermes send timed out") from e
+        except OSError as e:
+            raise SendFailed("hermes send could not start") from e
+        detail = (r.stderr or r.stdout or "").strip()[:400]
     if r.returncode == 2:
         raise SendUsage(detail or "hermes send usage error")
     if r.returncode == 75 and direct:
@@ -288,7 +393,20 @@ def send(argv: list[str], content: str,
     if r.returncode != 0:
         # A failed child can have delivered text or some attachments
         # before losing its response. Its exit status is not a negative ACK.
-        raise SendUncertain(detail or f"hermes send exit {r.returncode}")
+        # Hermes's JSON envelope can nevertheless prove selected failures
+        # never reached a platform post; only those become SendFailed.
+        payload = None if direct else _json_object(r.stdout)
+        code = _hermes_pre_send_code(payload)
+        if code is not None:
+            exc = SendFailed(detail or "send not accepted")
+            exc.code = code
+            raise exc
+        exc = SendUncertain(detail or f"hermes send exit {r.returncode}")
+        if r.returncode < 0:
+            exc.code = f"hermes_sig_{-r.returncode}"
+        else:
+            exc.code = "direct_exit_nonzero" if direct else _hermes_uncertain_code(payload, r.returncode)
+        raise exc
 
 
 def delivery_fingerprint(target: str, chunks: list[str],

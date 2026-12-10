@@ -107,10 +107,14 @@ class LedgerOutboxMixin:
                         (payload, time.time(), event_id))
         self.db.commit()
 
-    def outbox_hold(self, event_id: int, reason: str | None = None):
+    def outbox_hold(self, event_id: int, reason: str | None = None,
+                    detail_code: str | None = None):
         """Quarantine an event whose partial-send receipt is unsafe;
-        `reason` is a stable code recorded as progress.hold_reason."""
+        `reason` is a stable code recorded as progress.hold_reason.
+        `detail_code` is a second fixed machine code, never message text."""
         from mcs_queries import HOLD_PROGRESS_SET
+        if detail_code is not None and not (0 < len(detail_code) <= 64 and all(c in 'abcdefghijklmnopqrstuvwxyz0123456789_' for c in detail_code)):
+            detail_code = None
         if reason is None:
             self.db.execute(
                 "UPDATE notify_outbox SET state='failed',next_try=NULL,"
@@ -120,6 +124,10 @@ class LedgerOutboxMixin:
                 "UPDATE notify_outbox SET state='failed',next_try=NULL,"
                 f"{HOLD_PROGRESS_SET},updated_at=? WHERE event_id=?",
                 (reason, time.time(), event_id))
+            if detail_code:
+                self.db.execute(
+                    "UPDATE notify_outbox SET progress=json_set(progress,'$.hold_detail',?) "
+                    "WHERE event_id=?", (detail_code, event_id))
         self.db.commit()
 
     def outbox_defer(self, event_id: int, delay: float, commit: bool = True):

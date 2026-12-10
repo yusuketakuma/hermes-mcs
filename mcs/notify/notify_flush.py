@@ -65,7 +65,7 @@ def _drop_turned_off_summary(ledger, ev, cfg, res) -> bool:
 
 
 def hold_event(ledger, ev, cfg, proven_undelivered=False,
-                reason="delivery_held", rescue=True):
+                reason="delivery_held", rescue=True, detail_code=None):
     """Quarantine an event; for an unsent digest payload, first move
     its still-open member keys into a fresh scheduled digest — a held
     intent stops covering its keys but nothing else would ever
@@ -74,6 +74,8 @@ def hold_event(ledger, ev, cfg, proven_undelivered=False,
     only when non-delivery is provable: an empty/no-send receipt, or a
     send path that refused before posting (proven_undelivered).
     Borrows ledger without closing it; existing hold/rescue commit boundaries apply."""
+    if detail_code is not None and not (0 < len(detail_code) <= 64 and all(c in 'abcdefghijklmnopqrstuvwxyz0123456789_' for c in detail_code)):
+        detail_code = None
     # flush's row predates this attempt. Its current receipt may now
     # contain accepted chunks or an unresolved in-flight send.
     ev = ledger.db.execute("SELECT * FROM notify_outbox WHERE event_id=?",
@@ -124,8 +126,12 @@ def hold_event(ledger, ev, cfg, proven_undelivered=False,
                         "UPDATE notify_outbox SET state='failed',next_try=NULL,"
                         f"{HOLD_PROGRESS_SET},updated_at=? WHERE event_id=?",
                         (reason, time.time(), ev["event_id"]))
+                    if detail_code:
+                        ledger.db.execute(
+                            "UPDATE notify_outbox SET progress=json_set(progress,'$.hold_detail',?) "
+                            "WHERE event_id=?", (detail_code, ev["event_id"]))
                 return
-    ledger.outbox_hold(ev["event_id"], reason)
+    ledger.outbox_hold(ev["event_id"], reason, detail_code=detail_code)
 
 
 class _IntakeSnapshotChanged(Exception):
@@ -680,7 +686,8 @@ def _fail_event(ledger, ev, cfg, res, exc):
         hold_event(ledger, ev, cfg, proven_undelivered=True, reason="send_usage")
         res["failed"] += 1
     elif isinstance(exc, notify_sender.SendUncertain):
-        hold_event(ledger, ev, cfg, reason="send_outcome_unknown", rescue=False)
+        hold_event(ledger, ev, cfg, reason="send_outcome_unknown", rescue=False,
+                   detail_code=getattr(exc, "code", ""))
         res["uncertain"] = res.get("uncertain", 0) + 1
         res["failed"] += 1
     elif isinstance(exc, ValueError):
@@ -698,7 +705,8 @@ def _fail_event(ledger, ev, cfg, res, exc):
         else:
             exhausted = ev["attempts"] >= PRE_SEND_MAX_ATTEMPTS
         if exhausted:
-            hold_event(ledger, ev, cfg, reason="pre_send_failure")
+            hold_event(ledger, ev, cfg, reason="pre_send_failure",
+                       detail_code=getattr(exc, "code", ""))
         else:
             ledger.outbox_mark(ev["event_id"], "failed",
                                retry_in=_retry_backoff(ev["attempts"]))

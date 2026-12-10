@@ -196,7 +196,7 @@ def test_hermes_mode_is_unchanged(tmp_path, monkeypatch):
     cfg = {"notify_target": "discord:1000000000000000001", "hermes_bin": "/opt/hermes"}
     monkeypatch.setattr(notify_flush, "_config", lambda: cfg)
     assert notify_sender.send_argv(cfg, cfg["notify_target"], notify_flush.CONF_PATH) == [
-        "/opt/hermes", "send", "--to", cfg["notify_target"], "--quiet"]
+        "/opt/hermes", "send", "--to", cfg["notify_target"], "--quiet", "--json"]
 
 
 @pytest.mark.parametrize("sender", ["mcs_standalone", "lineworks_adapter"])
