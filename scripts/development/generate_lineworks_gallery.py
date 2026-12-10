@@ -163,7 +163,8 @@ def morning_brief():
     s.bot(44, 245)
     y = s.block(66, 286, [
         ("🗒 MCS 朝のまとめ　12/10（木）08:00", INK, True, 19),
-        ("要対応 5件　｜　新着 5件　｜　🧑‍⚕️ 看護 2　💊 薬局 2", MUTED, False, 14),
+        ("要対応 5件　｜　新着 5件", MUTED, False, 14),
+        ("🧑‍⚕️ 看護 2　💊 薬局 2", MUTED, False, 14),
         ("📅 山田 花子 10:00訪問", INK, True),
         ("本日期限タスク・直近新着", INK, False),
         ("⚠ サンプル 太郎 要対応", INK, True),

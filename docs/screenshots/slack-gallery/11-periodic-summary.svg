@@ -18,21 +18,21 @@
 <text x="1050" y="172" font-size="15" fill="#66716f" text-anchor="end">架空の表示例</text>
 <text x="28" y="855" font-size="16" fill="#66716f">説明用の画面イメージ。実際の配置はSlackのバージョン・設定で異なります。</text>
 <text x="28" y="880" font-size="15" fill="#087f5b">実データ不使用 / 画像内の操作はできません</text>
-<rect x="192" y="180" width="620" height="222" rx="12" fill="#fff" stroke="#dce2dd"/>
-<text x="210" y="214" font-size="19" fill="#202124" font-weight="bold">🗒 MCS まとめ配信　12/10（木）12:15</text>
-<text x="210" y="248" font-size="17" fill="#202124" font-weight="bold">🧑‍⚕️ 看護 2</text>
-<text x="238" y="271" font-size="15" fill="#66716f">残薬確認の依頼 / 訪問記録の共有</text>
-<text x="210" y="290" font-size="17" fill="#202124" font-weight="bold">💊 薬局 2</text>
-<text x="238" y="313" font-size="15" fill="#66716f">服薬カレンダー確認 / 残薬の連絡</text>
-<text x="210" y="332" font-size="17" fill="#202124" font-weight="bold">🏥 受診・入院 1</text>
-<text x="238" y="355" font-size="15" fill="#66716f">受診予定の共有</text>
-<text x="210" y="374" font-size="17" fill="#202124" font-weight="bold">▫ 添付のみ 1件</text>
-<text x="238" y="397" font-size="15" fill="#66716f">中身は未読。ないとは断定しません</text>
-<rect x="192" y="590" width="230" height="52" rx="8" fill="#f3f6f4" stroke="#dce2dd"/>
-<text x="207" y="622" font-size="15" fill="#087f5b">前回までの新着だけ</text>
-<rect x="442" y="590" width="230" height="52" rx="8" fill="#f3f6f4" stroke="#dce2dd"/>
-<text x="457" y="622" font-size="15" fill="#66716f">24時間より前は対象外</text>
-<rect x="692" y="590" width="230" height="52" rx="8" fill="#f3f6f4" stroke="#dce2dd"/>
-<text x="707" y="622" font-size="15" fill="#66716f">次回 18:15</text>
-<text x="192" y="690" font-size="16" fill="#66716f">未確認OCR失敗・添付のみ・本文未取得は件数で残し、内容のないものを『なし』と断定しません。</text>
+<rect x="192" y="225" width="620" height="222" rx="12" fill="#fff" stroke="#dce2dd"/>
+<text x="210" y="259" font-size="19" fill="#202124" font-weight="bold">🗒 MCS まとめ配信　12/10（木）12:15</text>
+<text x="210" y="293" font-size="17" fill="#202124" font-weight="bold">🧑‍⚕️ 看護 2</text>
+<text x="238" y="316" font-size="15" fill="#66716f">残薬確認の依頼 / 訪問記録の共有</text>
+<text x="210" y="335" font-size="17" fill="#202124" font-weight="bold">💊 薬局 2</text>
+<text x="238" y="358" font-size="15" fill="#66716f">服薬カレンダー確認 / 残薬の連絡</text>
+<text x="210" y="377" font-size="17" fill="#202124" font-weight="bold">🏥 受診・入院 1</text>
+<text x="238" y="400" font-size="15" fill="#66716f">受診予定の共有</text>
+<text x="210" y="419" font-size="17" fill="#202124" font-weight="bold">・ 添付のみ 1件</text>
+<text x="238" y="442" font-size="15" fill="#66716f">中身は未読。ないとは断定しません</text>
+<rect x="192" y="525" width="230" height="52" rx="8" fill="#f3f6f4" stroke="#dce2dd"/>
+<text x="207" y="557" font-size="15" fill="#087f5b">前回までの新着だけ</text>
+<rect x="442" y="525" width="230" height="52" rx="8" fill="#f3f6f4" stroke="#dce2dd"/>
+<text x="457" y="557" font-size="15" fill="#66716f">24時間より前は対象外</text>
+<rect x="692" y="525" width="230" height="52" rx="8" fill="#f3f6f4" stroke="#dce2dd"/>
+<text x="707" y="557" font-size="15" fill="#66716f">次回 18:15</text>
+<text x="192" y="625" font-size="16" fill="#66716f">未確認OCR失敗・添付のみ・本文未取得は件数で残し、内容のないものを『なし』と断定しません。</text>
 </svg>
