@@ -404,6 +404,33 @@ def test_config_and_compensation_directory_sync_failure_preserves_recovery(corpu
     assert safe_io.fsync_dir is original_sync
 
 
+def test_compensation_config_read_failure_requires_recovery(corpus, monkeypatch):
+    """A failed or corrupt config read during compensation must not sink into
+    alias_switch_failed: the state is unknown, so recovery is required."""
+    store, cfg, config = corpus
+    proposed = drug_alias.proposal(store.db, cfg, "キラナン", "fiction-i1")
+    req = request(proposed)
+    original_write = drug_alias.atomic_write
+    original_read = drug_alias.private_json
+    tripped = []
+    def fail_sync(path, **kwargs):
+        tripped.append(True)
+        raise OSError('synthetic directory sync failure')
+    def write_with_failed_sync(*args, **kwargs):
+        with monkeypatch.context() as patch:
+            if not tripped:
+                patch.setattr(safe_io, 'fsync_dir', fail_sync)
+            return original_write(*args, **kwargs)
+    def fail_read(path, *args, **kwargs):
+        if tripped:
+            raise ValueError('synthetic corrupt config')
+        return original_read(path, *args, **kwargs)
+    monkeypatch.setattr(drug_alias, 'atomic_write', write_with_failed_sync)
+    monkeypatch.setattr(drug_alias, 'private_json', fail_read)
+    with pytest.raises(mcs_requests.AliasRecoveryRequired, match='alias_recovery_required'):
+        mcs_requests.apply_command(store, req)
+
+
 def test_journal_recovery_respects_shared_config_lock(corpus):
     store, cfg, config = corpus
     proposed = drug_alias.proposal(store.db, cfg, "キラナン", "fiction-i1")

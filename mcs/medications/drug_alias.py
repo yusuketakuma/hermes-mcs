@@ -192,12 +192,12 @@ def _switch(config_path, cfg, raw, base, before, after, journal, record, *, reco
             raise
         except BaseException:
             if switched:
-                current, _ = private_json(config_path)
-                if current not in (cfg, {**cfg, "drug_map": after}):
-                    raise AliasRecoveryRequired("alias_recovery_required") from None
                 try:
+                    current, _ = private_json(config_path)
+                    if current not in (cfg, {**cfg, "drug_map": after}):
+                        raise AliasRecoveryRequired("alias_recovery_required") from None
                     atomic_write(str(config_path), lambda f: f.write(raw.decode()), 0o600)
-                except OSError as restore_error:
+                except (OSError, ValueError) as restore_error:
                     raise AliasRecoveryRequired("alias_recovery_required") from restore_error
             if not recovery:
                 journal.unlink()
