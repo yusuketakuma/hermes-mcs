@@ -582,7 +582,11 @@ function contactPairs(patient) {
     : preferred === "keyperson" ? keyperson || el("span", "キーパーソン 未登録", "hc-quiet")
     : CONTACTS[preferred] ? withPhone(CONTACTS[preferred], patient.contact_phone) : null;
   const place = [patient.postal_code && `〒${patient.postal_code}`, patient.address].filter(Boolean).join(" ");
-  return [["住所", [place, patient.residence].filter(Boolean).join("\n")], ["優先連絡先", reach],
+  const residency = patient.current_residency;
+  const placeRows = residency?.label
+    ? [["今の入居先", residency.label], ["本人の住所", place]]
+    : [["住所", [place, patient.residence].filter(Boolean).join("\n")]];
+  return [...placeRows, ["優先連絡先", reach],
     ["本人電話", preferred !== "patient" && patient.phone ? telLink(patient.phone) : null],
     ["キーパーソン", preferred !== "keyperson" ? keyperson : null],
     ["連絡しやすい時間", patient.contact_note], ["アクセス", patient.access_note]];
@@ -931,7 +935,7 @@ function visitCard(visit) {
   const body = el("span", null, "visit-body"), top = el("span", null, "visit-top");
   top.append(el("b", visit.patient_name, "visit-name"), el("span", kindLabel(visit.kind), "visit-kind"), visitChip(visit));
   body.append(top, el("span", `担当 ${visit.staff_name || "未定"}`, "visit-line"));
-  const place = [visit.address, visit.residence].filter(Boolean).join("　");
+  const place = visit.current_residency?.label || [visit.address, visit.residence].filter(Boolean).join("　");
   if (place) body.append(el("span", place, "visit-line visit-place"));
   if (visit.absence_kind) body.append(el("span", {hospital: "入院中", overnight: "外泊中", short_stay: "短期入所中", pause: "休止中"}[visit.absence_kind] || "不在期間", "visit-caution"));
   if (visit.caution_note) body.append(el("span", `⚠ ${visit.caution_note.split("\n")[0]}`, "visit-caution"));

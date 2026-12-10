@@ -55,10 +55,16 @@ def _read(db, route, params, *, registry, mcs_patients, identity_candidates, fol
         return registry.module(module).api.read(db, sub_route, params)
     if route == "visits":
         if params.get("date"):
-            return {"items": visits.for_day(db, params["date"])}
+            items = visits.for_day(db, params["date"])
+            residencies = homecare_facilities.residencies_on(db, [row["patient_id"] for row in items], params["date"])
+            return {"items": [{**row, "current_residency": residencies.get(row["patient_id"])} for row in items]}
         patient_id = _id(params.get("patient"))
-        return records.page(lambda limit, offset: visits.for_patient(db, patient_id, limit=limit, offset=offset),
-                            params, size=50)
+        today = visits.site_today()
+        residencies = homecare_facilities.residencies_on(db, [patient_id], today)
+        return records.page(lambda limit, offset: [
+            {**row, "current_residency": residencies.get(patient_id)}
+            for row in visits.for_patient(db, patient_id, limit=limit, offset=offset)
+        ], params, size=50)
     if route == "days":
         return {"days": visits.week(db, params.get("from"))}
     if route == "sheet":
@@ -124,6 +130,7 @@ def _read(db, route, params, *, registry, mcs_patients, identity_candidates, fol
         scope = {row["project_id"]: row for row in mcs_patients()}
         link = links.link_of(db, patient_id)
         project = link and link["project_id"]
+        row = {**row, "current_residency": homecare_facilities.residencies_on(db, [patient_id], visits.site_today()).get(patient_id)}
         return {"patient": row,
                 "mcs": {"project_id": project, "patient_name": scope[project]["patient_name"] if project in scope else None,
                         **_link_shape(db, link)},
@@ -379,6 +386,8 @@ def sheet(db, patient_id, *, registry, mcs_patients, today=None):
     """What to have in hand on a visit: the record, care team, recent and next visits, each module's part and
     the linked MCS room when it is inside the launch scope."""
     patient = records.get(db, "patient", patient_id)
+    today = today or visits.site_today()
+    patient = {**patient, "current_residency": homecare_facilities.residencies_on(db, [patient_id], today).get(patient_id)}
     link = links.link_of(db, patient_id)
     project = link and link["project_id"]
     scope = {row["project_id"]: row for row in mcs_patients()}

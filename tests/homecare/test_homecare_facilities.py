@@ -446,3 +446,28 @@ def test_a_failed_visit_batch_leaves_no_partial_visit_or_batch(db):
     assert db.execute("SELECT count(*) FROM visits").fetchone()[0] == 0
     assert db.execute("SELECT count(*) FROM visit_batches").fetchone()[0] == 0
     assert homecare_api.error_body(raised.value)["batch_index"] == 2
+
+
+def test_current_residency_is_exposed_for_the_visit_day_and_patient_sheet(db):
+    actor = _actor(db)
+    patient = _patient(db, actor, "合成 入居")
+    facility, unit = _place(db, actor)
+    stay = _start(db, actor, patient, facility, "2020-01-01", unit=unit)
+    _write(db, "residency.update", {"id": stay["residency_id"], "expected_version": 1,
+                                    "values": {"room_label": "101"}, "actor": actor})
+    _write(db, "visit.create", {"actor": actor, "values": {"patient_id": patient, "kind": "pharmacy.home_visit",
+                                                           "visit_date": TODAY}})
+
+    expected = {"facility_name": "合成施設", "unit_name": "北棟", "room_label": "101", "label": "合成施設 / 北棟 / 101"}
+    day = homecare_api.read(db, "visits", {"date": TODAY}, registry=REGISTRY, mcs_patients=list)["items"][0]
+    assert expected.items() <= day["current_residency"].items()
+    person = homecare_api.read(db, "patient", {"patient": str(patient)}, registry=REGISTRY, mcs_patients=list)["patient"]
+    assert expected.items() <= person["current_residency"].items()
+    sheet = homecare_api.read(db, "sheet", {"patient": str(patient)}, registry=REGISTRY, mcs_patients=list)["patient"]
+    assert expected.items() <= sheet["current_residency"].items()
+
+    assert facilities.residencies_on(db, [patient], "2020-01-01")[patient]["room_label"] == "101"
+    _write(db, "residency.end", {"id": stay["residency_id"], "ended_on": "2020-01-02", "expected_version": 2,
+                                 "actor": actor})
+    assert facilities.residencies_on(db, [patient], "2020-01-02")[patient]["room_label"] == "101"
+    assert facilities.residencies_on(db, [patient], "2020-01-03") == {}

@@ -490,6 +490,31 @@ def update_contact(db, contact_id, values, *, expected_version, actor):
     return after
 
 
+def residencies_on(db, patient_ids, on_date):
+    """The residency visible on ``on_date`` for each requested patient, as ``{patient_id: row}``.
+
+    The row names the facility, unit and room label; ``label`` is the one-line place shared by the
+    patient sheet, visit cards and reports. Patients without a residency on that day are absent.
+    """
+    ids = sorted({patient_id for patient_id in patient_ids if type(patient_id) is int and patient_id > 0})
+    if not ids or not records.calendar_date(on_date):
+        return {}
+    marks = ",".join("?" for _ in ids)
+    rows = db.execute(
+        f"""SELECT r.patient_id,r.residency_id,r.facility_id,r.unit_id,r.started_on,r.ended_on,r.room_label,
+                   f.name AS facility_name,u.name AS unit_name
+            FROM patient_residencies r JOIN facilities f ON f.facility_id=r.facility_id
+            LEFT JOIN facility_units u ON u.unit_id=r.unit_id AND u.facility_id=r.facility_id
+            WHERE r.patient_id IN ({marks}) AND {RESIDENT_ON}""",
+        [*ids, on_date, on_date])
+    out = {}
+    for row in rows:
+        found = dict(row)
+        found["label"] = " / ".join(part for part in (found["facility_name"], found["unit_name"], found["room_label"]) if part)
+        out[found["patient_id"]] = found
+    return out
+
+
 def list_facilities(db, *, today=None):
     """Every facility with units, contacts, the counts resident and absent on ``today`` and residencies not yet ended."""
     today = today or visits.site_today()
