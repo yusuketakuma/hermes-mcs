@@ -264,6 +264,13 @@ health は `run_check.HOME/data` の記録、描画 wrapper は `DATA` の記録
 手動 CLI で別の `--state-dir` を選んでも、health の読取り先が自動で変わるわけではない。
 `last_drill_at` や health の正常判定だけでは、外部 escrow 鍵を人が取り出した
 証明にはならない。実施方法も非機密の証拠として確認する。
+
+policy JSON の任意項目 `independent_escrow_interval_seconds` は独立した保管先から
+鍵を取り出す訓練の証拠に許す経過秒数です。正の整数を明示した場合だけ、
+`last_escrow_drill_at` が無い・古いことを `backup_escrow_drill_overdue` として
+健康監視の degraded 理由にします。規程ひな形の例は年1回ですが、コードに既定値はなく、
+間隔と実施判断は施設の規程で決めます。未設定なら期限切れ判定はしません。
+通知・記録へ出るのは理由コードと非機密の時刻・間隔だけで、鍵の値は保存・通知しません。
 間隔の既定値、grace、登録済み job の存在はこの設定契約から推定しない。
 `verify_interval_s` / `drill_interval_s` は証拠の鮮度条件であり、
 それだけで別の verify / drill job を登録するものではない。
