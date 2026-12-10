@@ -780,9 +780,12 @@ def flush(ledger, limit: int = 10, deadline: float | None = None, *, arrivals_af
     res = {"sent": 0, "failed": 0, "skipped": 0, "suppressed": 0, "batched": 0,
            "parked": 0}
     import notify_batch
-    released = notify_batch.release_immediate(ledger, cfg, time.time())
+    batch_scan = {}
+    released = notify_batch.release_immediate(ledger, cfg, time.time(), telemetry=batch_scan)
     if released:
         res["batch_released"] = released
+    if batch_scan.get("scan_pages"):
+        res["batch_scan_pages"] = batch_scan["scan_pages"]
     if arrivals_after is None and (deadline is None or time.monotonic() < deadline):
         from private_previsit import dispatch_due, prepare_night
         prepare_night(ledger, cfg)

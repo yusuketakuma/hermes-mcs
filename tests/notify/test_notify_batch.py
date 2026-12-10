@@ -37,6 +37,30 @@ def batch_events(led, pid=1):
             and json.loads(row["payload"]).get("_patient_batch") is True]
 
 
+def raw_batch_event(led, pid, mids=(), *, group=None, groups=None, payload_text=None):
+    if payload_text is None:
+        payload = {"message_ids": list(mids), "_patient_batch": True,
+                   "batch_window_end": NOW + 7200}
+        if group is not None:
+            payload["group"] = group
+        if groups is not None:
+            payload["groups"] = groups
+        payload_text = json.dumps(payload, ensure_ascii=False)
+    event_id = led.db.execute(
+        "INSERT INTO notify_outbox(kind,project_id,payload,state,next_try,route,created_at,updated_at) "
+        "VALUES('new_messages',?,?,'pending',?,'interactive',?,?)",
+        (pid, payload_text, NOW + 7200, NOW, NOW)).lastrowid
+    led.db.commit()
+    return event_id
+
+
+def unrelated_batches(led, count=100, start_pid=1000):
+    for n in range(count):
+        pid = start_pid + n
+        raw_batch_event(led, pid, [5000 + n], group=["patient", pid],
+                        groups={str(pid): [5000 + n]})
+
+
 def test_validation_rejects_bad_batch_settings():
     errors = mcs_config.validate_notify({"batch": {"enabled": "yes"}})
     assert any("batch.enabled" in error for error in errors)
@@ -194,11 +218,16 @@ def test_arrival_flushes_release_immediate_posts_before_due_batches(led, monkeyp
     import notify_batch
     calls = []
     monkeypatch.setattr(notify_flush, "_config", batch_cfg)
-    monkeypatch.setattr(notify_batch, "release_immediate",
-                        lambda ledger, cfg, now: calls.append(now) or 0)
+    def release(ledger, cfg, now, telemetry=None):
+        calls.append(now)
+        telemetry.update({"scan_pages": 2})
+        return 0
+
+    monkeypatch.setattr(notify_batch, "release_immediate", release)
     monkeypatch.setattr(notify_flush.mcs_util, "hermes_exe", lambda *_: "/nonexistent/synthetic-hermes")
     result = notify_flush.flush(led, arrivals_after=0)
     assert calls and result["sent"] == 0
+    assert result["batch_scan_pages"] == 2
 
 
 def test_batch_body_plan_and_tasks_span_the_batch_not_one_thread(led):
@@ -661,6 +690,49 @@ def test_turning_batching_off_releases_pending_batches_at_once(led):
     assert [json.loads(row["payload"])["message_ids"] for row in released] == [[100, 101]]
     assert released[0]["next_try"] == NOW + 30
     assert notify_batch.release_immediate(led, off, NOW + 60) == 0
+
+
+def test_merge_finds_a_legacy_active_batch_beyond_the_first_hundred_rows(led):
+    target = raw_batch_event(led, 1, [100])
+    raw_batch_event(led, 1, payload_text='{"_patient_batch"')
+    unrelated_batches(led)
+    stg = notify_batch.settings(batch_cfg())
+    with led.db:
+        led.db.execute("BEGIN IMMEDIATE")
+        merged = notify_batch.merge_messages(led, led.db, 1, [101], NOW + 1, stg)
+    assert merged == target
+    payload = json.loads(outbox(led, target)["payload"])
+    assert payload["message_ids"] == [100, 101]
+
+
+@pytest.mark.parametrize("bad_group", [["other", 1], ["patient", 0], ["patient", 1, 2]])
+def test_an_invalid_group_key_still_falls_back_to_the_patient_batch(led, bad_group):
+    target = raw_batch_event(led, 1, [100], group=bad_group, groups={"1": [100]})
+    stg = notify_batch.settings(batch_cfg())
+    with led.db:
+        led.db.execute("BEGIN IMMEDIATE")
+        merged = notify_batch.merge_messages(led, led.db, 1, [101], NOW + 1, stg)
+    assert merged == target
+
+
+def test_pending_message_ids_cover_project_groups_beyond_the_first_hundred_rows(led):
+    raw_batch_event(led, 1, [100, 200], group=["facility", 1],
+                    groups={"1": [100], "02": [200]})
+    raw_batch_event(led, 1, payload_text='{"_patient_batch"')
+    unrelated_batches(led)
+    assert notify_batch.pending_message_ids(led.db, 1) == {100}
+    assert notify_batch.pending_message_ids(led.db, 2) == {200}
+
+
+def test_release_immediate_scans_every_batch_page(led):
+    unrelated_batches(led)
+    target = raw_batch_event(led, 1, [9999], group=["patient", 1],
+                             groups={"1": [9999]})
+    telemetry = {}
+    off = {"notify": {**CFG["notify"]}, "signals": dict(CFG["signals"])}
+    assert notify_batch.release_immediate(led, off, NOW + 30, telemetry=telemetry) == 101
+    assert telemetry["scan_pages"] >= 2
+    assert outbox(led, target)["state"] == "accepted"
 
 
 # Discord cards covering a whole thread (no per-post reply cards), as in #862
