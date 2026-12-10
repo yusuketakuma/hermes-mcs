@@ -576,17 +576,18 @@ def _deliver(ledger, args, cfg, result, deadline):
     import notify_auto_verify
     import notify_digest
     try:
+        import notify_periodic_summary
+        # the morning brief must commit first: its receipt is what may suppress the digest
+        if notify_periodic_summary.maybe_issue(ledger, cfg):
+            result["periodic_summary"] = 1
+    except Exception as e:
+        result["errors"].append(f"periodic_summary: {type(e).__name__}")
+    try:
         # 🌅 queued even under --no-notify; the next flush sends it
         if notify_digest.maybe_enqueue(ledger, cfg):
             result["daily_digest"] = 1
     except Exception as e:
         result["errors"].append(f"daily_digest: {type(e).__name__}")
-    try:
-        import notify_periodic_summary
-        if notify_periodic_summary.maybe_issue(ledger, cfg):
-            result["periodic_summary"] = 1
-    except Exception as e:
-        result["errors"].append(f"periodic_summary: {type(e).__name__}")
     _require_closed_transaction(ledger, result)
     try:
         import notify_urgent

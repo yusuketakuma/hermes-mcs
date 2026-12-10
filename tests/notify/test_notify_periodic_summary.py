@@ -974,3 +974,46 @@ def test_only_a_direct_sender_is_told_the_layout(monkeypatch):
     # `hermes send` takes the text itself: its Markdown is what Slack and Discord draw
     assert bodies[1].startswith("## 🗒 MCS まとめ配信") and "💊 **合成 太郎** 11:13" in bodies[1]
     assert json.loads(bodies[2]) == {"text": "合成の通知", "files": []}
+
+
+def test_morning_brief_defaults_and_only_explicit_contradiction_is_an_error():
+    s = _settings()
+    assert s["morning_brief"] is True and s["morning_brief_suppress_digest"] is True
+    s = _settings(morning_brief=False)
+    assert s["morning_brief"] is False and s["morning_brief_suppress_digest"] is False
+    errors, _warnings = mcs_config.validate_config({"periodic_summary": {
+        "enabled": True, "morning_brief": False, "morning_brief_suppress_digest": True}})
+    assert any(e.startswith("periodic_summary.morning_brief_suppress_digest:") for e in errors)
+
+
+def test_a_completely_quiet_morning_issues_no_periodic_summary(led):
+    assert summary.maybe_issue(led, ON, now=_at(DAY, 8, 3)) == 0
+    assert _records(led) == [] and _events(led) == []
+
+
+def test_a_morning_new_post_commits_the_brief_and_suppresses_the_digest(led):
+    import notify_digest
+    _patient(led, 1, name="合成 太郎")
+    _post(led, 200, _at(DAY, 7, 50), facts={"summary": "合成薬Aへ変更", "meds": [{"name": "合成薬A", "action": "increase"}]})
+    cfg = {**ON, "daily_digest": {"enabled": True, "hour_jst": 8, "skip_when_quiet": False}}
+    at = _at(DAY, 8, 3)
+    assert summary.maybe_issue(led, cfg, now=at) == 1
+    [record] = _records(led)
+    assert record["morning_brief_day"] == "2026-10-01" and isinstance(record["metrics"], dict)
+    assert "朝のまとめ" in _text(led) and "🔄" in _text(led)
+    assert notify_digest.maybe_enqueue(led, cfg, now=at) == 0
+    rows = led.db.execute("SELECT state,payload FROM notify_outbox WHERE kind='daily_digest'").fetchall()
+    assert [row["state"] for row in rows] == ["suppressed"]
+    assert json.loads(rows[0]["payload"])["date"] == "2026-10-01"
+
+
+def test_the_digest_falls_back_when_the_morning_brief_has_no_committed_send_row(led):
+    import notify_digest
+    cfg = {"notify_target": "discord:1", "periodic_summary": {"enabled": True},
+           "daily_digest": {"enabled": True, "hour_jst": 8, "skip_when_quiet": False}}
+    _patient(led, 1)
+    _post(led, 201, _at(DAY, 7, 50), facts={"summary": "合成薬Aへ変更", "meds": [{"name": "合成薬A", "action": "increase"}]})
+    at = _at(DAY, 8, 3)
+    assert summary.maybe_issue(led, cfg, now=at) == 1
+    assert _events(led) == []                       # no dedicated target, so no proof of sendability
+    assert notify_digest.maybe_enqueue(led, cfg, now=at) == 1

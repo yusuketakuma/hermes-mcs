@@ -1,0 +1,18 @@
+{
+  "category": "changed",
+  "title": "朝のまとめ配信に要対応ブロックを同梱",
+  "summary": "まとめ配信が有効な環境では、当日最初の朝スロットに本日訪問の注意・期限切れ・緊急・未確認OCR失敗を先頭へ同梱します。morning_briefとmorning_brief_suppress_digestは既定で有効で、朝のまとめ配信と通知行がDBへ確実に保存できた日だけ単独の日次サマリーを抑止します。",
+  "upgrade": "既定で有効です。朝スロットへ要対応を載せない場合はperiodic_summary.morning_brief=false、朝のまとめ配信が出ても単独の日次サマリーを残す場合はperiodic_summary.morning_brief_suppress_digest=falseを設定してください。morning_brief=falseだけを指定した場合は抑止も自動的に無効です。",
+  "details": [
+    "まとめ配信の失敗・無効・専用宛先の未設定時は、従来どおり単独の日次サマリーへ戻ります。",
+    "完全に静かな朝は朝スロット自体を発行せず、新着があれば要対応0件でも朝スロットを発行して単独の日次サマリーを抑止します。",
+    "artifactには患者名や本文を保存せず、project ID・区分・件数・時刻だけを保存します。表示時のprivacyとアーカイブ除外は新着一覧と同じ基準です。"
+  ],
+  "refs": [
+    "mcs/core/summary_schedule.py",
+    "mcs/notify/notify_periodic_summary.py",
+    "mcs/notify/notify_digest.py",
+    "mcs/views/periodic_summary_view.py",
+    "mcs/ingest/run_check.py"
+  ]
+}

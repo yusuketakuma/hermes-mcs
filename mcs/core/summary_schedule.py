@@ -74,6 +74,12 @@ def config_problems(value) -> list[str]:
     holidays = value.get("holidays", [])
     if not isinstance(holidays, list) or len(holidays) > 400 or any(_holiday(d) is None for d in holidays):
         errors.append("periodic_summary.holidays: \"2027-01-01\" の形の日付を並べたリストを指定してください")
+    for key in ("morning_brief", "morning_brief_suppress_digest"):
+        if key in value and type(value[key]) is not bool:
+            errors.append(f"periodic_summary.{key}: true（有効）かfalse（無効）を指定してください")
+    if value.get("morning_brief") is False and "morning_brief_suppress_digest" in value \
+            and value.get("morning_brief_suppress_digest") is True:
+        errors.append("periodic_summary.morning_brief_suppress_digest: morning_brief が false のときは true にできません")
     return errors
 
 
@@ -122,9 +128,13 @@ def settings(cfg) -> dict | None:
     block = (cfg or {}).get("periodic_summary")
     if not isinstance(block, dict) or block.get("enabled") is not True or config_problems(block):
         return None
+    brief = block.get("morning_brief", True)
+    suppress = block.get("morning_brief_suppress_digest", brief)
     return {"rules": [(rule.get("days", "all"), _rule_minutes(rule))
                       for rule in block.get("schedule", DEFAULT_SCHEDULE)],
-            "holidays": frozenset(_holiday(d) for d in block.get("holidays", []))}
+            "holidays": frozenset(_holiday(d) for d in block.get("holidays", [])),
+            "morning_brief": brief is True,
+            "morning_brief_suppress_digest": brief is True and suppress is True}
 
 
 def _day_slots(s, day) -> list:
@@ -158,3 +168,9 @@ def next_slot(s, now) -> datetime | None:
             if (slot := _at(day, minute)) > local:
                 return slot
     return None
+
+
+def morning_slot(s, day) -> datetime | None:
+    """The day's first scheduled slot before noon, where the morning brief joins."""
+    minutes = [m for m in _day_slots(s, day) if m < 12 * 60]
+    return _at(day, minutes[0]) if minutes else None

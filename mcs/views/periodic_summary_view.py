@@ -31,6 +31,43 @@ def _entry(view, entry):
             "summary": summary if isinstance(summary, str) and summary.strip() else None}
 
 
+def _brief_item(view, brief, allowed):
+    """The morning brief rows for the local screen; scope-out patients stay unlisted counts."""
+    if not isinstance(brief, dict):
+        return None, 0
+    rows, outside = [], 0
+    visits = brief.get("visits") if isinstance(brief.get("visits"), list) else []
+    for row in visits:
+        pid = row.get("project_id")
+        if type(pid) is not int:
+            continue
+        if allowed is not None and pid not in allowed:
+            outside += 1
+            continue
+        rows.append({"kind": "visit", "project_id": pid, "visit_time": row.get("visit_time"),
+                     "name": project_display_name(view.db, pid) or None,
+                     "flags": row.get("flags") or [], "counts": row.get("counts") or {}})
+    visiting = {row["project_id"] for row in rows}
+    actioned = sorted({pid for key in ("late_projects", "due_projects", "urgent_projects", "addressed_projects")
+                       for pid in brief.get(key, []) if type(pid) is int})
+    for pid in actioned:
+        if pid in visiting:
+            continue
+        if allowed is not None and pid not in allowed:
+            outside += 1
+            continue
+        rows.append({"kind": "action", "project_id": pid,
+                     "name": project_display_name(view.db, pid) or None,
+                     "late": pid in brief.get("late_projects", []),
+                     "due": pid in brief.get("due_projects", []),
+                     "urgent": pid in brief.get("urgent_projects", []),
+                     "addressed": pid in brief.get("addressed_projects", [])})
+    counts = {key: brief.get(key, 0) for key in ("late_count", "due_count", "urgent_count", "addressed_count",
+                                                 "stale_alerts", "ocr_unacknowledged")}
+    return {"date": brief.get("date"), "rows": rows, "counts": counts,
+            "quiet_morning": brief.get("quiet_morning") is True}, outside
+
+
 def _item(view, artifact_id, record, allowed):
     """A record as the screen shows it. Posts of rooms outside ``allowed`` are counted, never listed."""
     sections, outside = [], 0
@@ -51,9 +88,11 @@ def _item(view, artifact_id, record, allowed):
             own = record.get("own") if isinstance(record.get("own"), str) and record.get("own").strip() else "自事業所"
             sections.append({"key": key, "title": title.format(own=own), "short": short.format(own=own),
                              "icon": icon, "entries": shown})
+    brief, brief_outside = _brief_item(view, record.get("morning_brief"), allowed)
     item = {"id": artifact_id, "slot": record.get("slot"), "since": record.get("since"),
             "until": record.get("until"), "upcoming": record.get("upcoming"),
-            "sections": sections, "outside_scope": outside}
+            "sections": sections, "outside_scope": outside + brief_outside,
+            "morning_brief": brief, "morning_brief_day": record.get("morning_brief_day")}
     item.update({key: _number(record.get(key)) for key in _NUMBERS})
     return item
 
@@ -77,5 +116,8 @@ def summaries(view, allowed, *, cursor=None):
 
 def listed_projects(result) -> list:
     """Every room an answer listed, for the access record."""
-    return sorted({entry["project_id"] for item in (result or {}).get("items", ())
-                   for section in item["sections"] for entry in section["entries"]})
+    ids = {entry["project_id"] for item in (result or {}).get("items", ())
+           for section in item["sections"] for entry in section["entries"]}
+    ids.update(row["project_id"] for item in (result or {}).get("items", ())
+               for row in ((item.get("morning_brief") or {}).get("rows") or []))
+    return sorted(ids)

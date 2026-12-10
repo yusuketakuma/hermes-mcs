@@ -759,7 +759,18 @@ def maybe_enqueue(ledger, cfg, now=None) -> int:
         return 0
     snap = scope_state.get("morning_snapshot") or {}
     metrics = snap.get("metrics") if isinstance(snap.get("metrics"), dict) else {}
-    suppress = s["skip_when_quiet"] and snap.get("quiet_morning") is True
+    brief_suppressed = False
+    try:
+        import notify_periodic_summary
+        import summary_schedule
+        periodic = summary_schedule.settings(cfg)
+        brief_suppressed = bool(
+            periodic and periodic.get("morning_brief") is True
+            and periodic.get("morning_brief_suppress_digest") is True
+            and notify_periodic_summary.morning_brief_committed(db, day))
+    except Exception:
+        brief_suppressed = False
+    suppress = brief_suppressed or (s["skip_when_quiet"] and snap.get("quiet_morning") is True)
     with db:
         db.execute("BEGIN IMMEDIATE")
         if last_digest()[0] != seen:
