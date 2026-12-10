@@ -692,6 +692,30 @@ def test_turning_batching_off_releases_pending_batches_at_once(led):
     assert notify_batch.release_immediate(led, off, NOW + 60) == 0
 
 
+def test_turning_batching_off_with_no_batches_returns_before_the_write_lock(monkeypatch):
+    calls = []
+
+    def no_batches(db, after, limit=100):
+        calls.append((after, limit))
+        return []
+
+    class Db:
+        def __enter__(self):
+            raise AssertionError("write lock must not be taken")
+
+        def __exit__(self, *exc):
+            return False
+
+    class Ledger:
+        db = Db()
+
+    monkeypatch.setattr(notify_batch, "_unsealed_batch_page", no_batches)
+    off = {"notify": {**CFG["notify"]}, "signals": dict(CFG["signals"])}
+    telemetry = {}
+    assert notify_batch.release_immediate(Ledger(), off, NOW, telemetry=telemetry) == 0
+    assert calls == [(0, 1)] and telemetry == {"scan_pages": 0}
+
+
 def test_merge_finds_a_legacy_active_batch_beyond_the_first_hundred_rows(led):
     target = raw_batch_event(led, 1, [100])
     raw_batch_event(led, 1, payload_text='{"_patient_batch"')

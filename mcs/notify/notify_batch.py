@@ -260,6 +260,10 @@ def release_immediate(ledger, cfg, now: float, *, telemetry=None) -> int:
     """
     db = ledger.db
     off = settings(cfg) is None
+    if off and not _unsealed_batch_page(db, 0, limit=1):
+        if telemetry is not None:
+            telemetry["scan_pages"] = 0
+        return 0
     released = 0
     scan_pages = 0
     with db:
