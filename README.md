@@ -55,9 +55,25 @@
 
 急ぎの再確認候補は根拠と確認先を示して元のスレッドへ追加します。
 
-<!-- R8-SLOT: 朝の配信 docs/screenshots/slack-gallery/10-morning-brief.png docs/screenshots/lineworks-gallery/03-morning-brief.png / 定期まとめ docs/screenshots/slack-gallery/11-periodic-summary.png / 患者コンテキスト詳細 docs/screenshots/slack-gallery/12-patient-context-detail.png -->
-<!-- R8-SLOT: 検索結果 docs/screenshots/slack-gallery/13-search-results.png / 既読・スタンプ操作 docs/screenshots/slack-gallery/14-stamp-actions.png -->
-<!-- R8-SLOT: ローカル患者ワークスペース docs/screenshots/local-chat/01-patient-workspace.png / 初期設定・診断 docs/screenshots/setup-check.png -->
+![Slackの朝ブリーフ：要対応と新着を朝の1通で読む画面例](docs/screenshots/slack-gallery/10-morning-brief.png)
+
+急ぎでない連絡を朝の1通で確認し、静かな朝は送りません。
+
+![Slackの定期まとめ：臨床区分と未取得を分けた画面例](docs/screenshots/slack-gallery/11-periodic-summary.png)
+
+昼・夕のまとめで、新着と未取得を分けて確認できます。
+
+![Slackの患者コンテキスト詳細：背景・進捗・原資料への導線](docs/screenshots/slack-gallery/12-patient-context-detail.png)
+
+暫定集約の背景、進捗、原資料への戻り方を確認できます。
+
+![Slackの検索結果：患者と語句で絞る画面例](docs/screenshots/slack-gallery/13-search-results.png)
+
+患者と語句で絞り、原資料へ戻れます。
+
+![Slackの既読・スタンプ操作：観測済みと送信を分けた画面例](docs/screenshots/slack-gallery/14-stamp-actions.png)
+
+観測済みスタンプと、送信・取消の操作を区別できます。
 
 ![旧版で届いた初回履歴まとめの画面例](docs/screenshots/slack-gallery/09-initial-history.png)
 
@@ -75,7 +91,9 @@ Discordでも、カードとスレッドで同じ確認・担当・タスク操�
 
 ![LINE WORKSの1:1トーク：タスク入力・確認・確定の画面例](docs/screenshots/lineworks-gallery/02-task-confirm.png)
 
-LINE WORKSでは共有トークルームへ連続投稿し、入力や確認は本人との1:1トークで行います。
+![LINE WORKSの朝ブリーフ画面例](docs/screenshots/lineworks-gallery/03-morning-brief.png)
+
+LINE WORKSでは共有トークルームへ連続投稿し、入力や確認は本人との1:1トークで行います。朝のまとめも同じ連絡先へ届きます。
 
 ### 訪問薬剤管理（開発中）
 
@@ -110,6 +128,14 @@ LINE WORKSでは共有トークルームへ連続投稿し、入力や確認は�
 保存済みの投稿を患者別にたどり、原文で確認できます。
 
 ### 運用確認
+
+![ローカル患者ワークスペース画面例](docs/screenshots/local-chat/01-patient-workspace.png)
+
+ローカル画面で患者ごとの記録と原資料を確認できます。
+
+![初期設定と診断の画面例](docs/screenshots/setup-check.png)
+
+初期設定と診断の状態を確認できます。
 
 ![signals-cliの候補表示](docs/screenshots/signals-cli.png)
 
