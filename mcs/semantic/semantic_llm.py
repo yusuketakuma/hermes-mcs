@@ -179,6 +179,7 @@ _SUMMARY_PROMPT = """あなたは在宅医療チャット記録の要約器で�
 %s
 
 {"claims":[...], "limitations":[...]} のみ出力。
+claims は必ず配列（0件なら []）、limitations は文字列だけの配列（補足なしなら []）にする。
 JSON:"""
 
 _FORMAT_REPAIR_SUFFIX = """
@@ -187,6 +188,23 @@ limitations は文字列だけの配列（補足なしなら []）。object・nu
 claims は根拠候補に対応する主張を重複なくまとめ、必要な事実を省略しない。
 原文と事実候補の内容は変えず、JSONを一度だけ出力して閉じてください。
 JSON:"""
+
+_FORMAT_REPAIR_REASON_PREFIXES = {
+    "json_object_invalid": "\n前回はJSON objectとして読めませんでした。説明文・コードフェンス・途中切れを避け、objectを一度だけ閉じてください。",
+    "claims_not_list": "\n前回はclaimsが配列ではありませんでした。claimsは必ず配列にし、0件なら [] にしてください。",
+    "claim_not_object": "\n前回はclaimsの要素がobjectではありませんでした。各claimは規定のキーを持つobjectにしてください。",
+    "claim_text_invalid": "\n前回はclaimのtextが空または文字列ではありませんでした。各claimのtextは1文字以上の文字列にしてください。",
+    "limitations_not_list": "\n前回はlimitationsが配列ではありませんでした。limitationsは必ず配列にし、補足なしなら [] にしてください。",
+    "limitations_item_object": "\n前回はlimitationsにobjectが入っていました。limitationsの各要素は文字列だけにしてください。",
+    "limitations_item_array": "\n前回はlimitationsに配列が入っていました。limitationsの各要素は文字列だけにしてください。",
+    "limitations_item_number": "\n前回はlimitationsに数値が入っていました。limitationsの各要素は文字列だけにしてください。",
+    "limitations_item_boolean": "\n前回はlimitationsに真偽値が入っていました。limitationsの各要素は文字列だけにしてください。",
+    "limitations_item_null": "\n前回はlimitationsにnullが入っていました。limitationsの各要素は文字列だけにしてください。",
+}
+
+
+def _format_repair_suffix(code=None):
+    return _FORMAT_REPAIR_REASON_PREFIXES.get(code, "") + _FORMAT_REPAIR_SUFFIX
 
 _REPAIR_SUFFIX = """
 前回の出力は監査で不合格でした。修正点:
@@ -321,7 +339,7 @@ def summarize(llm_fn, bundle: dict, target_id: int, facts: list,
                                 ctx, _facts_brief(facts),
                                 _verdicts_brief(verdicts))
     if format_repair:
-        prompt += _FORMAT_REPAIR_SUFFIX
+        prompt += _format_repair_suffix(format_repair if isinstance(format_repair, str) else None)
     elif feedback:
         prompt += _REPAIR_SUFFIX % "\n".join(feedback[:10])
     if deadline is not None and time.monotonic() > deadline:
@@ -331,7 +349,9 @@ def summarize(llm_fn, bundle: dict, target_id: int, facts: list,
     import semantic_transport
     failure_before = semantic_transport.llm_failure_state()
     try:
-        response = llm_fn(prompt)
+        kwargs = {"max_tokens": semantic_transport.LLM_SUMMARY_MAX_TOKENS} \
+            if runtime.accepts_keyword(llm_fn, "max_tokens") else {}
+        response = llm_fn(prompt, **kwargs)
         failure_after = semantic_transport.llm_failure_state()
         if error_out is not None and response is None \
                 and failure_after[0] != failure_before[0]:

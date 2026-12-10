@@ -71,6 +71,24 @@ def test_stale_missing_member_request_is_replaced_locally_once(cloud):
     assert len(rows(led, 'cloud_usage_reserve')) == 1 and not rows(led, 'cloud_usage_result')
 
 
+def test_local_fallback_receives_the_summary_output_cap(cloud):
+    led, cfg, job, calls = cloud
+    _member_targets(led, job)
+    _member_reservation(led, cfg, job, 'synthetic member prompt', age=STALE_AGE)
+    seen = []
+
+    def fallback(prompt, timeout=None, max_tokens=None):
+        seen.append(max_tokens)
+        return '{"facts": []}'
+
+    with transport.inference_targets('synthetic-gen'):
+        with transport.backlog_inference(led, cfg, job, time.monotonic() + 120, lambda: True, direct,
+                                         local_fallback=fallback) as chat:
+            transport.set_inference_target(2)
+            assert chat('synthetic member prompt', max_tokens=transport.LLM_SUMMARY_MAX_TOKENS) == '{"facts": []}'
+    assert seen == [transport.LLM_SUMMARY_MAX_TOKENS] and not calls
+
+
 def test_missing_key_replaces_settled_member_request_locally(cloud, monkeypatch):
     """LP4 reproduction inverted: an owned member no longer waits forever after key removal."""
     led, cfg, job, calls = cloud
