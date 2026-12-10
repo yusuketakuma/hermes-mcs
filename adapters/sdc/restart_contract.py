@@ -9,7 +9,11 @@ from __future__ import annotations
 import hashlib
 import re
 
-from adapters.sdc.support_contract import MAX_SAFE_INTEGER, PURPOSE_CODES, canonical, parse_canonical
+from .contract_primitives import hex_lower, integer as _integer
+from .contract_primitives import exact_fields
+from .contract_primitives import check
+from .contract_primitives import scoped_identity
+from adapters.sdc.support_contract import PURPOSE_CODES, canonical, parse_canonical
 
 RESTART_PURPOSES = ('restart-operation', 'restart-execution-grant', 'restart-consent-preview')
 EXPECTED_FIELDS = ('audience', 'tenant', 'installation', 'device_id', 'environment', 'case_id',
@@ -69,8 +73,7 @@ _ZERO = '0' * 64
 
 
 def _check(ok, code='SUPPORT_INVALID_RESTART_CONTRACT'):
-    if not ok:
-        raise ValueError(code)
+    check(ok, ValueError, code)
 
 
 def _conflict(ok):
@@ -81,16 +84,12 @@ def _match(value, pattern):
     return type(value) is str and re.fullmatch(pattern, value) is not None
 
 
-def _integer(value):
-    return type(value) is int and 0 <= value <= MAX_SAFE_INTEGER
-
-
 def _positive(value):
     return _integer(value) and value > 0
 
 
 def _hex(value):
-    return _match(value, r'[0-9a-f]{64}')
+    return hex_lower(value)
 
 
 def _input(value, limit=8192):
@@ -103,7 +102,7 @@ def _input(value, limit=8192):
 
 
 def _fields(v, names):
-    _check(type(v) is dict and set(v) == {'schema_version', *names})
+    _check(exact_fields(v, {'schema_version', *names}))
 
 
 def _record(value, names, schema, limit=8192):
@@ -123,11 +122,7 @@ def _bind(a, b, keys):
 
 
 def _scope(v, case=True):
-    for key in ('tenant', 'installation'):
-        _check(_match(v[key], r'[a-z0-9][a-z0-9_-]{0,63}'))
-    _check(_match(v['device_id'], _UUID) and _match(v['environment'], r'[a-z0-9_-]{1,32}'))
-    if case:
-        _check(_match(v['case_id'], _UUID))
+    _check(scoped_identity(v, case=case))
 
 
 def _params(v):

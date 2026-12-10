@@ -12,6 +12,7 @@ import copy
 import hashlib
 import json
 
+from .contract_primitives import check
 from . import release_auto_contract as contract
 
 SCHEMA = 'mcs.release-owner.v3'
@@ -40,8 +41,7 @@ class OwnerStateError(ValueError):
 
 
 def _check(ok, code='INVALID'):
-    if not ok:
-        raise OwnerStateError(code)
+    check(ok, OwnerStateError, code)
 
 
 def _dumps(value):

@@ -5,6 +5,7 @@ import json
 import re
 import uuid
 
+from .contract_primitives import check, exact_fields, integer
 from .diagnostic_contract import COMPONENTS, LIMITS, validate_diagnostic, validate_diagnostic_shape
 from .protocol import DIAGNOSTIC_EVENTS_REPORT as REPORT, DIAGNOSTIC_EVENTS_STATUS as STATUS
 from .support_contract import MAX_SAFE_INTEGER, canonical
@@ -36,16 +37,15 @@ class DiagnosticStateError(ValueError):
 
 
 def _check(ok, code='STATE_INVALID'):
-    if not ok:
-        raise DiagnosticStateError(code)
+    check(ok, DiagnosticStateError, code)
 
 
 def _fields(value, names):
-    _check(type(value) is dict and set(value) == set(names.split()))
+    _check(exact_fields(value, names))
 
 
 def _integer(value, low=0, high=MAX_SAFE_INTEGER):
-    _check(type(value) is int and low <= value <= min(high, MAX_SAFE_INTEGER))
+    _check(integer(value, low, min(high, MAX_SAFE_INTEGER)))
 
 
 def _match(value, pattern):

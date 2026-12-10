@@ -1,10 +1,10 @@
 """既存tickの残期限で診断を1通信だけ進め、未知の送信を先に照合します。"""
 import math
-import hashlib
 import re
 import secrets
 import time
 
+from .contract_primitives import sha256_canonical
 from . import diagnostic_state as local
 from . import provision
 from .connector import Connector
@@ -27,7 +27,7 @@ def _require(ok):
 
 
 def _hash(value):
-    return hashlib.sha256(canonical(value, max_bytes=16384).encode('ascii')).hexdigest()
+    return sha256_canonical(value, 16384, canonical)
 
 
 def managed_binding(store, *, now_ms):

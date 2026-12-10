@@ -7,6 +7,7 @@ import json
 import os
 import threading
 
+from .contract_primitives import copy_json as _copy, exact_fields, check
 from . import release_contract as contract
 from . import release_apply_contract as apply_contract
 from .storage import MAX_FILE
@@ -26,16 +27,11 @@ class ReleaseStateError(ValueError):
 
 
 def _check(ok, code='INVALID'):
-    if not ok:
-        raise ReleaseStateError(code)
+    check(ok, ReleaseStateError, code)
 
 
 def _fields(value, names):
-    _check(type(value) is dict and set(value) == set(names))
-
-
-def _copy(value):
-    return json.loads(json.dumps(value, ensure_ascii=True, separators=(',', ':'), allow_nan=False))
+    _check(exact_fields(value, names))
 
 
 def _spent(value):

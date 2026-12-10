@@ -7,10 +7,12 @@ import re
 import secrets
 import uuid
 
+from .contract_primitives import check, copy_json as _copy, hex_lower as _hex, integer
+from .state_io import read_root_state, write_root_state
 from . import restart_contract as contract
 from .restart_control import ACCEPT, validate_response
 from .storage import RESTART_STATE_MAX_BYTES
-from .support_contract import MAX_SAFE_INTEGER, canonical, parse_canonical
+from .support_contract import canonical, parse_canonical
 
 NAME = 'restart-state.json'
 SCHEMA = 'sdc.support.restart-local-state.v1'
@@ -29,20 +31,11 @@ class RestartStateError(ValueError):
 
 
 def _check(ok, code='INVALID'):
-    if not ok:
-        raise RestartStateError(code)
+    check(ok, RestartStateError, code)
 
 
 def _integer(value):
-    return type(value) is int and 0 <= value <= MAX_SAFE_INTEGER
-
-
-def _hex(value, length=64):
-    return type(value) is str and re.fullmatch('[0-9a-f]{' + str(length) + '}', value) is not None
-
-
-def _copy(value):
-    return json.loads(json.dumps(value, ensure_ascii=True, separators=(',', ':'), allow_nan=False))
+    return integer(value)
 
 
 def _bounded(value):
@@ -135,17 +128,7 @@ def _validated(state):
 
 
 def _read(store):
-    try:
-        root = store.root_fingerprint()
-        state = store.read(NAME)
-        _check(state is not None, 'MISSING')
-        state = _validated(state)
-        _check(state['root_fingerprint'] == root, 'CONFLICT')
-        return state
-    except (RestartStateError, TimeoutError):
-        raise
-    except (OSError, ValueError, TypeError):
-        raise RestartStateError() from None
+    return read_root_state(store, NAME, _validated, RestartStateError, pass_timeout=True)
 
 
 def _certain(store):
@@ -154,17 +137,7 @@ def _certain(store):
 
 def _write(store, state):
     _certain(store)
-    state = _validated(state)
-    try:
-        _check(store.root_fingerprint() == state['root_fingerprint'], 'CONFLICT')
-        store.write(NAME, state)
-        _check(store.root_fingerprint() == state['root_fingerprint'], 'CONFLICT')
-    except BaseException as error:
-        # A failed replace/directory fsync cannot be treated as a safe retry admission.
-        store._restart_state_uncertain = True
-        if isinstance(error, TimeoutError) or not isinstance(error, Exception):
-            raise
-        raise RestartStateError('UNCERTAIN') from None
+    write_root_state(store, NAME, state, _validated, RestartStateError, '_restart_state_uncertain')
 
 
 def _view(store, state, now_ms):

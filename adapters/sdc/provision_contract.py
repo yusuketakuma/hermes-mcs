@@ -1,11 +1,13 @@
 """固定provision値と局所的な整合性を検証する（配布元の真正性・適用許可は別）。"""
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 import re
 
+from .contract_primitives import sha256_canonical
+from .contract_primitives import check
+from .contract_primitives import exact_fields, integer
 from .support_contract import MAX_SAFE_INTEGER, canonical, parse_canonical
 
 MAX_BODY = 16384
@@ -79,8 +81,7 @@ class ProvisionError(ValueError):
 
 
 def _check(condition):
-    if not condition:
-        raise ProvisionError()
+    check(condition, ProvisionError)
 
 
 def _match(value, pattern):
@@ -88,11 +89,11 @@ def _match(value, pattern):
 
 
 def _integer(value, minimum=0, maximum=MAX_SAFE_INTEGER):
-    _check(type(value) is int and minimum <= value <= maximum)
+    _check(integer(value, minimum, maximum))
 
 
 def _fields(value, fields):
-    _check(type(value) is dict and set(value) == set(fields))
+    _check(exact_fields(value, fields))
 
 
 def _members(value, fields, now):
@@ -223,7 +224,7 @@ def _request(definition, value, now):
 
 
 def _hash(value):
-    return hashlib.sha256(canonical(value, max_bytes=MAX_BODY).encode('ascii')).hexdigest()
+    return sha256_canonical(value, MAX_BODY, canonical)
 
 
 def _result(definition, value, now):
