@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="1100" viewBox="0 0 1100 1100" font-family="Noto Sans CJK JP,Hiragino Sans,Yu Gothic,Droid Sans Fallback,sans-serif">
+<title>朝の1通に、要対応と新着をまとめる。 — 架空のLINE WORKS表示例</title>
+<desc>独自アダプターの連続投稿と本人との1:1入力・確認に基づく説明図。実画面のキャプチャではなく、実患者・実投稿・匿名化データは使用していません。</desc>
+<rect x="0" y="0" width="1100" height="1100" rx="0" fill="#f6f4ef"/>
+<text x="28" y="34" font-size="14" fill="#087f5b" font-weight="bold">HERMES-MCS  /  LINE WORKS  /  03</text>
+<text x="28" y="78" font-size="31" fill="#202124" font-weight="bold">朝の1通に、要対応と新着をまとめる。</text>
+<text x="28" y="112" font-size="17" fill="#66716f">日次サマリーと定期まとめを朝ブリーフへ集約。静かな朝は送りません。</text>
+<text x="28" y="1000" font-size="19" fill="#087f5b" font-weight="bold">抽出は候補。原文を確認し、人が判断・確定します。</text>
+<text x="28" y="1038" font-size="16" fill="#66716f">架空の名前・投稿を使った説明図 / 実画面のキャプチャではありません</text>
+<text x="28" y="1070" font-size="15" fill="#66716f">実データ不使用 / 画像内のボタンは操作できません</text>
+<rect x="24" y="146" width="508" height="804" rx="12" fill="#edf3f5" stroke="#d1dce1"/>
+<rect x="24" y="146" width="508" height="78" rx="12" fill="#fff"/>
+<text x="44" y="177" font-size="21" fill="#202124" font-weight="bold">① まとめ配信トークルーム</text>
+<text x="44" y="206" font-size="15" fill="#66716f">8時の朝ブリーフ / 架空の例</text>
+<path d="M24 225 L532 225" stroke="#d1dce1" fill="none"/>
+<rect x="568" y="146" width="508" height="804" rx="12" fill="#edf3f5" stroke="#d1dce1"/>
+<rect x="568" y="146" width="508" height="78" rx="12" fill="#fff"/>
+<text x="588" y="177" font-size="21" fill="#202124" font-weight="bold">② 読み方</text>
+<text x="588" y="206" font-size="15" fill="#66716f">要対応と臨床区分を分けて確認</text>
+<path d="M568 225 L1076 225" stroke="#d1dce1" fill="none"/>
+<rect x="44" y="245" width="30" height="30" rx="8" fill="#087f5b"/>
+<text x="51" y="267" font-size="18" fill="#fff" font-weight="bold">M</text>
+<text x="86" y="266" font-size="16" fill="#66716f" font-weight="bold">MCS Bot</text>
+<rect x="66" y="286" width="422" height="307.9999999999999" rx="9" fill="#fff" stroke="#d5e1e5"/>
+<text x="82" y="316" font-size="19" fill="#202124" font-weight="bold">🗒 MCS 朝のまとめ　12/10（木）08:00</text>
+<text x="82" y="346.4" font-size="14" fill="#66716f">要対応 5件　｜　新着 5件　｜　🧑‍⚕️ 看護 2　💊 薬局 </text>
+<text x="82" y="368.79999999999995" font-size="14" fill="#66716f">2</text>
+<text x="82" y="391.19999999999993" font-size="15" fill="#202124" font-weight="bold">📅 山田 花子 10:00訪問</text>
+<text x="82" y="415.19999999999993" font-size="15" fill="#202124">本日期限タスク・直近新着</text>
+<text x="82" y="439.19999999999993" font-size="15" fill="#202124" font-weight="bold">⚠ サンプル 太郎 要対応</text>
+<text x="82" y="463.19999999999993" font-size="15" fill="#202124">期限切れタスク・自分宛返信記録なし</text>
+<text x="82" y="487.19999999999993" font-size="15" fill="#202124" font-weight="bold">🧑‍⚕️ 山田 花子 07:52</text>
+<text x="82" y="511.19999999999993" font-size="15" fill="#202124">残薬確認の依頼</text>
+<text x="82" y="535.1999999999999" font-size="15" fill="#202124" font-weight="bold">💊 テスト さくら 07:41</text>
+<text x="82" y="559.1999999999999" font-size="15" fill="#202124">服薬カレンダー確認</text>
+<text x="82" y="583.1999999999999" font-size="13" fill="#66716f">※ 添付のみ 1件（中身は未読） ／ 08:00以降は次回（12:15）</text>
+<text x="44" y="627.9999999999999" font-size="16" fill="#087f5b" font-weight="bold">朝ブリーフがない日</text>
+<text x="44" y="661.9999999999999" font-size="16" fill="#202124">要対応も新着もない静かな朝は送信しません。送った1通の中で、</text>
+<text x="44" y="687.5999999999999" font-size="16" fill="#202124">訪問・期限切れ・自分宛と、看護・薬局などの新着を分けて示し</text>
+<text x="44" y="713.1999999999999" font-size="16" fill="#202124">ます。</text>
+<rect x="588" y="292" width="444" height="112" rx="9" fill="#fff" stroke="#d5e1e5"/>
+<text x="606" y="328" font-size="18" fill="#202124" font-weight="bold">⚠ 要対応を先に</text>
+<text x="640" y="360" font-size="15" fill="#66716f">訪問・期限切れ・緊急・自分宛</text>
+<rect x="588" y="422" width="444" height="112" rx="9" fill="#fff" stroke="#d5e1e5"/>
+<text x="606" y="458" font-size="18" fill="#202124" font-weight="bold">🗒 新着は区分ごと</text>
+<text x="640" y="490" font-size="15" fill="#66716f">看護・薬局・受診など</text>
+<rect x="588" y="552" width="444" height="112" rx="9" fill="#fff" stroke="#d5e1e5"/>
+<text x="606" y="588" font-size="18" fill="#202124" font-weight="bold">※ 読めないものは残す</text>
+<text x="640" y="620" font-size="15" fill="#66716f">添付のみ・本文未取得を件数で表示</text>
+<text x="588" y="698" font-size="15" fill="#66716f">患者名・投稿・時刻はすべて架空です。実際の行はまとめ配信の</text>
+<text x="588" y="722.0" font-size="15" fill="#66716f">保存文をLINE WORKSのFlexメッセージへ描き分けます。</text>
+</svg>
