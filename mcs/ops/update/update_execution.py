@@ -203,19 +203,15 @@ def _live_ledger_compatible(path: str) -> bool:
         return False
 
 
-def _ledger_write_open_error() -> list[str]:
-    """Write-mode open of the live ledger — update-time proof the updater can write."""
+def _postcheck(state: dict, expect_sha: str) -> list[str]:
+    """Positive verification — 'no new error' alone is never success."""
     try:
         db = ledger.Ledger(LEDGER)
         db.db.close()
+        write_err = []
     except Exception:
-        return ["ledger_open_failed"]
-    return []
-
-
-def _postcheck(state: dict, expect_sha: str) -> list[str]:
-    """Positive verification — 'no new error' alone is never success."""
-    return _postcheck_core(state, expect_sha, _ledger_write_open_error())
+        write_err = ["ledger_open_failed"]
+    return _postcheck_core(state, expect_sha, write_err)
 
 
 def _postcheck_core(state: dict, expect_sha: str, ledger_open_errors: list | None) -> list[str]:
