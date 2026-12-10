@@ -1,0 +1,29 @@
+{
+  "category": "fixed",
+  "title": "薬剤別名の復旧要エラーと実行排他の喪失を正しく記録するように修正",
+  "summary": "薬剤別名の切替で復旧が必要な失敗が、定期処理全体を止める未処理の例外にならず、復旧が必要なエラーとして記録されるようになりました。実行排他が更新以外の理由で失われた実行は、次の実行で「原因不明の異常終了」ではなく run_lock_lost として記録されます。添付OCRの段ごとの失敗に例外の種類を残し、状態ファイルの形は変わりません。",
+  "upgrade": "追加操作は不要です。実行排他を失った実行の中断理由が、従来の「原因不明」から run_lock_lost（実行排他の喪失による中断）へ変わります。これは意図した要件の変更で、tests/ingest/test_run_check_lifecycle.py の期待値も同じ理由へ更新しています。触ったファイルは意味解析の候補指紋の対象モジュールに含まれないため、fact_source=shadow/canonical の環境でも再承認・再確認は不要です。",
+  "details": [
+    "薬剤別名の切替で設定の検証や復旧用の書き戻しができなかった失敗は、AliasRecoveryRequired として伝播し、定期処理のコマンド実行は drug_alias_recovery_required を記録して止めます。commit 結果が不明な場合と同じく、トランザクションが残るときは伝播を保ちます。",
+    "復旧用の書き戻し自体に失敗した場合は設定の状態が確定できないため、従来の個別エラー（alias_switch_failed）ではなく復旧が必要なエラーに変わります。復旧用の控え（journal）は残り、既存の rollback コマンドで復旧できます。",
+    "実行排他が失われた実行のうち、更新処理が絡まない場合は証拠ファイルにだけ run_lock_lost を記録し、データベースには書きません。次の実行が中断理由を分類するとき、更新による中断の直後・終了記録の確認の前に読みます。古い形式の証拠ファイル（キーが無いもの）はこれまでどおり読めます。",
+    "添付OCRの段（local/ocr）で例外が起きたとき、例外の種類名だけを result の stage_error_types に残します。状態ファイルの読み手が未知のキーを拒むため、状態ファイルにはこのキーを書きません。",
+    "合成テストは tests/medications/test_drug_alias.py、tests/medications/test_drug_alias_recovery_status.py、tests/ingest/test_run_interrupt.py、tests/ingest/test_run_check_lifecycle.py、tests/ops/test_mcs_ocr_entry.py、tests/ops/test_ocr_independent_drain.py に残しています。"
+  ],
+  "refs": [
+    "mcs/medications/drug_alias.py",
+    "mcs/ops/commands/mcs_requests.py",
+    "mcs/ingest/command_drain.py",
+    "mcs/ingest/run_interrupt.py",
+    "mcs/ingest/run_check.py",
+    "mcs/core/runtime/health_policy.py",
+    "mcs/ingest/health_alert_text.py",
+    "mcs/ops/mcs_ocr.py",
+    "tests/medications/test_drug_alias.py",
+    "tests/medications/test_drug_alias_recovery_status.py",
+    "tests/ingest/test_run_interrupt.py",
+    "tests/ingest/test_run_check_lifecycle.py",
+    "tests/ops/test_mcs_ocr_entry.py",
+    "tests/ops/test_ocr_independent_drain.py"
+  ]
+}

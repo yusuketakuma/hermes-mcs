@@ -1251,6 +1251,8 @@ def _main() -> int:
         if not e.held and e.updated and evidence is not None:
             # only this process's private evidence file, never the DB
             evidence.mark_update_preempted()
+        if not e.held and not e.updated and evidence is not None:
+            evidence.mark_lock_lost()
         if _report_open_transaction(ledger, result):
             return 1
         # The lock could not be safely retaken after LLM transport. Held:
