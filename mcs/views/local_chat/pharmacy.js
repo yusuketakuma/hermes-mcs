@@ -111,18 +111,37 @@ const COOP_STATUS = {preparing: "準備中", active: "利用中", suspended: "�
 const COOP_CASE_STATUS = {requested: "依頼中", accepted: "引受け", declined: "辞退", reported: "報告済", settled: "精算済", cancelled: "取消"};
 const COOP_SETTLEMENT_STATUS = {unconfirmed: "未確認", confirmed: "確認済", invoiced: "請求済", paid: "支払済"};
 const COOP_URGENCY = {unknown: "不明", low: "低", medium: "中", high: "高"};
+const COOP_TRISTATE = {unknown: "不明", yes: "あり", no: "なし"};
+const COOP_INSURANCE = {unknown: "不明", medical: "医療保険", care: "介護保険"};
+const COOP_SERVICE_CATEGORY = {unknown: "未確認", regular_medical_1: "定期・医療1", regular_medical_2: "定期・医療2〜9人", regular_medical_3: "定期・医療その他",
+  regular_care_1: "定期・介護1", regular_care_2: "定期・介護2〜9人", regular_care_3: "定期・介護その他",
+  emergency_1: "緊急1", emergency_2: "緊急2", nonbillable: "算定できない"};
+const COOP_TIME_BAND = {unknown: "未確認", none: "加算なし・日中", night: "夜間", holiday: "休日", midnight: "深夜"};
+const COOP_CALLER = {unknown: "不明", patient: "本人", family: "家族", nursing: "訪問看護", doctor: "医師", other: "その他"};
+const COOP_CONTACT_RESPONSE = {unknown: "不明", advice: "助言のみ", doctor_guidance: "主治医へ連絡するよう案内", substitute_visit: "代行訪問を実施", other: "その他"};
+const COOP_INCIDENT_KIND = {near_miss: "ヒヤリハット", accident: "事故", complaint: "苦情", privacy: "個人情報の誤送信・漏洩"};
+const COOP_INCIDENT_SCENE = {other: "その他", request: "依頼・受付", visit: "訪問・指導", dispensing: "調剤・交付", mcs: "MCS共有", billing: "報告・請求"};
+const COOP_INCIDENT_IMPACT = {unknown: "不明", none: "なし", minor: "軽微", treatment_required: "治療を要した"};
+const COOP_EXPLANATION = {unnecessary: "不要", done: "済", pending: "未"};
+const COOP_REPORT_STATE = {draft: "下書き", reported: "報告済"};
 const COOP_ENROLLMENT_FORM = [
   ["status", "制度の利用状態", "select", COOP_STATUS], ["contracted", "患者との契約", "checkbox", false], ["contracted_on", "契約日", "date"],
   ["patient_explained", "患者・家族への説明と事前同意", "checkbox", false],
   ["professions_explained", "関係職種への説明", "checkbox", false],
-  ["initial_document_delivered", "初回交付文書を交付", "checkbox", false],
+  ["professions_explained_detail", "説明した職種"],
+  ["initial_document_delivered", "初回交付文書を交付", "checkbox", false], ["initial_document_delivered_on", "初回交付日", "date"],
+  ["ended_on", "連携終了日", "date"], ["end_reason", "終了理由"],
   ["backup_pharmacy_name", "協力薬局"], ["note", "メモ", "textarea"]];
 const COOP_CASE_FORM = [
   ["status", "状態", "select", COOP_CASE_STATUS], ["requested_at", "依頼日時"], ["needed_by", "希望日時"],
   ["reason", "依頼理由", "textarea"], ["request_details", "依頼内容", "textarea"],
   ["visitor_name", "訪問者"], ["planned_visit_at", "訪問予定・実施日時"], ["reported_at", "報告日時"],
   ["report_summary", "報告要約", "textarea"], ["urgency", "緊急性", "select", COOP_URGENCY],
-  ["settlement_month", "精算月", "month"], ["base_amount", "10割相当額（円）", "number"],
+  ["settlement_month", "精算月", "month"],
+  ["service_category", "算定区分", "select", COOP_SERVICE_CATEGORY], ["time_band", "時間帯", "select", COOP_TIME_BAND],
+  ["physician_requested", "主治医の求め", "select", COOP_TRISTATE], ["physician_name", "求めのあった医師"],
+  ["physician_requested_at", "連絡時刻"], ["nonbillable_reason", "算定できない理由"],
+  ["base_amount", "10割相当額（円）", "number"],
   ["transport_amount", "交通費（円）", "number"], ["rate_percent", "精算率（%）", "number"],
   ["settlement_status", "精算状態", "select", COOP_SETTLEMENT_STATUS], ["note", "メモ", "textarea"]];
 function coopCaseValues(values) {
@@ -130,13 +149,35 @@ function coopCaseValues(values) {
     if (values[key] === "") values[key] = key === "base_amount" ? null : key === "transport_amount" ? 0 : 150;
     else values[key] = Number(values[key]);
   }
+  values.physician_requested = values.physician_requested === "yes" ? 1 : values.physician_requested === "no" ? 0 : null;
   return values;
 }
 function coopCaseForm(patientId, record, onSaved) {
   const shaped = record ? {...record,
+    physician_requested: record.physician_requested == null ? "unknown" : record.physician_requested ? "yes" : "no",
     base_amount: record.base_amount ?? "", transport_amount: record.transport_amount ?? 0, rate_percent: record.rate_percent ?? 150} : null;
-  return recordForm("pharmacy/cooperation/case", COOP_CASE_FORM, shaped, onSaved,
+  const form = recordForm("pharmacy/cooperation/case", COOP_CASE_FORM, shaped, onSaved,
     {fixed: {patient_id: patientId}, idField: "case_id", transform: coopCaseValues});
+  const category = form.querySelector('[name="service_category"]'), band = form.querySelector('[name="time_band"]'),
+        base = form.querySelector('[name="base_amount"]'), hint = el("p", null, "hc-note"),
+        apply = el("button", "提案額を入れる", "text-button");
+  apply.type = "button"; apply.hidden = true;
+  let suggested = null;
+  const refreshSuggestion = async () => {
+    suggested = null; apply.hidden = true;
+    if (!category.value || category.value === "unknown") {hint.textContent = "算定区分を選ぶと点数表の提案額を表示します。最終額は人が確認します。"; return;}
+    const data = await api("hc/pharmacy/cooperation/amount-suggestion", {category: category.value, time_band: band.value}).catch(() => null);
+    if (!form.isConnected) return;
+    if (!data || data.amount == null) {hint.textContent = "この区分は提案額を自動計算できません。"; return;}
+    suggested = data.amount;
+    hint.textContent = `点数表の提案額は ${suggested.toLocaleString()}円です。精算条件は未確定のため、入力前に確認してください。`;
+    apply.hidden = false;
+  };
+  apply.onclick = () => {if (suggested != null) base.value = String(suggested);};
+  category.addEventListener("change", refreshSuggestion); band.addEventListener("change", refreshSuggestion);
+  form.append(hint, apply);
+  refreshSuggestion();
+  return form;
 }
 function coopEnrollmentForm(patientId, record, onSaved) {
   const form = el("form", null, "hc-form"), message = el("p", null, "state-note");
@@ -157,6 +198,68 @@ function coopEnrollmentForm(patientId, record, onSaved) {
     }
   };
   return form;
+}
+const COOP_PROFILE_FORM = [
+  ["management_no", "管理番号"], ["shared_address", "共有された住所"], ["shared_contact", "共有された連絡先"], ["emergency_contact", "緊急連絡先"],
+  ["insurance_type", "保険区分", "select", COOP_INSURANCE], ["care_level", "要介護度"],
+  ["primary_doctor_name", "主治医"], ["primary_doctor_institution", "医療機関"], ["primary_doctor_after_hours", "主治医の夜間・休日連絡方法", "textarea"],
+  ["nursing_contact", "訪問看護"], ["caremanager_contact", "ケアマネジャー"], ["other_professions_contact", "その他関係職種"],
+  ["visit_frequency", "訪問頻度"], ["plan_summary", "薬学的管理指導計画", "textarea"], ["medication_history_summary", "薬剤服用歴の要点", "textarea"],
+  ["medication_management_note", "服薬管理の注意", "textarea"], ["allergy_side_effect", "アレルギー・副作用歴", "textarea"],
+  ["interaction_note", "注意すべき相互作用", "textarea"],
+  ["terminal_cancer_or_injectable_narcotics", "末期悪性腫瘍・注射麻薬", "select", COOP_TRISTATE],
+  ["medical_narcotics", "医療用麻薬", "select", COOP_TRISTATE], ["narcotics_note", "麻薬の注意点"],
+  ["pca", "PCAポンプ等", "select", COOP_TRISTATE], ["sterile", "無菌調剤", "select", COOP_TRISTATE],
+  ["visit_caution", "訪問時の注意", "textarea"], ["distance_within_16km", "患家まで16km以内", "select", COOP_TRISTATE]];
+function coopTriStateShape(record) {
+  if (!record) return null;
+  const shaped = {...record};
+  for (const key of ["terminal_cancer_or_injectable_narcotics", "medical_narcotics", "pca", "sterile", "distance_within_16km"])
+    shaped[key] = record[key] == null ? "unknown" : record[key] ? "yes" : "no";
+  return shaped;
+}
+function coopProfileValues(values) {
+  for (const key of ["terminal_cancer_or_injectable_narcotics", "medical_narcotics", "pca", "sterile", "distance_within_16km"])
+    values[key] = values[key] === "yes" ? 1 : values[key] === "no" ? 0 : null;
+  return values;
+}
+function coopProfileForm(patientId, record, onSaved) {
+  const shaped = coopTriStateShape(record);
+  const form = el("form", null, "hc-form"), message = el("p", null, "state-note");
+  for (const item of COOP_PROFILE_FORM) form.append(field(item, shaped?.[item[0]], "cooperation-profile"));
+  const save = el("button", record ? "保存" : "患者情報を登録", "button button-primary");
+  form.append(save, message);
+  form.onsubmit = async event => {
+    event.preventDefault(); save.disabled = true; message.textContent = "";
+    try {
+      const values = coopProfileValues(formValues(form, COOP_PROFILE_FORM));
+      values.patient_id = patientId;
+      await hcPost("pharmacy/cooperation/profile.save", {values, expected_version: record?.version ?? null});
+      await afterSave(save, message, onSaved);
+    } catch (error) {
+      saveFailed(error, save, message, !record);
+      for (const name of error.fields || []) form.querySelector(`[name="${name}"]`)?.closest(".hc-field")?.classList.add("invalid");
+    }
+  };
+  return form;
+}
+const COOP_CONTACT_FORM = [
+  ["received_at", "受付日時"], ["receiver_name", "受けた者"], ["caller_kind", "連絡してきた方", "select", COOP_CALLER],
+  ["caller_detail", "連絡者の詳細"], ["subject", "用件", "textarea"], ["core_contact_result", "基幹薬局への連絡結果", "textarea"],
+  ["response_kind", "当薬局の対応", "select", COOP_CONTACT_RESPONSE], ["response_detail", "対応の詳細", "textarea"], ["note", "メモ", "textarea"]];
+function coopContactForm(patientId, record, onSaved) {
+  return recordForm("pharmacy/cooperation/contact", COOP_CONTACT_FORM, record, onSaved,
+    {fixed: {patient_id: patientId}, idField: "contact_id"});
+}
+const COOP_INCIDENT_FORM = [
+  ["incident_kind", "種別", "select", COOP_INCIDENT_KIND], ["occurred_at", "発生日時"], ["scene", "発生した場面", "select", COOP_INCIDENT_SCENE],
+  ["summary", "内容（事実のみ）", "textarea"], ["patient_impact", "患者への影響", "select", COOP_INCIDENT_IMPACT],
+  ["response", "行った対応", "textarea"], ["explanation_state", "主治医・家族への説明", "select", COOP_EXPLANATION],
+  ["cause", "原因と考えられること", "textarea"], ["prevention", "再発防止策", "textarea"],
+  ["report_state", "報告状態", "select", COOP_REPORT_STATE]];
+function coopIncidentForm(patientId, record, onSaved) {
+  return recordForm("pharmacy/cooperation/incident", COOP_INCIDENT_FORM, record, onSaved,
+    {fixed: {patient_id: patientId}, idField: "incident_id"});
 }
 async function copyCoopTemplate(button, params) {
   button.disabled = true;
@@ -207,7 +310,7 @@ function coopCaseSummary(row) {
           clipped(row.reason || row.request_details), amount];
 }
 const COOP_EVENT_KIND = {plan_share: "計画共有", request: "依頼", availability: "可否回答", report: "訪問報告",
-  plan_change: "変更共有", urgent: "急変連絡", settlement_confirmation: "精算確認"};
+  plan_change: "変更共有", urgent: "急変連絡", settlement_confirmation: "精算確認", direct_contact: "直接連絡", termination: "連携終了"};
 function coopEventList(caseId, holder) {
   api("hc/pharmacy/cooperation/case", {id: caseId}).then(data => {
     if (!holder.isConnected) return;
@@ -239,12 +342,15 @@ function coopCaseEditor(patientId, row, reload) {
 }
 function coopPatientSection(patientId, current) {
   return registerSection("在宅協力薬局", async (box, reload) => {
-    const [enrollmentAnswer, caseAnswer, eventAnswer] = await Promise.all([
+    const [enrollmentAnswer, caseAnswer, eventAnswer, profileAnswer, contactAnswer, incidentAnswer] = await Promise.all([
       api("hc/pharmacy/cooperation/enrollment", {patient: patientId}).catch(() => null),
       api("hc/pharmacy/cooperation/cases", {patient: patientId}).catch(() => null),
-      api("hc/pharmacy/cooperation/events", {patient: patientId}).catch(() => null)]);
+      api("hc/pharmacy/cooperation/events", {patient: patientId}).catch(() => null),
+      api("hc/pharmacy/cooperation/profile", {patient: patientId}).catch(() => null),
+      api("hc/pharmacy/cooperation/contacts", {patient: patientId}).catch(() => null),
+      api("hc/pharmacy/cooperation/incidents", {patient: patientId}).catch(() => null)]);
     if (!current()) return;
-    if (!enrollmentAnswer || !caseAnswer || !eventAnswer) {box.replaceChildren(el("p", "在宅協力薬局の記録を読み込めませんでした。", "state-note")); return;}
+    if (!enrollmentAnswer || !caseAnswer || !eventAnswer || !profileAnswer || !contactAnswer || !incidentAnswer) {box.replaceChildren(el("p", "在宅協力薬局の記録を読み込めませんでした。", "state-note")); return;}
     const enrollment = enrollmentAnswer.record, nodes = [];
     const summary = el("div", null, "hc-inline");
     if (enrollment) {
@@ -264,11 +370,72 @@ function coopPatientSection(patientId, current) {
     const tools = el("div", null, "hc-inline");
     tools.append(coopTemplateButton("計画共有文を写す", {kind: "plan_share", patient: patientId}),
                  coopTemplateButton("変更共有文を写す", {kind: "plan_change", patient: patientId}),
-                 coopTemplateButton("急変連絡文を写す", {kind: "urgent", patient: patientId}));
+                 coopTemplateButton("急変連絡文を写す", {kind: "urgent", patient: patientId}),
+                 coopTemplateButton("連携終了文を写す", {kind: "termination", patient: patientId}));
     nodes.push(tools);
+    const profile = profileAnswer.record;
+    const profileLine = el("div", null, "hc-inline");
+    profileLine.append(el("strong", "患者情報"),
+      el("span", profile?.management_no ? `管理番号 ${profile.management_no}` : "管理番号 未登録", profile?.management_no ? "hc-quiet" : "visit-caution"));
+    if (profileAnswer.missing?.length) profileLine.append(el("span", `不足: ${profileAnswer.missing.join("・")}`, "visit-caution"));
+    else profileLine.append(el("span", "共有に必要な項目はそろっています", "hc-quiet"));
+    nodes.push(profileLine);
+    if (profile) nodes.push(el("p", [
+      profile.insurance_type === "medical" ? "医療保険" : profile.insurance_type === "care" ? "介護保険" : "保険区分不明",
+      profile.primary_doctor_name ? `主治医 ${profile.primary_doctor_name}` : null,
+      profile.visit_frequency ? `訪問 ${profile.visit_frequency}` : null,
+      profile.terminal_cancer_or_injectable_narcotics ? "末期悪性腫瘍・注射麻薬あり" : null,
+      profile.medical_narcotics ? "医療用麻薬あり" : null].filter(Boolean).join("・"), "hc-note"));
+    const profileEdit = el("button", profile ? "患者情報を編集" : "患者情報を登録", "text-button"); profileEdit.type = "button";
+    const profileHolder = el("div"); profileHolder.hidden = true;
+    profileEdit.onclick = () => {
+      profileHolder.hidden = !profileHolder.hidden;
+      if (!profileHolder.hidden && !profileHolder.firstChild) profileHolder.append(coopProfileForm(patientId, profile, reload));
+    };
+    nodes.push(profileEdit, profileHolder);
+    if (profileAnswer.patient_proposals?.length) {
+      const apply = el("button", "空欄の患者登録に反映", "text-button"); apply.type = "button";
+      apply.onclick = async () => {
+        apply.disabled = true;
+        try {
+          const patient = await api("hc/patient", {patient: patientId});
+          await hcPost("pharmacy/cooperation/profile.apply-patient", {patient: patientId, expected_version: patient.patient.version});
+          await reload();
+        } catch (error) {apply.disabled = false; fail(error);}
+      };
+      nodes.push(el("p", `共有情報で埋められる患者登録の空欄: ${profileAnswer.patient_proposals.map(item => item.label).join("・")}`, "hc-note"), apply);
+    }
+    const contactRows = rowTable(["受付", "連絡者", "用件", "対応"]);
+    const contactRow = row => expandRow([row.received_at || "—", COOP_CALLER[row.caller_kind] || row.caller_kind, clipped(row.subject), COOP_CONTACT_RESPONSE[row.response_kind] || row.response_kind],
+      () => {
+        const wrap = el("div"), line = el("div", null, "hc-inline");
+        line.append(coopTemplateButton("直接連絡文を写す", {kind: "direct_contact", patient: patientId, contact: row.contact_id}));
+        wrap.append(line, coopContactForm(patientId, row, reload));
+        return wrap;
+      }, 4);
+    if (!contactAnswer.items.length) contactRows.body.append(emptyRow("直接連絡の記録はまだありません。", 4));
+    nodes.push(el("h4", "直接連絡"), contactRows.table,
+      historyPages(contactRows.body, contactAnswer, contactRow, offset => api("hc/pharmacy/cooperation/contacts", {patient: patientId, offset}), "以前の直接連絡を表示", current));
+    const contactAdd = adder("＋ 直接連絡を記録", () => coopContactForm(patientId, null, reload));
+    nodes.push(contactAdd.button, contactAdd.area);
+    const incidentRows = rowTable(["発生", "種別", "場面", "報告"]);
+    const incidentRow = row => expandRow([row.occurred_at || "—", COOP_INCIDENT_KIND[row.incident_kind] || row.incident_kind, COOP_INCIDENT_SCENE[row.scene] || row.scene, COOP_REPORT_STATE[row.report_state] || row.report_state],
+      () => {
+        const wrap = el("div"), line = el("div", null, "hc-inline");
+        line.append(coopTemplateButton("報告文を写す", {kind: "incident_report", incident: row.incident_id}));
+        wrap.append(line, coopIncidentForm(patientId, row, reload));
+        return wrap;
+      }, 4);
+    if (!incidentAnswer.items.length) incidentRows.body.append(emptyRow("事故・ヒヤリハット・苦情の記録はまだありません。", 4));
+    nodes.push(el("h4", "事故・ヒヤリハット・苦情"), el("p", "報告文には氏名・生年月日・住所を書かず、患者は管理番号で示します。", "hc-note"), incidentRows.table,
+      historyPages(incidentRows.body, incidentAnswer, incidentRow, offset => api("hc/pharmacy/cooperation/incidents", {patient: patientId, offset}), "以前の記録を表示", current));
+    const incidentAdd = adder("＋ 事故・苦情を記録", () => coopIncidentForm(patientId, null, reload));
+    nodes.push(incidentAdd.button, incidentAdd.area);
     const notices = (eventAnswer.items || []).filter(event => !event.case_id).slice(0, 3);
     for (const event of notices)
       nodes.push(el("p", `${COOP_EVENT_KIND[event.event_kind] || "MCS投稿"}・${event.posted_at ? event.posted_at.slice(0, 16).replace("T", " ") : "日時不明"}`, event.event_kind === "urgent" ? "visit-caution" : "hc-note"));
+    if (enrollment?.status === "ended")
+      nodes.push(el("p", `連携は終了しています${enrollment.ended_on ? `（${enrollment.ended_on}）` : ""}。新しい代行依頼は登録できません。`, "visit-caution"));
     if (caseAnswer.items.length)
       nodes.push(el("p", `過去の代行案件 ${caseAnswer.items.length}${caseAnswer.more ? "件以上" : "件"}。同一患者への頻回代行はできないため、今回も臨時の事情があるか確認してください。`, "hc-note"));
     const {table, body} = rowTable(["状態", "依頼日時", "内容", "精算"]);
@@ -315,16 +482,19 @@ async function showCooperationScreen(options = {}) {
   }
   const page = el("div", null, "cards");
   const preparing = enrollments.items.filter(row => coopChecklist(row).length && row.status !== "ended");
-  const enrollmentRows = rowTable(["患者", "状態", "未完了"]);
+  const enrollmentRows = rowTable(["患者", "管理番号", "状態", "未完了"]);
   for (const row of enrollments.items) {
     const line = el("tr"), open = el("button", row.patient_name, "hc-toggle"); open.type = "button";
     open.onclick = () => {hc.patientView = "register"; showHcPatient(row.patient_id, "edit");};
     const missing = coopChecklist(row);
+    const issues = [...missing, ...(row.profile_missing || [])];
     const first = el("td"); first.append(open);
-    line.append(first, el("td", COOP_STATUS[row.status] || row.status), el("td", missing.length ? missing.join("・") : "完了", missing.length ? "visit-caution" : null));
+    line.append(first, el("td", row.management_no || "未登録", row.management_no ? null : "visit-caution"),
+                el("td", COOP_STATUS[row.status] || row.status),
+                el("td", issues.length ? issues.join("・") : "完了", issues.length ? "visit-caution" : null));
     enrollmentRows.body.append(line);
   }
-  if (!enrollments.items.length) enrollmentRows.body.append(emptyRow("制度利用の患者はまだいません。", 3));
+  if (!enrollments.items.length) enrollmentRows.body.append(emptyRow("制度利用の患者はまだいません。", 4));
   page.append(card(`制度利用 ${enrollments.items.length}件${preparing.length ? `・手続き不足 ${preparing.length}件` : ""}`, [enrollmentRows.table], {wide: true}));
   const workRows = rowTable(["患者", "状態", "依頼日時", "内容"]);
   const openRows = [...requested.items, ...accepted.items];
@@ -364,7 +534,7 @@ async function showCooperationScreen(options = {}) {
       const line = el("tr"), open = el("button", row.patient_name || `患者${row.patient_id}`, "hc-toggle"); open.type = "button";
       open.onclick = () => {hc.patientView = "register"; showHcPatient(row.patient_id, "edit");};
       const first = el("td"); first.append(open);
-      line.append(first, el("td", COOP_CASE_STATUS[row.status] || row.status), el("td", row.base_amount == null ? "未入力" : `${row.base_amount.toLocaleString()}円`),
+      line.append(first, el("td", `${COOP_CASE_STATUS[row.status] || row.status}${row.management_no ? `・管理番号${row.management_no}` : ""}`), el("td", row.base_amount == null ? `提案${row.suggested_base_amount ? row.suggested_base_amount.toLocaleString() : "—"}円` : `${row.base_amount.toLocaleString()}円`),
                   el("td", `${row.transport_amount.toLocaleString()}円`), el("td", row.settlement_amount == null ? "—" : `${row.settlement_amount.toLocaleString()}円`));
       const state = el("td"); state.append(el("span", COOP_SETTLEMENT_STATUS[row.settlement_status] || row.settlement_status), " ", settlementActions(row, loadSettlement));
       line.append(state);
@@ -387,6 +557,26 @@ async function showCooperationScreen(options = {}) {
   month.onchange = loadSettlement;
   loadSettlement();
   page.append(card("月次精算", [month, settlementBox], {wide: true}));
+  const performanceBox = el("div");
+  const loadPerformance = async () => {
+    performanceBox.replaceChildren(el("p", "読込中…", "hc-quiet"));
+    const data = await api("hc/pharmacy/cooperation/performance", {month: month.value, months: 3}).catch(() => null);
+    if (!current()) return;
+    if (!data) {performanceBox.replaceChildren(el("p", "実績集計を読み込めませんでした。", "state-note")); return;}
+    const row = data.record;
+    const facts = el("ul", null, "hc-list");
+    for (const text of [`登録患者 ${row.active_patients}人（医療${row.medical_patients}・介護${row.care_patients}・不明${row.unknown_insurance_patients}）`,
+      `代行依頼 ${row.request_count}件・応需 ${row.accepted_count}件・応需不可 ${row.declined_count}件`,
+      `直接連絡 ${row.direct_contact_count}件・算定できない対応 ${row.nonbillable_count}件`,
+      `当日共有 ${row.same_day_report_rate == null ? "未集計" : `${row.same_day_report_rate}%`}・事故等 ${Object.values(row.incident_counts).reduce((sum, value) => sum + value, 0)}件`])
+      facts.append(el("li", text));
+    const copy = coopTemplateButton("実績報告の下書きを写す", {kind: "performance_report", month: month.value, months: 3});
+    const preview = el("pre", data.text, "hc-preview");
+    performanceBox.replaceChildren(facts, copy, preview);
+  };
+  loadPerformance();
+  month.addEventListener("change", loadPerformance);
+  page.append(card("実績報告（3か月）", [el("p", "患者名・生年月日・住所を出さず、管理番号と件数だけを集計します。記述欄は手入力です。", "hc-note"), performanceBox], {wide: true}));
   hcMain(page);
 }
 hcScreens.register("pharmacy.cooperation", {
@@ -433,6 +623,15 @@ hc.modules.pharmacy = {
       note.textContent = `在宅協力薬局: ${COOP_STATUS[enrollment.status] || enrollment.status}` +
         (missing.length ? `（開始手続き 未完了: ${missing.join("・")}）` : "（開始手続き済）");
       nodes.push(note);
+    }
+    if (part.cooperation_profile) {
+      const profile = part.cooperation_profile, warnings = [];
+      if (profile.terminal_cancer_or_injectable_narcotics) warnings.push("末期悪性腫瘍・注射麻薬あり");
+      if (profile.medical_narcotics) warnings.push(`医療用麻薬あり${profile.narcotics_note ? `（${profile.narcotics_note}）` : ""}`);
+      if (profile.pca) warnings.push("PCAポンプ等あり");
+      if (profile.sterile) warnings.push("無菌調剤が必要");
+      if (warnings.length) nodes.push(el("p", `在宅協力の注意: ${warnings.join("・")}`, "visit-caution"));
+      if (profile.visit_caution) nodes.push(el("p", `訪問時の注意: ${profile.visit_caution}`, "visit-caution"));
     }
     for (const row of part.cooperation_cases || [])
       nodes.push(el("p", `代行案件: ${COOP_CASE_STATUS[row.status] || row.status}・${row.reason || row.request_details || "内容未入力"}`, "visit-caution"));
