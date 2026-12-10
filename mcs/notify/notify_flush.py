@@ -160,6 +160,11 @@ def _send_marked(ledger, ev, i: int, sent_ids: list[str],
                  mark_guard=None) -> None:
     """Retain the in-flight marker unless non-delivery is established."""
     notify_sender.send_budget(deadline)
+    if not notify_sender.direct_sender(argv):
+        import notify_spool
+        import writer_lock
+        if writer_lock.gateway_restart_pause(notify_spool.data_root(ledger)) is not None:
+            raise notify_sender.SendBudget("gateway_restart_pending")
     try:
         ev["state"], ev["next_try"], ev["payload"]
         baseline = ev
