@@ -92,6 +92,7 @@ def _semantic_state(cfg, root):
     settings, errors = semantic_policy.runtime_config(cfg, root=root)
     cause = semantic_policy.off_cause(cfg, key_present=semantic_policy.runtime_key_present(cfg, root), root=root)
     return {"mode": _sourced(settings["mode"], _config_source(block, "mode")), "held": settings["jev_held"],
+            "judge": _sourced(settings["judge"], _config_source(block, "judge")),
             "off_cause": cause, "config_errors": sorted(set(errors))}
 
 
@@ -117,6 +118,27 @@ def _local_ai_state(cfg):
             "disk_guard_mb": _sourced(guard, guard_source)}
 
 
+def _default_true(block, key):
+    return _sourced(block.get(key, True), _config_source(block, key))
+
+
+def morning_delivery(cfg) -> str:
+    """The chat form the next morning delivery takes, in one short operator-facing phrase."""
+    import notify_digest
+    import summary_schedule
+    digest_on = notify_digest.settings(cfg) is not None
+    summary = summary_schedule.settings(cfg)
+    brief = bool(summary and summary.get("morning_brief") is True and summary_schedule.target(cfg) is not None)
+    if brief and digest_on:
+        return ("まとめ配信に合流（日次サマリーは抑止）"
+                if summary.get("morning_brief_suppress_digest") is True else "まとめ配信と日次サマリー")
+    if brief:
+        return "まとめ配信"
+    if digest_on:
+        return "日次サマリーを単独で送信"
+    return "なし"
+
+
 def _root():
     return str(Path(mcs_util.HOME).expanduser())
 
@@ -126,9 +148,20 @@ def state(cfg, *, root=None):
     notify = cfg.get("notify") if isinstance(cfg.get("notify"), dict) else {}
     remote = cfg.get("remote_access") if isinstance(cfg.get("remote_access"), dict) else {}
     ocr = cfg.get("attachment_ocr") if isinstance(cfg.get("attachment_ocr"), dict) else {}
+    digest = cfg.get("daily_digest") if isinstance(cfg.get("daily_digest"), dict) else {}
+    summary = cfg.get("periodic_summary") if isinstance(cfg.get("periodic_summary"), dict) else {}
     capabilities = _capabilities(cfg)
     return {
         "runtime_mode": cfg.get("runtime_mode", "hermes"),
+        "morning_delivery": morning_delivery(cfg),
+        "daily_digest": {
+            "compact_with_periodic": _default_true(digest, "compact_with_periodic"),
+            "skip_when_quiet": _default_true(digest, "skip_when_quiet"),
+        },
+        "periodic_summary": {
+            "morning_brief": _default_true(summary, "morning_brief"),
+            "morning_brief_suppress_digest": _default_true(summary, "morning_brief_suppress_digest"),
+        },
         "notification": {
             "card": notify.get("interactive", NOTIFY_ABSENT["interactive"]),
             "patient_target": cfg.get("notify_target"),
@@ -225,14 +258,13 @@ def _print_cloud(cloud, runtime, root):
 
 def _print_semantic(semantic, root):
     import external_transfer
-    print("Jev（意味チェック）:")
+    print("意味チェック:")
     print(f"  mode: {_shown(semantic['mode'])}")
+    print(f"  judge: {_shown(semantic.get('judge'))}")
     if semantic["config_errors"]:
         print("  設定の誤り: " + ", ".join(semantic["config_errors"]))
     if semantic["held"]:
         print("  " + external_transfer.hold_message("Jev", external_transfer.status(root)))
-    elif semantic["off_cause"] == "no_key":
-        print("  TYPESAFE_API_KEY（Jev）が登録されていないため off です。")
 
 
 def _print_list(cfg, as_json):
@@ -246,10 +278,19 @@ def _print_list(cfg, as_json):
     ntf = current["notification"]
     print("通知:")
     print(f"  カード通知: {ntf['card']}")
+    import notify_sender
+    system_target = notify_sender.target(cfg, 'run_failed')
     print(f"  患者通知の送信先: {ntf['patient_target'] or 'なし'}")
-    print(f"  運用通知の送信先: {ntf['system_target'] or '患者通知と同じ'}")
+    print(f"  運用通知の送信先: {system_target or 'なし'}")
     print(f"  通知プレビュー: {ntf['preview_privacy']}")
     print("  接続設定: " + ", ".join(f"{k}={v}" for k, v in ntf["scopes"].items()))
+    print(f"  朝の配信: {current['morning_delivery']}")
+    print("  daily_digest.compact_with_periodic: " + _shown(current["daily_digest"]["compact_with_periodic"]))
+    print("  daily_digest.skip_when_quiet: " + _shown(current["daily_digest"]["skip_when_quiet"]))
+    print("  periodic_summary.morning_brief: " + _shown(current["periodic_summary"]["morning_brief"]))
+    print("  periodic_summary.morning_brief_suppress_digest: "
+          + _shown(current["periodic_summary"]["morning_brief_suppress_digest"]))
+    print("  無効化は mcs settings plan --digest-compact off などの朝の配信オプションで確認し、apply で保存します。")
     local = current["local_screen"]
     print("ローカル常駐画面:")
     print(f"  利用: {'on' if local['enabled'] else 'off'}")
@@ -425,6 +466,15 @@ def collect_changes(args, cfg):
     if args.local_llm_admission is not None:
         changes["local_llm.admission"] = _on_off(args.local_llm_admission, "--local-llm-admission")
         effects.append("local_ai")
+    for attr, key, option in (
+            ("digest_compact", "daily_digest.compact_with_periodic", "--digest-compact"),
+            ("digest_skip_quiet", "daily_digest.skip_when_quiet", "--digest-skip-quiet"),
+            ("morning_brief", "periodic_summary.morning_brief", "--morning-brief"),
+            ("morning_brief_suppress_digest", "periodic_summary.morning_brief_suppress_digest",
+             "--morning-brief-suppress-digest")):
+        raw = getattr(args, attr, None)
+        if raw is not None and _put(changes, cfg, key, _on_off(raw, option), True):
+            effects.append("config")
     if args.runtime_mode is not None:
         raise ValueError("実行方式の切替はinstall.sh --mode と常駐サービス移行が必要なため、mcs settings では保存しません。"
                          "先に導入環境を切り替えてから設定してください")
@@ -780,6 +830,10 @@ def _add_change_args(p):
     p.add_argument("--local-llm-url")
     p.add_argument("--local-llm-model")
     p.add_argument("--local-llm-admission", choices=("on", "off"))
+    p.add_argument("--digest-compact", choices=("on", "off"), help="まとめ配信利用時の日次サマリー重複整理")
+    p.add_argument("--digest-skip-quiet", choices=("on", "off"), help="静かな朝の日次サマリー省略")
+    p.add_argument("--morning-brief", choices=("on", "off"), help="朝のまとめ配信への要対応同梱")
+    p.add_argument("--morning-brief-suppress-digest", choices=("on", "off"), help="同梱成功日の単独日次サマリー抑止")
     p.add_argument("--runtime-mode", choices=("hermes", "standalone"))
     for transport in ("slack", "discord", "lineworks"):
         p.add_argument(f"--{transport}-channel")

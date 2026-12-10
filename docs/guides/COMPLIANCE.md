@@ -132,12 +132,11 @@ Anthropic・OpenAI は `cloud_llm.mode` を off として扱います（明示�
 していれば、キーがあり確認に含まれる提供元を `provider_order` の順に選び、`provider` を明示していれば、そのサービスが
 確認に含まれるまで送りません。
 
-Jev が確認に含まれない場合は、明示した `semantic.mode` をそのまま保ち、Jev への送信だけを止めます。このMacでの
+`semantic.judge=local` は TypeSafe へ送信しないためこの確認の対象外です。`semantic.judge=jev` で Jev が確認に含まれない場合は、明示した `semantic.mode` をそのまま保ち、Jev への送信だけを止めます。このMacでの
 意味解析・`semantic_backlog` の外部AI経路（Anthropic・OpenAI の確認に従います）・公開条件の確認は続き、Jev を使えない
 ほかの場合（キー未登録・予算0など）と同じく、Jev の確認結果は `SKIPPED`、理由 `review_held` として記録します
 （`not_configured` とは区別します）。`enforce` の公開も同じで、Jev の確認を通ったもの（`PASS`）としては扱わず、
-コードによる確認を通った `SKIPPED` として扱います。`mode` を省略した環境の意味解析は Jev のキーで有効になる設定なので、
-確認に Jev が含まれるまで off のままです。患者文脈の品質監査を含む実行中の処理は、確認から Jev が外れると次の Jev
+コードによる確認を通った `SKIPPED` として扱います。`mode` を省略した環境の意味解析もローカルで動き、off にはなりません。患者文脈の品質監査を含む実行中の処理は、確認から Jev が外れると次の Jev
 への要求の前に止まります。手動の合成データ検証（`semantic_jev.py` の配線確認・`mcs_setup.py jev-value`・`mcs_setup.py jev-model` の切替前の確認・`semantic_bench`・
 `semantic_shadow_e2e`）は配布されている完全合成のデータだけを送り患者情報を送らないため、この確認の対象外です
 （Jevの日次上限・`semantic.until` には従います）。ファイル内の `source` などの自己申告では判断せず、`evaluation/` に

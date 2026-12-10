@@ -676,10 +676,13 @@ def drain_int_commands(ledger, result, cfg, root, deadline=None,
     if card_actions:
         # applied actions change card content (triage footer, signal
         # state via request.create / ops.signal_dismiss) — re-render
-        # drift in THIS drain so a click reflects in seconds, not at
-        # the next tick sweep (§7 op budget). Transport-only drains
-        # skip it: begin/settle/resolve issue their own renders, and
-        # recover + the tick sweep remain the unpublished-spec watchdog.
+        # drift in THIS drain instead of waiting for the next tick
+        # sweep (§7 op budget); the sweep scans oldest-first with a
+        # per-call bound, so a deep backlog can still defer it.
+        # Transport-only drains skip it: a settled card attempt issues
+        # its own successor render (thread and part receipts do not),
+        # and recover + the tick sweep remain the unpublished-spec
+        # watchdog.
         try:
             notify_card_maintenance.sweep(ledger, cfg)
         except Exception as e:

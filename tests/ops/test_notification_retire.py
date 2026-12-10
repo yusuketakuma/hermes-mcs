@@ -120,7 +120,7 @@ def test_same_command_is_idempotent_but_changed_payload_conflicts(case):
     with pytest.raises(ValueError, match="command_id_conflict"):
         cancel.apply(case.root, dict(request, reason="別の合成理由"))
     assert _snapshot(case.led.db) == before
-    assert len(list((case.data / "notification_cancellations").glob("*/before-*.db"))) == 1
+    assert len(list((case.data / "backups").glob("op-notification_cancel-*.db"))) == 1
 
 
 @pytest.mark.parametrize("damage", [

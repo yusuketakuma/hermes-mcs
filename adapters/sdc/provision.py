@@ -1,7 +1,6 @@
 """初回公開設定の私有保存・R1登録開始・同じdeviceによるACK照合を所有する。"""
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
@@ -9,6 +8,7 @@ import secrets
 import threading
 import uuid
 
+from .contract_primitives import check, copy_json as _copy, exact_fields, sha256_bytes
 from . import provision_contract as contract
 from .protocol import endpoint
 from .support_contract import canonical
@@ -43,8 +43,7 @@ class ProvisionError(ValueError):
 
 
 def _check(ok, code='INVALID'):
-    if not ok:
-        raise ProvisionError(code)
+    check(ok, ProvisionError, code)
 
 
 def _public(function):
@@ -59,16 +58,12 @@ def _public(function):
     return call
 
 
-def _copy(value):
-    return json.loads(json.dumps(value, ensure_ascii=True, separators=(',', ':'), allow_nan=False))
-
-
 def _encoded(value):
     return json.dumps(value, ensure_ascii=True, separators=(',', ':'), allow_nan=False).encode('ascii')
 
 
 def _hash(raw):
-    return hashlib.sha256(raw).hexdigest()
+    return sha256_bytes(raw)
 
 
 def _record_hash(value):
@@ -76,7 +71,7 @@ def _record_hash(value):
 
 
 def _fields(value, names):
-    _check(type(value) is dict and set(value) == set(names))
+    _check(exact_fields(value, names))
 
 
 def _time(value):

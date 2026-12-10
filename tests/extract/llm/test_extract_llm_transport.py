@@ -24,6 +24,62 @@ def test_probe_prefers_schema_then_caches(monkeypatch):
     assert len(op.calls) == 1          # probed once per process
 
 
+def test_probe_cache_is_per_endpoint_and_model(monkeypatch):
+    import local_llm
+    monkeypatch.setattr(extract_llm_provider, "_FMT_MODE", None)
+    monkeypatch.setattr(extract_llm_provider, "_FMT_TS", 0.0)
+    target_a = ("http://synthetic-a", "model-a")
+    target_b = ("http://synthetic-b", "model-b")
+    current = [target_a]
+    calls = []
+    monkeypatch.setattr(extract_llm_provider, "_resolved_llm", lambda: current[0])
+    monkeypatch.setattr(local_llm, "admission_enabled", lambda: False)
+
+    def probe(endpoint, model, *args, **kwargs):
+        calls.append((endpoint, model))
+        return "schema" if (endpoint, model) == target_a else "plain"
+
+    monkeypatch.setattr(local_llm, "probe_format", probe)
+    assert extract_llm_provider._probe_format() == "schema"
+    assert extract_llm_provider._probe_format() == "schema"
+    current[0] = target_b
+    assert extract_llm_provider._probe_format() == "plain"
+    current[0] = target_a
+    assert extract_llm_provider._probe_format() == "schema"
+    assert calls == [target_a, target_b]
+
+
+
+def test_format_downgrade_does_not_change_another_target(monkeypatch):
+    import local_llm
+    target_a = ("http://synthetic-a", "model-a")
+    target_b = ("http://synthetic-b", "model-b")
+    now = time.monotonic()
+    monkeypatch.setattr(extract_llm_provider, "_FMT_MODE", None)
+    monkeypatch.setattr(extract_llm_provider, "_FMT_TS", 0.0)
+    monkeypatch.setattr(extract_llm_provider, "_FMT_CACHE", {
+        target_a: ("schema", now), target_b: ("schema", now)})
+    current = [target_b]
+    monkeypatch.setattr(extract_llm_provider, "_resolved_llm", lambda: current[0])
+    monkeypatch.setattr(local_llm, "admission_enabled", lambda: False)
+
+    def chat(prompt, **kwargs):
+        rf = kwargs.get("response_format")
+        if rf is not None and rf.get("type") == "json_schema":
+            return {"text": None, "finish_reason": None, "usage": None, "status": 400}
+        return {"text": "{}", "finish_reason": "stop", "usage": {}, "status": 200}
+
+    monkeypatch.setattr(local_llm, "chat", chat)
+    assert extract_llm_provider._llm_call("synthetic prompt") == {}
+    assert extract_llm_provider._FMT_CACHE[target_b][0] == "object"
+    current[0] = target_a
+    monkeypatch.setattr(local_llm, "probe_format",
+                        lambda *args, **kwargs: pytest.fail("target A must stay cached"))
+    assert extract_llm_provider._probe_format() == "schema"
+    assert extract_llm_provider._FMT_CACHE[target_a][0] == "schema"
+
+
+
 def test_probe_falls_back_schema_to_object(monkeypatch):
     monkeypatch.setattr(extract_llm, "_FMT_MODE", None)
     monkeypatch.setattr(extract_llm_provider, '_FMT_MODE', extract_llm._FMT_MODE)
@@ -1056,3 +1112,27 @@ def test_probe_wrapper_classification_keeps_evidence(monkeypatch,
     if status:
         assert err.get("status") == status and "kind" not in err
     assert extract_llm_provider._FMT_MODE is None
+
+
+def test_format_retry_selects_the_wire_slot_at_each_send(monkeypatch):
+    """A format downgrade retries through the caller's slot selection again,
+    instead of pinning the first send's dynamic physical-slot choice."""
+    import local_llm
+    monkeypatch.setattr(local_llm, "admission_enabled", lambda: False)
+    monkeypatch.setattr(extract_llm_provider, "_FMT_MODE", "schema")
+    monkeypatch.setattr(extract_llm_provider, "_FMT_TS", time.monotonic())
+    chosen = iter([1, 2])
+    monkeypatch.setattr(extract_llm_provider, "_choose_slot", lambda: next(chosen))
+    wire_slots = []
+    replies = iter([
+        {"status": 422, "text": None, "finish_reason": None},
+        {"status": 200, "text": "{}", "finish_reason": "stop"},
+    ])
+
+    def chat(prompt, **kw):
+        wire_slots.append(kw["extra_payload"]["id_slot"])
+        return next(replies)
+
+    monkeypatch.setattr(local_llm, "chat", chat)
+    assert extract_llm_provider._llm_call("synthetic prompt") == {}
+    assert wire_slots == [1, 2]

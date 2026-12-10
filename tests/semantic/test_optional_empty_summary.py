@@ -13,6 +13,36 @@ import semantic_drain
 from semantic_testkit import _cfg, _llm, _seeded
 
 
+def test_prior_audit_of_another_policy_does_not_hold_current_empty_audit(tmp_path):
+    """A same-source audit written under another policy is not the prior audit of this pass;
+    a row whose policy cannot be read still fails closed."""
+    from types import SimpleNamespace
+    from inference_version import CURRENT_VERSION, VERSION_KEY
+    from semantic_testkit import _ledger
+
+    db = _ledger(tmp_path)
+    try:
+        from semantic_testkit import _message
+        db.save_messages([_message()])
+        fp, policy, other = 'fp-current', 'policy-current', 'policy-other'
+        run = SimpleNamespace(ledger=db, pid=1, fp=fp, policy=policy)
+        target = SimpleNamespace(mid=1, prev_audit=None)
+        meta = {VERSION_KEY: CURRENT_VERSION, 'fingerprint': fp, 'policy_fingerprint': other}
+        db.artifact_add('semantic_audit', '{"status":"PENDING","findings":[]}',
+                        project_id=1, message_id=1, meta=meta)
+        assert semantic_job_audit._prior_audit_bound(run, target) is True
+        meta['policy_fingerprint'] = policy
+        db.artifact_add('semantic_audit', '{"status":"PENDING","findings":[]}',
+                        project_id=1, message_id=1, meta=meta)
+        assert semantic_job_audit._prior_audit_bound(run, target) is False
+        meta.pop('policy_fingerprint')
+        db.artifact_add('semantic_audit', '{"status":"PENDING","findings":[]}',
+                        project_id=1, message_id=1, meta=meta)
+        assert semantic_job_audit._prior_audit_bound(run, target) is False
+    finally:
+        db.close()
+
+
 def test_first_empty_candidate_gets_one_repair_and_real_audit(tmp_path, monkeypatch):
     from semantic_testkit import _FakeJev
 
@@ -79,7 +109,11 @@ def test_empty_repair_refunds_only_proven_pre_dispatch_stop(tmp_path, monkeypatc
         assert len(repairs) == (2 if refunded else 1)
         assert len(db.artifacts('semantic_repair', message_id=1)) == 1
         if not refunded:
-            assert not db.artifacts('semantic_audit', message_id=1)
+            # The repair spent after dispatch left no candidate: the next pass
+            # summarizes once without a repair and commits the empty result.
+            audit = json.loads(db.artifacts('semantic_audit', message_id=1)[-1]['content'])
+            assert audit['status'] == 'NEEDS_REVIEW'
+            assert audit['findings'] == [{'code': 'summary_empty_unverified'}, {'code': 'repair_unavailable'}]
     finally:
         db.close()
 
@@ -115,7 +149,23 @@ def test_empty_repair_never_publishes_after_source_change(tmp_path, monkeypatch)
         db.close()
 
 
-def test_unverified_empty_target_does_not_fail_or_hide_other_target(tmp_path, monkeypatch):
+_EMPTY_SETTLED = [{"code": "summary_empty_unverified"}, {"code": "repair_unavailable"}]
+
+
+def _assert_empty_settled(db, mid=1):
+    """The one audit of an empty summary whose one repair is spent: NEEDS_REVIEW with its reason."""
+    import semantic_render
+
+    [audit] = db.artifacts("semantic_audit", message_id=mid)
+    content = json.loads(audit["content"])
+    assert content["status"] == "NEEDS_REVIEW" and content["findings"] == _EMPTY_SETTLED
+    assert json.loads(audit["meta"])["repair_count"] == 1
+    summary = json.loads(db.artifacts("semantic_summary", message_id=mid)[-1]["content"])
+    assert summary["claims"] == []
+    assert semantic_render.EMPTY_SUMMARY_LIMITATION in summary["code_limitations"]
+
+
+def test_empty_target_after_its_one_repair_is_needs_review_without_hiding_other_target(tmp_path, monkeypatch):
     db = _seeded(tmp_path)
     original = semantic_drain.summarize
     calls = []
@@ -136,8 +186,9 @@ def test_unverified_empty_target_does_not_fail_or_hide_other_target(tmp_path, mo
         for _ in range(2):
             semantic_drain.run_due(db, config, {"errors": []}, time.monotonic() + 300, llm_fn=_llm)
             job = db.db.execute("SELECT state,attempts FROM fetch_jobs WHERE kind='semantic'").fetchone()
-            assert job["state"] == "pending" and job["attempts"] == 0
-            assert not db.artifacts("semantic_audit", message_id=1)
+            # Not held for good: the empty result ends the job without failing it.
+            assert job["state"] == "done" and job["attempts"] == 0
+            _assert_empty_settled(db)
             other = db.artifacts("semantic_audit", message_id=2)
             assert other and json.loads(other[-1]["content"])["status"] == "SKIPPED"
             db.db.execute("UPDATE fetch_jobs SET next_try=0 WHERE kind='semantic'")
@@ -179,15 +230,17 @@ def test_unverified_empty_does_not_overwrite_prior_negative(tmp_path, monkeypatc
         db.close()
 
 
-def test_empty_candidate_stays_held_when_jev_returns(tmp_path, monkeypatch):
+def test_empty_result_settled_without_jev_is_not_audited_again_when_jev_returns(tmp_path, monkeypatch):
     from semantic_testkit import _FakeJev
 
     db = _seeded(tmp_path)
     original = semantic_drain.summarize
+    calls = []
 
     def summarize(llm, bundle, mid, *args, **kwargs):
         result = original(llm, bundle, mid, *args, **kwargs)
         if mid == 1:
+            calls.append(bool(kwargs.get("feedback")))
             summary = result[0] if isinstance(result, tuple) else result
             if summary is not None:
                 summary["claims"] = []
@@ -198,19 +251,192 @@ def test_empty_candidate_stays_held_when_jev_returns(tmp_path, monkeypatch):
     try:
         semantic_drain.run_due(db, _cfg("assist", budget=0, loop_mode="off"),
                                {"errors": []}, time.monotonic() + 300, llm_fn=_llm)
+        _assert_empty_settled(db)
         db.db.execute("UPDATE fetch_jobs SET next_try=0 WHERE kind='semantic'")
         db.db.commit()
+        jev = _FakeJev()
         semantic_drain.run_due(db, _cfg("assist", budget=100, loop_mode="off"),
                                {"errors": []}, time.monotonic() + 300,
-                               jev_client=_FakeJev(), llm_fn=_llm)
+                               jev_client=jev, llm_fn=_llm)
         job = db.db.execute("SELECT state,attempts FROM fetch_jobs WHERE kind='semantic'").fetchone()
-        assert job["state"] == "pending" and job["attempts"] == 0
-        assert not db.artifacts("semantic_audit", message_id=1)
+        assert job["state"] == "done" and job["attempts"] == 0
+        _assert_empty_settled(db)
+        assert calls == [False, True] and jev.requests_made == 0
     finally:
         db.close()
 
 
-def test_completed_sibling_notice_is_idempotent_while_empty_target_is_held(tmp_path, monkeypatch):
+@pytest.mark.parametrize("second", ["empty", "claims"])
+def test_marker_without_its_result_summarizes_once_without_a_second_repair(tmp_path, monkeypatch, second):
+    """A repair stopped after dispatch leaves its marker with no candidate, over an earlier
+    empty pre-audit candidate. The next pass summarizes once without a repair and commits
+    the result; a later pass reuses it without calling the model."""
+    import semantic_runtime
+    from semantic_testkit import _FakeJev, _ledger, _message, _patient
+
+    db = _ledger(tmp_path)
+    patient = _patient(db)
+    patient.messages = [_message(1)]
+    patient.messages[0].replies = [_message(2, parent=1), _message(3, parent=1)]
+    db.save_patient(patient, notify={"source": "unread"}, semantic=True)
+    original = semantic_drain.summarize
+    calls, passes = [], [0]
+
+    def summarize(llm, bundle, mid, *args, **kwargs):
+        if mid == 3:
+            return None, "deadline"       # an unfinished sibling keeps the job running
+        if mid == 1:
+            calls.append((passes[0], bool(kwargs.get("feedback"))))
+            if kwargs.get("feedback"):
+                raise semantic_runtime.RuntimeBudget("llm_response")
+        result = original(llm, bundle, mid, *args, **kwargs)
+        if mid == 1 and (passes[0] == 0 or second == "empty") and result[0] is not None:
+            result[0]["claims"] = []
+        return result
+
+    monkeypatch.setattr(semantic_drain, "summarize", summarize)
+    monkeypatch.setattr(semantic_summary_stages, 'summarize', semantic_drain.summarize)
+    try:
+        cfg = _cfg("assist", budget=100, loop_mode="off")
+        for current in range(3):
+            passes[0] = current
+            semantic_drain.run_due(db, cfg, {"errors": []}, time.monotonic() + 300,
+                                   jev_client=_FakeJev(), llm_fn=_llm)
+            if current == 0:
+                assert len(db.artifacts("semantic_repair", message_id=1)) == 1
+                assert not db.artifacts("semantic_audit", message_id=1)
+            db.db.execute("UPDATE fetch_jobs SET next_try=0 WHERE kind='semantic'")
+            db.db.commit()
+        # no second repair, and nothing after the one summarizer call of the second pass
+        assert calls == [(0, False), (0, True), (1, False)]
+        assert len(db.artifacts("semantic_repair", message_id=1)) == 1
+        if second == "empty":
+            _assert_empty_settled(db)
+        else:
+            audits = db.artifacts("semantic_audit", message_id=1)
+            assert audits and all(json.loads(a["content"])["status"] == "PASS" for a in audits)
+            assert json.loads(audits[-1]["meta"])["repair_count"] == 1
+    finally:
+        db.close()
+
+
+def test_empty_repair_without_a_result_is_needs_review_in_the_same_pass(tmp_path, monkeypatch):
+    from semantic_testkit import _FakeJev
+
+    db = _seeded(tmp_path)
+    original = semantic_drain.summarize
+    calls = []
+
+    def summarize(llm, bundle, mid, *args, **kwargs):
+        if mid == 1:
+            calls.append(bool(kwargs.get("feedback")))
+            if kwargs.get("feedback"):
+                return None
+        result = original(llm, bundle, mid, *args, **kwargs)
+        if mid == 1 and isinstance(result, tuple) and result[0] is not None:
+            result[0]["claims"] = []
+        return result
+
+    monkeypatch.setattr(semantic_drain, "summarize", summarize)
+    monkeypatch.setattr(semantic_summary_stages, 'summarize', semantic_drain.summarize)
+    try:
+        cfg = _cfg("assist", budget=100, loop_mode="off")
+        for _ in range(2):
+            semantic_drain.run_due(db, cfg, {"errors": []}, time.monotonic() + 300,
+                                   jev_client=_FakeJev(), llm_fn=_llm)
+            _assert_empty_settled(db)
+            assert json.loads(db.artifacts("semantic_audit", message_id=2)[-1]["content"])["status"] == "PASS"
+            db.db.execute("UPDATE fetch_jobs SET next_try=0 WHERE kind='semantic'")
+            db.db.commit()
+        assert calls == [False, True]
+        assert len(db.artifacts("semantic_repair", message_id=1)) == 1
+    finally:
+        db.close()
+
+
+def _audit_rows(rows):
+    import sqlite3
+
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.execute("CREATE TABLE artifacts (artifact_id INTEGER PRIMARY KEY,kind,project_id,message_id,content,meta)")
+    for content, meta in rows:
+        db.execute("INSERT INTO artifacts(kind,project_id,message_id,content,meta) VALUES (?,1,1,?,?)",
+                   (semantic_job_audit.KIND_AUDIT, json.dumps(content),
+                    meta if isinstance(meta, str) else json.dumps(meta)))
+    return db
+
+
+def _run_empty_claims(monkeypatch, rows, *, prev=False, repaired=False):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(semantic_job_audit, "_empty_repair_prior", lambda *_: ["synthetic-prior"])
+    db = _audit_rows(rows)
+    run = SimpleNamespace(ledger=SimpleNamespace(db=db), pid=1, fp="fp", policy="policy",
+                          diagnostics={"code": None}, held_empty_targets=set(),
+                          incomplete=False, resource_wait=False)
+    prev_audit = None
+    if prev:
+        content, meta = rows[0]
+        prev_audit = {"content": content, "meta": meta}
+    t = semantic_job_audit.TargetAudit(
+        SimpleNamespace(jev_client=None), 1, [], "rev", {"claims": [], "code_limitations": []}, {},
+        repaired, prev_audit=prev_audit, pass_unverified=False, recovered=None)
+    stopped = semantic_job_audit._empty_claims(run, t)
+    db.close()
+    return stopped, run, t
+
+
+_CURRENT = {"inference_engine_version": "1.0"}
+_PASS = {"status": "PASS", "findings": [], "target_message_id": 1}
+
+
+@pytest.mark.parametrize("rows,prev,held", [
+    # audits of another input (another fingerprint, an older version) do not hold
+    ([(_PASS, {**_CURRENT, "fingerprint": "earlier-fp"})], False, False),
+    ([(_PASS, {"fingerprint": "fp"})], False, False),
+    ([(_PASS, {"inference_engine_version": "0.9", "fingerprint": "fp"})], False, False),
+    # the prior audit this pass read
+    ([(_PASS, {**_CURRENT, "fingerprint": "fp"})], True, False),
+    # an unbound audit of this input, or one that cannot be read, still holds
+    ([(_PASS, {**_CURRENT, "fingerprint": "fp"})], False, True),
+    ([(_PASS, {**_CURRENT, "fingerprint": "fp"}), (_PASS, {**_CURRENT, "fingerprint": "later-fp"})], False, True),
+    ([(_PASS, "{synthetic-broken")], False, True),
+    ([(_PASS, ["not-an-object"])], False, True),
+    ([(_PASS, dict(_CURRENT))], False, True),
+    ([(_PASS, {"inference_engine_version": 9, "fingerprint": "fp"})], False, True),
+])
+def test_empty_claims_compares_only_audits_of_the_same_input(monkeypatch, rows, prev, held):
+    stopped, run, t = _run_empty_claims(monkeypatch, rows, prev=prev)
+    assert stopped is held and (1 in run.held_empty_targets) is held
+    if held:
+        assert run.diagnostics["code"] == "audit_empty_unverified" and t.status == "PENDING"
+    else:
+        # the one repair is reserved for this empty result
+        assert t.status == "REPAIR_REQUIRED" and t.empty_repair and t.empty_prior == ["synthetic-prior"]
+
+
+@pytest.mark.parametrize("rows,prev", [([], False), ([(_PASS, {**_CURRENT, "fingerprint": "earlier-fp"})], False),
+                                       ([(_PASS, {**_CURRENT, "fingerprint": "fp"})], True)])
+def test_empty_claims_after_the_spent_repair_is_needs_review(monkeypatch, rows, prev):
+    import semantic_render
+
+    stopped, run, t = _run_empty_claims(monkeypatch, rows, prev=prev, repaired=True)
+    assert stopped is True and not run.held_empty_targets and not run.incomplete
+    assert run.diagnostics["code"] is None
+    assert t.status == "NEEDS_REVIEW" and t.findings == _EMPTY_SETTLED
+    assert t.summary["code_limitations"] == [semantic_render.EMPTY_SUMMARY_LIMITATION]
+    assert t.claim_input_binding == semantic_job_audit._claim_input_binding(1, 1, "fp", "policy", "rev", t.summary, [])
+
+
+def test_empty_claims_after_the_spent_repair_still_holds_for_an_unbound_prior(monkeypatch):
+    stopped, run, t = _run_empty_claims(monkeypatch, [(_PASS, {**_CURRENT, "fingerprint": "fp"})], repaired=True)
+    assert stopped is True and 1 in run.held_empty_targets and t.status == "PENDING"
+
+
+def test_settled_empty_target_gets_no_notice_and_one_plan_stating_why(tmp_path, monkeypatch):
+    import semantic_render
+
     db = _seeded(tmp_path)
     original = semantic_drain.summarize
 
@@ -229,7 +455,14 @@ def test_completed_sibling_notice_is_idempotent_while_empty_target_is_held(tmp_p
             semantic_drain.run_due(db, _cfg("enforce", budget=0, loop_mode="off"),
                                    {"errors": []}, time.monotonic() + 300, llm_fn=_llm)
             rows = db.db.execute("SELECT payload FROM notify_outbox WHERE kind='semantic_notice'").fetchall()
+            # NEEDS_REVIEW is never noticed; the completed sibling is noticed once.
             assert [json.loads(row["payload"])["target_message_id"] for row in rows] == [2]
+            _assert_empty_settled(db)
+            [plan] = db.artifacts("notify_plan", message_id=1)
+            assert json.loads(plan["meta"])["audit_status"] == "NEEDS_REVIEW"
+            text = json.loads(plan["content"])["text"]
+            # The plan states why the summary is unconfirmed instead of an empty body.
+            assert "要約：要確認" in text and semantic_render.EMPTY_SUMMARY_LIMITATION in text
             db.db.execute("UPDATE fetch_jobs SET next_try=0 WHERE kind='semantic'")
             db.db.commit()
     finally:
@@ -779,7 +1012,7 @@ def interrupted_empty_repair(tmp_path, monkeypatch):
         state.db.close()
 
 
-def test_oversize_empty_repair_keeps_prior_pair_after_restart(interrupted_empty_repair, monkeypatch):
+def test_oversize_empty_repair_keeps_prior_pair_and_reaudits_it_once_released(interrupted_empty_repair, monkeypatch):
     import semantic_llm
 
     state = interrupted_empty_repair
@@ -817,10 +1050,23 @@ def test_oversize_empty_repair_keeps_prior_pair_after_restart(interrupted_empty_
     assert_held()
     state.restart()
     state.phase = "recovered"
+    # The oversize repair left no candidate: the marker is released, and the
+    # ordinary path audits the kept prior summary again, with no summary call
+    # and never a second repair; the target is not held.
     for _ in range(2):
         state.retry()
         state.run()
-        assert_held()
+        if state.db.job_state("semantic", 1, 1) != "pending":
+            break
+    assert state.db.job_state("semantic", 1, 1) == "done"
+    assert state.summaries == [False, True] and oversize_results == [True]
+    assert state.audits[-1] == "recovered"
+    [repair] = state.db.artifacts("semantic_repair", message_id=1)
+    assert json.loads(repair["meta"])["empty_repair"] is True
+    summary = state.db.artifacts("semantic_summary", message_id=1)[-1]
+    audit = state.db.artifacts("semantic_audit", message_id=1)[-1]
+    assert dict(audit) != state.old_audit
+    assert json.loads(audit["meta"])["summary_artifact_id"] == summary["artifact_id"]
 
 
 def _assert_resumed_needs_review(state, answers, llm_calls, adverse="claim_contradicts"):

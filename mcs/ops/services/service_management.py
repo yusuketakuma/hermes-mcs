@@ -220,8 +220,8 @@ def sync_remote_access(subs, cfg, manifest, note, dry, *, paths: ServicePaths) -
     digest = hashlib.sha256(json.dumps(settings, sort_keys=True).encode())
     if settings.get('route_settings'):
         try:
-            digest.update(Path(settings['route_settings']).read_bytes())
-        except OSError:
+            digest.update(safe_io.read_regular_nofollow(settings['route_settings'], 1024 * 1024, ValueError))
+        except (OSError, ValueError):
             pass
     _sources_digest(digest, paths.checkout, mcs_runtime.LOCAL_CHAT_SOURCE_DIRS)
     settings = digest.hexdigest()[:16]

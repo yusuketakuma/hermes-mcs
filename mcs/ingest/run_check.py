@@ -19,6 +19,8 @@ Responsibility split:
                    ledger_outbox/ledger_jobs
 - job_ops.py     : fetch_jobs drains, discovery, trickle
                    deep-import seeding, thread merge
+- run_check_housekeeping.py: local backup/upkeep/pruning/log rotation
+                   under the caller's run lock
 - local_backup.py: daily verified backups of the ledger and home-care records
 - maintenance.py : log rotation, pruning, snapshot publish, DB upkeep
 - extract*/rollup/notify_flush : derived-data + delivery stages
@@ -86,6 +88,7 @@ import run_interrupt
 import command_drain
 import run_command_modes
 import run_derive
+import run_check_housekeeping
 import run_snapshot_gate
 import session_recovery
 from run_stage_budget import (
@@ -590,17 +593,18 @@ def _deliver(ledger, args, cfg, result, deadline):
     import notify_auto_verify
     import notify_digest
     try:
+        import notify_periodic_summary
+        # the morning brief must commit first: its receipt is what may suppress the digest
+        if notify_periodic_summary.maybe_issue(ledger, cfg):
+            result["periodic_summary"] = 1
+    except Exception as e:
+        result["errors"].append(f"periodic_summary: {type(e).__name__}")
+    try:
         # 🌅 queued even under --no-notify; the next flush sends it
         if notify_digest.maybe_enqueue(ledger, cfg):
             result["daily_digest"] = 1
     except Exception as e:
         result["errors"].append(f"daily_digest: {type(e).__name__}")
-    try:
-        import notify_periodic_summary
-        if notify_periodic_summary.maybe_issue(ledger, cfg):
-            result["periodic_summary"] = 1
-    except Exception as e:
-        result["errors"].append(f"periodic_summary: {type(e).__name__}")
     _require_closed_transaction(ledger, result)
     try:
         import notify_urgent
@@ -713,92 +717,24 @@ def _run_semantic(ledger, args, cfg, result, deadline, sem_on,
         raise RunLockLost(held=lost == "held", updated=lost == "updated")
 
 
-def _hard_deadline() -> float | None:
-    """When this process is killed (monotonic): the armed watchdog's
-    exit time less a margin, or None when no watchdog is armed."""
-    if _WATCHDOG_EXIT_AT is None:
-        return None
-    return _WATCHDOG_EXIT_AT - HARD_DEADLINE_MARGIN_S
-
-
-def _snapshot_deadline() -> float | None:
-    """The finish snapshot's deadline: the hard deadline less the health
-    build and publish reserve, or None when no watchdog is armed."""
-    hard = _hard_deadline()
-    return (None if hard is None else
-            hard - health_report.HEALTH_SQL_BUDGET_S - HEALTH_PUBLISH_RESERVE_S)
+# ---------- local housekeeping ----------
 
 
 def _housekeeping(result):
-    """Daily backups (ledger, then home-care records), attachment pruning and the daily
-    database upkeep — each failure lands in errors without failing the
-    run. Backup and upkeep start only when the watchdog leaves them time
-    (M7); a skipped backup is recorded, not silently dropped."""
-    hard = _hard_deadline()
-    try:
-        skipped = (local_backup.daily_backup(DB) if hard is None
-                   else local_backup.daily_backup(DB, deadline=hard))
-        if skipped == "skipped_disk_low":
-            result["backup_skipped"] = "disk_low"
-        elif skipped == "skipped_deadline":
-            result["backup_skipped"] = "deadline"
-    except maintenance.MaintenanceError as e:
-        result["errors"].append(f"backup: {e}")
-    except Exception as e:
-        result["errors"].append(f"backup: {type(e).__name__}")
-    try:
-        skipped = local_backup.daily_homecare_backup(deadline=hard)
-        if skipped:
-            result["homecare_backup_skipped"] = skipped.removeprefix("skipped_")
-    except maintenance.MaintenanceError as e:
-        result["errors"].append(f"homecare_backup: {e}")
-    except Exception as e:
-        result["errors"].append(f"homecare_backup: {type(e).__name__}")
-    try:
-        upkeep = maintenance.db_maintenance(DB, deadline=hard)
-        if upkeep:
-            result["db_maintenance"] = upkeep
-    except maintenance.MaintenanceError as e:
-        result["errors"].append(f"db_maintenance: {e}")
-    except Exception as e:
-        result["errors"].append(f"db_maintenance: {type(e).__name__}")
-    try:
-        pruned = maintenance.prune_attachments(DB)
-        if pruned:
-            result["attachments_pruned"] = pruned
-    except Exception as e:
-        result["errors"].append(f"prune: {type(e).__name__}")
-    try:
-        maintenance.prune_leftovers()
-    except Exception as e:
-        result["errors"].append(f"prune_leftovers: {type(e).__name__}")
+    """Run the local maintenance stage with this process's configured DB and deadline."""
+    run_check_housekeeping.housekeeping(result, db=DB, deadline=_snapshot_deadline())
 
 
 def _rotate_logs(result) -> None:
-    """Every tick: housekeeping may be deferred for days by slow ticks,
-    and rotation is one lstat per log unless a log is over the cap."""
-    try:
-        rotated = maintenance.rotate_log()
-    except maintenance.MaintenanceError as e:
-        result["errors"].append(f"log_rotate: {e}")  # fixed reason token
-    except Exception as e:
-        result["errors"].append(f"log_rotate: {type(e).__name__}")
-    else:
-        if isinstance(rotated, dict) and rotated.get("reason"):
-            result["errors"].append(f"log_rotate: {rotated['reason']}")
+    """Rotate capped run logs through the separated local maintenance helper."""
+    run_check_housekeeping.rotate_logs(result)
 
 
 def _overdue_housekeeping(result) -> None:
-    """An MCS failure or crash ends the tick before housekeeping; a long outage or
-    manual re-login wait must not also stop the local daily backup. Once
-    it is overdue (no backup yet is not overdue), run the local-only
-    housekeeping — no MCS request, no send — and keep its errors."""
-    _rotate_logs(result)
-    try:
-        if local_backup.backup_overdue():
-            _housekeeping(result)
-    except Exception as e:
-        result["errors"].append(f"housekeeping: {type(e).__name__}")
+    """Run overdue local maintenance while preserving the monkeypatchable call chain."""
+    run_check_housekeeping.overdue_housekeeping(
+        result, backup_overdue=local_backup.backup_overdue,
+        run_housekeeping=_housekeeping, rotate_logs=_rotate_logs)
 
 
 def _finish_run(ledger, cfg, result, run_id, deadline, *, run_lock_fd=None,
@@ -919,6 +855,25 @@ def _fail_run(ledger, args, result, run_id, status, error, detail,
             _flush_notifications(ledger, result, deadline)
     except Exception as e:  # queued for a later flush — but visible
         result["errors"].append(f"alert_enqueue_failed: {type(e).__name__}")
+
+
+# ---------- watchdog and interruption evidence ----------
+
+
+def _hard_deadline() -> float | None:
+    """When this process is killed (monotonic): the armed watchdog's
+    exit time less a margin, or None when no watchdog is armed."""
+    if _WATCHDOG_EXIT_AT is None:
+        return None
+    return _WATCHDOG_EXIT_AT - HARD_DEADLINE_MARGIN_S
+
+
+def _snapshot_deadline() -> float | None:
+    """The finish snapshot's deadline: the hard deadline less the health
+    build and publish reserve, or None when no watchdog is armed."""
+    hard = _hard_deadline()
+    return (None if hard is None else
+            hard - health_report.HEALTH_SQL_BUDGET_S - HEALTH_PUBLISH_RESERVE_S)
 
 
 def _arm_watchdog(deadline: float, grace_s: int, evidence=None) -> None:
@@ -1235,6 +1190,14 @@ def _main() -> int:
     collecting = not args.commands_only and not args.snapshot_only and not args.jobs_only
     lock_fd = _acquire_or_refuse(args, deadline, collecting)
     if lock_fd is None:
+        return 3
+    if not args.commands_only and writer_lock.gateway_restart_pause(os.path.join(HOME, "data")):
+        # A tick that started before the updater published the restart receipt
+        # can win the lock only after that publication. Recheck here: the first
+        # check above cannot cover the lock-wait window, and notification sends
+        # must not begin while the gateway is being replaced.
+        os.close(lock_fd)
+        print(json.dumps({"ok": False, "error": "gateway_restart_pending"}))
         return 3
     code_current, consent_only = _entry_gate(lock_fd)
     if consent_only:

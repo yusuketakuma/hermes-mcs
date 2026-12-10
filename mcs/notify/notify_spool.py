@@ -17,6 +17,7 @@ from mcs_util import canonical
 from safe_io import atomic_write, read_json_nofollow
 import notify_scope
 import update_journal
+from notify_spool_layout import runner_notify_dirs
 
 RESTORE_MARKER = "restore_pending.json"
 
@@ -32,10 +33,7 @@ def data_root(ledger) -> str:
 
 
 def notify_dirs(root: str) -> dict:
-    return {name: os.path.join(root, name) for name in
-            ("discord_render", "discord_state", "slack_render", "slack_state",
-             "lineworks_render", "lineworks_state", "flags",
-             "cmd_int", "cmd_results", "restore_specs")}
+    return runner_notify_dirs(root)
 
 
 def ensure_dirs(root: str) -> None:

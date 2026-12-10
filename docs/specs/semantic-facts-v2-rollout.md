@@ -7,6 +7,8 @@ rollout stages, the evidence gate, and the operating commands.
 
 ## Jevが利用できない場合
 
+このrollout仕様と昇格証拠は外部Jevを前提とします。`semantic.judge=local` は同じ設問形のローカルopt-inですが、実モデルでの同等性が確認されるまでは既定・昇格証拠の判定器ではありません。外部Jev固有の鍵・予算・回路の記述はTypeSafeへの送信にだけ適用します。
+
 意味解析を有効にしている環境では、Jevが利用可能な間は従来の検証を行います。未設定、日次予算0、日上限・背景留保への到達、または正規のサービス障害では、Jevの検証を省略して処理を続けます。省略は `SKIPPED` と理由を保存し、`PASS` や実施済みの検証件数には加えません。設定不正、利用期限切れ、原文未取得、未確定の要求、既に判明した不一致は省略の対象にしません。
 
 canonicalの省略結果は `semantic_facts_v4_skipped` に保存します。従来の `semantic_facts_v4`・`canonical_projection` に未検証の結果を混ぜません。明示的に対応した読取処理だけが、原文・処理世代・policy・文書のハッシュ・要約と検証記録の対応を確認して利用します。従来のPASS専用の読取処理は、この新しい種別を選びません。
@@ -334,6 +336,26 @@ The Jev incremental-value experiment is a separate synthetic comparison; its rep
     repeated; a rejection again is NEEDS_REVIEW). An empty-repair
     candidate is written after its reservation and stays usable. Any
     other candidate is replaced.
+  - Empty summary: an empty claim list gets the one repair
+    (`summary_empty_unverified`, reserved on an `empty_repair` marker)
+    unless an audit of the same input that this pass did not read as its
+    prior audit exists: the latest audit row of the same source
+    fingerprint and current inference version, or one whose meta cannot
+    be read (not JSON or not an object, no text fingerprint, a malformed
+    version), must equal the prior audit, else the target is held
+    (`audit_empty_unverified`). Audits of another fingerprint or of an
+    older inference version judged another input and are not compared.
+    Once the repair is spent, an empty result again (in the same pass,
+    or after the summarizer ran once without a repair) or a repair with
+    no result is committed NEEDS_REVIEW with the findings
+    `summary_empty_unverified` and `repair_unavailable` and the fixed
+    `code_limitations` line `semantic_render.EMPTY_SUMMARY_LIMITATION`,
+    which the notice plan renders under 原文・制約 so the reason for
+    要確認 is stated. NEEDS_REVIEW is never noticed or published, and
+    the stored result is reused by later passes (no model call). An
+    oversize repair result keeps the prior pair and is held; it leaves
+    no candidate, so the next pass releases the marker (below) and the
+    ordinary path audits the kept summary again.
   - Empty repair: a reservation reserves nothing once a final
     (PASS/NEEDS_REVIEW) result of its candidate was committed
     (`empty_repair_consumed`: an audit after the candidate counting the
@@ -342,7 +364,13 @@ The Jev incremental-value experiment is a separate synthetic comparison; its rep
     fingerprint linked to the marker, so a later redone pre-audit
     candidate does not hide it), when it was made before the current fact
     row and its candidate is not bound to the current facts
-    (`empty_repair_over_earlier_facts`), when its candidate was written
+    (`empty_repair_over_earlier_facts`; judged on the candidate linked to
+    the marker, not on a later pre-audit candidate), when the repair left
+    no candidate linked to its marker — an empty, missing or oversize
+    result, or a stop after dispatch — and the latest candidate is not an
+    `empty_repair` candidate of the same fingerprint, nor is any candidate
+    written after the marker unreadable (`empty_repair_result_missing`;
+    an unreadable one newer than the linked candidate holds), when its candidate was written
     by a local model that is no longer current and would otherwise be
     recovered with nothing recorded — every recovery gate satisfied,
     provenance proven, `audit_state` `ready`/`inflight` and `partial_answers`
@@ -358,8 +386,9 @@ The Jev incremental-value experiment is a separate synthetic comparison; its rep
     finding). The target then takes the
     ordinary path: a bound candidate is audited again, otherwise it is
     summarized again; the spent repair stays recorded on its marker (no
-    refund, no second repair; an empty result again is the usual
-    permanent hold). What the audit of the repaired text observed is
+    refund, no second repair; an empty result again is NEEDS_REVIEW as
+    above). Every other recovery gate is also judged on the candidate
+    linked to the marker. What the audit of the repaired text observed is
     recorded before the pass can stop, and only a negative observation
     holds: an answer `contradicts`, `not_supported` or `ambiguous`, one
     below the match threshold, or another Jev audit finding

@@ -23,23 +23,23 @@ into that text; the record keeps none of it, only a flag when it could not be re
 from __future__ import annotations
 
 import json
-import re
 import time
 from datetime import datetime
 
 import mcs_queries
 import self_identity
-from addressee import own_target_words, target_text_matches
+from addressee import own_target_words
 from mcs_config import positive_number_problem
-from medication_queries import CHANGE_ACTIONS, med_capability_evidence, med_is_patient_current
 from mcs_queries import JST
 from notify_card_identity import plain_notice, project_display_name, project_identity
 from notify_preview import masked_name, preview_privacy
 from notify_render import live_notification_rows
+from notify_morning_brief import clinical_section
 from structured_view import structured_summary
 import homecare_mcs_context
+import notify_morning_brief
 import summary_markup as markup
-from summary_schedule import due_slot, next_slot, settings as settings
+from summary_schedule import due_slot, morning_slot, next_slot, settings as settings
 
 KIND = "periodic_summary"          # the artifact kind and the outbox kind
 DAY_S = 86400
@@ -58,33 +58,6 @@ SECTIONS = {
     "eol": ("🕊", "逝去・看取り", "ご逝去・お看取り"),
     "unsummarized": ("⏳", "要約待ち", "要約がまだない投稿"),
 }
-# medication_management details that describe how the medicines are actually taken and kept
-_ADHERENCE_KEYS = frozenset({
-    "actual_dose", "actual_frequency", "residual_quantity", "missed_doses", "swallowing", "self_management",
-    "supporter", "support_method", "medication_manager", "storage_status", "storage_place"})
-# Body/summary words that make a post medication-related even when its
-# request target was absent or extracted for another profession. The
-# own-office target itself is centralized in addressee.py.
-_PHARMACY_TEXT = re.compile(r"薬剤師|薬局|調剤|処方|残薬|一包化")
-
-
-def _patient_items(facts, key) -> list:
-    """Items the post states about the patient: not negated, not another person's."""
-    items = facts.get(key) if isinstance(facts.get(key), list) else []
-    return [i for i in items if isinstance(i, dict) and i.get("negated") is not True
-            and i.get("subject") in (None, "patient", "unknown")]
-
-
-def _events(facts) -> set:
-    """Event kinds of the post — from records when extraction kept their subject and time."""
-    if isinstance(facts.get("event_records"), list) and facts["event_records"]:
-        # 「入院した場合は連絡を」 is not an admission; a scheduled one is still an admission notice
-        return {r["kind"] for r in _patient_items(facts, "event_records") if isinstance(r.get("kind"), str)
-                and r.get("status") not in ("past", "conditional") and r.get("unverified") is not True}
-    return {e for e in facts.get("events") or [] if isinstance(e, str)} \
-        if isinstance(facts.get("events"), list) else set()
-
-
 def _summary(db, mid, facts) -> str | None:
     """The post's summary: the extraction's own text, else the first lines the cards show
     (a canonical projection carries facts but no free-text summary)."""
@@ -103,28 +76,7 @@ def _summary(db, mid, facts) -> str | None:
 
 def _section(facts, row, own_names, summary, target_words) -> str:
     """The one place a summarized post is reported under."""
-    events = _events(facts)
-    for key, kinds in (("eol", {"eol"}), ("admission", {"admission"}), ("discharge", {"discharge", "transfer"})):
-        if events & kinds:
-            return key
-    meds = _patient_items(facts, "meds")
-    # the same reading of "the prescription changed" as the signals: not a past report, not 「〜は出来ない」
-    if any(m.get("action") in CHANGE_ACTIONS and med_is_patient_current(m)
-           and not med_capability_evidence(m.get("evidence")) for m in meds):
-        return "med_change"
-    if any(c.get("category") == "medication_management" and c.get("unverified", False) is False
-           and any(isinstance(d, dict) and isinstance(d.get("key"), str) and d["key"] in _ADHERENCE_KEYS
-                   for d in (c["details"] if isinstance(c.get("details"), list) else ()))
-           for c in _patient_items(facts, "patient_context")):
-        return "adherence"
-    requests = facts.get("requests") if isinstance(facts.get("requests"), list) else []
-    if (meds or "prescription_inquiry" in events
-            or any(isinstance(r, dict) and target_text_matches(r.get("to"), target_words) for r in requests)):
-        return "pharmacy"
-    text = f"{row['body_text'] or ''}\n{summary or ''}"
-    if row["organization"] in own_names or any(name in text for name in own_names):
-        return "own"
-    return "pharmacy" if _PHARMACY_TEXT.search(text) else "other"
+    return clinical_section(facts, row, own_names, summary, target_words)
 
 
 def _rows(db, cfg, since, until) -> list:
@@ -159,7 +111,42 @@ def record_project_ids(record) -> list[int]:
     """Every room the record lists or counts, so archiving any of them reaches the queued text."""
     ids = {e["project_id"] for e in record["entries"]}
     ids.update(int(pid) for pid in (record.get("project_counts") or {}))
+    brief = record.get("morning_brief")
+    if isinstance(brief, dict):
+        ids.update(row["project_id"] for row in brief.get("visits", [])
+                   if type(row.get("project_id")) is int)
+        ids.update(pid for key in ("late_projects", "due_projects", "urgent_projects", "addressed_projects")
+                   for pid in brief.get(key, []) if type(pid) is int)
     return sorted(ids)
+
+
+def _brief_from_snapshot(snap) -> dict:
+    """The morning brief stored in the artifact: ids, counts and times only."""
+    action = snap.get("action") or {}
+    urgent = [pid for pid, _mid, _source in action.get("urgent_posts", []) if type(pid) is int]
+    addressed = [row.get("project_id") for row in action.get("addressed_unanswered", [])
+                 if isinstance(row, dict) and type(row.get("project_id")) is int]
+    late = [pid for pid in action.get("late_tasks", []) if type(pid) is int]
+    due = [pid for pid in action.get("due_tasks", []) if type(pid) is int]
+    ocr = ((snap.get("health") or {}).get("ocr") or {})
+    visits = [{key: row.get(key) for key in ("project_id", "visit_time", "place_kind", "absence_kind", "flags", "counts")}
+              for row in ((snap.get("today_visits") or {}).get("items") or [])
+              if type(row.get("project_id")) is int]
+    def counts_by_pid(values):
+        counts = {}
+        for pid in values:
+            counts[str(pid)] = counts.get(str(pid), 0) + 1
+        return counts
+
+    return {"date": snap.get("date"), "visits": visits,
+            "late_projects": sorted(set(late)), "late_count": len(late), "late_counts": counts_by_pid(late),
+            "due_projects": sorted(set(due)), "due_count": len(due), "due_counts": counts_by_pid(due),
+            "urgent_projects": sorted(set(urgent)), "urgent_count": len(urgent), "urgent_counts": counts_by_pid(urgent),
+            "addressed_projects": sorted(set(addressed)), "addressed_count": len(addressed),
+            "addressed_counts": counts_by_pid(addressed),
+            "stale_alerts": action.get("stale_alerts", 0),
+            "ocr_unacknowledged": ocr.get("unacknowledged_failed", 0),
+            "ocr_state": ocr.get("state"), "quiet_morning": snap.get("quiet_morning") is True}
 
 
 def collect(db, cfg, since: float, now: float) -> dict | None:
@@ -238,6 +225,29 @@ def _is_group(db, project_id, place) -> bool:
     return bool(identity and identity["group"])
 
 
+def _display_who(db, project_id, places, privacy) -> str:
+    who = plain_notice(project_display_name(db, project_id), 40) or f"project {project_id}"
+    place = (places or {}).get(project_id)
+    if privacy != "full":
+        group = _is_group(db, project_id, place)
+        who = ("施設グループ" if group else "患者記録") if privacy == "minimal" else who if group else masked_name(who)
+    return who + _homecare_suffix(place, who, privacy)
+
+
+def _brief_reasons(row) -> str:
+    labels = {"late_task": "期限切れタスク", "due_task": "本日期限タスク", "urgent": "緊急",
+              "recent_post": "直近新着", "absence": "予定残存"}
+    parts = []
+    counts = row.get("counts") if isinstance(row.get("counts"), dict) else {}
+    for flag in row.get("flags") or []:
+        label = labels.get(flag)
+        if not label:
+            continue
+        n = counts.get("late" if flag == "late_task" else "due" if flag == "due_task" else flag)
+        parts.append(label + (str(n) if type(n) is int and n > 0 else ""))
+    return "・".join(parts) or "要確認"
+
+
 def render_text(db, record, *, subtext: bool = False, places=None, privacy="full") -> str:
     """The record as the chat text, in ``summary_markup``'s line grammar: a title, one line of
     counts that names every icon, each post led by its icon, and one line of notes. Patient names
@@ -250,17 +260,39 @@ def render_text(db, record, *, subtext: bool = False, places=None, privacy="full
     counts = [f"{SECTIONS[key][0]} {SECTIONS[key][1].format(own=own)} {len(found)}" for key, found in grouped.items() if found]
     if record["other"]:
         counts.append(f"その他 {record['other']}")
-    lines = [markup.title(f"🗒 MCS まとめ配信　{slot.month}/{slot.day}（{'月火水木金土日'[slot.weekday()]}）{slot:%H:%M}"),
-             f"新着 {record['total']}件" + ("　｜　" + "　".join(counts) if counts else "")
-             if record["total"] else "記録された新しい投稿はありません。"]
+    brief = record.get("morning_brief") if isinstance(record.get("morning_brief"), dict) else None
+    title = "🗒 MCS 朝のまとめ" if brief else "🗒 MCS まとめ配信"
+    count_text = "　".join(counts)
+    new_counts = f"新着 {record['total']}件" + ("　｜　" + count_text if count_text else "")
+    if brief:
+        action_total = sum(brief.get(key, 0) for key in ("late_count", "due_count", "urgent_count", "addressed_count")) + len(brief.get("visits", []))
+        second = f"要対応 {action_total}件　｜　{new_counts}"
+    else:
+        second = new_counts if record["total"] else "記録された新しい投稿はありません。"
+    lines = [markup.title(f"{title}　{slot.month}/{slot.day}（{'月火水木金土日'[slot.weekday()]}）{slot:%H:%M}"), second]
+    if brief:
+        actioned = {pid for key in ("late_projects", "due_projects", "urgent_projects", "addressed_projects")
+                    for pid in brief.get(key, [])}
+        visiting = {row["project_id"] for row in brief.get("visits", [])}
+        for row in brief.get("visits", []):
+            who = _display_who(db, row["project_id"], places, privacy)
+            lines.append(markup.entry("📅", markup.literal(who), f"{row.get('visit_time') or '時刻未定'}訪問",
+                                      markup.literal(_brief_reasons(row))))
+        for pid in sorted(actioned - visiting):
+            who = _display_who(db, pid, places, privacy)
+            reasons = []
+            if pid in brief.get("late_projects", []):
+                reasons.append("期限切れタスク")
+            if pid in brief.get("due_projects", []):
+                reasons.append("本日期限タスク")
+            if pid in brief.get("urgent_projects", []):
+                reasons.append("緊急")
+            if pid in brief.get("addressed_projects", []):
+                reasons.append("自分宛返信記録なし")
+            lines.append(markup.entry("⚠", markup.literal(who), "要対応", markup.literal("・".join(reasons))))
     for key, entries in grouped.items():
         for entry in entries:
-            who = plain_notice(project_display_name(db, entry["project_id"]), 40) or f"project {entry['project_id']}"
-            place = (places or {}).get(entry["project_id"])
-            if privacy != "full":
-                group = _is_group(db, entry["project_id"], place)
-                who = ("施設グループ" if group else "患者記録") if privacy == "minimal" else who if group else masked_name(who)
-            who += _homecare_suffix(place, who, privacy)
+            who = _display_who(db, entry["project_id"], places, privacy)
             summary = None if key == "unsummarized" or privacy == "minimal" else (
                 plain_notice(entry["summary"], SUMMARY_CAP) or "要約なし（本文を確認してください）")
             lines.append(markup.entry(SECTIONS[key][0], markup.literal(who),
@@ -268,6 +300,9 @@ def render_text(db, record, *, subtext: bool = False, places=None, privacy="full
                                       summary and markup.literal(summary)))
     # what was not read is said, never left out: an unread attachment or body is not "nothing there"
     notes = []
+    if brief and brief.get("ocr_unacknowledged"):
+        suffix = "以上（上限到達・一部未確認）" if brief.get("ocr_state") == "partial" else "件"
+        notes.append(f"未確認OCR失敗 {brief['ocr_unacknowledged']}{suffix}")
     if record["attachment_only"]:
         notes.append(f"添付のみ {record['attachment_only']}件（中身は未読）")
     if record.get("unfetched"):
@@ -299,7 +334,7 @@ def _homecare_places(record, now):
         return {}, state == "unreadable"
     try:
         return homecare_mcs_context.projects(
-            homecare, {entry["project_id"] for entry in record["entries"]}, on_date=on_date), False
+            homecare, set(record_project_ids(record)), on_date=on_date), False
     except notify_homecare.READ_ERRORS:
         return {}, True
     finally:
@@ -326,12 +361,21 @@ def maybe_issue(ledger, cfg, now=None) -> int:
         since = now - FIRST_WINDOW_S
     # the read-heavy body is built outside the write lock; the insert
     # re-checks that no other writer issued a summary meanwhile
-    record = collect(db, cfg, max(since, now - DAY_S), now)
+    window_since = max(since, now - DAY_S)
+    record = collect(db, cfg, window_since, now)
     if record is None:
         return 0                     # only waiting posts so far — the next run looks again
+    local_day = datetime.fromtimestamp(now, JST).date()
+    morning = s.get("morning_brief") is True and morning_slot(s, local_day) == slot
+    snap = notify_morning_brief.snapshot(db, cfg, window_since, now) if morning else None
+    if morning and snap.get("quiet_morning") is True and record["total"] == 0:
+        return 0
     upcoming = next_slot(s, now)
     record.update(slot=slot.isoformat(), upcoming=upcoming.isoformat() if upcoming else None,
                   skipped=len(_rows(db, cfg, since, now - DAY_S)) if since < now - DAY_S else 0)
+    if morning:
+        record.update(morning_brief=_brief_from_snapshot(snap),
+                      morning_brief_day=local_day.isoformat(), metrics=snap.get("metrics") or {})
     places, unread = _homecare_places(record, now)
     if unread:
         record["homecare_unread"] = True
@@ -396,6 +440,48 @@ def text_without_archived(db, payload, archived) -> str | None:
             if type(n) is int and 0 < n <= record.get(bucket, 0):
                 record[bucket] -= n
                 omitted += n
-    record.update(entries=kept, total=record["total"] - omitted, archived_omitted=omitted)
+    brief = record.get("morning_brief")
+    brief_omitted = 0
+    if isinstance(brief, dict):
+        before = len(brief.get("visits", []))
+        brief["visits"] = [row for row in brief.get("visits", []) if row.get("project_id") not in archived]
+        brief_omitted += before - len(brief["visits"])
+        for key in ("late_projects", "due_projects", "urgent_projects", "addressed_projects"):
+            rows = [pid for pid in brief.get(key, []) if pid not in archived]
+            brief_omitted += len(brief.get(key, [])) - len(rows)
+            brief[key] = rows
+            count_key = key.replace("_projects", "_counts")
+            count_name = key.replace("_projects", "_count")
+            counts = brief.get(count_key) if isinstance(brief.get(count_key), dict) else {}
+            for pid in archived:
+                value = counts.pop(str(pid), 0)
+                if type(value) is int and type(brief.get(count_name)) is int:
+                    brief[count_name] = max(0, brief[count_name] - value)
+            brief[count_key] = counts
+    record.update(entries=kept, total=record["total"] - omitted,
+                  archived_omitted=omitted + brief_omitted)
     return render_text(db, record, subtext=render.get("subtext") is True, places=places,
                        privacy=render.get("privacy", "full"))
+
+
+def morning_brief_committed(db, day) -> bool:
+    """Whether today's brief artifact and its pending/accepted outbox row were committed."""
+    rows = db.execute("SELECT artifact_id, content FROM artifacts WHERE kind=? ORDER BY artifact_id DESC",
+                      (KIND,)).fetchall()
+    for row in rows:
+        try:
+            record = json.loads(row["content"])
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(record, dict) or record.get("morning_brief_day") != day:
+            continue
+        events = db.execute("SELECT payload FROM notify_outbox WHERE kind=? AND state IN ('pending','accepted')",
+                            (KIND,)).fetchall()
+        for event in events:
+            try:
+                payload = json.loads(event["payload"])
+            except (ValueError, TypeError):
+                continue
+            if isinstance(payload, dict) and payload.get("record_id") == row["artifact_id"]:
+                return True
+    return False

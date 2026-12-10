@@ -13,6 +13,17 @@ from ops_testkit import _git, _load
 from mcs_recover_testkit import _EnsureLaunchd as _EnsureLaunchd, _MIGRATION as _MIGRATION, _applying as _applying, _assert_frozen as _assert_frozen, _backup_membership as _backup_membership, _commit_recovery_schema as _commit_recovery_schema, _consent as _consent, _held_world as _held_world, _journal_kept as _journal_kept, _make_repo as _make_repo, _mk_db as _mk_db, _rollback_journal as _rollback_journal, _rollback_state as _rollback_state, _standalone_recovery as _standalone_recovery, gateway_restarts as gateway_restarts, rec as rec
 
 
+def test_strict_json_matches_the_main_reader_for_overflowing_floats():
+    import mcs_util
+    mod = _load()
+    for raw in (b'{"a": 1e999}', b'{"a": NaN}', b'{"a": 1, "a": 2}'):
+        with pytest.raises(ValueError):
+            mod._strict_json(raw)
+        with pytest.raises(ValueError):
+            mcs_util.strict_json(raw)
+    assert mod._strict_json(b'{"a": 1.5, "b": 2}') == mcs_util.strict_json(b'{"a": 1.5, "b": 2}')
+
+
 def test_v1029_watchdog_retains_unknown_pending_receipt(tmp_path, monkeypatch):
     raw = (Path(__file__).parent / 'fixtures/mcs_recover_v1_0_29.py.txt').read_bytes()
     assert hashlib.sha256(raw).hexdigest() == '12071648de2b24d02a4fb4b33347614140619ac8817f813297f9cfa9714edd3f'

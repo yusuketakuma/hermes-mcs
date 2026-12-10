@@ -9,12 +9,13 @@ from mcs_contract import project_url, valid_group_name, valid_id
 
 # Card layouts 6 and 7: each post's summary leads with 📌 依頼 and 薬剤,
 # and the heading icon follows the card state. Layouts 4-6 are reply-card
-# threads (a card per post); 1-3 and 7 cover their whole thread, so the
+# threads (a card per post); 1-3 and 7 cover their whole thread. The
+# later pairs below (8 with 9, 10 with 11) keep those two faces, so the
 # action-first features stay a linear ``layout >= ACTION_FIRST_LAYOUT``.
 ACTION_FIRST_LAYOUT = 6
 
 
-REPLY_LAYOUTS = frozenset({4, 5, 6, 8, 10})
+REPLY_LAYOUTS = frozenset({4, 5, 6, 8, 10, 12})
 
 
 # Layout 7 is the face-card counterpart of 6 (LINE WORKS, Discord without
@@ -34,6 +35,11 @@ TIERED_LAYOUT = 8
 # the confirmed output with a rule line; their section label, counted bare-event rows,
 # and duplicate 要点 wording are render-time wording only. Earlier cards keep their wording.
 SUMMARY_CLARITY_LAYOUT = 10
+
+
+# Layouts 12 and 13 keep the clarity faces and use concise Japanese wording
+# in newly written cards. Earlier cards keep their wording and fingerprints.
+CONCISE_LAYOUT = 12
 
 
 def reply_layout(layout) -> bool:

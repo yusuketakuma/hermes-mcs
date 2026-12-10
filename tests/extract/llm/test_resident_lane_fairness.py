@@ -1,4 +1,5 @@
 """A lane that serves patient context still gives extraction its turn."""
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -100,6 +101,38 @@ def test_run_lock_context_deferral_keeps_extraction_turn(monkeypatch, tmp_path):
     assert events[:3] == ["context", "extract", "semantic"]
 
 
+def test_extraction_patient_priority_does_not_depend_on_cloud_mode(monkeypatch, tmp_path):
+    """The extraction pass keeps patient-activity order with cloud mode off."""
+    seen = []
+
+    def capture(module):
+        def run_pending(*args, **kwargs):
+            seen.append(kwargs.get("prioritize_patients"))
+            return {"done": 0, "failed": 0, "left": 0, "selected": 0, "carry": []}
+        monkeypatch.setattr(module, "run_pending", run_pending)
+
+    _run_context_lane(monkeypatch, tmp_path, "3", BUSY, prepare=capture)
+    assert seen and all(value is True for value in seen)
+
+
+def test_semantic_patient_priority_does_not_depend_on_cloud_mode(monkeypatch, tmp_path):
+    """The shared semantic drain keeps patient-activity order with cloud mode off."""
+    import os
+    import semantic_drain
+    seen = []
+    fd = os.open(tmp_path / "lock", os.O_CREAT | os.O_RDWR, 0o600)
+    monkeypatch.setattr(extract_llm_resident, "acquire_run_lock", lambda: fd)
+    monkeypatch.setattr(extract_llm_resident, "load_config", lambda: {"cloud_llm": {"mode": "off"}})
+
+    def run_due(*args, **kwargs):
+        seen.append(kwargs.get("prioritize_patients"))
+        return {"errors": []}
+
+    monkeypatch.setattr(semantic_drain, "run_due", run_due)
+    assert extract_llm_resident._background_semantic(object(), wait_s=0) == {"errors": []}
+    assert seen == [True]
+
+
 def test_fresh_extraction_goes_before_context_scan(monkeypatch, tmp_path):
     """A recent unextracted arrival takes the lane before patient-context scanning."""
 
@@ -150,18 +183,26 @@ def test_lane2_scans_only_at_night(monkeypatch, night, expected):
         extract_llm_resident.local_llm.LANES[1]) is expected
 
 
-@pytest.mark.parametrize("eligible", [True, False])
-def test_lane2_scans_only_after_extraction_and_semantic_are_empty(
-        monkeypatch, tmp_path, eligible):
-    """Lane 2 joins scanning only when its stricter empty-backlog gate passes."""
+def test_lane2_joins_scan_after_its_first_extraction_turn(monkeypatch, tmp_path):
+    """Lane 2 extracts once, then joins the night scan under the same share cap as lane 1."""
+    events = [name for name, _, _ in _run_context_lane(monkeypatch, tmp_path, "2", BUSY)]
+    assert events[:3] == ["extract", "semantic", "context"]
 
-    def gate(module):
-        monkeypatch.setattr(module, "_lane2_context_eligible", lambda led, **kw: eligible)
+
+@pytest.mark.parametrize("priority", ["extraction", "semantic"])
+def test_lane2_yields_one_turn_to_priority_then_scans(monkeypatch, tmp_path, priority):
+    """Lane 2 follows lane 1: fresh extraction or due user-facing semantic work gets one
+    turn, but cannot keep the scan away forever."""
+
+    def waiting(module):
+        monkeypatch.setattr(module, "_extraction_pending",
+                            lambda led, *, recent_only, **kw: priority == "extraction" and recent_only)
+        monkeypatch.setattr(module, "_semantic_pending",
+                            lambda led, *, due_only: priority == "semantic" and due_only)
 
     events = [name for name, _, _ in _run_context_lane(
-        monkeypatch, tmp_path, "2", BUSY, prepare=gate)]
-    assert events[0] == "extract"
-    assert ("context" in events) is eligible
+        monkeypatch, tmp_path, "2", BUSY, prepare=waiting)]
+    assert events[:5] == ["extract", "semantic", "extract", "semantic", "context"]
 
 
 def test_scan_share_cap_returns_the_lane_to_extraction(monkeypatch, tmp_path):
@@ -174,6 +215,50 @@ def test_scan_share_cap_returns_the_lane_to_extraction(monkeypatch, tmp_path):
     # 20 s of scanning stays at or above 70 % of the lane time until about 28.6 s.
     assert len(scans) >= 2
     assert scans[1] >= 20.0 / extract_llm_resident._CONTEXT_SCAN_SHARE_CAP
+
+
+def _run_due_reprocess_backlog_lane(monkeypatch, tmp_path, lane):
+    """Run one scan lane against a large due reprocess-only semantic backlog."""
+    import mcs_util
+    from extract_testkit import _ledger
+
+    monkeypatch.setattr(mcs_util, "CONF_PATH", str(tmp_path / "config.json"))
+    db = _ledger(tmp_path)
+    payload = json.dumps({
+        "eligible": True, "notification_free": True, "reprocess_only": True})
+    db.db.executemany(
+        "INSERT INTO fetch_jobs(kind,project_id,message_id,payload,state,next_try,"
+        "created_at,updated_at) VALUES('semantic',1,?,?,'pending',-1,0,0)",
+        [(mid, payload) for mid in range(1, 1001)])
+    real_semantic_pending = extract_llm_resident._semantic_pending
+
+    def real_probes(module):
+        _semantic_reader(monkeypatch)
+        monkeypatch.setattr(module, "_open_resident_ledger", lambda _: db)
+        monkeypatch.setattr(module, "_semantic_pending", real_semantic_pending)
+
+    return [name for name, _, _ in _run_context_lane(
+        monkeypatch, tmp_path, lane, BUSY, prepare=real_probes)]
+
+
+@pytest.mark.parametrize("lane", ["3", "1"])
+def test_due_reprocess_only_backlog_keeps_completed_scan_units_to_bound(
+        monkeypatch, tmp_path, lane):
+    """A due backlog that cannot notify users is not fresh semantic work: completed scan
+    units still continue to the long-standing three-unit bound before extraction."""
+    events = _run_due_reprocess_backlog_lane(monkeypatch, tmp_path, lane)
+    assert events[:extract_llm_resident._CONTEXT_FIRST_TURNS] == (
+        ["context"] * extract_llm_resident._CONTEXT_FIRST_TURNS)
+    assert events[extract_llm_resident._CONTEXT_FIRST_TURNS:
+                  extract_llm_resident._CONTEXT_FIRST_TURNS + 2] == ["extract", "semantic"]
+
+
+def test_lane2_joins_context_scan_with_only_due_reprocess_backlog(monkeypatch, tmp_path):
+    """Reprocess-only backlog is not user-facing new semantic work, so it does not keep
+    lane 2 out of the night scan."""
+    events = _run_due_reprocess_backlog_lane(monkeypatch, tmp_path, "2")
+    assert events[0] == "extract"
+    assert "context" in events[:6]
 
 
 def test_lane2_resumes_a_carried_result_before_its_night_scan(monkeypatch, tmp_path):
@@ -194,7 +279,6 @@ def test_lane2_resumes_a_carried_result_before_its_night_scan(monkeypatch, tmp_p
             return out
 
         monkeypatch.setattr(module, "run_pending", run_pending)
-        monkeypatch.setattr(module, "_lane2_context_eligible", lambda led, **kw: True)
 
     events = [name for name, _, _ in _run_context_lane(
         monkeypatch, tmp_path, "2", BUSY, prepare=carried)]
@@ -228,29 +312,24 @@ def test_a_turn_the_share_cap_blocks_does_not_use_up_the_yield(monkeypatch, tmp_
     assert events[:5] == ["extract", "semantic", "extract", "semantic", "context"]
 
 
-def test_lane2_does_not_scan_when_its_jev_pass_leaves_qc_pending(monkeypatch, tmp_path):
-    """Lane 2's Jev pass runs between its join check and the scan; QC jobs the pass seeded
-    and left pending keep lane 2 out of the scan, as they would at the next join check."""
-    seeded = [False]
+def test_lane2_scans_even_while_qc_waits(monkeypatch, tmp_path):
+    """QC backlog is not user-facing new semantic work, so it does not hold lane 2 out."""
+    import mcs_util
+    from extract_testkit import _ledger
 
-    def prepare(module):
-        jev_pass = module._background_semantic
-        calls = []
+    monkeypatch.setattr(mcs_util, "CONF_PATH", str(tmp_path / "config.json"))
+    db = _ledger(tmp_path)
+    _job(db, next_try=0, kind="extract_qc")
+    real_semantic_pending = extract_llm_resident._semantic_pending
 
-        def semantic(*a, **k):
-            calls.append(1)
-            if len(calls) == 2:   # the pass of the first turn lane 2 may scan
-                seeded[0] = True
-            return jev_pass(*a, **k)
-
-        monkeypatch.setattr(module, "_jev_only_semantic", lambda cfg: True)
-        monkeypatch.setattr(module, "_background_semantic", semantic)
-        monkeypatch.setattr(module, "_lane2_context_eligible", lambda led, **kw: not seeded[0])
+    def real_probes(module):
+        _semantic_reader(monkeypatch)
+        monkeypatch.setattr(module, "_open_resident_ledger", lambda _: db)
+        monkeypatch.setattr(module, "_semantic_pending", real_semantic_pending)
 
     events = [name for name, _, _ in _run_context_lane(
-        monkeypatch, tmp_path, "2", BUSY, prepare=prepare)]
-    assert events[:4] == ["semantic", "extract", "semantic", "extract"]
-    assert "context" not in events
+        monkeypatch, tmp_path, "2", BUSY, prepare=real_probes)]
+    assert events[:3] == ["extract", "semantic", "context"]
 
 
 def _semantic_reader(monkeypatch, on=True):
@@ -259,9 +338,12 @@ def _semantic_reader(monkeypatch, on=True):
     monkeypatch.setattr(extract_llm_resident, "load_config", lambda: cfg)
 
 
-def _job(db, *, next_try, kind="semantic"):
+def _job(db, *, next_try, kind="semantic", payload=None):
+    payload = json.dumps(payload if payload is not None else {
+        "eligible": True, "notification_free": False})
     db.db.execute("INSERT INTO fetch_jobs(kind,project_id,message_id,payload,state,next_try,"
-                  "created_at,updated_at) VALUES(?,1,1,'{}','pending',?,0,0)", (kind, next_try))
+                  "created_at,updated_at) VALUES(?,1,1,?,'pending',?,0,0)",
+                  (kind, payload, next_try))
 
 
 def test_context_backlog_probes_read_real_extraction_and_semantic_rows(tmp_path, monkeypatch):
@@ -278,12 +360,10 @@ def test_context_backlog_probes_read_real_extraction_and_semantic_rows(tmp_path,
     try:
         assert module._extraction_pending(db, recent_only=False) is False
         assert module._semantic_pending(db, due_only=False) is False
-        assert module._lane2_context_eligible(db) is True
         db.save_messages([_message(body="合成の本文です。" * 20)])
         db.db.execute("UPDATE messages SET notified_at=?", (time.time() - 2 * 86400,))
         assert module._extraction_pending(db, recent_only=True) is False
         assert module._extraction_pending(db, recent_only=False) is True
-        assert module._lane2_context_eligible(db) is False
         assert module._context_priority_pending(db) is False
         db.db.execute("UPDATE messages SET notified_at=?", (time.time(),))
         assert module._extraction_pending(db, recent_only=True) is True
@@ -295,18 +375,26 @@ def test_context_backlog_probes_read_real_extraction_and_semantic_rows(tmp_path,
         assert module._extraction_pending(db, recent_only=False, shard=(1, 2)) is True
         # semantic jobs; an empty admission set leaves the extraction side empty
         nothing = {"admitted_ids": set()}
-        assert module._lane2_context_eligible(db, **nothing) is True
         _job(db, next_try=time.time() + 3600)
         assert module._semantic_pending(db, due_only=True) is False
         assert module._semantic_pending(db, due_only=False) is True
-        assert module._lane2_context_eligible(db, **nothing) is False
         db.db.execute("UPDATE fetch_jobs SET next_try=0 WHERE kind='semantic'")
         assert module._semantic_pending(db, due_only=True) is True
         assert module._context_priority_pending(db, **nothing) is True
+        db.db.execute("DELETE FROM fetch_jobs")
+        _job(db, next_try=0, payload={
+            "eligible": True, "notification_free": True, "reprocess_only": True})
+        assert module._semantic_pending(db, due_only=True) is False
+        assert module._semantic_pending(db, due_only=False) is False
+        assert module._context_priority_pending(db, **nothing) is False
+        db.db.execute("DELETE FROM fetch_jobs")
+        _job(db, next_try=0, kind="extract_qc")
+        assert module._semantic_pending(db, due_only=True) is False
+        db.db.execute("DELETE FROM fetch_jobs")
+        _job(db, next_try=0)
         # semantic jobs no feature reads stay queued unrun: they are not work for the lane
         _semantic_reader(monkeypatch, on=False)
         assert module._semantic_pending(db, due_only=False) is False
-        assert module._lane2_context_eligible(db, **nothing) is True
     finally:
         db.close()
 
@@ -335,7 +423,6 @@ def test_extraction_probe_skips_retry_waits_and_other_lanes_claims(tmp_path, mon
                                       "extract_version": extract_llm.EXTRACT_VERSION,
                                       "error": 1, "attempts": 1, "next_try": time.time() + 3600})
         assert module._context_priority_pending(db) is False
-        assert module._lane2_context_eligible(db) is True
         db.db.execute("DELETE FROM artifacts WHERE artifact_id=?", (error,))
         db.db.commit()   # the claim below opens its own writer transaction
         assert module._context_priority_pending(db) is True
@@ -343,14 +430,13 @@ def test_extraction_probe_skips_retry_waits_and_other_lanes_claims(tmp_path, mon
         row["_source_binding"] = inference_dependency_loss.source_binding(db.db, 1, 1)
         assert extract_llm._claim(db, row) is not None
         assert module._context_priority_pending(db) is False
-        assert module._lane2_context_eligible(db) is True
     finally:
         db.close()
 
 
 def test_a_failing_probe_keeps_the_lane_order_without_it(tmp_path, monkeypatch, capsys):
-    """A probe that cannot read answers False: lanes 1/3 scan without yielding and lane 2
-    does not join, so neither the scan nor the extraction turn stops. One record per streak."""
+    """A probe that cannot read answers False, so the scan does not yield to phantom work.
+    One record per failure streak."""
     import mcs_util
     from extract_testkit import _ledger
     monkeypatch.setattr(mcs_util, "CONF_PATH", str(tmp_path / "config.json"))
@@ -359,6 +445,5 @@ def test_a_failing_probe_keeps_the_lane_order_without_it(tmp_path, monkeypatch, 
     db.close()   # every read now raises
     module = extract_llm_resident
     assert module._context_priority_pending(db) is False
-    assert module._lane2_context_eligible(db) is False
     records = [line for line in capsys.readouterr().err.splitlines() if "context_probe_error" in line]
     assert len(records) == 1

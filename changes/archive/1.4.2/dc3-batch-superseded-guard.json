@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "バッチ抽出で旧い契約世代の途中結果を持つ投稿に金融ガードがかからない問題を修正",
+  "summary": "明示的なバッチ抽出（--batch）を使うと、旧い契約世代の途中結果を持ちローカルで抽出し直す投稿が、文脈のない1片の本文では共有バッチに入ることがありました。共有バッチのプロンプトは照合済みの個別プロンプトと異なり、送信時と採用時の金融ガードを通りません。こうした投稿はバッチに入れず、金融ガードを通る通常の単独経路で処理するようにしました。",
+  "upgrade": "抽出のワーカー（Hermes の gateway、または standalone の抽出 worker）の再起動で適用されます。設定の変更は不要です。extract_llm_prepare.py は意味解析の候補指紋（semantic_candidate._MODULES）の対象なので指紋が変わります。意味解析の fact_source が shadow・canonical なら承認の再確認が要ります（legacy は不要）。",
+  "details": [
+    "旧い契約世代の途中結果を持つ投稿は、支払い済みの要求と同じ内容を二重に送らないため、準備・送信・採用の各時点で正確なプロンプトを金融ガードに照合します。共有バッチは複数件を1つの別プロンプトにまとめるため、この照合の対象になりません。",
+    "batch の対象を選ぶ既存の判定に、準備時の _superseded_local を加えました。文脈のない1片の本文でも、superseded の投稿は単独経路へ回ります。",
+    "単独経路ではこれまでどおり、準備・送信・採用で同じプロンプトを照合します。batch の既定値（無効）と、superseded ではない投稿の batch 動作は変わりません。"
+  ],
+  "refs": [
+    "mcs/extract/llm/extract_llm_prepare.py",
+    "tests/extract/llm/test_pending_superseded_contract.py"
+  ]
+}

@@ -58,7 +58,7 @@ def test_scope_accepts_full_width_colon_digits_and_comma():
 def test_request_rows_use_the_short_linked_date(ctx, monkeypatch):
     monkeypatch.setattr(pcv, "replies", lambda db, pid: {"items": [
         {"message_id": 9, "at": "2026-10-01T09:00:00+09:00", "text": "合成依頼", "sender": "看護師 合成",
-         "reply": "返信の記録なし"}]})
+         "reply": "返信記録なし"}]})
     row = _view(ctx, "replies")["items"][0]
     assert row["source"].startswith("10/01 ") and "T09" not in row["source"]
     assert row["url"] == project_url(1)
@@ -68,11 +68,11 @@ def test_previsit_marks_corrected_reports_and_does_not_repeat_the_heading(ctx, m
     item = {"message_id": 2, "quote": "残薬: 5日分", "posted_at_ts": T0 + 2 * DAY}
     monkeypatch.setattr(pcv, "previsit", lambda db, ev, now: {
         "recent": {"edited": [item], "deleted": []}, "written_checks": [],
-        "unanswered": [{"message_id": 7, "text": "合成依頼", "reply": "返信の記録なし", "posted_at_ts": T0}],
+        "unanswered": [{"message_id": 7, "text": "合成依頼", "reply": "返信記録なし", "posted_at_ts": T0}],
         "interventions": {"project_id":1,"records":[],"coverage":{"state":"unknown"}}})
     rows = _view(ctx, "previsit")["items"]
-    assert [r["group"] for r in rows] == ["訂正された報告", "返信の記録なし"]
-    assert "返信の記録なし" not in rows[1]["text"]
+    assert [r["group"] for r in rows] == ["訂正された報告", "返信記録なし"]
+    assert "返信記録なし" not in rows[1]["text"]
 
 
 def test_discrepancy_heading_names_the_attribute_and_drug(ctx):

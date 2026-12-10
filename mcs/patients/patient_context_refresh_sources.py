@@ -447,6 +447,106 @@ def _current_scans_snapshot(db, pid, sources, route, *, cfg=None, check_quality=
     return result
 
 
+def _rescan_signal(meta):
+    value = meta.get("rescan_signal_key")
+    return value if type(value) is str and len(value) == 64 else None
+
+
+def _rescan_sig(db, pid, source_key=None):
+    """Digest live hidden rescan rows so a suspended save notices another worker."""
+    clause, params = "", (patient_context_refresh_state.SCAN_RESCAN,
+                          patient_context_refresh_state.CHUNK_RESCAN, pid)
+    if source_key is not None:
+        clause = " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.source_key') END IS ?"
+        params = (*params, source_key)
+    rows = db.execute("SELECT kind,artifact_id,content,meta FROM artifacts WHERE kind IN (?,?) AND project_id=?"
+        + clause + " AND " + current_meta_pred("meta", target=patient_context_refresh_state.CURRENT_VERSION)
+        + " AND COALESCE(json_extract(CASE WHEN json_valid(meta) THEN meta END,'$.invalidated'),0)=0 "
+        "ORDER BY artifact_id", params).fetchall()
+    return patient_context_refresh_state._digest([[row[0], row[1], row[2], row[3]] for row in rows])
+
+
+def _rescan_chunk_entries(db, pid, source, scan, *, artifact_ids=None):
+    """Live hidden chunk rows bound to one hidden scan, as raw rows."""
+    meta = scan.get("_source_meta") or {}
+    signal = _rescan_signal(meta)
+    if signal is None:
+        return []
+    ids = ""
+    params = [patient_context_refresh_state.CHUNK_RESCAN, pid, context_plan.source_key(source), signal]
+    if artifact_ids is not None:
+        ids = " AND artifact_id IN (" + ",".join("?" for _ in artifact_ids) + ")"
+        params.extend(artifact_ids)
+    rows = db.execute("SELECT artifact_id,content,meta FROM artifacts WHERE kind=? AND project_id=? "
+        "AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.source_key') END IS ? "
+        "AND COALESCE(json_extract(meta,'$.rescan_signal_key'),'')=?" + ids
+        + " AND " + current_meta_pred("meta", target=patient_context_refresh_state.CURRENT_VERSION)
+        + " ORDER BY artifact_id", params).fetchall()
+    out = []
+    for artifact_id, content, raw_meta in rows:
+        row_meta = loads_dict(raw_meta) or {}
+        if (row_meta.get("invalidated") in (None, False, 0)
+                and row_meta.get("source_sig") == context_plan.source_signature(source)
+                and context_artifacts.provenance(row_meta) is not None
+                and _binding(row_meta) == scan.get("_binding")
+                and _source_chunk_marker_matches(row_meta, scan)):
+            out.append((artifact_id, content, row_meta))
+    return out
+
+
+def _rescan_chunks(db, pid, source, scan):
+    """Read hidden rescan chunks in the same validated shape as original chunks."""
+    rows = ((content, meta, artifact_id) for artifact_id, content, meta in
+            _rescan_chunk_entries(db, pid, source, scan))
+    yield from _source_chunk_rows(rows, source, {"contract": scan.get("_source_meta", {}).get("contract")}, scan)
+
+
+def _current_rescan(db, pid, source, active, route, *, signal=None):
+    """The newest live hidden rescan of ``active`` for this source, or None when it no longer matches it."""
+    key = context_plan.source_key(source)
+    rows = db.execute("SELECT artifact_id,content,meta FROM artifacts WHERE kind=? AND project_id=? "
+        "AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.source_key') END IS ? AND "
+        + current_meta_pred("meta", target=patient_context_refresh_state.CURRENT_VERSION)
+        + " AND COALESCE(json_extract(CASE WHEN json_valid(meta) THEN meta END,'$.invalidated'),0)=0 "
+        "ORDER BY artifact_id DESC", (patient_context_refresh_state.SCAN_RESCAN, pid, key)).fetchall()
+    selected = None
+    for artifact_id, raw_doc, raw_meta in rows:
+        doc, meta = loads_dict(raw_doc) or {}, loads_dict(raw_meta) or {}
+        if ((signal is None or _rescan_signal(meta) == signal)
+                and meta.get("source_sig") == context_plan.source_signature(source)
+                and _scan_row_accepts(route, doc, meta)
+                and doc.get("base_chunks_sig") == active.get("_chunks_sig")
+                and patient_context_refresh_state._digest(doc.get("source_occurrence"))
+                    == patient_context_refresh_state._digest(active.get("source_occurrence"))):
+            selected = (artifact_id, doc, meta)
+            break
+    if selected is None:
+        return None
+    artifact_id, doc, meta = selected
+    scan = {**doc, "_artifact_id": artifact_id, "_source_meta": meta, "_binding": _binding(meta)}
+    proofs, units, ranges = [], {}, []
+    for chunk_id, content, row_meta in _rescan_chunk_entries(db, pid, source, scan):
+        proofs.append(patient_context_refresh_state._digest([row_meta.get("chunk_key"), content]))
+        chunk = loads_dict(content) or {}
+        part, count, unit_key = chunk.get("part"), chunk.get("parts"), row_meta.get("unit_key")
+        if (not isinstance(unit_key, str) or type(part) is not int or type(count) is not int
+                or not 0 <= part < count):
+            ranges.append(None)
+            continue
+        unit = units.setdefault(unit_key, {"span": chunk.get("chunk_span"), "count": count, "seen": set(), "valid": True})
+        unit["valid"] &= unit["span"] == chunk.get("chunk_span") and unit["count"] == count and part not in unit["seen"]
+        unit["valid"] &= isinstance(chunk.get("facts"), list) and len(chunk["facts"]) <= context_plan.MAX_SOURCE_FACTS
+        unit["seen"].add(part)
+    for unit in units.values():
+        ranges.append(unit["span"] if unit["valid"] and len(unit["seen"]) == unit["count"] else None)
+    scan["_chunks_sig"] = patient_context_refresh_state._digest(sorted(proofs))
+    if scan.get("audited_chunks_sig") != scan["_chunks_sig"]:
+        scan["audited"] = False
+    if scan.get("complete") and not context_plan.ranges_complete(ranges, source.get("body_length", 0)):
+        scan.update(complete=False, audited=False, held=True, failure="patient_context_chunk_proof_invalid")
+    return scan
+
+
 def _source_quality_state_key(db, pid, cfg, source, chunks_sig, *, unknown=False):
     """Bind a source quality state to the inputs that could change its result.
 
@@ -744,13 +844,10 @@ def _all_facts(db, pid, snapshot, workday_id, *, projected=False, include_all=Fa
     return (selected, total, state) if projected else (selected, total)
 
 
-def _quality_input(db, pid, snapshot, all_facts, state, summary, assessment_contract, display_projection):
-    """Bind inputs built within the caller's same active read or write snapshot."""
+def _quality_input_basis(db, pid, snapshot, all_facts, state):
+    """Bind the candidate-independent quality input key within the caller's active SQLite snapshot."""
     if not db.in_transaction:
         raise RuntimeError("patient_summary_snapshot_required")
-    if (not isinstance(summary, list) or len(summary) > context_selection.MAX_SUMMARY
-            or not isinstance(display_projection, dict)):
-        raise ValueError("patient_summary_quality_invalid")
     sources = snapshot["sources"]
     revisions = dict(db.execute("SELECT m.message_id,MAX(r.seq) FROM messages m "
         "LEFT JOIN message_revisions r ON r.message_id=m.message_id WHERE m.project_id=? "
@@ -798,6 +895,72 @@ def _quality_input(db, pid, snapshot, all_facts, state, summary, assessment_cont
         if source is None or context_plan.validated_source_facts(source, [fact]) != [fact]:
             raise ValueError("patient_summary_quality_fact")
         by_id[fact["id"]] = fact
+    input_key = patient_context_refresh_state._digest([pid, snapshot["source_sig"], bound, patient_context_refresh_state._facts_sig(all_facts), state])
+    return input_key, by_id, raw_occurrences
+
+
+def _quality_input_key(db, pid, snapshot, all_facts, state):
+    """The summary quality input key, without binding one candidate summary or display order."""
+    return _quality_input_basis(db, pid, snapshot, all_facts, state)[0]
+
+
+def _summary_quality_input_facts(db, pid, cfg, snapshot, workday_id, *, read_proof=None):
+    """Read the overview facts and exact quality input key inside one SQLite snapshot."""
+    if not db.in_transaction:
+        raise RuntimeError("patient_summary_snapshot_required")
+    quality_snapshot = _snapshot(
+        db, pid, cfg, route=snapshot['route'], source_keys=snapshot.get('source_scope'),
+        cutoff=snapshot.get('publication_cutoff'))
+    if quality_snapshot['source_sig'] != snapshot['source_sig']:
+        raise ValueError('patient_context_source_changed')
+    facts, total, state, quality_facts, quality_state = _all_facts(
+        db, pid, quality_snapshot, workday_id, include_all=True, cfg=cfg, read_proof=read_proof)
+    try:
+        input_key = _quality_input_key(db, pid, quality_snapshot, quality_facts, quality_state)
+    except ValueError:
+        input_key = None
+    return facts, total, state, input_key
+
+
+def _summary_quality_input_keys(db, pid, cfg, snapshot, workday_id, *, read_proof=None):
+    """Read overview facts and every stored representation of this quality input.
+
+    Scoped publication signs the selected cohort, while quality rows written before it
+    (or by a direct summary-quality step without the publication metadata) bind the
+    whole-patient snapshot. Both digests are existing representations of the same
+    clinical input when they cover the same sources, so publication decisions must
+    compare against both rather than treating the representation difference as a
+    changed input. If the alternate cannot be recomputed, ``None`` makes the receipt
+    comparison fail closed.
+    """
+    facts, total, state, input_key = _summary_quality_input_facts(
+        db, pid, cfg, snapshot, workday_id, read_proof=read_proof)
+    keys = [input_key]
+    current_keys = {context_plan.source_key(source) for source in snapshot['sources']}
+    try:
+        if snapshot.get('source_scope') is None:
+            alternate = _snapshot(
+                db, pid, cfg, route=snapshot['route'], cutoff=snapshot.get('publication_cutoff'),
+                source_keys=[context_plan.source_key(source) for source in snapshot['sources']])
+        else:
+            alternate = _snapshot(
+                db, pid, cfg, route=snapshot['route'], cutoff=snapshot.get('publication_cutoff'))
+        same_sources = {context_plan.source_key(source) for source in alternate['sources']} == current_keys
+        if same_sources:
+            _, _, _, alternate_key = _summary_quality_input_facts(
+                db, pid, cfg, alternate, workday_id)
+            keys.append(alternate_key)
+    except (ValueError, TypeError, KeyError):
+        keys.append(None)
+    return facts, total, state, tuple(dict.fromkeys(keys))
+
+
+def _quality_input(db, pid, snapshot, all_facts, state, summary, assessment_contract, display_projection):
+    """Bind inputs built within the caller's same active read or write snapshot."""
+    if (not isinstance(summary, list) or len(summary) > context_selection.MAX_SUMMARY
+            or not isinstance(display_projection, dict)):
+        raise ValueError("patient_summary_quality_invalid")
+    input_key, by_id, raw_occurrences = _quality_input_basis(db, pid, snapshot, all_facts, state)
     selected = []
     for row in summary:
         ids = row.get("fact_ids") if isinstance(row, dict) else None
@@ -814,7 +977,6 @@ def _quality_input(db, pid, snapshot, all_facts, state, summary, assessment_cont
         actual = [group for group, ids in groups.items() if fact_id in ids]
         if actual != [by_id[fact_id].get("view_bucket")]:
             raise ValueError("patient_summary_quality_projection")
-    input_key = patient_context_refresh_state._digest([pid, snapshot["source_sig"], bound, patient_context_refresh_state._facts_sig(all_facts), state])
     # A pure reorder cannot erase an earlier negative judgement.
     candidate_key = patient_context_refresh_state._digest(sorted(selected))
     return {"input_key": input_key, "candidate_key": candidate_key,
@@ -853,7 +1015,7 @@ def _quality_capture(db, pid, cfg, workday_id, summary, assessment_contract, dis
     return {"identity": identity, "sources": snapshot["sources"], "facts": facts, "state": state}
 
 
-def _source_quality_capture(db, pid, cfg, source_key, assessment, *, route=None, scan_proof=None, candidate_ref=None):
+def _source_quality_capture(db, pid, cfg, source_key, assessment, *, route=None, scan_proof=None, candidate_ref=None, rescan_signal_key=None):
     """Capture one original and its complete accepted chunks in the caller's snapshot."""
     import semantic_audit
     if not db.in_transaction:
@@ -885,6 +1047,8 @@ def _source_quality_capture(db, pid, cfg, source_key, assessment, *, route=None,
     artifact_ids = None
     if scan_proof is None:
         scan = _current_scans(db, pid, sources, route, check_quality=False).get(source_key, {})
+        if rescan_signal_key is not None:
+            scan = _current_rescan(db, pid, source, scan, route, signal=rescan_signal_key) or {}
     else:
         proof_db, proof_pid, proof_sig, proof_route, changes, scan, artifact_ids = scan_proof
         if (proof_db is not db or proof_pid != pid or proof_sig != context_plan.source_signature(source)
@@ -899,7 +1063,9 @@ def _source_quality_capture(db, pid, cfg, source_key, assessment, *, route=None,
         artifact_ids = [part["_artifact_id"] for part in selected]
     facts_by_id = {}
     # Source QA reads the stored facts exactly; no read-time interpretation is added.
-    with closing(_source_chunks(db, pid, source, route, scan, artifact_ids=artifact_ids)) as chunks:
+    chunk_rows = (_rescan_chunks(db, pid, source, scan) if rescan_signal_key is not None
+                  else _source_chunks(db, pid, source, route, scan, artifact_ids=artifact_ids))
+    with closing(chunk_rows) as chunks:
         for chunk in chunks:
             values = chunk.get("facts")
             if not isinstance(values, list) or len(context_plan.validated_source_facts(source, values)) != len(values):
@@ -922,8 +1088,9 @@ def _source_quality_capture(db, pid, cfg, source_key, assessment, *, route=None,
     selected_ref = candidate_ref or scan.get("accepted_candidate_ref")
     if selected_ref is not None and selected_ref.get("repair_input_key") != identity["source_input_key"]:
         raise ValueError("patient_source_quality_source_changed")
+    # ``qa_binding`` is the scan's own origin: a repair of this source is bound to it, not to the route.
     return {"identity": identity, "sources": sources, "facts": facts, "pages": pages,
-            "chunks_sig": scan["_chunks_sig"]}
+            "chunks_sig": scan["_chunks_sig"], "qa_binding": qa_binding}
 
 
 def _source_quality_verified(db, pid, source, route, cfg, scan, *, scan_proof=None):
@@ -936,7 +1103,8 @@ def _source_quality_verified(db, pid, source, route, cfg, scan, *, scan_proof=No
         try:
             captured = _source_quality_capture(db, pid, cfg, context_plan.source_key(source),
                                                patient_context_refresh_state._quality_assessment(policy), route=route, scan_proof=scan_proof,
-                                               candidate_ref=scan.get("accepted_candidate_ref"))
+                                               candidate_ref=scan.get("accepted_candidate_ref"),
+                                               rescan_signal_key=_rescan_signal(scan.get("_source_meta") or {}))
             identity = captured["identity"]
             if (context_plan.source_signature(captured["sources"][0]) != context_plan.source_signature(source)
                     or captured["chunks_sig"] != scan.get("_chunks_sig")
@@ -988,20 +1156,27 @@ def _source_repair_update_tx(db, row, content):
 
 
 def _source_repair_units(db, pid, repair_input_key):
-    """Retain exact original financial bindings, including unresolved unit slots."""
+    """Retain exact original financial bindings, including unresolved unit slots.
+
+    A local unit (``repair_backend``) has no reservation and is only ever stored complete or split."""
     rows = []
     for row in db.execute("SELECT artifact_id,content,CASE WHEN typeof(meta)='text' AND length(meta)<=32768 "
                           "THEN meta END FROM artifacts WHERE kind=? AND project_id=? ORDER BY artifact_id",
                           (patient_context_refresh_state.SOURCE_REPAIR_CANDIDATE, pid)):
         meta = loads_dict(row[2])
+        try:
+            local = context_artifacts.repair_backend(meta) == context_artifacts.LOCAL_REPAIR
+        except ValueError:
+            raise ValueError('patient_context_source_repair_invalid') from None
         if (not meta or read_version(meta) is None or not valid_hash(meta.get('repair_input_key'))
-                or not valid_hash(meta.get('unit_key')) or not valid_hash(meta.get('request_fp'))
-                or type(meta.get('reservation_artifact_id')) is not int or meta['reservation_artifact_id'] <= 0
-                or not isinstance(meta.get('reservation_id'), str)):
+                or not valid_hash(meta.get('unit_key'))
+                or not local and (not valid_hash(meta.get('request_fp'))
+                                  or type(meta.get('reservation_artifact_id')) is not int or meta['reservation_artifact_id'] <= 0
+                                  or not isinstance(meta.get('reservation_id'), str))):
             raise ValueError('patient_context_source_repair_invalid')
         if meta['repair_input_key'] == repair_input_key:
             content = loads_dict(row[1])
-            if not content or content.get('phase') not in ('reserved','complete','split'):
+            if not content or content.get('phase') not in (('complete','split') if local else ('reserved','complete','split')):
                 raise ValueError('patient_context_source_repair_invalid')
             rows.append({'artifact_id':row[0], 'raw_content':row[1], 'raw_meta':row[2], 'meta':meta, **content})
     return rows
@@ -1030,7 +1205,8 @@ def _source_repair_parts(db, pid, source, binding, repair_input_key, *, require_
         rows = context_artifacts.staged_rows(db, pid, context_plan.source_key(source), repair_input_key,
             source_sig=context_plan.source_signature(source), binding=binding, source_binding=occurrence["source_binding"],
             source_occurrence=occurrence, body_size=source.get("body_length"), require_complete=require_complete,
-            repair_provider=repair_provider)
+            repair_provider=repair_provider,
+            repair_backend=context_artifacts.repair_backend(header['meta']) if header is not None else None)
     if "body_text" not in source:
         source = {**source, "body_text": _hydrate_source_body(db, pid, source)}
     chunks, unique, material = [], {}, []

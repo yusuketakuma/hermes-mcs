@@ -107,12 +107,24 @@ def _generation_plan(db, pid, cfg, snapshot, now, *, cohort=False):
     if hydrated['source_sig'] != snapshot['source_sig']:
         raise ValueError('patient_context_source_changed')
     workday_id, _ = patient_context_refresh_state.workday_window(now)
-    facts, _ = patient_context_refresh_sources._all_facts(db, pid, hydrated, workday_id, cfg=cfg)
+    quality_input_key = None
+    if patient_context_quality_receipts._summary_quality_failure_recorded(db, pid):
+        owns_read = not db.in_transaction
+        if owns_read:
+            db.execute('BEGIN')
+        try:
+            facts, _, _, quality_input_key = patient_context_refresh_sources._summary_quality_input_keys(
+                db, pid, cfg, hydrated, workday_id)
+        finally:
+            if owns_read:
+                db.rollback()
+    else:
+        facts, _ = patient_context_refresh_sources._all_facts(db, pid, hydrated, workday_id, cfg=cfg)
     old, meta = patient_context_refresh_state._latest(db, patient_context_refresh_state.KIND, pid)
     same = (bool(old) and old.get('facts_sig') == patient_context_refresh_state._facts_sig(facts)
         and meta.get('source_sig') == snapshot['source_sig']
         and patient_context_refresh_state.route_accepts(snapshot['route'], meta))
-    quality = patient_context_quality_receipts._summary_quality_required(db, pid, snapshot)
+    quality = patient_context_quality_receipts._summary_quality_required(db, pid, hydrated, quality_input_key)
     key = _generation_input(snapshot, facts)
     prior_coverage = meta.get('source_coverage')
     if prior_coverage is not None and not isinstance(prior_coverage, dict):
@@ -144,6 +156,7 @@ def _generation_plan(db, pid, cfg, snapshot, now, *, cohort=False):
             raise ValueError('patient_context_generation_unverified')
         catchup = taken is None or taken == key
     return {'input_key': key, 'catchup': catchup, 'rebuilt': rebuilt,
+            'quality_input_key': quality_input_key, 'quality_required': quality,
             'needed': bool(facts) and not same or quality}
 
 
@@ -216,6 +229,8 @@ class _Selection:
         self.scan_reads, self.scan_interrupts = 0, 0
         self.unreadable = []
         self.best, self.selected = {}, None
+        self.rescan_fallback = None
+        self.selecting_rescan = False
         # The live PROGRESS row (content, meta) the scan bookmark was last read from or written to.
         self.rotation = None
         self.covered = False
@@ -340,6 +355,17 @@ def _scan_candidates(sel):
                     continue
             if sel.role_skips < _ROLE_SKIP_LIMIT and _scan_covered(reader.db, sel.seen):
                 sel.covered = True
+    if sel.selected is None and not sel.best and sel.rescan_fallback is not None:
+        pid = sel.rescan_fallback
+        try:
+            with patient_context_refresh_sources._candidate_reader(sel.ledger, sel.deadline) as reader:
+                sel.selecting_rescan = True
+                if _consider_patient(sel, reader, pid) == 'selected':
+                    sel.selected = pid
+                    sel.rotation = patient_context_refresh_state._latest(
+                        sel.ledger.db, patient_context_refresh_state.PROGRESS, 0)
+        finally:
+            sel.selecting_rescan = False
 
 
 def _reserve_candidate(sel, reader):
@@ -499,7 +525,9 @@ def _judge_scope(sel, reader, pid, published, scope):
                  or not candidate['acquisition']['complete'])
             and not any(context_plan.source_usable(source) for source in candidate['sources'])):
         due['A'] = False
-    if not any(due[lane] for lane in lanes):
+    rescan_pending = candidate.get("_rescan_pending") or {}
+    rescan_offered = [lane for lane in lanes if lane in ("B", "C") and rescan_pending.get(lane)]
+    if not any(due[lane] for lane in lanes) and not rescan_offered:
         sel.count('wait_no_due_lane')
         sel.waiting += int(candidate['unfinished'])
         return
@@ -522,7 +550,15 @@ def _judge_scope(sel, reader, pid, published, scope):
         sel.count('wait_readiness_unverified')
     sel.waiting += int(candidate['unfinished'] or not ready)
     if ready:
-        sel.best.update({lane: (candidate, state, published) for lane in lanes if due[lane]})
+        ordinary = [lane for lane in lanes if due[lane]]
+        if ordinary:
+            sel.best.update({lane: (candidate, state, published) for lane in ordinary})
+        else:
+            offered = rescan_offered
+            if sel.selecting_rescan:
+                sel.best.update({lane: (candidate, state, published) for lane in offered})
+            elif offered and sel.rescan_fallback is None:
+                sel.rescan_fallback = pid
 
 
 def _generation_quota(sel, reader, pid, candidate, lanes):

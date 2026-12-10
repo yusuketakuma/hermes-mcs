@@ -1,0 +1,23 @@
+{
+  "category": "breaking",
+  "title": "意味解析をキーなしでもローカルで既定実行",
+  "summary": "外部APIのキーがない新規導入でも、意味解析をローカルAIでassistとして実行します。Jevは確認だけの追加選択肢になり、キーがない環境では確認をSKIPPEDとして記録します。クラウドのキーや送信先設定を変えても、canonicalの承認を外しません。",
+  "upgrade": "明示したsemantic.mode=offは変わりません。意味解析を止める場合はsemantic.mode=offを設定してください。候補指紋の計算が変わるため、fact_source=canonicalを承認済みの環境は1回だけ承認を更新するまで意味解析が止まります。shadowでは保存済みの結果と品質確認の合格記録が現行として再利用されません。",
+  "details": [
+    "semantic.modeを省略した場合は、Jevキーの有無や施設確認の保留にかかわらずローカル意味解析をassistとして実行します。project_idsも省略した場合は従来どおり全対象です。",
+    "semantic.judge=jevのままJevキーがない環境では、外部確認を行わずSKIPPEDとして記録します。semantic.judge=localは従来どおり任意のopt-inです。",
+    "canonical候補指紋から、意味解析クラウド送信のprovider・モデル・プロファイル等の送信契約を外しました。送信に使うコード自体は引き続き指紋に含まれます。",
+    "意味解析クラウドlaneの送信可否をsemantic_transport.cloud_lane_admissionに集約し、選択時と実行前の再確認で同じ判定を使います。worker/summaryの送信可能状態はcloud_send_capabilitiesに集約しました。",
+    "キーがない新規導入で意味解析が一度も動かない状態と、キーの追加・除去でcanonical承認が外れる状態を合成データのテストで再現し、両方が起きないことを確認しました。"
+  ],
+  "refs": [
+    "#851",
+    "mcs/semantic/semantic_policy.py",
+    "mcs/semantic/semantic_candidate.py",
+    "mcs/semantic/semantic_transport.py",
+    "mcs/semantic/semantic_drain.py",
+    "mcs/semantic/semantic_due_selection.py",
+    "mcs/ops/diagnostics/environment_diagnostics.py",
+    "mcs/ops/setup/setup_wizard.py"
+  ]
+}

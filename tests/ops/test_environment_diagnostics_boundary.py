@@ -144,3 +144,9 @@ def test_jev_zero_budget_warning_names_existing_semantic_path(tmp_path):
     cfg = {"semantic": {"mode": "assist", "project_ids": None}}
     warnings = environment_diagnostics.cloud_setting_warnings(cfg, tmp_path)
     assert any("semantic.daily_request_budget" in item and "jev_budget_zero" in item for item in warnings)
+
+
+def test_local_judge_needs_no_external_jev_budget_warning(tmp_path):
+    cfg = {"semantic": {"mode": "assist", "project_ids": None, "judge": "local"}}
+    warnings = environment_diagnostics.cloud_setting_warnings(cfg, tmp_path)
+    assert not any("jev_budget_zero" in item for item in warnings)

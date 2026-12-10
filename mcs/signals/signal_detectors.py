@@ -1,4 +1,4 @@
-"""シグナルの各検出器（未対応・服薬・転院などの候補を作る関数）を持つ。"""
+"""シグナルの各検出器（応答が見つからない投稿・服薬・転院などの候補を作る関数）を持つ。"""
 from __future__ import annotations
 import json
 import re
@@ -179,6 +179,7 @@ def _comm_concentration(db, now, th, sig_cfg):
         """SELECT m.project_id, COUNT(*) FROM messages m
            JOIN patients p ON p.project_id=m.project_id
            WHERE m.posted_at_ts >= ? AND m.posted_at_ts < ?
+             AND m.body_state IS NOT 'deleted'
              AND COALESCE(p.is_archived,0)=0
            GROUP BY m.project_id HAVING COUNT(*) >= ?""",
         (now - th["conc_window_h"] * 3600, now,

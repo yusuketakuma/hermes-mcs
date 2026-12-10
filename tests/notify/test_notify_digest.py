@@ -18,7 +18,8 @@ import clinical_urgency
 __all__ = ["led"]
 
 ON = {"notify_target": "discord:1", "daily_digest": {"enabled": True,
-                                                     "hour_jst": 8}}
+                                                     "hour_jst": 8,
+                                                     "skip_when_quiet": False}}
 
 
 T = _at("2026-10-01", 8, 5)
@@ -43,12 +44,12 @@ def _text(led, ev=None):
 
 
 @pytest.mark.parametrize("key,error_prefix", [
-    ("project", "患者の指定が不正です（患者IDは数字で指定してください）:"),
-    ("患者", "患者の指定が不正です（患者IDは数字で指定してください）:"),
-    ("days", "絞込みを解釈できません:"),
-    ("日数", "絞込みを解釈できません:"),
-    ("facility", "絞込みを解釈できません:"),
-    ("unit", "絞込みを解釈できません:"),
+    ("project", "患者指定が不正（患者IDは数字）:"),
+    ("患者", "患者指定が不正（患者IDは数字）:"),
+    ("days", "絞込み不明:"),
+    ("日数", "絞込み不明:"),
+    ("facility", "絞込み不明:"),
+    ("unit", "絞込み不明:"),
 ])
 def test_scope_integer_decoder_failure_is_usage_error_before_io(
         monkeypatch, capsys, key, error_prefix):
@@ -497,7 +498,7 @@ def test_rx_period_block_lists_open_ends_by_date(led):
     # the heading and filter follow the detector's horizon (expiry_ahead_days, default 3)
     block = text.split("■ 処方期限の記録（3日以内・期限後）\n", 1)[1].split("\n■", 1)[0]
     assert block.splitlines()[:2] == ["・09/29 project 2（2日経過）", "・10/04 project 1（あと3日）"]
-    assert "原記録で確認" in block and "project 3" not in block and "project 4" not in block
+    assert "原記録確認" in block and "project 3" not in block and "project 4" not in block
 
 
 @pytest.mark.parametrize("signals_notify", [False, True])
@@ -568,7 +569,7 @@ def test_homecare_scope_query_failure_is_disclosed_in_the_on_demand_view(led, mo
     monkeypatch.setattr(notify_homecare, "open_readonly", lambda: (broken, "ok"))
     flt = notify_digest.parse_scope("facility:1")
     parts = notify_digest.build(led.db, {}, T - 100, T, flt, private=True, allowed={102, 103})
-    assert "対象: 施設ID 1（在宅台帳を読めません） 0人" in notify_digest.parts_text(parts, "plain")
+    assert "対象: 施設ID 1（在宅台帳不明） 0人" in notify_digest.parts_text(parts, "plain")
 
 
 @pytest.mark.parametrize("opened", ["missing", "unreadable", "query_fails"])
@@ -582,7 +583,7 @@ def test_mine_scope_ledger_read_failure_is_not_an_empty_care_list(led, monkeypat
     assert notify_digest.scope_projects(led.db, flt, actor="slack:T:U", scope_meta=meta) == set()
     state = "unreadable" if opened == "query_fails" else opened
     assert meta["homecare_state"] == state
-    label = {"missing": "（在宅台帳なし）", "unreadable": "（在宅台帳を読めません）"}[state]
+    label = {"missing": "（在宅台帳なし）", "unreadable": "（在宅台帳不明）"}[state]
     assert notify_digest._scope_label(flt, "合成", meta).endswith(label)
 
 
@@ -604,7 +605,7 @@ def test_mine_scope_identity_lookup_failure_keeps_name_scope_and_flags_unreadabl
         assert "homecare_state" not in meta
     else:
         assert meta["homecare_state"] == "unreadable"
-        assert notify_digest._scope_label(flt, "合成", meta).endswith("（在宅台帳を読めません）")
+        assert notify_digest._scope_label(flt, "合成", meta).endswith("（在宅台帳不明）")
 
 
 def test_mine_lookup_unreadable_is_kept_when_a_facility_scope_reads_the_ledger(led, monkeypatch):
@@ -665,3 +666,77 @@ def test_snapshot_without_notify_levels_table_has_no_review_section(led):
     flt = notify_digest.parse_scope("")
     parts = notify_digest.build(led.db, {}, T - 100, T, flt, private=True)
     assert "見直し" not in notify_digest.parts_text(parts, "plain")
+
+
+def test_quiet_morning_is_recorded_as_suppressed_by_default(led):
+    cfg = {"notify_target": "discord:1", "daily_digest": {"enabled": True, "hour_jst": 8}}
+    assert notify_digest.maybe_enqueue(led, cfg, now=T) == 0
+    rows = _digests(led)
+    assert len(rows) == 1 and rows[0]["state"] == "suppressed" and rows[0]["next_try"] is None
+    payload = json.loads(rows[0]["payload"])
+    assert payload["date"] == "2026-10-01" and payload["until"] == T
+    assert set(payload["metrics"]) == {"open_tasks", "late_tasks", "stale_alerts", "urgent", "ocr_unacked"}
+    assert notify_digest.maybe_enqueue(led, cfg, now=T + 600) == 0 and len(_digests(led)) == 1
+
+
+def test_quiet_morning_opt_out_still_sends(led):
+    assert notify_digest.maybe_enqueue(led, ON, now=T) == 1
+    assert _digests(led)[0]["state"] == "pending"
+
+
+def test_morning_snapshot_visits_respect_scope_and_archive(led, monkeypatch):
+    import notify_morning_brief
+    for pid, archived in ((1, 0), (2, 0), (3, 1)):
+        _patient(led, pid, archived=archived)
+    monkeypatch.setattr(notify_morning_brief, "_visit_rows", lambda day: ([
+        {"project_id": pid, "visit_time": "09:00", "place_kind": "patient_room",
+         "absence_kind": "hospital", "patient_id": pid + 10}
+        for pid in (1, 2, 3)], "ok"))
+    snap = notify_morning_brief.snapshot(led.db, {}, T - 100, T, ok=lambda pid: pid != 2)
+    assert [row["project_id"] for row in snap["today_visits"]["items"]] == [1]
+
+
+def test_visit_rows_include_facility_rounds_once(monkeypatch):
+    import homecare_links
+    import homecare_rounds
+    import homecare_visits
+    import notify_morning_brief
+    monkeypatch.setattr(homecare_links, "current_rows", lambda hc: [
+        {"patient_id": 11, "project_id": 1, "kind": "facility"}])
+    visit = {"visit_id": 5, "patient_id": 11, "status": "planned", "start_time": "10:00",
+             "kind": "care", "absence_kind": None}
+    monkeypatch.setattr(homecare_rounds, "for_day", lambda hc, day: [
+        {"status": "planned", "visits": [visit]}])
+    monkeypatch.setattr(homecare_visits, "for_day", lambda hc, day: [visit])
+    monkeypatch.setattr(notify_homecare, "read_with_state", lambda fn, default: (fn(object()), "ok"))
+    rows, state = notify_morning_brief._visit_rows("2026-10-01")
+    assert state == "ok" and [row["project_id"] for row in rows] == [1]
+    assert rows[0]["place_kind"] == "facility" and rows[0]["visit_time"] == "10:00"
+
+
+def test_morning_stamp_gaps_break_quiet_health(led):
+    import notify_morning_brief
+    _patient(led, 1)
+    _seen(led, 100, T - 60)
+    _seen(led, 101, T - 50)
+    led.db.execute("INSERT INTO message_metadata(message_id,source,content,checked_at,last_error) "
+                   "VALUES(101,'capture','not-json',?,NULL)", (T - 40,))
+    led.db.commit()
+    snap = notify_morning_brief.snapshot(
+        led.db, {"periodic_summary": {"enabled": True}}, T - 100, T)
+    assert snap["health"]["stamps"] == {"unfetched": 1, "invalid": 1}
+    assert snap["quiet_morning"] is False
+
+
+def test_private_digest_view_keeps_new_posts_when_compact(led):
+    _patient(led, 1)
+    _seen(led, 100, T - 60)
+    snapshot = {"periodic_bridge": {"enabled": True, "counts": {"pharmacy": 1}, "total_listed": 1},
+                "today_visits": {}, "health": {"ocr": {}}, "delta": {}}
+    private = notify_digest.parts_text(notify_digest.build(
+        led.db, ON, T - 100, T, notify_digest.parse_scope(""), private=True,
+        snapshot_data=snapshot), "plain")
+    public = notify_digest.parts_text(notify_digest.build(
+        led.db, ON, T - 100, T, notify_digest.parse_scope(""), private=False,
+        snapshot_data=snapshot), "plain")
+    assert "新着（患者別" in private and "新着（患者別" not in public

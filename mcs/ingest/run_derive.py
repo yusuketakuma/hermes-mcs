@@ -139,7 +139,8 @@ def _derive_realtime_llm(ledger, result, work_deadline, cfg, llm_budget_cap, run
                     # Only realtime arrivals use this slot, newest first.
                     # Existing claim leases exclude in-flight work.
                     oldest_first=False, batch_k=extract_llm._BATCH_K, allow_cloud=False,
-                    vital_policy=extract_validation.vital_threshold_policy(cfg), run_lock_fd=run_lock_fd)
+                    vital_policy=extract_validation.vital_threshold_policy(cfg), run_lock_fd=run_lock_fd,
+                    lock_deadline=work_deadline)
                 if result["extract_llm"].get("gc_error") == "extract_stale_gc_failed":
                     result["errors"].append("extract_llm: extract_stale_gc_failed")
     except Exception as e:
@@ -152,7 +153,7 @@ def stage_derive(ledger, result, deadline, cfg=None,
 
     The rule pass supplies pattern-based hints before LLM extraction.
     Each phase leaves time for downstream clinical work. Medication
-    mapping uses this tick's latest extraction before rollups and signals.
+    mapping walks the ledger by a resumable cursor before rollups and signals.
     The LLM pass also mints extract_v1 when the rule pass has not."""
     def transaction_pending():
         _require_closed_transaction(ledger, result)
@@ -351,8 +352,9 @@ def stage_derive(ledger, result, deadline, cfg=None,
     transaction_pending()
     try:
         import followup_items
-        with ledger.db:
-            result["followup_items"] = followup_items.sync(ledger.db, cfg or {})
+        with _stage_timer(result, "derive_followup_items", work_deadline):
+            with ledger.db:
+                result["followup_items"] = followup_items.sync(ledger.db, cfg or {})
     except Exception as e:
         result["errors"].append(f"followup_items: {type(e).__name__}")
     transaction_pending()

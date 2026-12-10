@@ -196,12 +196,24 @@ class CloudInferenceUnit:
         purpose = purpose or ("patient_context" if route == "patient_context" else "backlog")
         raw_cfg = copy.deepcopy(cfg)
 
-        def pinned(live):
+        def pinned(live, inference=True):
             # A pinned unit (cloud_profile_contract.route_contract) sends only under its own contract:
             # the settings, key and selection come from resolve_contract alone, never from
             # whichever provider the configuration prefers now.
             state = cloud_profile_contract.resolve_contract(live, pin, route=route, purpose=purpose, root=HOME)
             if state.state != "usable":
+                pin_provider = next((contract.get("provider") for contract in pin.values()
+                                     if isinstance(contract, dict)), None)
+                loss = cloud_request_guard.terminal_loss_code(
+                    live, root=HOME, provider=pin_provider, settings=state.settings,
+                    key_present=bool(state.key))
+                # Terminal loss ends new sends, but a paid result that already
+                # arrived is still judged by scope and saved.
+                if loss is not None:
+                    if inference:
+                        refuse("pre_send", loss)
+                        raise CloudFallback("cloud_send_blocked")
+                    return state.settings, state.key, state.selection or self.selection
                 raise CloudObservationIncomplete(f"cloud_contract_{state.state}")
             return state.settings, state.key, state.selection
 
@@ -322,18 +334,26 @@ class CloudInferenceUnit:
                     self._denial_proven = True
                     raise CloudFallback('cloud_unit_changed')
                 if pin is not None:
-                    now, live_key, chosen = pinned(live)
+                    now, live_key, chosen = pinned(live, inference=inference)
                 else:
                     now = resolve_cloud_settings(live)
-                    chosen, errors = cloud_profile_contract.resolve_profile(
-                        live, route=route, purpose=purpose, root=HOME, ledger=ledger, ordered=True)
-                    if chosen is None:
-                        chosen, errors = cloud_profile_contract.resolve_profile(
-                            live, route=route, purpose=purpose, root=HOME)
-                        if errors or chosen is None:
-                            raise CloudObservationIncomplete('cloud_profile_unverified')
-                    live_key = cloud_policy.selected_key(HOME, {"cloud_llm": now})
-                if not live_key:
+                    chosen, errors = cloud_profile_contract.resolve_runtime_profile(
+                        live, route=route, purpose=purpose, root=HOME, ledger=ledger)
+                    # The unit never migrates providers: judge the key of the
+                    # provider its selection carries, not the provider auto
+                    # would choose now.
+                    live_key = cloud_policy.provider_key(self.selection.get('provider'), HOME)
+                loss = cloud_request_guard.terminal_loss_code(
+                    live, root=HOME, provider=self.selection.get('provider'), settings=now,
+                    key_present=bool(live_key))
+                # Terminal loss ends new sends (and their retries), but a paid
+                # result that already arrived is still judged by scope, not the clock.
+                if loss is not None and inference:
+                    refuse('pre_send', loss)
+                    raise CloudFallback('cloud_send_blocked')
+                if pin is None and (errors or chosen is None) and loss is None:
+                    raise CloudObservationIncomplete('cloud_profile_unverified')
+                if not live_key and loss is None:
                     raise CloudObservationIncomplete('cloud_key_unverified')
                 # The run window gates each new POST (retries included); a result that
                 # already arrived is still judged only by scope, not by the clock.
@@ -569,27 +589,33 @@ class CloudInferenceUnit:
         """Record the request this unit's last call was refused for as replaced by local work.
 
         For semantic and reextract units after a ``history`` refusal, or a pre-send refusal
-        for an account stop (:data:`cloud_send_admission.ACCOUNT_STOPS`; while one holds the
-        circuit the guard also ends a request the send path would send again, but only when
+        for an account stop (:data:`cloud_send_admission.ACCOUNT_STOPS`) or the matching terminal
+        cloud loss (while one holds, the guard also ends a request the send path would send
+        again after a resume, but only when
         ``local_admits`` confirms in the same transaction that local work takes it over): the strict
         :func:`cloud_request_guard.supersede_local_tx` guard judges the same wire body the refused
         call built and writes a ``superseded_local`` row (with its reason) for each paid
-        request of that prompt the send path will never send again, in its own transaction
+        request of that prompt — or, after terminal cloud loss, of another chunk prompt
+        bound to the same unit input — the send path will never send again, in its own transaction
         on the unit's owner. Returns the reservation ids of that request now ended by local
         replacement (written now or earlier); empty when nothing proves it ended. Raises, writing nothing, when any row may still be answered or sent:
         then the unit keeps its hold. Never sends, reserves or changes a total; on success
         no paid request of that prompt is left unresolved; the caller decides what else of the
         unit (other prompts, ``possibly_sent``) still holds before it takes its local path."""
-        if self.route not in ("semantic_backlog", "reextract") or self.message_id is None:
+        if self.route not in ("semantic_backlog", "reextract") or (
+                self.route == "semantic_backlog" and self.message_id is None):
             raise ValueError("cloud_supersede_route_invalid")
-        if (self.refusal is None or self.refusal[0] != "history" and not _account_stop_refusal(self.refusal)
+        terminal_loss = _terminal_loss(self)
+        if (self.refusal is None or self.refusal[0] != "history"
+                and not _account_stop_refusal(self.refusal)
+                and not (_terminal_loss_refusal(self.refusal) and terminal_loss == self.refusal[1])
                 or self._last_request is None):
             raise ValueError("cloud_supersede_scope_invalid")
         prompt, tokens, prefix = self._last_request
         def request():
             body = self.client.body(prompt, tokens, prefix)
             candidate = cloud_request_guard._request_identity(
-                cloud_policy._cfg({"cloud_llm": self._current_settings()}), body, route=self.route,
+                cloud_policy._cfg({"cloud_llm": _replacement_settings(self)}), body, route=self.route,
                 project_id=self.project_id, message_id=self.message_id, unit_key=self.unit_key,
                 owner=self.owner, selection=self.selection, input_binding=self._input_binding())
             return candidate, body
@@ -601,7 +627,8 @@ class CloudInferenceUnit:
                 self.ledger.db.execute("BEGIN IMMEDIATE")
                 cloud_request_guard.supersede_local_tx(self.ledger, route=self.route,
                     project_id=self.project_id, message_id=self.message_id, unit_key=self.unit_key,
-                    request_factory=request, ended=ended, local_admits=local_admits)
+                    request_factory=request, ended=ended, local_admits=local_admits,
+                    cloud_lost=terminal_loss is not None)
             return ended
         return self.dispatch(write, result=True)
 
@@ -678,6 +705,10 @@ class CloudInferenceUnit:
                     self.possibly_sent = True
                     raise cloud_client.CloudNotSent("budget_exceeded", "cloud_unit_unresolved") from None
             saved = self.dispatch(recover, result=True)
+            if saved is not None and _terminal_loss(self) is not None:
+                # Terminal cloud loss ends the unit instead of newly adopting
+                # cloud work after the loss; the settled request is superseded.
+                saved = None
             if saved is not None:
                 self._effect_started = True   # a recovered paid answer is used
                 evidence, answer = saved
@@ -757,16 +788,60 @@ def _account_stop_refusal(refusal):
             and refusal[1] in cloud_send_admission.ACCOUNT_STOPS)
 
 
+def _terminal_loss(unit):
+    """The installation's current permanent cloud-loss code for this unit's provider, or None."""
+    try:
+        settings = _replacement_settings(unit)
+    except Exception:
+        settings = None
+    try:
+        live = load_config()
+    except Exception:
+        live = getattr(unit, "_profile_cfg", None)
+    provider = getattr(unit, "selection", {}).get("provider") \
+        if isinstance(getattr(unit, "selection", None), dict) else None
+    try:
+        key_present = (bool(cloud_policy.provider_key(provider, HOME)) if provider is not None
+                       else bool(cloud_policy.selected_key(HOME, live)))
+    except Exception:
+        key_present = None
+    return cloud_request_guard.terminal_loss_code(live, root=HOME, provider=provider, settings=settings,
+                                                  key_present=key_present)
+
+
+def _replacement_settings(unit):
+    """The settings a terminal-loss replacement receipt must bind to.
+
+    A pinned unit's ordinary settings accessor raises the same terminal
+    refusal this replacement is trying to record. The contract resolver's
+    settings are still valid independently of the absent key, so use them
+    without entering that refusal path."""
+    if getattr(unit, "pin", None) is not None:
+        state = cloud_profile_contract.resolve_contract(
+            load_config(), unit.pin, route=unit.route, purpose=unit.purpose, root=HOME, wait=False)
+        if state.settings is not None:
+            return state.settings
+    return unit._current_settings()
+
+
+def _terminal_loss_refusal(refusal):
+    return (type(refusal) is tuple and len(refusal) == 2 and refusal[0] == "pre_send"
+            and refusal[1] in cloud_request_guard.TERMINAL_LOSS_CODES)
+
+
 def supersede_refused(unit, local_admits=None):
     """Whether the request ``unit``'s last call was refused for is now ended by local replacement.
 
-    Only a ``history`` refusal (the unit's own paid history stopped the send) or an account
-    stop is judged; the write is :meth:`CloudInferenceUnit.supersede_local`, which applies the
+    Only a ``history`` refusal (the unit's own paid history stopped the send), an account
+    stop or a matching terminal cloud-loss refusal is judged; the write is
+    :meth:`CloudInferenceUnit.supersede_local`, which applies the
     account stop only where ``local_admits`` confirms local work takes the member over. Any
     refusal or read failure is False: the unit keeps its hold. A lost run lock propagates."""
     refusal = getattr(unit, "refusal", None)
+    terminal_loss = _terminal_loss(unit)
     if not (type(refusal) is tuple and len(refusal) == 2
-            and (refusal[0] == "history" or _account_stop_refusal(refusal))):
+            and (refusal[0] == "history" or _account_stop_refusal(refusal)
+                 or (_terminal_loss_refusal(refusal) and terminal_loss == refusal[1]))):
         return False
     try:
         ended = unit.supersede_local(local_admits=local_admits)

@@ -8,6 +8,7 @@ import math
 import re
 import time as time
 from error_codes import KNOWN_ERROR_CODES
+import fetch_job_kinds
 import writer_lock
 from writer_lock import acquire_run_lock as acquire_run_lock
 import local_llm
@@ -36,6 +37,12 @@ SCAN = "patient_context_scan_v1"
 CHUNK = "patient_context_scan_chunk_v1"
 
 
+SCAN_RESCAN = "patient_context_scan_rescan_v1"
+
+
+CHUNK_RESCAN = "patient_context_scan_rescan_chunk_v1"
+
+
 PROGRESS = "patient_context_progress_v1"
 
 
@@ -61,7 +68,7 @@ QUALITY_REPAIR_CANDIDATE = "patient_context_summary_quality_repair_candidate_v1"
 QUALITY_RETRY = "patient_context_summary_quality_retry_v1"
 
 
-QUALITY_CLAIM = "patient_context_summary_quality_claim"
+QUALITY_CLAIM = fetch_job_kinds.PATIENT_CONTEXT_SUMMARY_QUALITY_CLAIM
 
 
 QUALITY_SKIP = "patient_context_summary_quality_skipped_v1"
@@ -189,11 +196,13 @@ QUALITY_DETAIL_CODES = frozenset({
     "own_write_mismatch", "version_unwitnessed", "witness_mismatch", "replay_commit",
     # steps that end without raising
     "origin_unverified", "jev_unavailable", "jev_window_closed", "jev_usage_unread", "jev_circuit_unclassified",
-    "claim_unavailable", "failure_recorded", "jev_client_hooks", "request_problem", "retry_wait",
+    "claim_unavailable", "failure_recorded", "jev_client_hooks", "request_problem", "retry_wait", "retry_held",
     "jev_not_evaluated", "prior_failure_blocks_skip", "skip_unrecorded", "candidate_failed",
     # repairs
     "cloud_off", "repair_profile", "repair_budget", "repair_deadline", "repair_prompt_capacity",
     "repair_dispatch", "repair_evidence_held", "repair_slot_unknown", "repair_deferred",
+    "repair_local_wait", "repair_local_capacity", "repair_local_held",
+    "repair_other_spent", "repair_evidence_unresolved", "repair_headerless_work",
     # the save-time check
     "save_proof_unread", "save_proof_changed", "save_policy_changed", "save_receipt_invalid",
     "save_repair_unverified",
@@ -248,6 +257,17 @@ def _digest(value):
 def _credential_tag(jev_key, cloud_key):
     """Fingerprint the Jev and cloud keys so a key change invalidates work without keeping the keys."""
     return _digest([str(key) if key else None for key in (jev_key, cloud_key)])
+
+
+def quality_credential_tag(cfg):
+    """Fingerprint only the credentials the configured quality path can use."""
+    import cloud_policy
+    import extract_llm
+    import semantic_jev
+    import semantic_policy
+    policy = semantic_policy.semantic_config(cfg, key_present=False)[0]
+    jev_key = None if semantic_policy.local_judge(policy) else semantic_jev.api_key()
+    return _credential_tag(jev_key, cloud_policy.selected_key(extract_llm.HOME, cfg))
 
 
 def _digest_iter(items):
@@ -339,9 +359,9 @@ def _published_version(db, pid):
 
 def _artifact_meta(kind, meta, mid):
     meta = {**meta, VERSION_KEY: CURRENT_VERSION}
-    if kind in (SCAN, CHUNK):
+    if kind in (SCAN, CHUNK, SCAN_RESCAN, CHUNK_RESCAN):
         meta.setdefault("source_key", mid if mid is not None else 0)
-    if kind == SCAN:
+    if kind in (SCAN, SCAN_RESCAN):
         meta['backend_slot'] = _digest([meta.get('contract'), meta.get('provider'),
                                         meta.get('source_binding'), _local_producer(meta)])
     return meta
@@ -408,6 +428,21 @@ def _retire_cloud_scan_tx(ledger, pid, mid, source_key, source_sig):
         (SCAN, CHUNK, pid, mid or None, source_key, source_sig))
 
 
+def _retire_local_unit_tx(ledger, pid, unit_key):
+    """Take the stored rows of one local source unit, which its checkpoint never moved past, out of every selection.
+
+    A local unit is free to run again. The rows stay as invalidated history until the unit's
+    next save replaces every row of its key (:func:`_save_source_chunk_tx`)."""
+    if not ledger.db.in_transaction:
+        raise RuntimeError("patient_context_source_transaction_required")
+    ledger.db.execute(
+        "UPDATE artifacts SET meta=json_set(meta,'$.invalidated',json('true')) "
+        "WHERE kind=? AND project_id=? AND " + current_meta_pred("meta", target=CURRENT_VERSION)
+        + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.unit_key') IS ? "
+        "AND json_type(meta,'$.provider') IS NULL AND json_extract(meta,'$.invalidated') IS NOT 1 END",
+        (CHUNK, pid, unit_key))
+
+
 def _save_source_chunk_tx(ledger, pid, mid, source_key, chunk_span, facts, meta):
     """Replace one source unit and its dependency record within the borrowed writer transaction."""
     if not ledger.db.in_transaction:
@@ -435,9 +470,74 @@ def _save_source_chunk_tx(ledger, pid, mid, source_key, chunk_span, facts, meta)
     return replacement_ids
 
 
+def _invalidate_rescan_tx(ledger, pid, source_key, *, keep_signal=None, write_count=None):
+    """Retire hidden rescan rows of one source; active scan rows are never touched."""
+    if not ledger.db.in_transaction:
+        raise RuntimeError("patient_context_source_transaction_required")
+    signal_clause = ""
+    params = [SCAN_RESCAN, CHUNK_RESCAN, pid, source_key]
+    if keep_signal is not None:
+        signal_clause = " AND COALESCE(json_extract(meta,'$.rescan_signal_key'),'')<>?"
+        params.append(keep_signal)
+    cur = ledger.db.execute(
+        "UPDATE artifacts SET meta=json_set(meta,'$.invalidated',json('true')) "
+        "WHERE kind IN (?,?) AND project_id=? AND " + current_meta_pred("meta", target=CURRENT_VERSION)
+        + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.source_key') END IS ? "
+        "AND json_extract(meta,'$.invalidated') IS NOT 1" + signal_clause,
+        params)
+    if write_count is not None:
+        if cur.rowcount < 0:
+            raise ValueError("patient_context_source_adoption_changed")
+        write_count[0] += cur.rowcount
+    return cur.rowcount
+
+
+def _save_rescan_chunk_tx(ledger, pid, mid, source_key, chunk_span, facts, meta, rescan_signal_key, *, write_count=None):
+    """Write one hidden rescan unit without touching the active rows of the same unit key."""
+    if not ledger.db.in_transaction:
+        raise RuntimeError("patient_context_source_transaction_required")
+    unit_key = _stored_unit_key(meta, chunk_span)
+    parts = max(1, math.ceil(len(facts) / context_plan.MAX_SOURCE_FACTS))
+    replacement_ids = []
+    for part in range(parts):
+        content = {"chunk_span": chunk_span, "part": part, "parts": parts,
+                   "facts": facts[part * context_plan.MAX_SOURCE_FACTS:(part + 1) * context_plan.MAX_SOURCE_FACTS]}
+        row_meta = _artifact_meta(CHUNK_RESCAN, {**meta, "unit_key": unit_key,
+            "chunk_key": _digest([unit_key, part]), "rescan_signal_key": rescan_signal_key}, mid)
+        mid_value = None if mid == 0 else mid
+        replacement_ids.append(ledger.artifact_add_tx(
+            CHUNK_RESCAN, json.dumps(content, ensure_ascii=False), project_id=pid,
+            message_id=mid_value, model=row_meta.get("model", ""), meta=row_meta))
+    if write_count is not None:
+        write_count[0] += len(replacement_ids)
+    return replacement_ids
+
+
+def _write_rescan_scan_tx(ledger, pid, content, meta, mid, rescan_signal_key, *, write_count=None):
+    """Write the newest hidden rescan checkpoint, invalidating earlier hidden checkpoints of its signal."""
+    if not ledger.db.in_transaction:
+        raise RuntimeError("patient_context_source_transaction_required")
+    row_meta = _artifact_meta(SCAN_RESCAN, {**meta, "rescan_signal_key": rescan_signal_key}, mid)
+    mid_value = None if mid == 0 else mid
+    cur = ledger.db.execute(
+        "UPDATE artifacts SET meta=json_set(meta,'$.invalidated',json('true')) "
+        "WHERE kind=? AND project_id=? AND message_id IS ? AND " + current_meta_pred("meta", target=CURRENT_VERSION)
+        + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.source_key') END IS ? "
+        "AND COALESCE(json_extract(meta,'$.rescan_signal_key'),'')=? "
+        "AND json_extract(meta,'$.invalidated') IS NOT 1",
+        (SCAN_RESCAN, pid, mid_value, row_meta.get("source_key"), rescan_signal_key))
+    artifact_id = ledger.artifact_add_tx(SCAN_RESCAN, json.dumps(content, ensure_ascii=False),
+        project_id=pid, message_id=mid_value, model=row_meta.get("model", ""), meta=row_meta)
+    if write_count is not None:
+        if cur.rowcount < 0:
+            raise ValueError("patient_context_source_adoption_changed")
+        write_count[0] += cur.rowcount + 1
+    return artifact_id
+
+
 def _adoption_artifact_matches(db, artifact_id, kind, pid, mid, content, meta):
     meta = _artifact_meta(kind, meta, mid)
-    mid = None if kind == SCAN and mid == 0 else mid
+    mid = None if kind in (SCAN, SCAN_RESCAN) and mid == 0 else mid
     row = db.execute("SELECT kind=?,project_id=?,message_id IS ?,content=?,model=?,meta=? "
         "FROM artifacts WHERE artifact_id=?", (kind, pid, mid, json.dumps(content, ensure_ascii=False),
         meta.get("model", ""), json.dumps(meta, ensure_ascii=False), artifact_id)).fetchone()
@@ -476,6 +576,11 @@ def _summary_contract():
 def _checks():
     """Retry marker: a contract code change reopens exhausted retries."""
     return _digest([_SCAN_CODE, _SUMMARY_CODE])
+
+
+def _rescan_signal(cfg):
+    """The retry signal of one hidden rescan attempt."""
+    return _digest(["patient-context-rescan/1", _checks(), RETRY_GENERATION, local_llm.resolve(cfg)[1]])
 
 
 def _route(cfg, pid=None):
@@ -559,22 +664,30 @@ def _cloud_scan_binding(source_sig, contract, provider, occurrence):
 route_accepts = context_artifacts.route_accepts
 
 
-def _quality_assessment_code():
+def _quality_assessment_code(scfg=None):
     """Read the quality-checking code identity without probing provider credentials."""
-    return quality_identity.patient_quality_assessment_code()
+    return quality_identity.patient_quality_assessment_code(scfg)
+
+
+def _quality_assessment_code_for_config(cfg):
+    """Read the configured judge's quality code without probing provider credentials."""
+    import semantic_policy
+    scfg, _errors = semantic_policy.semantic_config(cfg, key_present=False)
+    return _quality_assessment_code(scfg)
 
 
 def _quality_assessment(scfg):
     """Bind quality-checking code and policy without spending or publication toggles."""
     import semantic_policy
-    return {"code": _quality_assessment_code(), "policy": semantic_policy.policy_fingerprint(scfg)}
+    return {"code": _quality_assessment_code(scfg),
+            "policy": semantic_policy.policy_fingerprint(scfg)}
 
 
 def _source_quality_hold_key(db, pid, cfg, source, chunks_sig):
     binding = dependency_loss.source_binding(db, pid, source["message_id"],
         **({"source_key": context_plan.source_key(source)} if isinstance(context_plan.source_key(source), str) else {}))
     scope = context_queries.patient_context_scope(db, pid)
-    return _digest([cfg, _quality_assessment_code(), scope, binding, source.get("first_seen"),
+    return _digest([cfg, _quality_assessment_code_for_config(cfg), scope, binding, source.get("first_seen"),
                     context_plan.source_signature(source), chunks_sig, context_artifacts.SOURCE_REPAIR_RULE])
 
 

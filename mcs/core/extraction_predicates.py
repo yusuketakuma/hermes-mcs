@@ -33,20 +33,14 @@ def json_object_or_null(col: str) -> str:
             f"THEN {col} END")
 
 
-def source_extract_pred(art: str = "a", msg: str = "m", *,
-                        content: bool = True,
-                        error_check: bool = True) -> str:
-    """Match a valid source-bound extraction without a public version constraint.
-
-    json_valid MUST gate every json_extract — one malformed
-    meta/content row would otherwise raise and kill the whole query.
-
-    `content=False` is for the "parsed" definition in data_quality:
-    an extraction attempt counts as parsed even when its content did
-    not survive JSON round-trip. `error_check=False` is for extract_v1,
-    which does not mark failures in meta."""
+def _source_extract_pred(art: str = "a", msg: str = "m", *,
+                         content: bool = True,
+                         error_check: bool = True,
+                         current_implies_valid: bool = False) -> str:
     guards = [f"json_valid({art}.meta)"]
-    parts = [f"json_type({art}.meta)='object'"]
+    parts = []
+    if not current_implies_valid:
+        parts.append(f"json_type({art}.meta)='object'")
     if content:
         guards.append(f"json_valid({art}.content)")
         parts.append(f"json_type({art}.content)='object'")
@@ -61,7 +55,22 @@ def source_extract_pred(art: str = "a", msg: str = "m", *,
             f" AND {msg}.body_state IS NOT 'deleted'"
             " AND CASE WHEN " + " AND ".join(guards)
             + " THEN " + " AND ".join(parts) + " ELSE 0 END"
-            + " AND " + valid_meta_pred(f"{art}.meta"))
+            + ("" if current_implies_valid else " AND " + valid_meta_pred(f"{art}.meta")))
+
+
+def source_extract_pred(art: str = "a", msg: str = "m", *,
+                        content: bool = True,
+                        error_check: bool = True) -> str:
+    """Match a valid source-bound extraction without a public version constraint.
+
+    json_valid MUST gate every json_extract — one malformed
+    meta/content row would otherwise raise and kill the whole query.
+
+    `content=False` is for the "parsed" definition in data_quality:
+    an extraction attempt counts as parsed even when its content did
+    not survive JSON round-trip. `error_check=False` is for extract_v1,
+    which does not mark failures in meta."""
+    return _source_extract_pred(art, msg, content=content, error_check=error_check)
 
 
 def _newer_marked_extract(art, msg, inference_target):
@@ -89,9 +98,14 @@ def _newer_marked_extract(art, msg, inference_target):
 def current_extract_pred(art: str = "a", msg: str = "m", *,
                          content: bool = True, error_check: bool = True,
                          inference_target: str = CURRENT_VERSION) -> str:
-    """Require the exact public inference version as well as source validity."""
+    """Require the exact public inference version as well as source validity.
+
+    The exact-version test is a strict subset of the object/canonical-version
+    tests, so repeating those older gates here would only parse the same meta
+    again on every row."""
     newer_marked = _newer_marked_extract(art, msg, inference_target)
-    return (source_extract_pred(art, msg, content=content, error_check=error_check)
+    return (_source_extract_pred(art, msg, content=content, error_check=error_check,
+                                 current_implies_valid=True)
             + " AND " + current_meta_pred(f"{art}.meta", target=inference_target)
             + f" AND ({art}.kind!='extract_llm' OR NOT EXISTS ({newer_marked}))")
 

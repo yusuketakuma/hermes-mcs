@@ -50,7 +50,7 @@ import types
 import linecache
 
 # The entrypoint and each retained .prev select only their own complete generation.
-SUPPORT_FILES = {'mcs_recovery_gateway.py': 'abbddd513727eab14aa37e0719e9d39c25baabb31db8926c50d748b18dfbfe59', 'mcs_recovery_core.py': '20b5f63da2e896de2d954ccb2340833b44de5efb31da7be92b56ca9747656595', 'mcs_recovery_services.py': 'ea7c8d198c928f7b2699ce452d08dd519cbbb4ac76b33251141f6cc83c9d6eb2', 'mcs_recovery_database.py': '10db4c452233806944496a527c66b92c7fcec61390c3979d4f18255a11b04a0b'}
+SUPPORT_FILES = {'mcs_recovery_gateway.py': 'abbddd513727eab14aa37e0719e9d39c25baabb31db8926c50d748b18dfbfe59', 'mcs_recovery_core.py': 'c021719e79cd04f45499a773999cea6cdc247f5277e6a939916432294e124b2a', 'mcs_recovery_services.py': 'f189231dab82640cc2263937867d96045f8830b0d195f206f5e968e59aaf0d13', 'mcs_recovery_database.py': '24649d5c034b17411e1b4d4806719f457e9f1f23cbed9529851ede176947abcd'}
 
 
 class _PinnedSourceLoader(importlib.abc.SourceLoader):
@@ -451,6 +451,8 @@ _SPLIT_SOURCE_ROOTS = ("mcs", "mcs_standalone", "adapters", "hermes_plugin",
                        "lineworks_adapter", "deployment", "scripts", "install.sh", "pyproject.toml")
 _SPLIT_READERS = ("mcs/core/mcs_util.py", "mcs/core/provider_settings.py", "mcs/core/mcs_config.py",
                   "mcs/core/safe_io.py", "mcs/llm/cloud_policy.py", "mcs/semantic/semantic_jev.py")
+_PROVIDER_SETTINGS_SPLIT_READERS = ("mcs/core/provider_settings_files.py", "mcs/core/provider_settings_model.py",
+                                    "mcs/core/provider_settings_read.py", "mcs/core/provider_settings_write.py")
 
 
 def _file_identity(value):
@@ -496,7 +498,14 @@ def _strict_json(raw):
     def constant(_name):
         raise ValueError("provider_json_invalid")
 
-    return json.loads(raw.decode("utf-8"), object_pairs_hook=unique, parse_constant=constant)
+    def finite(value):
+        result = float(value)
+        if not math.isfinite(result):
+            raise ValueError("provider_json_invalid")
+        return result
+
+    return json.loads(raw.decode("utf-8"), object_pairs_hook=unique,
+                      parse_constant=constant, parse_float=finite)
 
 
 def _common_policy_digest(common):
@@ -711,7 +720,14 @@ def _split_checkout_hold(applying, *, single=False, head=None):
     head = mcs_recovery_core._head() if head is None else head
     if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", head) is None:
         return "provider_checkout_hold"
-    for name in _SPLIT_READERS:
+    readers = list(_SPLIT_READERS)
+    split_layout = False
+    for name in _PROVIDER_SETTINGS_SPLIT_READERS:
+        probe = mcs_recovery_core._git(["cat-file", "-e", head + ":" + name])
+        split_layout = split_layout or probe is not None and probe.returncode == 0
+    if split_layout:
+        readers.extend(_PROVIDER_SETTINGS_SPLIT_READERS)
+    for name in readers:
         found = mcs_recovery_core._git(["cat-file", "-e", head + ":" + name])
         if found is None or found.returncode != 0:
             return "provider_checkout_hold"
@@ -729,7 +745,8 @@ def _split_checkout_hold(applying, *, single=False, head=None):
     forward = isinstance(applying, dict) and applying.get("sha") == head
     if single or forward:
         capability = mcs_recovery_core._git(["grep", "-q", "-E", "-e", "^SINGLE_FILE_AUTHORITY_VERSION = 3$",
-                                             head, "--", "mcs/core/provider_settings.py"])
+                                             head, "--", "mcs/core/provider_settings.py",
+                                             "mcs/core/provider_settings_model.py"])
         if (capability is None or capability.returncode not in (0, 1)
                 or single and capability.returncode != 0):
             return "provider_checkout_hold"

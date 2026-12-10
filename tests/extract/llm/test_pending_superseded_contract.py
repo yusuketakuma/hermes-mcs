@@ -155,7 +155,10 @@ def test_scan_sees_retired_records_under_a_different_model(routed):
     assert extract_llm_context._pending_superseded_scan(ledger.db, scan_row) is True
 
 
-def test_scan_rejects_current_or_mixed_or_unknown(routed):
+def test_scan_rejects_current_only_or_unknown_and_keeps_its_own_resume(routed):
+    """Only current records are no migration; retired records beside the
+    migration's own current local checkpoints still are (it resumes them);
+    an unknown record ends it."""
     ledger, *_ = routed
     row, frame = _frozen(ledger)
     scan_row = _scan_row(ledger, row)
@@ -163,6 +166,8 @@ def test_scan_rejects_current_or_mixed_or_unknown(routed):
     _persist(ledger, row, frame, _current_context(row, frame))
     assert extract_llm_context._pending_superseded_scan(ledger.db, scan_row) is False
     _persist(ledger, row, frame, _old_context(row, frame))
+    assert extract_llm_context._pending_superseded_scan(ledger.db, scan_row) is True
+    _persist(ledger, row, frame, 'f' * 64)
     assert extract_llm_context._pending_superseded_scan(ledger.db, scan_row) is False
 
 
@@ -198,17 +203,20 @@ def test_prepare_migrates_fully_retired_pending_set(routed):
     assert jobs2[0][0]["_frame"]["artifact_id"] == r["_frame"]["artifact_id"]
 
 
-def test_multi_piece_superseded_body_stays_held(routed):
-    """The migrated contract covers a single-leaf request: a body that
-    plan_chunks splits keeps the superseded hold before any frame work."""
+def test_multi_piece_superseded_body_migrates(routed):
+    """A body that plan_chunks splits migrates like a single leaf: one
+    current-contract local job, no superseded hold."""
     ledger, cfg, *_ = routed
     body = "\n".join(f"合成の経過記録{i:03d}。症状は安定している。" for i in range(400))
     assert len(plan_chunks(body, worker._CHUNK_SIZE)) > 1
     row, frame = _frozen(ledger, body=body)
     _persist(ledger, row, frame, _old_context(row, frame))
     jobs, _skipped, blocked, reasons = _prepare(ledger, _pending_rows(ledger))
-    assert jobs == [] and blocked == 1
-    assert reasons == {'prepare_context_load_superseded': 1}
+    assert blocked == 0 and reasons == {}
+    assert len(jobs) == 1
+    r = jobs[0][0]
+    assert r["_superseded_local"] is True and r["_cloud_mode"] == "off"
+    assert r["_frame"]["artifact_id"] != frame["artifact_id"]
 
 
 def _real_reserve(ledger, cfg, monkeypatch, prompt="完全合成の予約確認。"):
@@ -423,8 +431,6 @@ def test_guarded_prompt_is_the_dispatched_prompt(routed, monkeypatch):
         return prompt
 
     monkeypatch.setattr(extract_llm_engine, "first_request_prompt", spy)
-    import extract_llm_runner
-    monkeypatch.setattr(extract_llm_runner, "first_request_prompt", spy)
     prompts = []
 
     def fake_call(prompt, **_kw):
@@ -437,6 +443,46 @@ def test_guarded_prompt_is_the_dispatched_prompt(routed, monkeypatch):
     # prepare + adoption both composed the guarded candidate; it is the
     # exact string the engine dispatched
     assert len(seen) >= 2 and all(p == prompts[0] for p in seen)
+
+
+def test_single_piece_superseded_rows_stay_out_of_batch_lane(routed, monkeypatch):
+    """A context-free one-piece migrated row still takes the guarded single
+    lane when batching is enabled: the shared batch envelope is not its
+    guarded exact prompt, so batching must not send it."""
+    ledger, _cfg, calls, reserved, results = routed
+    for mid, body in ((1, None), (2, "別の完全合成の記録。")):
+        row, frame = _frozen(ledger, body=body, mid=mid)
+        _persist(ledger, row, frame, _old_context(row, frame))
+    real_guard = cloud_inference.guard_reextract_local
+    guarded = []
+
+    def spy_guard(ledger_, cfg_, prompt, **kw):
+        guarded.append(prompt)
+        return real_guard(ledger_, cfg_, prompt, **kw)
+
+    monkeypatch.setattr(cloud_inference, "guard_reextract_local", spy_guard)
+    batch_prompts = []
+
+    def fake_batch(prompt, **_kw):
+        batch_prompts.append(prompt)
+        return {"items": [{"i": i, "symptoms": [], "summary": f"合成の要約{i}",
+                           "urgency": "routine"} for i in range(2)]}
+
+    monkeypatch.setattr(extract_llm_runner, "_llm_call", fake_batch)
+    prompts = []
+
+    def fake_call(prompt, **_kw):
+        prompts.append(prompt)
+        return {"symptoms": [], "summary": "合成の要約"}
+
+    monkeypatch.setattr(extract_llm_engine, "_llm_call", fake_call)
+    report = worker.run_pending(ledger, limit=2, budget_s=180, batch_k=2)
+    assert report["done"] == 2
+    assert batch_prompts == []
+    assert len(prompts) == 2
+    assert len(guarded) == 6
+    assert all(guarded.count(prompt) == 3 for prompt in prompts)
+    assert calls == [] and reserved == [] and results == []
 
 
 def test_failed_local_attempt_preserves_every_old_row(routed, monkeypatch):
@@ -465,6 +511,170 @@ def test_failed_local_attempt_preserves_every_old_row(routed, monkeypatch):
         "WHERE a.kind=? " + extraction_predicates.current_extract_pred()
         + " AND json_extract(a.meta,'$.extract_version')=?",
         (worker.KIND, worker.EXTRACT_VERSION)).fetchall()
+
+
+def _plain_multi_piece_body():
+    return "完全合成の記録。" * 600
+
+
+def _current_extracts(ledger):
+    return ledger.db.execute(
+        "SELECT a.* FROM artifacts a JOIN messages m ON a.message_id=m.message_id "
+        "WHERE a.kind=? " + extraction_predicates.current_extract_pred()
+        + " AND json_extract(a.meta,'$.extract_version')=?",
+        (worker.KIND, worker.EXTRACT_VERSION)).fetchall()
+
+
+def test_multi_piece_retired_cohort_runs_every_piece_locally_and_is_adopted(
+        routed, monkeypatch):
+    """A multi-piece superseded body is extracted afresh, every piece under the
+    current contract, in one pass: the financial guard clears every exact
+    prompt at prepare, at dispatch and at adoption, and the retired rows stay."""
+    ledger, _cfg, calls, reserved, results = routed
+    body = _plain_multi_piece_body()
+    pieces = plan_chunks(body, worker._CHUNK_SIZE)
+    assert len(pieces) > 1
+    row, frame = _frozen(ledger, body=body)
+    _persist(ledger, row, frame, _old_context(row, frame))
+    before = _artifact_rows(ledger, ("extract_llm_chunk", "extraction_context"))
+    old_chunks = set(_artifact_rows(ledger, ("extract_llm_chunk",)))
+    real_guard = cloud_inference.guard_reextract_local
+    guarded = []
+
+    def spy_guard(ledger_, cfg_, prompt, **kw):
+        guarded.append(prompt)
+        return real_guard(ledger_, cfg_, prompt, **kw)
+
+    monkeypatch.setattr(cloud_inference, "guard_reextract_local", spy_guard)
+    prompts = []
+
+    def fake_call(prompt, **_kw):
+        prompts.append(prompt)
+        return {"symptoms": [], "summary": "合成の要約"}
+
+    monkeypatch.setattr(extract_llm_engine, "_llm_call", fake_call)
+    report = worker.run_pending(ledger, limit=1, budget_s=180)
+    assert report["done"] == 1
+    # every piece is a fresh current-contract local call; nothing old is reused
+    assert len(prompts) == len(pieces)
+    assert all(worker._PROMPT_HEAD in prompt for prompt in prompts)
+    # prepare, each dispatch and the adoption guard the exact prompts sent
+    assert guarded == prompts * 3
+    assert calls == [] and reserved == [] and results == []
+    # one merged current result (the merge drops a per-piece summary)
+    assert len(_current_extracts(ledger)) == 1
+    # the retired rows stay byte-for-byte; the attempt's own checkpoints are gone
+    after = _artifact_rows(ledger, ("extract_llm_chunk", "extraction_context"))
+    for artifact_id, snapshot in before.items():
+        assert after[artifact_id] == snapshot
+    assert set(_artifact_rows(ledger, ("extract_llm_chunk",))) == old_chunks
+
+
+def test_interrupted_multi_piece_migration_resumes_and_is_adopted(
+        routed, monkeypatch):
+    """An attempt interrupted after its first piece leaves its own checkpoint
+    beside the retired record: the row stays a migration, the next pass
+    resumes that checkpoint, sends only the rest and adopts the result."""
+    ledger, _cfg, calls, reserved, results = routed
+    body = _plain_multi_piece_body()
+    pieces = plan_chunks(body, worker._CHUNK_SIZE)
+    assert len(pieces) > 1
+    row, frame = _frozen(ledger, body=body)
+    _persist(ledger, row, frame, _old_context(row, frame))
+    before = _artifact_rows(ledger, ("extract_llm_chunk", "extraction_context"))
+    old_chunks = set(_artifact_rows(ledger, ("extract_llm_chunk",)))
+    prompts = []
+
+    def interrupted(prompt, **_kw):
+        prompts.append(prompt)
+        if len(prompts) == 2:
+            return extract_llm_engine._DEFERRED
+        return {"symptoms": [], "summary": "合成の要約"}
+
+    monkeypatch.setattr(extract_llm_engine, "_llm_call", interrupted)
+    first = worker.run_pending(ledger, limit=1, budget_s=180)
+    assert first["done"] == 0 and len(prompts) == 2
+    assert set(_artifact_rows(ledger, ("extract_llm_chunk",))) > old_chunks
+    assert extract_llm_context._pending_superseded_scan(ledger.db, _scan_row(ledger, row)) is True
+    second = worker.run_pending(ledger, limit=1, budget_s=180)
+    assert second["done"] == 1
+    # the first piece was resumed from its checkpoint, not sent again
+    assert len(prompts) == len(pieces) + 1 and prompts[2:] == prompts[1:len(pieces)]
+    assert calls == [] and reserved == [] and results == []
+    assert len(_current_extracts(ledger)) == 1
+    after = _artifact_rows(ledger, ("extract_llm_chunk", "extraction_context"))
+    for artifact_id, snapshot in before.items():
+        assert after[artifact_id] == snapshot
+    assert set(_artifact_rows(ledger, ("extract_llm_chunk",))) == old_chunks
+
+
+def _thin_single_piece_body():
+    # long enough to be judged thin with an empty answer, still one piece
+    return "完全合成の記録。" * 50
+
+
+def test_superseded_repair_runs_locally_under_the_financial_guard(routed, monkeypatch):
+    """A migrated row's repair (here the thin nudge) is a local request like its
+    first call: the guard clears its exact prompt before dispatch, and the
+    adoption re-verifies it with the first prompt."""
+    ledger, _cfg, calls, reserved, results = routed
+    body = _thin_single_piece_body()
+    assert len(plan_chunks(body, worker._CHUNK_SIZE)) == 1
+    row, frame = _frozen(ledger, body=body)
+    _persist(ledger, row, frame, _old_context(row, frame))
+    real_guard = cloud_inference.guard_reextract_local
+    guarded = []
+
+    def spy_guard(ledger_, cfg_, prompt, **kw):
+        guarded.append(prompt)
+        return real_guard(ledger_, cfg_, prompt, **kw)
+
+    monkeypatch.setattr(cloud_inference, "guard_reextract_local", spy_guard)
+    sent = []
+
+    def fake_call(prompt, **kw):
+        sent.append((kw.get("kind", "first"), prompt))
+        return {"symptoms": [], "summary": "合成の要約"}
+
+    monkeypatch.setattr(extract_llm_engine, "_llm_call", fake_call)
+    report = worker.run_pending(ledger, limit=1, budget_s=180)
+    assert [kind for kind, _prompt in sent] == ["first", "repair"]
+    first, repair = (prompt for _kind, prompt in sent)
+    # prepare, the first dispatch, the repair dispatch, then the adoption of both
+    assert guarded == [first, first, repair, first, repair]
+    assert report["done"] == 1 and len(_current_extracts(ledger)) == 1
+    assert calls == [] and reserved == [] and results == []
+
+
+def test_held_superseded_repair_is_never_sent(routed, monkeypatch):
+    """The guard holding the repair prompt (a same, absent or malformed paid
+    fingerprint) stops that dispatch: the repair is not sent and is not
+    re-verified as a sent request."""
+    ledger, _cfg, calls, reserved, results = routed
+    row, frame = _frozen(ledger, body=_thin_single_piece_body())
+    _persist(ledger, row, frame, _old_context(row, frame))
+    real_guard = cloud_inference.guard_reextract_local
+    guarded = []
+
+    def hold_repair(ledger_, cfg_, prompt, **kw):
+        guarded.append(prompt)
+        if len(guarded) == 3:   # prepare, first dispatch, then the repair
+            raise cloud_client.CloudError("budget_exceeded", "cloud_unit_unresolved")
+        return real_guard(ledger_, cfg_, prompt, **kw)
+
+    monkeypatch.setattr(cloud_inference, "guard_reextract_local", hold_repair)
+    sent = []
+
+    def fake_call(prompt, **kw):
+        sent.append(kw.get("kind", "first"))
+        return {"symptoms": [], "summary": "合成の要約"}
+
+    monkeypatch.setattr(extract_llm_engine, "_llm_call", fake_call)
+    worker.run_pending(ledger, limit=1, budget_s=180)
+    assert sent == ["first"]
+    held = guarded[2]
+    assert held != guarded[0] and held not in guarded[3:]
+    assert calls == [] and reserved == [] and results == []
 
 
 def test_parallel_superseded_jobs_complete_through_owner_guard(
@@ -505,11 +715,19 @@ def _multi_piece_body():
     return "\n".join(f"合成の経過記録{i:03d}。症状は安定している。" for i in range(400))
 
 
-def test_superseded_hold_claim_waits_the_revive_interval(routed):
-    """A still-superseded head keeps one bounded claim for the revive interval
-    instead of re-blocking every pass; the row returns through the normal
-    selection path only after that claim lapses."""
+def _hold_migration(monkeypatch):
+    """The financial guard holds every migrated prompt (a same-fingerprint paid request)."""
+    def hold(*_args, **_kw):
+        raise cloud_client.CloudError("budget_exceeded", "cloud_unit_unresolved")
+    monkeypatch.setattr(cloud_inference, "guard_reextract_local", hold)
+
+
+def test_superseded_hold_claim_waits_the_revive_interval(routed, monkeypatch):
+    """A still-superseded head whose financial guard holds keeps one bounded
+    claim for the revive interval instead of re-blocking every pass; the row
+    returns through the normal selection path only after that claim lapses."""
     ledger, *_ = routed
+    _hold_migration(monkeypatch)
     row, frame = _frozen(ledger, body=_multi_piece_body())
     _persist(ledger, row, frame, _old_context(row, frame))
     report = worker.run_pending(ledger, limit=1, budget_s=180)
@@ -518,11 +736,12 @@ def test_superseded_hold_claim_waits_the_revive_interval(routed):
     assert claim and claim["next_try"] > time.time() + 5 * 3600
 
 
-def test_corrected_post_is_not_hidden_by_the_superseded_hold(routed):
+def test_corrected_post_is_not_hidden_by_the_superseded_hold(routed, monkeypatch):
     """A post corrected during the hold is not stuck until the revive
     interval: the claim binds the claim-time content hash, so a different
     body is re-selected, re-evaluated once, and re-held under a new claim."""
     ledger, *_ = routed
+    _hold_migration(monkeypatch)
     row, frame = _frozen(ledger, body=_multi_piece_body())
     _persist(ledger, row, frame, _old_context(row, frame))
     first = worker.run_pending(ledger, limit=1, budget_s=180)
@@ -557,7 +776,8 @@ def test_corrected_post_is_not_hidden_by_the_superseded_hold(routed):
 
 def test_superseded_hold_shortens_when_the_pending_set_changes(routed):
     """The long wait is conditional: it lasts only while every collectible
-    pending record still binds a retired generation."""
+    pending record still binds a retired generation or is the migration's
+    own current local checkpoint."""
     ledger, *_ = routed
     row, frame = _frozen(ledger, body=_multi_piece_body())
     _persist(ledger, row, frame, _old_context(row, frame))
@@ -565,8 +785,12 @@ def test_superseded_hold_shortens_when_the_pending_set_changes(routed):
     reasons = ("prepare_context_load_superseded",)
     assert extract_llm_pass_guards._prepare_hold_s(ledger, held, reasons) \
         == extract_llm_runner.REVIVE_COOLDOWN_S
-    # a pending record a current contract can bind ends the long wait
+    # the migration's own current checkpoint keeps it a migration
     _persist(ledger, row, frame, _current_context(row, frame))
+    assert extract_llm_pass_guards._prepare_hold_s(ledger, held, reasons) \
+        == extract_llm_runner.REVIVE_COOLDOWN_S
+    # a pending record no known contract binds ends the long wait
+    _persist(ledger, row, frame, 'f' * 64)
     assert extract_llm_pass_guards._prepare_hold_s(ledger, held, reasons) \
         == extract_llm_runner._PREPARE_HOLD_S
     # a row that was never tagged superseded keeps the short hold
@@ -581,8 +805,8 @@ def test_other_prepare_refusals_keep_no_lookahead_claim(routed, monkeypatch):
     waiting out a preparation hold."""
     ledger, cfg, calls, reserved, results = routed
     cfg["cloud_llm"]["max_concurrency"] = 32
-    row, frame = _frozen(ledger, body=_multi_piece_body(), mid=2)
-    _persist(ledger, row, frame, _old_context(row, frame))
+    # an ordinary cloud row (a superseded one never enters the cloud lane)
+    row, _frame = _frozen(ledger, body=_multi_piece_body(), mid=2)
     old(ledger, 1)
     now = time.time()
     with ledger.db:
@@ -607,11 +831,10 @@ def test_other_prepare_refusals_keep_no_lookahead_claim(routed, monkeypatch):
     assert _superseded_claim(ledger, row) is None
 
 
-def test_superseded_head_keeps_one_claim_and_the_cloud_tail_runs(
+def test_superseded_multi_piece_row_stays_out_of_the_cloud_lane(
         routed, monkeypatch):
-    """Cloud lane: a still-superseded head takes one bounded claim in the
-    lookahead instead of re-blocking every pass; the next pass sees the
-    unclaimed tail instead of re-loading the same context."""
+    """Cloud lane: a superseded multi-piece row runs only on a local lane, so
+    the cloud selection leaves it out (no prepare, no claim) and the tail runs."""
     ledger, cfg, calls, reserved, results = routed
     cfg["cloud_llm"]["max_concurrency"] = 32
     row, frame = _frozen(ledger, body=_multi_piece_body(), mid=2)
@@ -634,12 +857,11 @@ def test_superseded_head_keeps_one_claim_and_the_cloud_tail_runs(
                 background=True, cloud_only=True, prioritize_patients=True)
 
     first = _pass()
-    # the blocked head frees its slot inside the same pass: the tail completes
-    assert first["defer_reasons"] == {"prepare_context_load_superseded": 1}
+    # the superseded row is never selected here: the tail completes
+    assert "prepare_context_load_superseded" not in first["defer_reasons"]
     assert first["done"] == 1
-    claim = _superseded_claim(ledger, row)
-    assert claim and claim["next_try"] > time.time() + 5 * 3600
+    assert _superseded_claim(ledger, row) is None
     second = _pass()
-    # the held head is not re-selected or re-prepared by the next pass
+    # nor by the next pass
     assert second["selected"] == 0 and second["deferred"] == 0
     assert len(calls) == len(reserved) == len(results) == 1

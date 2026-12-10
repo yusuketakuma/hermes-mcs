@@ -33,10 +33,7 @@ def _part_remote_id(spec, part) -> str:
 
 
 def notify_dirs(root):
-    dirs = paths.notify_dirs(root)
-    dirs.update(render=os.path.join(root, "lineworks_render"),
-                state=os.path.join(root, "lineworks_state"))
-    return dirs
+    return paths.transport_notify_dirs(root, "lineworks")
 
 
 @contextmanager

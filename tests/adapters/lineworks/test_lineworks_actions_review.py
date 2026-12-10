@@ -226,6 +226,35 @@ def test_human_receipt_rechecks_scope_after_its_card_token_is_retired(tmp_path, 
         assert w.client.calls == []
 
 
+def test_human_receipt_uses_the_epoch_of_the_origin_channel(tmp_path):
+    w = world(tmp_path)
+    actor = "lineworks:40029600:operator"
+    default_route = {"route_id": "default", **SCOPE}
+    extra_route = {**default_route, "route_id": "team", "channel_id": "room-b"}
+    w.settings["route_epoch"] = 3
+    w.settings["routes"] = [default_route, extra_route]
+    w.settings["route_epochs_by_channel"] = {SCOPE["channel_id"]: 3, "room-b": 1}
+    (w.data / "flags" / "notify.json").write_text(json.dumps({
+        "interactive": True, "transport": "lineworks", "route_epoch": 3,
+        "routes": [default_route, extra_route], "route_epochs": {"team": 1}}))
+    token_context = {**w.reg.token(TOKEN), "channel_id": "room-b", "route_epoch": 1}
+    w.reg.put_tokens({TOKEN: token_context})
+    origin = {**SCOPE, "channel_id": "room-b"}
+    payload = envelopes.request_create(actor, token_context["context"], {
+        "title": "完全合成タスク", "reason": "合成の確認理由"})
+    confirm_id = "a" * 16
+    w.reg.put_confirm(confirm_id, {
+        "actor": actor, "token": TOKEN, "origin": origin, "payload": payload})
+
+    asyncio.run(w.actions._confirm(confirm_id, False, "operator", actor))
+    assert w.reg.followup(payload["command_id"])["route_epoch"] == 1
+    w.client.calls.clear()
+    _result(w, payload["command_id"], {"outcome": "applied"})
+    asyncio.run(w.actions.sweep_followups())
+    assert w.client.calls == [("message", {"type": "text", "text": "反映しました。"},
+                               {"user_id": "operator", "channel_id": None})]
+
+
 def test_human_receipt_is_tracked_before_publication_can_lose_its_ack(tmp_path, monkeypatch):
     w = world(tmp_path)
     actor = "lineworks:40029600:operator"

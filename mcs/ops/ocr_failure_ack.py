@@ -6,17 +6,15 @@ from contextlib import closing
 import json
 import os
 from pathlib import Path
-import shutil
 import sqlite3
 import sys
-import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import _mcs_path  # noqa: E402,F401
 
 import attachment_ocr_ack as ack  # noqa: E402
-from local_backup import backup_need_mb  # noqa: E402
+from local_backup import operation_backup  # noqa: E402
 from mcs_util import canonical, payload_hash, valid_uuid  # noqa: E402
 from mcs_util import strict_json, valid_text  # noqa: E402
 from notify_cards import mark_snapshot_dirty  # noqa: E402
@@ -101,7 +99,7 @@ def apply(root, request, *, wait_seconds=0):
         raise ValueError('bad_wait_seconds')
     data = Path(root).absolute() / 'data'
     archive = data / 'ocr_alert_acknowledgements' / request['command_id']
-    if (data.is_symlink() or (data / 'ledger.db').is_symlink()
+    if (data.is_symlink() or (data / 'ledger.db').is_symlink() or (data / 'backups').is_symlink()
             or archive.parent.is_symlink() or archive.is_symlink()):
         raise ValueError('unsafe_data_path')
     digest = payload_hash(request)
@@ -134,20 +132,12 @@ def apply(root, request, *, wait_seconds=0):
                 finally:
                     db.rollback()
                 archive.mkdir(mode=0o700, parents=True, exist_ok=True)
-                ledger_path = str(data / 'ledger.db')
-                if shutil.disk_usage(archive).free / (1024 * 1024) < backup_need_mb(ledger_path):
-                    raise ValueError('backup_disk_low')
                 name = None
                 try:
-                    fd, name = tempfile.mkstemp(prefix='before-', suffix='.db', dir=archive)
-                    os.close(fd)
-                    with closing(sqlite3.connect(name)) as backup:
-                        db.backup(backup)
-                        if backup.execute('PRAGMA quick_check').fetchone()[0] != 'ok':
-                            raise ValueError('backup_verification_failed')
-                    with open(name, 'rb') as stream:
-                        os.fsync(stream.fileno())
-                    fsync_dir(str(archive))
+                    # Room-checked, verified and published in this root's data/backups;
+                    # the shared prune removes it once this receipt is past retention.
+                    name = operation_backup(str(data / 'ledger.db'), 'ocr_ack',
+                                            backup_dir=str(data / 'backups'))
                     db.execute('BEGIN IMMEDIATE')
                     try:
                         if _receipt(db, request['command_id'], digest) is not None:

@@ -19,7 +19,7 @@ import cloud_backlog
 import cloud_backlog_codes
 import cloud_backlog_pool
 import cloud_inference
-import cloud_policy
+import cloud_request_guard
 import extract_validation
 import local_llm
 from ledger import Ledger, LedgerReader
@@ -157,7 +157,7 @@ def _background_semantic(ledger, stop=None, wait_s=_SEMANTIC_LOCK_WAIT_S):
             ledger, cfg, result, deadline, max_jobs=_JEV_DRAIN_MAX_JOBS if jev_only else 1,
             start_by=start_by,
             cfg_path=CONF_PATH, run_lock_fd=lock_fd, lane="backlog",
-            prioritize_patients=cloud_inference.resolve_cloud_settings(cfg)["mode"] == "on")
+            prioritize_patients=True)
         out["errors"] = result["errors"]
         return out
     finally:
@@ -264,24 +264,32 @@ class _ContextScanShare:
 def _extraction_pending(ledger, *, recent_only: bool, admitted_ids=None, shard=None) -> bool:
     """Whether run_pending could select extraction work now (``selectable_pending``);
     ``recent_only`` limits it to the new-arrival priority window."""
+    try:
+        terminal_loss = cloud_request_guard.terminal_loss_code(load_config()) is not None
+    except Exception:
+        terminal_loss = False
     return selectable_pending(
         ledger, admitted_ids=admitted_ids, shard=shard,
-        notified_since=time.time() - _ARRIVAL_CARRY_S if recent_only else None)
+        notified_since=time.time() - _ARRIVAL_CARRY_S if recent_only else None,
+        terminal_cloud_loss=terminal_loss)
 
 
 def _semantic_pending(ledger, *, due_only: bool) -> bool:
-    """Whether the drain would run semantic/QC work: only the kinds it drains under the
-    current config (``semantic_policy.drain_kinds``); ``due_only`` counts only jobs whose
-    retry time has come."""
-    kinds = semantic_policy.drain_kinds(semantic_policy.runtime_config(load_config())[0])
-    if not kinds:
+    """Whether user-facing semantic work the scan yields to is pending.
+
+    Semantic jobs count only while the drain runs them and only when they are
+    user-facing arrivals; QC and reprocess-only backlog do not hold back a
+    patient-context scan. ``due_only`` counts only jobs whose retry time has come."""
+    from semantic_due_selection import _ARRIVAL_FIRST_SQL
+    scfg = semantic_policy.runtime_config(load_config())[0]
+    if semantic_policy.JOB_KIND not in semantic_policy.drain_kinds(scfg):
         return False
-    sql = ("SELECT 1 FROM fetch_jobs WHERE state='pending' AND kind IN ("
-           + ",".join("?" * len(kinds)) + ")")
-    params = kinds
+    sql = ("SELECT 1 FROM fetch_jobs WHERE state='pending' AND kind=? "
+           f"AND ({_ARRIVAL_FIRST_SQL})=0")
+    params = [semantic_policy.JOB_KIND]
     if due_only:
         sql += " AND next_try <= ?"
-        params = (*params, time.time())
+        params.append(time.time())
     return ledger.db.execute(sql + " LIMIT 1", params).fetchone() is not None
 
 
@@ -310,12 +318,6 @@ def _context_priority_pending(ledger, **selection) -> bool:
     ``selection`` is the lane's admission and shard (``_extraction_pending``)."""
     return _probe(ledger, lambda: (_extraction_pending(ledger, recent_only=True, **selection)
                                    or _semantic_pending(ledger, due_only=True)))
-
-
-def _lane2_context_eligible(ledger, **selection) -> bool:
-    """Lane 2 scans only after both semantic jobs and extraction backlog are empty."""
-    return _probe(ledger, lambda: not (_semantic_pending(ledger, due_only=False)
-                                       or _extraction_pending(ledger, recent_only=False, **selection)))
 
 
 def _context_scan_may_remain(result: dict) -> bool:
@@ -779,17 +781,16 @@ def _main() -> int:
                     total["stopped"] = "stop_after"
                     break
                 try:
-                    # Lane 3 serves patient context always; lanes 1/2 do at night. Lane 2 joins
-                    # only after extraction and semantic are empty. Extraction and due semantic
-                    # priority can defer a scan for one extraction/semantic turn, but not starve it.
+                    # Lane 3 serves patient context always; lanes 1/2 do at night. Lane 2
+                    # joins after its first extraction turn, then follows lane 1's share cap.
+                    # Extraction and due semantic priority can defer a scan for one turn, but not starve it.
                     scan_lane = context_lane_active()
                     slot = extract_llm_call_context._SLOT_OVERRIDE
                     lane2_context = scan_lane and slot == local_llm.LANES[2]
                     # The yield probes ask what this lane's own extraction turn could select.
                     selection = ({"admitted_ids": _admitted()[0], "shard": shard}
                                  if scan_lane else {})
-                    context_lane = scan_lane and (not lane2_context or (
-                        lane2_scan_ready and _lane2_context_eligible(led, **selection)))
+                    context_lane = scan_lane and (not lane2_context or lane2_scan_ready)
                     scan_now = context_lane
                     if not scan_now or not scan_share.allow_scan(time.monotonic()):
                         # A turn that could not scan anyway records no yield, so the first
@@ -797,7 +798,7 @@ def _main() -> int:
                         scan_now = False
                         scan_priority_yielded = False
                         context_scan_cycle = 0
-                    elif not lane2_context and not scan_priority_yielded:
+                    elif not scan_priority_yielded:
                         if _context_priority_pending(led, **selection):
                             scan_now = False
                             scan_priority_yielded = True
@@ -873,12 +874,6 @@ def _main() -> int:
                                                   **cloud_backlog_codes._exception_observation(error),
                                                   "pid": os.getpid(), "ts": time.time()}),
                                       file=sys.stderr, flush=True)
-                    if scan_now and lane2_context and sem is not None:
-                        # The Jev pass above may have seeded QC jobs it left pending, or
-                        # outlasted new arrivals: lane 2 joins only while both stay empty.
-                        if not _lane2_context_eligible(led, **selection):
-                            scan_now = False
-                            context_scan_cycle = 0
                     if scan_now:
                         # A context scan keeps going after an incomplete unit so the next pass can
                         # try a different patient, but yields when fresh extraction or due semantic
@@ -929,8 +924,7 @@ def _main() -> int:
                             scan_more = _context_scan_may_remain(context_refresh)
                         if (scan_more and context_scan_cycle < _CONTEXT_SCAN_CYCLE_MAX
                                 and scan_share.allow_scan(time.monotonic())
-                                and (_lane2_context_eligible(led, **selection) if lane2_context
-                                     else not _context_priority_pending(led, **selection))):
+                                and not _context_priority_pending(led, **selection)):
                             pause(1)
                             continue
                         context_turns = 0
@@ -974,21 +968,17 @@ def _main() -> int:
                     if recent_window:
                         recent = _recent_arrivals(led)
                         window = recent if adm is None else adm & recent
-                    cloud_turn = oldest_turn or not args.semantic
                     cloud_cfg = cloud_inference.resolve_cloud_settings(load_config())
-                    extract_limit = (cloud_cfg["max_concurrency"] if cloud_turn
-                                     and cloud_cfg["mode"] == "on"
-                                     and cloud_policy.send_route("reextract") else 1)
                     turn = ("oldest" if oldest_turn else "approved" if approved_turn
                             else "recent_only" if recent_window else "normal")
                     started = time.monotonic()
-                    pass_limit = extract_limit if args.semantic else 8
+                    pass_limit = 1 if args.semantic else 8
                     r = run_pending(led, limit=pass_limit,
                                     budget_s=min(budget, 900),
                                     oldest_first=oldest_turn,
                                     archived_first=oldest_turn and semantic_archive_turn and cloud_cfg["mode"] != "on",
                                     fair_oldest=oldest_turn,
-                                    prioritize_patients=cloud_turn and cloud_cfg["mode"] == "on",
+                                    prioritize_patients=True,
                                     per_write_lock=True,
                                     vital_policy=vpol,
                                     workers=max(1, min(args.workers, 8)),

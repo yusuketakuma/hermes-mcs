@@ -21,6 +21,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from mcs_util import loads_dict, payload_hash, search_fold, strict_json, valid_hash
+import fetch_job_kinds
 from inference_version import (CURRENT_VERSION, current_meta_pred, is_current, read_version,  # noqa: F401 - extraction_audit
                                valid_meta_pred)
 from patient_context import merged_context
@@ -370,10 +371,11 @@ def coverage_gaps(db) -> dict:
                  "SELECT project_id, fetch_reason FROM patients "
                  "WHERE fetch_state='incomplete' AND COALESCE(is_archived,0)=0 "
                  "ORDER BY project_id")]
+    lease_marks = ','.join('?' for _ in fetch_job_kinds.LEASE_KINDS)
     jobs = {r["kind"]: r["n"] for r in db.execute(
         f"SELECT kind, count(*) n FROM fetch_jobs WHERE state IN "
-        f"('pending','failed') AND project_id IN ({live}) GROUP BY kind "
-        "ORDER BY kind")}
+        f"('pending','failed') AND kind NOT IN ({lease_marks}) AND project_id IN ({live}) GROUP BY kind "
+        "ORDER BY kind", fetch_job_kinds.LEASE_KINDS)}
     partial = db.execute(
         f"SELECT count(*) FROM messages WHERE COALESCE(body_state,'') NOT IN "
         f"('full','deleted') AND project_id IN ({live})").fetchone()[0]
@@ -655,7 +657,8 @@ def derived_summaries_signature(summaries):
 
 
 def extraction_input_signature(content, meta, model="") -> str:
-    """Bind adopted content and its contract without retry or observation bookkeeping."""
+    """Bind adopted content and its contract without retry bookkeeping;
+    the ``integrity`` record stays inside the signed input."""
     document = loads_dict(content) if isinstance(content, str) else content
     metadata = loads_dict(meta) if isinstance(meta, str) else meta
     if not isinstance(document, dict) or not isinstance(metadata, dict):

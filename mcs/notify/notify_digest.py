@@ -27,6 +27,7 @@ from local_chat_vocabulary import ACQUISITION_STATES  # noqa: E402
 
 import signal_store  # noqa: E402
 import notify_homecare
+import notify_morning_brief
 import self_identity
 import signal_policy  # noqa: E402
 import structured_view  # noqa: E402
@@ -60,8 +61,13 @@ def settings(cfg) -> dict | None:
         return None
     hour = d.get("hour_jst", 8)
     scope = d.get("scope", "all")
+    def flag(key):
+        value = d.get(key, True)
+        return value if type(value) is bool else True
     return {"hour_jst": hour if type(hour) is int and 0 <= hour <= 23 else 8,
             "include_names": d.get("include_names") is True,
+            "compact_with_periodic": flag("compact_with_periodic"),
+            "skip_when_quiet": flag("skip_when_quiet"),
             "scope": scope if isinstance(scope, str) else "all"}
 
 
@@ -98,9 +104,9 @@ def parse_scope(text) -> dict | str:
                 ids = [int(v) for v in num.split(",")
                        if v.isascii() and v.isdigit()]
             except ValueError:
-                return f"患者の指定が不正です（患者IDは数字で指定してください）: {tok[:40]}"
+                return f"患者指定が不正（患者IDは数字）: {tok[:40]}"
             if not ids or len(ids) != len(num.split(",")):
-                return f"患者の指定が不正です（患者IDは数字で指定してください）: {tok[:40]}"
+                return f"患者指定が不正（患者IDは数字）: {tok[:40]}"
             out["projects"] += ids
         elif key in ("days", "日数") and num.isascii() and num.isdigit():
             try:
@@ -108,12 +114,12 @@ def parse_scope(text) -> dict | str:
             except ValueError:
                 days = 0
             if not 1 <= days <= MAX_DAYS:
-                return f"絞込みを解釈できません: {tok[:40]}（{SCOPE_HELP}）"
+                return f"絞込み不明: {tok[:40]}（{SCOPE_HELP}）"
             out["days"] = days
         else:
-            return f"絞込みを解釈できません: {tok[:40]}（{SCOPE_HELP}）"
+            return f"絞込み不明: {tok[:40]}（{SCOPE_HELP}）"
     if len(out["homecare"]) > 1:
-        return "facility・unit・homeの指定は1つだけにしてください。"
+        return "facility・unit・homeは1つだけ。"
     return out
 
 
@@ -137,7 +143,7 @@ def _scope_label(flt, name, meta=None) -> str:
     if meta.get("homecare_state") == "missing":
         label += "（在宅台帳なし）"
     elif meta.get("homecare_state") == "unreadable":
-        label += "（在宅台帳を読めません）"
+        label += "（在宅台帳不明）"
     elif meta.get("unlinked_mcs"):
         label += f"（範囲未確認 {meta['unlinked_mcs']}件）"
     return label
@@ -265,7 +271,7 @@ def _ago(seconds) -> str:
 def _observed(meta) -> str:
     return (f"観測 {datetime.fromtimestamp(meta['reactions_observed_at'], JST):%m-%d %H:%M}"
             if meta["reactions"] is not None else
-            "スタンプ記録を読み取れません" if meta["reactions_status"] == "invalid"
+            "スタンプ記録不明" if meta["reactions_status"] == "invalid"
             else "スタンプ" + ACQUISITION_STATES["not_fetched"])
 
 
@@ -278,7 +284,7 @@ def _own_unreacted(db, until, ok, room, self_id) -> list:
     """本人のroot投稿で他者の反応が観測されていないもの。未取得・不正は別に数える。"""
     found = followup_queue.own_unreacted_rows(db, until, ok, self_id)
     if found["self_id_missing"]:
-        return ["本人の送信者IDが不明のため判定していません。"]
+        return ["本人ID不明のため未判定。"]
     rows = [(f"・{room(r['project_id'])} "
              f"{_ago(until - r['posted_at_ts'])}・{_observed(r['metadata'])}",
              {r["project_id"]}) for r in found["rows"]]
@@ -292,7 +298,7 @@ def _response_state_text(state) -> str:
     reply, stamp = state
     reply_text = {"reply_present": "あり", "reply_unknown": "判定不可（本人ID・時刻不明）",
                   "reply_absent": "観測なし"}[reply]
-    stamp_text = {"reaction_invalid": "記録を読み取れません", "reaction_failed": "再" + ACQUISITION_STATES["fetch_failed"],
+    stamp_text = {"reaction_invalid": "記録不明", "reaction_failed": "再" + ACQUISITION_STATES["fetch_failed"],
                   "reaction_missing": ACQUISITION_STATES["not_fetched"], "reaction_present": "あり",
                   "reaction_absent": "観測なし"}[stamp]
     stamp_text = "本人スタンプ" + stamp_text
@@ -313,7 +319,7 @@ def _addressed_unanswered(db, until, ok, room, self_id, signals_on,
     for r in found["rows"]:
         state = "本人ID不明" if self_id is None else _response_state_text(r["state"])
         if r["kind"] == "signal":
-            text = f"・{room(r['project_id'])} 薬剤師宛の依頼に返信の記録なし・{state}"
+            text = f"・{room(r['project_id'])} 薬剤師宛の依頼に返信記録なし・{state}"
         else:
             target = {"station": "自事業所宛", "staff": "自事業所の職員宛"}.get(
                 r.get("addressed_kind"), "自分宛")
@@ -323,9 +329,9 @@ def _addressed_unanswered(db, until, ok, room, self_id, signals_on,
     rows = [(t, {pid}) for pid, t in rows]
     notes = []
     if self_id is None:
-        notes.append("本人の送信者IDが不明のため本人宛と返信は判定していません。"
+        notes.append("本人ID不明のため本人宛・返信は未判定。"
                      if found.get("own_identity_known") else
-                     "本人の送信者IDが不明のためメンションは判定していません。")
+                     "本人ID不明のためメンションは未判定。")
     if found.get("station_own"):
         notes.append(f"自事業所宛: {found['station_own']}投稿")
     if found.get("station_other"):
@@ -349,7 +355,8 @@ def _stale_open_unacked(db, now: float, *, latest=_UNREAD) -> list:
 def build(db, cfg, since: float, until: float, flt=None, *,
           names: bool = False, name: str | None = None,
           allowed=None, private: bool = False, shown: set | None = None,
-          scope_state: dict | None = None, actor=None) -> dict:
+          scope_state: dict | None = None, actor=None, snapshot_data=None,
+          previous_metrics=None) -> dict:
     """The summary display model for [since, until). ``flt`` is a
     parse_scope dict (None = all); ``names`` shows patient names next to
     project ids; ``allowed`` is the caller's project scope; ``shown``
@@ -394,6 +401,11 @@ def build(db, cfg, since: float, until: float, flt=None, *,
              if type(max_age) in (int, float) and max_age > 0 else None)
     rows = followup_queue.new_message_rows(db, since, until, ok, floor)
     urgent = followup_queue.urgent_rows(db, since, until, ok, floor, rows=rows)
+    if snapshot_data is None:
+        snapshot_data = notify_morning_brief.snapshot(
+            db, cfg, since, until, ok=ok, previous_metrics=previous_metrics)
+    if scope_state is not None:
+        scope_state["morning_snapshot"] = snapshot_data
 
     today = end.date().isoformat()
     # A verified home-care identity makes ``mine`` a patient scope; only the legacy fallback filters tasks by name.
@@ -429,6 +441,22 @@ def build(db, cfg, since: float, until: float, flt=None, *,
                   if signals_on else "")
                + f"・未完了タスク {len(tasks)}件" + _nonzero(
                    (("期限切れ", len(late)), ("本日期限", len(due)))))
+    delta = snapshot_data.get("delta") or {}
+    if delta:
+        labels = {"open_tasks": "未完了", "late_tasks": "期限切れ", "stale_alerts": "滞留",
+                  "urgent": "緊急", "ocr_unacked": "OCR失敗"}
+        summary += " / 前日比 " + "・".join(
+            f"{labels[key]} {delta[key]:+d}" for key in labels if key in delta)
+    bridge = snapshot_data.get("periodic_bridge") or {}
+    s_cfg = settings(cfg) or {}
+    compact = not private and s_cfg.get("compact_with_periodic", True) is True and bridge.get("enabled") is True
+    if compact and bridge.get("total_listed"):
+        labels = {"med_change": "🔄 処方変更", "adherence": "📋 服薬", "pharmacy": "💊 薬局",
+                  "own": "🏠 自事業所", "admission": "🏥 入院", "discharge": "🚪 退院・転院",
+                  "eol": "🕊 逝去・看取り", "unsummarized": "⏳ 要約待ち"}
+        counts = bridge.get("counts") or {}
+        summary += "\nまとめ配信: " + "・".join(
+            f"{labels[key]} {counts[key]}" for key in labels if counts.get(key)) + "（詳細はまとめ配信）"
     containers = [
         {"type": "heading", "text": title},
         {"type": "text", "text": f"対象: {_scope_label(flt, name, scope_meta)} {patients}人・{span}"
@@ -466,9 +494,32 @@ def build(db, cfg, since: float, until: float, flt=None, *,
             " 🚨" + structured_view.urgency_qc_suffix(db, m)
             if u == "llm" else " 🚨"), {p})
         for p, m, u in urgent], fold=True)
-    section(f"自分宛で返信の記録なし（直近{OWN_POST_DAYS}日）",
+    section(f"自分宛返信記録なし（直近{OWN_POST_DAYS}日）",
             _addressed_unanswered(db, until, ok, room, self_id, signals_on,
                                   archived, latest=latest), fold=True)
+
+    visits = (snapshot_data.get("today_visits") or {}).get("items") or []
+    if visits:
+        lines = []
+        for item in visits[:MAX_LIST]:
+            pid = item["project_id"]
+            counts = item.get("counts") or {}
+            flags = []
+            if counts.get("late"):
+                flags.append(f"期限切れタスク {counts['late']}")
+            if counts.get("due"):
+                flags.append(f"本日期限タスク {counts['due']}")
+            if counts.get("urgent"):
+                flags.append(f"緊急度高 {counts['urgent']}")
+            if item.get("absence_kind"):
+                flags.append({"hospital": "入院中", "overnight": "外泊中", "short_stay": "短期入所中"}.get(
+                    item["absence_kind"], "不在"))
+            if not flags and counts.get("recent"):
+                flags.append("新着あり")
+            lines.append((f"・{item['visit_time']} {room(pid)}: " + "・".join(flags or ["要確認"]), {pid}))
+        if len(visits) > MAX_LIST:
+            lines.append(f"・…他{len(visits) - MAX_LIST}件")
+        section(f"本日訪問・要確認（{len(visits)}人）", lines)
 
     per: dict = {}
     for r in rows:
@@ -477,10 +528,11 @@ def build(db, cfg, since: float, until: float, flt=None, *,
         prof[key] = prof.get(key, 0) + 1
     ranked = sorted(per.items(), key=lambda kv: (kv[0] in archived,
                                                  -sum(kv[1].values()), kv[0]))
-    section(f"新着（患者別 {len(per)}人）", [
-        (f"・{room(pid)} {sum(p.values())}件（" + "・".join(
-            f"{k} {n}" for k, n in sorted(p.items(), key=lambda x: -x[1]))
-        + "）", {pid}) for pid, p in ranked], fold=True)
+    if not compact:
+        section(f"新着（患者別 {len(per)}人）", [
+            (f"・{room(pid)} {sum(p.values())}件（" + "・".join(
+                f"{k} {n}" for k, n in sorted(p.items(), key=lambda x: -x[1]))
+            + "）", {pid}) for pid, p in ranked], fold=True)
 
     section("確認待ちのアラート", [
         "・" + "・".join(f"{_signal_ja(k)} {n}" for k, n in sorted(counts.items())) + mark
@@ -558,6 +610,12 @@ def build(db, cfg, since: float, until: float, flt=None, *,
     if "not_fetched" in stamp_states or "invalid" in stamp_states:
         cov.append("・" + _stamp_gaps(stamp_states.count("not_fetched"),
                                       stamp_states.count("invalid")))
+    ocr = (snapshot_data.get("health") or {}).get("ocr") or {}
+    if ocr.get("unacknowledged_failed"):
+        partial = "（上限到達・一部未確認）" if ocr.get("queue_status") == "partial" else ""
+        cov.append(f"・未確認OCR失敗: {ocr['unacknowledged_failed']}件{partial}")
+    elif ocr.get("state") == "unreadable":
+        cov.append("・OCR失敗件数: 確認できず")
     held = db.execute("SELECT count(*) FROM notify_outbox WHERE "
                       "state='failed' AND next_try IS NULL").fetchone()[0]
     if held:
@@ -608,7 +666,7 @@ def _rx_period_lines(latest, ok, room, archived, today, ahead) -> list:
     if len(ends) > MAX_LIST:
         lines.append(f"  他{len(ends) - MAX_LIST}件")
     if lines:
-        lines.append("※ 抽出した期間表現の終了日です。処方の継続・切れは原記録で確認してください")
+        lines.append("※ 期間表現の終了日。処方継続・切れは原記録確認")
     return lines
 
 
@@ -619,7 +677,7 @@ def _nonzero(parts) -> str:
 
 def _stamp_gaps(unfetched, invalid) -> str:
     return "・".join(t for t, n in ((f"スタンプ{ACQUISITION_STATES['not_fetched']} {unfetched}投稿", unfetched),
-                                    (f"スタンプ記録を読み取れない {invalid}投稿", invalid)) if n)
+                                    (f"スタンプ記録不明 {invalid}投稿", invalid)) if n)
 
 
 _JOB_JA = {"extract_claim": "抽出準備", "extract_qc": "抽出監査",
@@ -647,7 +705,8 @@ def _daily_since(cfg, since, until):
     return since
 
 
-def daily_parts(db, cfg, since: float, until: float, *, scope_state: dict | None = None) -> dict:
+def daily_parts(db, cfg, since: float, until: float, *, scope_state: dict | None = None,
+                previous_metrics=None) -> dict:
     """The daily summary's display model (the card notice). Names only
     when ``include_names``; scope from ``daily_digest.scope``."""
     s = settings(cfg) or {}
@@ -655,7 +714,8 @@ def daily_parts(db, cfg, since: float, until: float, *, scope_state: dict | None
     if isinstance(flt, str) or flt["mine"]:
         flt = parse_scope("")          # mine needs a clicker; validated in setup
     return build(db, cfg, _daily_since(cfg, since, until), until, flt,
-                 names=s.get("include_names") is True, scope_state=scope_state)
+                 names=s.get("include_names") is True, scope_state=scope_state,
+                 previous_metrics=previous_metrics)
 
 
 def view(db, cfg, scope_text, *, name=None, allowed=None, now=None,
@@ -669,7 +729,7 @@ def view(db, cfg, scope_text, *, name=None, allowed=None, now=None,
     staff = _staff_details_for_actor(actor) if flt["mine"] else None
     effective_name = " ".join(str(name or "").split()) or (staff[1] if staff else "")
     if flt["mine"] and not effective_name:
-        return {"error": "担当で絞るには名前が必要です。名前欄に入力してください。"}
+        return {"error": "担当絞込みには名前が必要。"}
     now = time.time() if now is None else now
     shown: set = set()
     parts = build(db, cfg, now - flt["days"] * DAY_S, now, flt, names=names,
@@ -715,22 +775,51 @@ def maybe_enqueue(ledger, cfg, now=None) -> int:
     # the read-heavy body is built outside the write lock; the insert
     # re-checks that no other writer queued a digest meanwhile
     scope_state = {}
-    parts = daily_parts(db, cfg, since, now, scope_state=scope_state)
+    parts = daily_parts(db, cfg, since, now, scope_state=scope_state,
+                          previous_metrics=last.get("metrics"))
     if scope_state.get("homecare_state") in ("missing", "unreadable"):
         return 0
+    snap = scope_state.get("morning_snapshot") or {}
+    metrics = snap.get("metrics") if isinstance(snap.get("metrics"), dict) else {}
+    brief_suppressed = False
+    try:
+        import notify_periodic_summary
+        import summary_schedule
+        periodic = summary_schedule.settings(cfg)
+        brief_suppressed = bool(
+            periodic and periodic.get("morning_brief") is True
+            and periodic.get("morning_brief_suppress_digest") is True
+            and notify_periodic_summary.morning_brief_committed(db, day))
+    except Exception:
+        brief_suppressed = False
+    quiet_suppressed = s["skip_when_quiet"] and snap.get("quiet_morning") is True
+    periodic_block = (cfg or {}).get("periodic_summary")
+    periodic_expected = isinstance(periodic_block, dict) and periodic_block.get("enabled") is True
+    if (quiet_suppressed and periodic_expected and snap.get("new_posts_24h")
+            and not brief_suppressed):
+        # With the brief enabled, ordinary new posts do not count against a quiet
+        # morning because the brief carries them. If that brief is not committed,
+        # they are not carried anywhere yet, so the digest must fall back instead
+        # of treating the morning as quiet.
+        quiet_suppressed = False
+    suppress = brief_suppressed or quiet_suppressed
     with db:
         db.execute("BEGIN IMMEDIATE")
         if last_digest()[0] != seen:
             return 0
         # both forms frozen: parts for the card notice, text for the
         # text route and the card kill switch
-        ledger.outbox_add_tx(KIND, None, {
-            "text": parts_text(fit_parts(parts, NOTICE_BUDGET), "plain"),
-            "parts": parts, "date": day, "since": since, "until": now},
+        payload = {"text": parts_text(fit_parts(parts, NOTICE_BUDGET), "plain"),
+                   "parts": parts, "date": day, "since": since, "until": now,
+                   "metrics": metrics}
+        event_id = ledger.outbox_add_tx(KIND, None, payload,
             # a card notice only while cards are on — off, the text route
             # never waits on (or rolls back into) the card pipeline
             route="interactive" if cards_on else "text")
-    return 1
+        if suppress:
+            db.execute("UPDATE notify_outbox SET state='suppressed',next_try=NULL,updated_at=? "
+                       "WHERE event_id=?", (now, event_id))
+    return 0 if suppress else 1
 
 
 def main(argv=None) -> int:

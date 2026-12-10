@@ -27,6 +27,7 @@ from extract_llm_context import (
     _chunk_context,
     _context_contract,
     _context_contracts,
+    _guard_superseded_request,
     _medication_reference_current,
     _pending_context_frame,
     _pending_superseded_scan,
@@ -84,13 +85,37 @@ def _qc_contract(ledger, cfg, r, selection):
     contract that is not usable now (capped, stopped, outside its window,
     unverified, or gone) sends nothing; ending a gone one is the extraction
     pass's job (_end_withdrawn_cloud_attempts), which runs with the cloud on
-    or off. Before that first request this pass's selection is pinned."""
+    or off. A terminal key loss instead remains pinned here so the unit reaches
+    its replacement guard. Before that first request this pass's selection is pinned."""
     started = _open_attempt_contracts(ledger.db, r)
     pin = started[0] if started else cloud_profile_contract.route_contract(
         cfg, selection, route="reextract", purpose="backlog", root=HOME)
     state = cloud_profile_contract.resolve_contract(cfg, pin, route="reextract", purpose="backlog",
                                                     root=HOME, ledger=ledger)
-    if state.state != "usable" or any(contract != pin for contract in started):
+    if state.state != "usable":
+        if any(contract != pin for contract in started):
+            return None
+        backlog_pin = pin.get("backlog") if isinstance(pin, dict) else None
+        provider = backlog_pin.get("provider") if isinstance(backlog_pin, dict) else None
+        if not isinstance(provider, str):
+            return None
+        loss = cloud_request_guard.terminal_loss_code(
+            cfg, root=HOME, provider=provider, settings=state.settings,
+            key_present=bool(state.key))
+        if loss is None:
+            return None
+        selection = state.selection
+        if selection is None:
+            # Key absence is judged before the otherwise-current profile is
+            # resolved; recover that profile so the unit can reach its own
+            # terminal-loss refusal and replacement guard.
+            selection, problems = cloud_profile_contract.profile_for_settings(
+                cfg, state.settings, route="reextract", purpose="backlog", provider=provider)
+            if problems or selection is None \
+                    or cloud_profile_contract.selection_contract(selection) != dict(pin["backlog"]):
+                return None
+        return pin, selection
+    if any(contract != pin for contract in started):
         return None
     return pin, state.selection
 
@@ -341,18 +366,14 @@ def _prepare_jobs(ledger, rows, target, prefilter: bool, *, allow_cloud=True,
             if rebuild_state in local_rebuild.RUNNABLE:
                 r["_local_rebuild"] = unit
         # Read-only recognition before any owned/provider state is restored:
-        # pending work that is entirely retired-generation becomes an
-        # independent current-contract local attempt. Its financial guard
-        # runs at dispatch against the exact prompt; paid ownership rows
-        # stay untouched and never route this attempt back to cloud.
+        # pending work that is retired-generation (apart from this attempt's
+        # own current local checkpoints) becomes an independent
+        # current-contract local attempt, whatever its piece count. Its
+        # financial guard runs on every exact prompt it sends; paid ownership
+        # rows stay untouched and never route this attempt back to cloud.
         superseded = rebuild_state is None and _pending_superseded_scan(ledger.db, r)
         if superseded:
             r["_superseded_local"] = True
-            if len(plan_chunks(r["body_text"], _CHUNK_SIZE)) > 1:
-                # The migrated contract covers a single-leaf current
-                # request; multi-piece bodies keep the superseded hold.
-                block("prepare_context_load_superseded")
-                continue
         mode = "off" if superseded or rebuild_state is not None else (
             _cloud_mode(ledger, cfg, "reextract", r["project_id"])
             if allow_cloud and _cloud_reextract(ledger, r, background=background) else "off")
@@ -362,10 +383,16 @@ def _prepare_jobs(ledger, rows, target, prefilter: bool, *, allow_cloud=True,
         # A computed 'off' (mode omitted, key unreadable) proves nothing.
         # A superseded row already committed to its local attempt: the old
         # unit's ownership is preserved in place, never restored here.
-        owned = mode == "off" and allow_cloud and not superseded and rebuild_state is None \
+        reserved = mode == "off" and allow_cloud and not superseded and rebuild_state is None \
             and cloud_request_guard.owns_request(ledger.db, route="reextract",
-                                                 project_id=r["project_id"], message_id=r["message_id"]) \
-            and not cloud_policy.scope_revoked(cfg, "reextract", r["project_id"])
+                                                 project_id=r["project_id"], message_id=r["message_id"])
+        loss = cloud_request_guard.terminal_loss_code(cfg, root=HOME) if reserved else None
+        if loss is not None:
+            r['_terminal_cloud_loss'] = loss
+        decision = cloud_request_guard.owned_unit_decision(
+            cfg, route="reextract", project_id=r["project_id"], owned=reserved,
+            off_reason=loss, progress=True, history=True)
+        owned = reserved and decision.keeps_cloud
         if owned:
             # A closed send route retires new sends, never the unit a prior
             # reservation created: rebuild the provider so recovery, the
@@ -390,12 +417,9 @@ def _prepare_jobs(ledger, rows, target, prefilter: bool, *, allow_cloud=True,
         if mode in ("on", "shadow", "dry_run"):
             r["_cloud_config"] = copy.deepcopy(cfg)
             r["_cloud_settings"] = cloud_inference.resolve_cloud_settings(cfg)
-            selection, errors = cloud_profile_contract.resolve_profile(
-                cfg, route="reextract", purpose="backlog", root=HOME, ledger=ledger, ordered=True)
-            if selection is None:
-                selection, errors = cloud_profile_contract.resolve_profile(
-                    cfg, route="reextract", purpose="backlog", root=HOME)
-            if selection is not None and mode == "on" and r.get("qc_cloud"):
+            selection, _errors = cloud_profile_contract.resolve_runtime_profile(
+                cfg, route="reextract", purpose="backlog", root=HOME, ledger=ledger)
+            if mode == "on" and r.get("qc_cloud"):
                 pinned = _qc_contract(ledger, cfg, r, selection)
                 selection = None if pinned is None else pinned[1]
                 if pinned is not None:
@@ -436,7 +460,8 @@ def _prepare_jobs(ledger, rows, target, prefilter: bool, *, allow_cloud=True,
         stage = "load"
         try:
             # A superseded cohort never resumes its retired frames: the
-            # current-contract frame is prepared fresh below, exactly once.
+            # current-contract frame is prepared below (an interrupted attempt
+            # gets the same immutable frame back, so its checkpoints resume).
             frame = None if r.get("_superseded_local") else _pending_context_frame(
                 ledger.db, r, attempt=attempt, enabled=enabled)
             if frame is None:
@@ -450,22 +475,20 @@ def _prepare_jobs(ledger, rows, target, prefilter: bool, *, allow_cloud=True,
                 frame_guard = None
                 if superseded:
                     # Candidate build -> financial guard -> persist the same
-                    # candidate: the guard sees the exact prompt this frame
-                    # will serve, composed by the engine's own builder.
+                    # candidate: the guard sees every exact first prompt this
+                    # frame will serve, composed by the engine's own builder.
                     def frame_guard(frame_doc):
                         bound = {**r, "_frame": frame_doc}
-                        cloud_inference.guard_reextract_local(
-                            ledger, cfg,
-                            extract_llm_engine.first_request_prompt(
+                        _guard_superseded_request(
+                            ledger, cfg, r,
+                            extract_llm_engine.first_request_prompts(
                                 r["body_text"], context=frame_doc["text"],
                                 hints=hints,
                                 medication_hints=frame_doc.get("medication_hints"),
                                 references=frame_doc.get("refs"), feedback=None,
-                                posted_at=r["posted_at"]),
-                            project_id=r["project_id"], message_id=r["message_id"],
-                            unit_key=str(r["message_id"]), owner={},
-                            input_binding=_chunk_context(
-                                bound, frame_doc["text"], checkpoint=True))
+                                posted_at=r["posted_at"],
+                                chunk_size=_saved_chunk_size(ledger.db, bound, frame_doc["text"])),
+                            _chunk_context(bound, frame_doc["text"], checkpoint=True))
                 frame = extraction_context.prepare(ledger, r, model=r["_target"][1],
                     contract=_context_contract(), attempt=attempt, enabled=enabled, base_context=base,
                     version=EXTRACT_VERSION, medication_hints=medication_hints,
@@ -524,7 +547,7 @@ def _plan_units(claimed: list, batch_k: int) -> list:
         # envelope.
         # an approved local rebuild takes the single lane so every dispatch re-proves its permit
         if batch_k >= 2 and r.get("_cloud_mode") != "on" and qc is None and not r["thin_src"] \
-                and r.get("_local_rebuild") is None \
+                and r.get("_local_rebuild") is None and not r.get("_superseded_local") \
                 and ctx is None and not saved \
                 and r["_chunk_size"] == _CHUNK_SIZE \
                 and len(plan_chunks(r["body_text"], _CHUNK_SIZE)) <= 1:

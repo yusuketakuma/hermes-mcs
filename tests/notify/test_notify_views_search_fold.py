@@ -83,7 +83,7 @@ def test_loop_candidate_counts_only_current_revision(led):
                        "meta,created_at) VALUES('loop_candidate',1,101,?,'t','{}',?)",
                        (json.dumps({"origin": {"revision": revision}}), NOW))
         text = notify_patient_summary.patient_summary_text(led.db, 1)[1]
-        assert "集約の現行性を確認できません" in text and "未完了のやり取りの候補" not in text
+        assert "集約現行性 不明" in text and "未完了のやり取りの候補" not in text
         return "未完了のやり取りの候補" in "\n".join(notify_patient_summary._request_reply_lines(led.db, 1, {"recent_requests": reqs}))
 
     assert mark("0" * 64) is False                     # stale generation

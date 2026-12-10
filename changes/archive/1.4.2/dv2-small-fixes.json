@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "遠隔アクセス設定の読取りと抽出観測の未確認率を修正",
+  "summary": "遠隔アクセスの経路設定は、シンボリックリンクや特殊ファイルをたどらず通常ファイルだけを読むようになりました。抽出観測では、未確認率が検証品質の指標にならない分類では未確認率を出さなくなりました。",
+  "upgrade": "追加操作は不要です。経路設定ファイルが読めない場合は従来どおり設定のダイジェストへ内容を畳まず、通常ファイルの内容だけが対象です。",
+  "details": [
+    "遠隔アクセスの再読込判定に使う経路設定の読取りを safe_io.read_regular_nofollow にそろえました。",
+    "meds・symptoms・labs・requests・event_recordsを未確認率の対象に残し、allergiesは未確認数・割合をnullにしました。allergiesは常に未確認候補として保持する仕様のため、割合は検証品質の指標になりません。"
+  ],
+  "refs": [
+    "mcs/ops/services/service_management.py",
+    "mcs/ops/semantic_observe.py",
+    "tests/semantic/test_semantic_observe.py",
+    "tests/ops/test_remote_access_setup.py"
+  ]
+}

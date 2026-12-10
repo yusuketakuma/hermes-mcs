@@ -519,7 +519,7 @@ class LedgerSemanticSourcesMixin:
                     pl['execution_generation'] = execution
                     pl['execution_contract'] = 1
                     incoming_reasons = _reprocess_reasons
-                    if incoming_reasons:
+                    if incoming_reasons is not None:
                         old_reasons = old_pl.get('reprocess_reasons')
                         if input_changed or not isinstance(old_reasons, list):
                             pl['reprocess_reasons'] = list(dict.fromkeys(incoming_reasons))
@@ -588,7 +588,7 @@ class LedgerSemanticSourcesMixin:
                     payload['execution_contract'] = 1
                     payload['reprocess_only'] = True
                     reasons = _reprocess_reasons
-                    if reasons:
+                    if reasons is not None:
                         payload['reprocess_reasons'] = list(dict.fromkeys(reasons))
                 if eligible:
                     payload["eligible"] = True

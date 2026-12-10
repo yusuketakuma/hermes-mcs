@@ -225,6 +225,11 @@ def _compose_body(content: str,
 _DIRECT_ENTRIES = ("/lineworks_adapter/__main__.py", "/mcs_standalone/__main__.py")
 
 
+def direct_sender(argv: list[str]) -> bool:
+    """Whether argv posts directly rather than through `hermes send`."""
+    return len(argv) > 1 and argv[1].endswith(_DIRECT_ENTRIES)
+
+
 def send(argv: list[str], content: str,
           files: list[tuple[str, str]] | None = None,
           deadline: float | None = None,
@@ -233,7 +238,7 @@ def send(argv: list[str], content: str,
     """One chunk via `hermes send` (body on stdin; attachments as MEDIA:
     references — the adapter owns upload limits and mention policy).
     ``layout`` names the line grammar of ``content`` for a direct sender that can draw it."""
-    direct = len(argv) > 1 and argv[1].endswith(_DIRECT_ENTRIES)
+    direct = direct_sender(argv)
     if direct:
         sealed = []
         for name, path in files or []:

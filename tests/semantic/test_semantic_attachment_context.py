@@ -19,7 +19,7 @@ def test_attachment_revision_is_bound_and_unparsed_content_is_explicit(tmp_path)
         assert "url" not in attachment and "local_path" not in attachment
         facts, _, _ = semantic_extraction.extract_facts(_llm, bundle["members"][0])
         summary = semantic_llm.summarize(_llm, bundle, 1, facts, {})
-        assert any("添付内容は解析していません" in item for item in summary["limitations"])
+        assert any("内容未解析" in item for item in summary["limitations"])
         with db.db:
             db.db.execute("UPDATE attachments SET sha256='new'")
         assert semantic_store.thread_bundle(db.db, 1, 1)["source_fingerprint"] != bundle["source_fingerprint"]
@@ -107,7 +107,7 @@ def test_attachment_only_post_remains_full_and_explicitly_unparsed(tmp_path):
         summary = semantic_llm.summarize(
             lambda _: '{"claims":[],"limitations":[]}', bundle, 1, [], {})
         assert summary["claims"] == []
-        assert any("添付内容は解析していません" in text
+        assert any("内容未解析" in text
                    for text in summary["limitations"])
         assert db.job_pending("semantic", 1, 1) is not None
     finally:

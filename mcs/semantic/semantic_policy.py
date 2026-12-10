@@ -80,6 +80,9 @@ RETIRE_PROGRESS_KINDS = tuple(sorted(LOCAL_MODEL_GATED_KINDS | {
     KIND_COVERAGE, KIND_REPAIR, KIND_SUMMARY_FORMAT_REPAIR}))
 
 MODES = ("off", "shadow", "assist", "enforce")
+# Judge implementations for the Jev-shaped checks. ``jev`` is the TypeSafe
+# external API; ``local`` is the opt-in local LLM evaluator (LP7).
+JUDGES = ("jev", "local")
 # Which extraction path produces the fact set consumed downstream.
 # "legacy" keeps the v1 extractor authoritative; "shadow" runs the
 # canonical semantic-facts/v2 document alongside for comparison;
@@ -90,10 +93,13 @@ FACT_SOURCES = ("legacy", "shadow", "canonical")
 
 
 def review_held(block, key_present, transfer_status) -> bool:
-    """True when Jev would run (an explicit mode other than off, or an omitted
-    mode with a present key) but the facility review does not cover Jev.
+    """True when external Jev would run but the facility review does not cover it.
+
+    The local judge sends nothing to TypeSafe, so it is outside this review hold.
     Without a review record every service is allowed, so nothing is held."""
     import external_transfer
+    if isinstance(block, dict) and block.get("judge") == "local":
+        return False
     if isinstance(block, dict) and "mode" in block:
         wanted = block["mode"] in MODES and block["mode"] != "off"
     else:
@@ -107,18 +113,21 @@ def semantic_config(cfg: dict, *, key_present=False, root=None,
     fail CLOSED — mode falls back to off and each error is reported, so a
     typo can never widen the rollout stage (spec §22.1, AT-067).
 
-    While a facility review record exists, Jev runs only when the review
-    covers it, whether the mode is omitted or explicit; every caller shares
-    that gate. An explicit mode stays as configured and only Jev is
-    withheld: ``jev_held`` is True, every Jev client honours it and jobs run
-    with the skip reason ``semantic_jev.REVIEW_HELD`` (local processing,
-    the cloud backlog route and enforce publication behave as with any other
-    unavailable Jev). An omitted mode exists only because of the Jev key, so
-    a hold leaves it off. ``transfer_status()`` defaults to the record under
+    While a facility review record exists, external Jev runs only when the
+    review covers it, whether the mode is omitted or explicit; every caller
+    shares that gate. An explicit mode stays as configured and only Jev is
+    withheld: ``jev_held`` is True, every external Jev client honours it and
+    jobs run with the skip reason ``semantic_jev.REVIEW_HELD`` (local
+    processing, the cloud backlog route and enforce publication behave as
+    with any other unavailable Jev). The local judge sends nothing to
+    TypeSafe and is outside that hold. An omitted mode resolves to
+    ``assist`` whether or not Jev is configured: the semantic pipeline is
+    local-first, while the external judge honestly records its unavailable
+    check as SKIPPED. ``transfer_status()`` defaults to the record under
     ``root``."""
     errors = []
     out = {"mode": "off", "summary_mode": "off", "loop_mode": "off",
-           "extract_qc": "off",
+           "extract_qc": "off", "judge": "jev",
            "threshold_mode": "shadow_only", "calibration_version": None,
            "fact_source": "legacy", "fact_source_gate": None,
            "fact_source_evidence": None, "fact_source_approval": None,
@@ -149,14 +158,12 @@ def semantic_config(cfg: dict, *, key_present=False, root=None,
         def transfer_status():
             return external_transfer.status(root)
     held = review_held(block, key_present, transfer_status)
-    if held and "mode" not in block:
-        key_present = False
-    mode = block.get("mode", "assist" if key_present is True else "off")
+    mode = block.get("mode", "assist")
     if mode not in MODES:
         errors.append("config: semantic_mode_invalid")
         mode = "off"
     out["mode"] = mode
-    if key_present is True and "mode" not in block and "project_ids" not in block:
+    if "mode" not in block and "project_ids" not in block:
         out["project_ids"] = None
     if "mode" in block and mode != "off" and "project_ids" not in block:
         errors.append("config: semantic_project_scope_required")
@@ -166,6 +173,11 @@ def semantic_config(cfg: dict, *, key_present=False, root=None,
             errors.append(f"config: semantic_{feature}_invalid")
         else:
             out[feature] = value
+    judge = block.get("judge", "jev")
+    if judge not in JUDGES:
+        errors.append("config: semantic_judge_invalid")
+    else:
+        out["judge"] = judge
     qc = block.get("extract_qc", "off")
     if qc not in ("off", "annotate"):
         errors.append("config: semantic_extract_qc_invalid")
@@ -272,6 +284,12 @@ def semantic_config(cfg: dict, *, key_present=False, root=None,
         from semantic_candidate import candidate_fingerprint
         out['candidate_fingerprint'] = candidate_fingerprint(cfg)
     out["jev_held"] = held   # set after the unknown-field check: never a config key
+    if out["judge"] == "local":
+        import local_llm
+        _endpoint, local_model = local_llm.resolve(cfg)
+        out["_judge_model"] = local_model
+    else:
+        out["_judge_model"] = out["model"]
     if errors:
         out["fact_source"] = "legacy"
         out["mode"] = "off"
@@ -279,29 +297,48 @@ def semantic_config(cfg: dict, *, key_present=False, root=None,
 
 
 def off_cause(cfg: dict, *, key_present, root=None, transfer_status=None) -> str | None:
-    """Why semantic_config resolves semantic to off ("invalid", "explicit", "review_held" or "no_key"), or None while on."""
+    """Why semantic_config resolves semantic to off ("invalid" or "explicit"), or None while on."""
     scfg, errors = semantic_config(cfg, key_present=key_present, root=root, transfer_status=transfer_status)
     if scfg["mode"] != "off":
         return None
-    block = cfg.get("semantic")
     if errors:
         return "invalid"
-    if isinstance(block, dict) and "mode" in block:
-        return "explicit"
-    return "review_held" if scfg["jev_held"] else "no_key"
+    return "explicit"
 
 
 def runtime_key_present(cfg, root) -> bool:
-    """Whether this MCS dotenv's Jev key can switch an omitted mode on."""
+    """Whether this MCS dotenv's Jev key is available to the external judge."""
     block = cfg.get("semantic")
-    explicit = isinstance(block, dict) and "mode" in block
-    return not explicit and bool(jev.api_key(root))
+    if isinstance(block, dict) and block.get("mode") == "off":
+        return False
+    return bool(jev.api_key(root))
+
+
+def local_judge(scfg: dict) -> bool:
+    """Whether Jev-shaped judgments use the local evaluator."""
+    return isinstance(scfg, dict) and scfg.get("judge") == "local"
+
+
+def judge_meta(scfg: dict) -> dict:
+    """Explicit provenance stored only for non-default local judgments."""
+    if not local_judge(scfg):
+        return {}
+    import semantic_local_jev
+    return {"judge": "local", "judge_model": scfg.get("_judge_model"),
+            "judge_prompt": semantic_local_jev.PROMPT_VERSION}
 
 
 def jev_available(scfg: dict, key_present) -> bool:
-    """Whether Jev may be asked now: semantic on, a key present, no review hold and a budget."""
+    """Whether external Jev may be asked now: semantic on, a key present, no review hold and a budget."""
     return (bool(key_present) and scfg["mode"] != "off" and not scfg["jev_held"]
             and scfg["daily_request_budget"] > 0)
+
+
+def judge_available(scfg: dict, key_present) -> bool:
+    """Whether the configured judge may be asked now under its provider's gate."""
+    if local_judge(scfg):
+        return scfg["mode"] != "off"
+    return jev_available(scfg, key_present)
 
 
 def _review_not_required():
@@ -329,7 +366,7 @@ def patient_policy(policy: dict, cfg: dict, project_id) -> dict:
 
 
 def runtime_config(cfg: dict, *, root=None) -> tuple[dict, list]:
-    """Resolve an omitted Jev mode from this MCS dotenv without widening its scope."""
+    """Resolve the semantic mode and this installation's Jev key without widening its scope."""
     return semantic_config(cfg, key_present=runtime_key_present(cfg, root), root=root)
 
 
@@ -372,6 +409,11 @@ def policy_fingerprint(scfg: dict) -> str:
     """Only interpretation settings invalidate cached analysis, not retry budgets."""
     policy = {key: scfg.get(key) for key in (
         "model", "match_threshold", "nomatch_threshold", "calibration_version")}
+    if local_judge(scfg):
+        import semantic_local_jev
+        policy["judge"] = "local"
+        policy["judge_model"] = scfg.get("_judge_model", scfg.get("judge_model"))
+        policy["judge_prompt"] = semantic_local_jev.PROMPT_VERSION
     extra = scfg.get("extra_propositions", [])
     if (not isinstance(extra, list) or any(type(pid) is not str
             or pid not in jev.OPTIONAL_PROPOSITIONS for pid in extra)

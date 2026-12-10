@@ -64,19 +64,42 @@ def requirement(cfg, pid):
         return None, None
 
 
+def owned_cloud_unit(db, cfg, pid, key):
+    """Whether a reservation still owns this page's cloud unit for recovery or replacement.
+
+    The shared guard supplies the three-way stop judgment. A permanent cloud
+    loss is still ownership until its replacement receipt exists; after that
+    receipt ``owns_unit_request`` no longer proves ownership and the local page
+    can satisfy readiness."""
+    reserved = cloud_request_guard.owns_unit_request(db, route='reextract',
+            project_id=pid, unit_key=key + ':cloud')
+    loss = cloud_request_guard.terminal_loss_code(cfg) if reserved else None
+    decision = cloud_request_guard.owned_unit_decision(
+        cfg, route='reextract', project_id=pid, owned=reserved,
+        off_reason=loss, progress=True, history=True)
+    return reserved and decision.keeps_cloud
+
+
+def any_owned_cloud_unit(db, cfg):
+    """Whether any attachment page still has a cloud-owned unit reservation."""
+    unit_key = "CASE WHEN json_valid(meta) THEN json_extract(meta,'$.unit_key') END"
+    rows = db.execute("SELECT DISTINCT project_id," + unit_key + " FROM artifacts "
+        "WHERE kind='cloud_usage_reserve' AND message_id IS NULL "
+        "AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.route') END='reextract' "
+        "AND substr(" + unit_key + ",1,15)='attachment_ocr:' "
+        "AND substr(" + unit_key + ",-6)=':cloud'").fetchall()
+    for pid, unit_key in rows:
+        if type(pid) is int and type(unit_key) is str and owned_cloud_unit(db, cfg, pid, unit_key[:-6]):
+            return True
+    return False
+
+
 def _cloud_requirement(db, cfg, pid, key):
     """requirement() extended for recovery: a closed send route retires new sends,
     never the unit a prior reservation created — an owned page still needs its
-    paid answer read or held, not silently replaced by the local result.
-    Ownership is decided before settings: an unreadable cloud config cannot
-    release an owned unit to the local path, nor block an unowned one."""
-    if not cloud_request_guard.owns_unit_request(db, route='reextract',
-            project_id=pid, unit_key=key + ':cloud'):
+    paid answer read or held, not silently replaced by the local result."""
+    if not owned_cloud_unit(db, cfg, pid, key):
         return requirement(cfg, pid)
-    if cloud_policy.scope_revoked(cfg, 'reextract', pid):
-        # a proven revocation — declared off/dry_run or a verifiable
-        # route/project exclusion — leaves the orphaned unit out of scope.
-        return False, None
     # Owned and not revoked: a computed 'off' (mode omitted, key unreadable)
     # or a broken config keeps the unit held — never released to local.
     try:

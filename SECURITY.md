@@ -33,7 +33,6 @@
     操作者が「ルートを作る」を押したときに、患者の住所の文字列を国土地理院の住所検索（`https://msearch.gsi.go.jp`）へ、
     出発地と訪問先の緯度・経度、時刻を決めた訪問の時刻の幅を openrouteservice（`https://api.openrouteservice.org`）へ送る。訪問は要求ごとの通し番号で区別し、氏名・台帳の ID・電話・注意事項・メモは送らない。
     宛先はこの2 host に固定し、proxy 無効・redirect 拒否（`mcs/homecare/core/homecare_route.py`）。
-- `health.heartbeat_url` を設定した場合だけ、未読収集の snapshot を取れた tick の health 書込み時に、その URL へ本文なし GET を1回送る。MCS は患者情報・患者件数・hostname・ファイルパスを足さない。運用者は URL 自体にもそれらを入れない。失敗は固定理由だけを `health.json` へ残す。送信先は明示した1 URLに限り、proxy 無効・redirect 拒否・短い timeout（`mcs/core/runtime/health_heartbeat.py`）。`http` は loopback のみで、通常の外部サービスは `https` を使う。URL の path/query は死活監視サービスの秘密になり得るため、ログ・設定変更 receipt・health へ URL を出さない
 - MCSスタンプの追加・変更・取消は、操作者1人とMCSアカウントを明示した場合だけ既定で有効（`stamps.enabled=false`で無効）。操作できるのはその操作者だけで、カードのスタンプ列の1回押し（理由は自動記録）またはフォームの確認画面を通して依頼する。
   保存済みの承認・投稿の版・患者範囲を照合し、同じセッションの本人IDを再取得してから送る。
   送信前に私有領域`data/stamp_operations/`へ記録を同期し、POSTは1回だけ試みる。
@@ -43,7 +42,6 @@
   そのため、ログイン可能な別のアカウントがあるMacでは、自動ログインはCDP付きChromeを起動せず、
   パスワードも入力せずに`manual_required:multi_user_host`で止まる。単一ユーザーのMacで運用する
 - ローカルLLM の推論経路は loopback 固定・proxy 無効
-- クラウド backup は policy で明示した施設所有の S3 互換 endpoint へ、Mac上で暗号化済みの `.mcsb` だけを PUT/HEAD/GET する。平文・患者情報を含む未暗号化メタデータ・復号鍵は送らない。bundleはsymlinkを辿らずregular fileかつpolicy上限以内だけを開き、SigV4、短いtimeout、redirect拒否、proxy非使用で、offsite receipt SHAに束縛し、送信後に size/checksum/Object Lock保持期限と `COMPLIANCE` modeを確認する。`GOVERNANCE` やmode不明は immutable evidence にしない。write-only と read-only の資格情報を分け、`.env`（0600）からだけ読み、ログへ出さない。国内リージョンは policy で明示し、国外リージョンは拒否する（`mcs/ops/backup/cloud_s3.py`）
 - MCS 訪問薬剤管理の常駐モード（`mcs_local_chat.py --tailnet-host <名前>.ts.net --socket <path>`、在宅ケア台帳とアクセスログの置き場所が必須。`mcs setup remote` が設定した Mac だけ常駐サービス `ai.mcs.local-chat` として動く）は所有者だけが使える Unix socket にだけ待ち受け、
   `tailscale serve` が tailnet 内の端末へ HTTPS で公開する（Funnel で一般公開しない。TCP の待ち受けと `--port` は使えない）。Tailscale のデーモン（root）からの接続だけを tailnet 経由と認め、
   その要求の `Tailscale-User-Login` が、登録リンク（30分・1回だけ有効）で発行した職員セッションのログインと一致する在籍中の職員にだけ応答する。
@@ -52,7 +50,8 @@
 - Hermes モード（`runtime_mode` 未指定/`hermes`）では、Slack/Discord の対話カード
   addon は Hermes が接続済みの client と interaction だけを使う。Discord SDK は必要な関数内で遅延 import し、独自 Bot・token 取得・
   REST 接続は行わない。`asyncio` の許可は待機・ローカル I/O の thread 移譲・
-  cancellation に限定する
+  cancellation に限定する。Hermes モードの依存導入では推移的依存に
+  ハッシュ照合がなく、対応は次の版以降で決める（standalone は上記の SHA256 照合）
 - `runtime_mode=standalone` では `adapters/{slack,discord}/standalone.py` が
   `deployment/requirements-standalone.txt` の固定版公式 SDK（`~/.mcs/venv`。導入は `requirements-standalone.lock` の SHA256 と照合）で
   Slack/Discord に接続する。トークンはroot配下の私有JSON（優先）または `.env`（0600）からのみ読み、
@@ -70,18 +69,12 @@
   対話カードを有効にすると、タスクの期限リマインドも `notify_target` へ
   患者名・タスク内容・担当者名を含むテキストで送る。
   閲覧用 snapshot と `mcs_view` 出力にも PHI が含まれ得るため、閲覧権限と転送先を管理する
-- MCSの私有 `.env` にキーがありmode未指定なら、Jevはassist、選択したAnthropicまたはOpenAIはonで自動使用する。
+- mode未指定なら意味解析はキーの有無にかかわらずローカルでassist、選択したAnthropicまたはOpenAIはキーがあればonで自動使用する。キーと施設の確認がある場合だけ、Jev形式の判定を外部Jevでも確認する。`semantic.judge=local` を明示した場合は、Jev形式の判定をローカルLLMで行いTypeSafeへ送らない。
   ただし新規導入の環境（`external_transfer.json` がある環境）は、施設の確認に含めたサービスにだけ送り、modeを明示しても確認に含まれないサービスへは送らない（[法令・ガイドライン対応 4節](docs/guides/COMPLIANCE.md)）。既定の優先順はAnthropic、OpenAIとし、確認を記録した環境では許可されたサービスだけから順に選ぶ。
   本文・患者文脈には患者名等が含まれ得る。匿名化はしない。明示OFF・対象・低い予算は維持する。
   APIキーを使う送信・診断は、実行時にプロセスの環境変数から読まず、MCS導入先の `.env`（実行ユーザー所有の通常ファイル・0600・symlink不可・キーは1行・`export` 接頭辞なし）からだけ読む。
   同名の環境変数（`MCS_ANTHROPIC_API_KEY`・`MCS_OPENAI_API_KEY`・`TYPESAFE_API_KEY`）は、導入時の init が `.env` へ書き込む入力と、その事前表示にだけ使う。
   キーの登録前に送信先・対象と契約を確認する（[設定と保持条件](docs/guides/CLOUD_LLM.md)）
-- 在宅台帳の推論はローカルが既定。所有者の決定（2026-12-07）により、台帳の内容はクラウドへも送ってよいが、
-  クラウド利用は API キー登録だけで有効になり、MCS 投稿向けの新規導入時の施設確認（`external_transfer`）は
-  台帳の内容には適用しない。これは所有者が受け入れた境界であり、同意・契約・周知を確かめる責任は導入先の施設にある。
-  クラウドへは電話番号・住所の番地以下・連絡先のメモ・入り方のメモを送らず、NSIPS 由来の処方も送らない。
-  台帳は薬剤服用歴の補助で、服用期間・記録・報告は事務の職員が下書き、薬剤師が確定する。
-  この例外は在宅台帳の推論に限り、MCS 投稿・患者文脈・Jev などの既存ゲートを弱めない
 - 公開医薬品情報の照会はローカルTinyFishゲートウェイだけを使う。トークンファイルがない場合・不正な場合、
   認証拒否・上限・通信障害では照会を停止し、別の外部経路へ切り替えない。同梱公開マスターと一致した薬品名、
   一般的な疾患のキーワード、公式URLだけを送り、患者情報・本文・私有辞書は送らない。通信の上限・期限と
@@ -128,10 +121,9 @@ README「現在の機能・運用上の制約」から移設。
   端末・OS・アカウントの侵害や未保存情報を暗号化だけで解決するものではありません。
 - offsite の復元は既存原本を上書きせず、新規ディレクトリに同意待ち hold を先に
   保存します。配置成功はサービス起動・通知再開の許可ではありません。
-  新規 v3 bundle には、現行保存形で bytes/SHA-256 が検証できた `state='downloaded'` の添付実体も
-  暗号化して含みます。`data/homecare_files/`、資格情報・配送 journal は bundle に含みません。
-  外付けSSDの保持世代間引きは policy opt-in のみで、世代順は検証済みreceiptのcreated_atを使い、全対象世代の検証記録と現在hashが揃わなければ削除しません。
-  平文 scratch・訓練 DB の清掃はオーナーの承認範囲で行い、unlink を安全消去とみなしません。
+  添付の行・保存済み hash は保持しますが、添付実体・資格情報・配送 journal は
+  bundle に含みません。保持世代の削除と平文 scratch・訓練 DB の清掃は
+  オーナーの承認範囲で行い、unlink を安全消去とみなしません。
 - `semantic --status` と `semantic_observe.py` の既存 `audit_statuses` 等は
   再試行・旧世代を含む `history` です。`current_quality` は現在の本文・文脈・
   policy に一致する要約と監査の組を、設定対象の保存済みメッセージ数で評価します。
@@ -143,21 +135,22 @@ README「現在の機能・運用上の制約」から移設。
 README「仕組み」「人工知能（AI）の使用箇所と情報の行き先」から移設。
 
 収集した記録はローカルに保存します。通知を設定した場合は本文・要約と送信対象の添付を
-Discord等の設定先へ送ります。Jev・Anthropic・OpenAIは、このMCSの `.env` のキーと設定に応じて
-本文・患者文脈を外部へ送ります。「ローカルLLM」はシステム全体の外部送信禁止を意味しません。
+Discord等の設定先へ送ります。意味解析はローカルで行い、外部Jevの確認と設定したクラウド経路では、このMCSの `.env` のキーと設定に応じて
+本文・患者文脈をTypeSafe Jev・Anthropic・OpenAIへ送ります。`semantic.judge=local` の意味チェックはローカルLLMで行います。「ローカルLLM」はシステム全体の外部送信禁止を意味しません。
 在宅台帳の推論もローカルが既定ですが、上記の限定的な例外として API キー登録済みのクラウドを使えます。
 
 患者の記録をどこへ送るかは重要なので、使うAIと送付先を明示します。
 
 - **文章の整理**（要約・薬名や症状の拾い上げ）— このマシンの中だけで
   動くローカルAI（導入時にMacへ合わせたQwen）が基本経路です。AnthropicまたはOpenAIが有効な場合、患者文脈の作成・更新とその品質修復は外部APIへ送ります。保存済み投稿の再抽出と意味解析の未処理分は、所有者が期限付きの再開期間（`reextract_backlog_until`・`semantic_backlog_until`）と費用上限を設定した間だけ送ります。添付ページの解析は送りません。失敗時のローカル処理もローカル処理の受付・期限条件に従います
-- **整理結果の意味チェック** — TypeSafe Jev APIへ確認用の設問と本文を送ります。
-  `TYPESAFE_API_KEY` がありmode未指定なら `assist`、キーがなければ `off` です。
-  自動有効化時の上限は再試行を含め日本時間の1日10000要求です。明示した `off` や低い予算は維持し、
-  `enforce` や公開判定の評価・承認は省略しません
+- **整理結果の意味チェック** — 意味解析はこのマシンのローカルAIで行います。`semantic.judge=jev` の既定では、
+  `TYPESAFE_API_KEY` と施設の確認があり送信条件を満たす場合だけ、確認用の設問と本文をTypeSafe Jev APIへ送ります。
+  キーがなくてもmode未指定なら `assist` でローカル解析を続け、外部確認は `SKIPPED` として記録します。
+  mode省略時の上限は再試行を含め日本時間の1日10000要求です。明示した `off` や低い予算は維持し、
+  `enforce` や公開判定の評価・承認は省略しません。`semantic.judge=local` を明示した場合は、同じ設問形と回答検証をローカルLLMで行い、TypeSafeへは送りません。ローカル判定は `local-jev/<モデル>` として外部Jevと区別して記録します
 - **抽出結果の監査（任意・既定は OFF）** — `semantic.extract_qc` を
   `"annotate"` に設定した場合のみ、抽出済み項目が本文に裏付け
-  られているかを Jev が確認し、結果へ注記として記録します
+  られているかを設定した判定器が確認し、結果へ注記として記録します
   （監査は注記を保存し、裏付け不足等があれば後続のローカル再抽出を1回行います）。その結果を監査し直しても指摘が残る場合は、
   保存済み投稿の再抽出の再開期間（`reextract_backlog_until`）と費用上限の間だけ、同じ送信条件でクラウドの
   再抽出を行います。上限は API の要求1回ではなく、投稿の本文1つにつきクラウドの再抽出1回です。
@@ -170,7 +163,7 @@ Discord等の設定先へ送ります。Jev・Anthropic・OpenAIは、このMCS�
   保存期間に関係なく残り、投稿者名等の更新があっても再度は送りません（この記録を残す前に送った分は、
   62日間残す送信予約で数えます。対象は直近60日の投稿だけなので、その間に再度送ることはありません）。
   回の途中で監査の指摘内容が変わった場合は、保存済みの応答を確かめられないため、何も送らずにその回を終えます。
-  この場合、投稿本文に加えて Jev が指摘した項目名と緊急度の指摘も
+  この場合、投稿本文に加えて意味監査が指摘した項目名と緊急度の指摘も
   Anthropic・OpenAI の送信先へ渡ります。対象は投稿日時が直近60日以内の
   記録です。60日超・日時不明の記録は対象外として区別し、過去の監査結果は
   引き続き閲覧できます。

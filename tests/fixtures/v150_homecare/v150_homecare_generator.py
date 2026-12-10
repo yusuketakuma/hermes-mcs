@@ -342,8 +342,8 @@ def make_matching_cases() -> dict:
 
 
 def make_boundary_cases() -> list[dict]:
-    def case(case_id, today, rx_entries, expected):
-        return {"case_id": case_id, "today": today, "prescriptions": rx_entries, "expected": expected}
+    def case(case_id, today, entries, expected):
+        return {"case_id": case_id, "today": today, "prescriptions": entries, "expected": expected}
 
     def rx(issued_on, days, institution, lines, **extra):
         row = {"issued_on": issued_on, "days": days, "institution": institution, "lines": lines}
@@ -400,7 +400,7 @@ def make_visit_schedule_dataset(individual_patients=40) -> dict:
             "status": ("suspended" if index == 10 else "ended" if index == 11 else "active"),
         })
 
-    rx_records = []
+    synthetic_entries = []
     for index, patient in enumerate(patients):
         if index % 5 == 0:
             # A twelve-week series across the year boundary. The dates are fixed so tests pass `today` explicitly.
@@ -437,7 +437,7 @@ def make_visit_schedule_dataset(individual_patients=40) -> dict:
                     "include_in_outlook": kind == "daily",
                     "residual_use": position == 1 and index % 4 == 0,
                 })
-            rx_records.append({
+            synthetic_entries.append({
                 "prescription_id": f"RX{index + 1:03d}-{script_index}",
                 "patient_id": patient["patient_id"],
                 "issued_on": issued_on,
@@ -448,7 +448,7 @@ def make_visit_schedule_dataset(individual_patients=40) -> dict:
                 "cancelled": index == 12,
                 "lines": lines,
             })
-    rx_records.append({
+    synthetic_entries.append({
         "prescription_id": "RX-LEAP-001",
         "patient_id": "HC001",
         "issued_on": "2028-02-28",
@@ -459,7 +459,7 @@ def make_visit_schedule_dataset(individual_patients=40) -> dict:
         "cancelled": False,
         "lines": [{"position": 1, "drug_name": "合成薬LEAP", "kind": "daily", "usage": "朝食後", "days": 2, "started_on": "2028-02-28", "include_in_outlook": True, "residual_use": False}],
     })
-    rx_records.extend([
+    synthetic_entries.extend([
         {
             "prescription_id": "RX-SAMEDAY-001",
             "patient_id": "HC002",
@@ -561,7 +561,7 @@ def make_visit_schedule_dataset(individual_patients=40) -> dict:
         "staff": [{"staff_id": f"STF-SYN-V{index:02d}", "display_name": f"職員記号V-{index:02d}", "role": "pharmacist" if index <= 5 else "office"} for index in range(1, 9)],
         "patients": patients,
         "facilities_ref": "evaluation/v150_homecare/facility_synthetic.json",
-        "prescriptions": rx_records,
+        "prescriptions": synthetic_entries,
         "prescription_outlook_boundary_cases": make_boundary_cases(),
         "schedule_examples": schedule_examples,
         "inference_examples": inference_examples,

@@ -1865,10 +1865,10 @@ def test_single_bootstrap_seeds_budgets_once_and_runtime_edit_preserves_them(tmp
                                                  model_owners=OWNERS, lock_fd=fd)
         assert after["layout"] == "single" and settings.bootstrap_settings_valid(after)
         saved = json.loads((tmp_path / "config.json").read_text())
-        assert saved["cloud_llm"] == {"daily_cost_limit_usd": 80, "monthly_cost_limit_usd": 350}
+        assert saved["cloud_llm"] == {"daily_cost_limit_usd": 40, "monthly_cost_limit_usd": 360}
         for name in settings.CLOUD_PROVIDERS:
-            assert saved["provider_settings"][name] == {"budget": {"daily_cost_limit_usd": 40,
-                                                                  "monthly_cost_limit_usd": 175}}
+            assert saved["provider_settings"][name] == {"budget": {"daily_cost_limit_usd": 20,
+                                                                  "monthly_cost_limit_usd": 180}}
         assert not (tmp_path / "data" / "provider_settings").exists()
         edited = settings.bootstrap_runtime_locked(tmp_path, after["snapshot"], {"runtime_mode": "hermes"},
                                                    model_owners=OWNERS, lock_fd=fd)

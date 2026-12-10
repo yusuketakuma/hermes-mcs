@@ -27,6 +27,29 @@ def _auto_receipts(led):
         (notify_auto_verify.PART_KIND,))]
 
 
+def test_tried_targets_use_the_deterministic_key_before_the_receipt_scan(led, monkeypatch):
+    card_id, targets = 991177, [["part", "remote"]]
+    notify_auto_verify._record(led.db, notify_auto_verify.PART_KIND, card_id, targets, NOW,
+                               {"outcome": "applied"})
+    calls = []
+    scan = notify_auto_verify._tried_targets_by_kind
+
+    def counted(*args):
+        calls.append(1)
+        return scan(*args)
+    monkeypatch.setattr(notify_auto_verify, "_tried_targets_by_kind", counted)
+    cache = {}
+    assert notify_auto_verify._tried_covers(led.db, notify_auto_verify.PART_KIND, card_id, targets, cache)
+    assert calls == []
+    widened = sorted([*targets, ["related", "remote2"]])
+    assert notify_auto_verify._tried_covers(led.db, notify_auto_verify.PART_KIND, card_id, widened, cache)
+    assert notify_auto_verify._tried_covers(led.db, notify_auto_verify.PART_KIND, card_id, widened, cache)
+    assert calls == [1]
+    assert not notify_auto_verify._tried_covers(
+        led.db, notify_auto_verify.PART_KIND, card_id + 1, widened, cache)
+    assert calls == [1]
+
+
 @pytest.mark.parametrize("error", ["edit_target_unverified", "edit_history_unverified"])
 def test_proven_refusal_is_settled_once_and_replanned_from_current_content(led, monkeypatch, error):
     from slack_testkit import SLACK

@@ -519,10 +519,10 @@ def _replies_view(db, project_id, roll) -> dict:
          "reply_state": r.get("reply_state"), "unverified": item_unverified(r),
          "reply_events": [dict(event) for event in r.get("reply_events", [])],
          "reply_evaluation": r.get("reply_evaluation"),
-         "reply": ("返信あり（完了と取消の記録あり）" if r.get("reply_conflict") is True else
-                   f"返信あり（{REPLY_LABELS[r['reply_state']]}・記録上）"
+         "reply": ("返信あり（完了・取消）" if r.get("reply_conflict") is True else
+                   f"返信あり（{REPLY_LABELS[r['reply_state']]}・記録）"
                    if r.get("reply_state") in REPLY_LABELS else
-                   f"返信の記録を確認できない（評価{ACQUISITION_STATES['not_fetched']}）" if r.get("reply_evaluation") == "unavailable"
+                   f"返信不明（評価{ACQUISITION_STATES['not_fetched']}）" if r.get("reply_evaluation") == "unavailable"
                    else FOLLOWUP_KINDS["unanswered"]),
          "reply_conflict": r.get("reply_conflict") is True} for r in rows],
         "next_planned": roll.get("next_planned"), "generated_at": roll.get("generated_at"),

@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 import secrets
 import uuid
 
+from .contract_primitives import copy_json as _copy, hex_lower as _hex, integer, uuid4 as _uuid
+from .contract_primitives import check
 from .support_contract import MAX_SAFE_INTEGER, canonical, parse_canonical, validate_preview
 
 NAME = 'support-state.json'
@@ -27,28 +28,11 @@ class SupportStateError(ValueError):
 
 
 def _check(condition, code='SUPPORT_STATE_INVALID'):
-    if not condition:
-        raise SupportStateError(code)
+    check(condition, SupportStateError, code)
 
 
 def _integer(value, minimum=0):
-    return type(value) is int and minimum <= value <= MAX_SAFE_INTEGER
-
-
-def _hex(value, length=64):
-    return type(value) is str and re.fullmatch('[0-9a-f]{' + str(length) + '}', value) is not None
-
-
-def _uuid(value):
-    try:
-        parsed = uuid.UUID(value) if type(value) is str else None
-    except ValueError:
-        parsed = None
-    return parsed is not None and parsed.version == 4 and str(parsed) == value
-
-
-def _copy(value):
-    return json.loads(json.dumps(value, ensure_ascii=True, separators=(',', ':'), allow_nan=False))
+    return integer(value, minimum)
 
 
 def _binding(value):

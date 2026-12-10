@@ -138,7 +138,7 @@ def test_archived_rooms_follow_active_ones_regardless_of_insert_order(led):
     out = notify_render.parts_text(parts)
     # Then: active first in both sections; archived keeps its mark.
     assert "・2件: 合成在宅, 合成退所（アーカイブ済み）" in out
-    asked = [line for line in out.splitlines() if "薬剤師宛の依頼に返信の記録なし" in line]
+    asked = [line for line in out.splitlines() if "薬剤師宛の依頼に返信記録なし" in line]
     assert [line.split()[0] for line in asked] == ["・合成在宅", "・合成退所（アーカイブ済み）"]
 
 
@@ -189,7 +189,7 @@ def test_digest_uses_snapshot_bounded_response_observation(led, reply_at, error)
     parts = notify_digest.view(led.db, {}, "", now=NOW)["parts"]
     # Then: neither future replies nor failed capture suppress observation gaps.
     out = notify_render.parts_text(parts)
-    assert "自分宛で返信の記録なし" in out and "・患者A 自分宛" in out
+    assert "自分宛返信記録なし" in out and "・患者A 自分宛" in out
     assert "自分の返信観測なし" in out
     assert "記録が見つからない≠対応がなかった" not in out
 

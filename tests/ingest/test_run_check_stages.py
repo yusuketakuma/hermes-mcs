@@ -788,7 +788,7 @@ def test_semantic_run_skips_when_slot_never_frees(tmp_path, monkeypatch):
     result = {"errors": []}
     run_check._run_semantic(db, _sem_args(), {}, result, clock[0] + 400, True)
     assert result["semantic"]["skipped"] == "slot_busy"
-    assert result["semantic"]["mode"] == "off" and result["semantic"]["elapsed_s"] == 0.0
+    assert result["semantic"]["mode"] == "assist" and result["semantic"]["elapsed_s"] == 0.0
     db.close()
 
 

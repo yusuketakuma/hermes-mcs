@@ -74,7 +74,7 @@ def test_unused_connectors_have_no_empty_steps(monkeypatch, capsys):
     assert "LINE WORKSの接続先と操作できる人" not in output
     assert cfg["notify"]["interactive"] == "off"
     assert "mode" not in cfg.get("semantic", {})
-    assert semantic_policy.semantic_config(cfg, key_present=False)[0]["mode"] == "off"
+    assert semantic_policy.semantic_config(cfg, key_present=False)[0]["mode"] == "assist"
     assert semantic_policy.semantic_config(cfg, key_present=True)[0]["mode"] == "assist"
     assert cfg["deep_history"] is True
 

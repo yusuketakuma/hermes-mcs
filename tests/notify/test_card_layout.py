@@ -365,7 +365,7 @@ def test_layout7_lineworks_stamp_only_change_waits_for_the_next_repost(led, chan
     repost then carries the current stamp rows."""
     _seed_thread(led, mids=(100, 101))
     _dispatch(led, _intent(led), LINEWORKS)
-    assert _card(led)["layout"] == notify_cards.FACE_LAYOUT == 11
+    assert _card(led)["layout"] == notify_cards.FACE_LAYOUT == 13
     _lw_deliver(led, _latest_render(led))
     observed = {"reactions": {"value": [{"type": "viewed", "count": 2,
                                          "self_reacted": False}], "observed_at": NOW}}
@@ -444,7 +444,8 @@ def test_tiered_summary_belongs_to_new_layouts_and_earlier_cards_keep_their_word
     tiered = ("合成の概要\n💊 薬: ＋ 合成薬エー[開始]\n🌡 測定: 体温 37.1℃ ・ 血圧 120/70mmHg")
     grouped = ("・バイタル・測定:\n　・体温 37.1℃\n　・収縮期血圧 120mmHg\n　・拡張期血圧 70mmHg\n"
                "・薬剤: 合成薬エー[開始]\n・合成の概要\n・要点: 合成の要点")
-    for layout, summary in ((9, tiered), (8, tiered), (7, grouped), (6, grouped)):
+    for layout, summary in ((13, tiered), (12, tiered), (11, tiered), (10, tiered), (9, tiered), (8, tiered),
+                            (7, grouped), (6, grouped)):
         texts = _summary_texts(led, layout)
         assert any(text.endswith(summary) for text in texts), (layout, texts)
     assert notify_render.content_fingerprint(notify_render.card_content(led.db, dict(_card(led)) | {"layout": 7})) \

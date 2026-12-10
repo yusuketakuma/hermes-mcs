@@ -534,7 +534,7 @@ def test_summary_without_rollup_says_so(led, monkeypatch):
     assert r["outcome"] == "applied" and r["action"] == "summary"
     assert "暫定集約" not in r["title"]
     assert "※" not in r["body"].split("\n")[0]
-    assert "集約資料なし" in r["body"]
+    assert "集約なし" in r["body"]
     assert "履歴取得: 未完了（完了記録なし）" in r["body"]
     assert "欠落なしの保証ではありません" not in r["body"]
     assert "■ 未完了タスク: なし" in r["body"]

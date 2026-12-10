@@ -17,7 +17,6 @@ import runtime_inspection
 import service_contract
 import service_launchd
 import service_management
-import summary_schedule
 from lifecycle_io import KEYCHAIN_SERVICE
 from mcs_config import remote_access
 from mcs_util import env_value
@@ -189,7 +188,8 @@ def cloud_setting_warnings(cfg: dict, root) -> list[str]:
         out.append(cloud_stop_message(window, provider, root))
     block = cfg.get("semantic") if isinstance(cfg, dict) else None
     if isinstance(block, dict):
-        if block.get("mode", "off") != "off" and "daily_request_budget" not in block:
+        if (block.get("mode", "off") != "off" and block.get("judge", "jev") != "local"
+                and "daily_request_budget" not in block):
             out.append("semantic.modeを指定していますが、semantic.daily_request_budgetが未設定のため"
                        "Jevの1日の要求上限が0になり、外部解析は行われません。"
                        "semantic.daily_request_budgetに上限の件数を設定してください。エラーコード: jev_budget_zero")
@@ -209,8 +209,14 @@ def _extract_qc_requested(cfg: dict) -> bool:
     return isinstance(block, dict) and block.get("extract_qc") == "annotate"
 
 
-def _qc_remedy(cause: str, key_present: bool) -> str:
-    """The step that turns semantic on for the cause semantic_policy.off_cause names."""
+def _qc_remedy(cause: str, key_present: bool, *, local=False) -> str:
+    """The step that makes requested extract QC active for an off cause or Jev problem."""
+    if local:
+        if cause == "invalid":
+            return "semantic の設定の問題（このチェックの問題・注意を参照）を直してください"
+        if cause == "explicit":
+            return "semantic.mode を off 以外に変更し、semantic.project_ids を設定してください"
+        return "semantic.mode を off 以外に設定し、semantic.project_ids を設定してください"
     key = "" if key_present else "TYPESAFE_API_KEYを登録し、"
     if cause == "invalid":
         return "semantic の設定の問題（このチェックの問題・注意を参照）を直してください"
@@ -220,26 +226,35 @@ def _qc_remedy(cause: str, key_present: bool) -> str:
         # an explicit off is never overridden by a key; an explicit mode needs a scope and a budget
         return (f"{key}semantic.mode を off 以外に変更し、semantic.project_ids と"
                 " 0 より大きい semantic.daily_request_budget を設定してください")
+    if cause == "disabled":
+        return "0 より大きい semantic.daily_request_budget を設定してください"
     return ("TYPESAFE_API_KEYを登録してください。semantic.mode を設定する場合は、"
             "semantic.project_ids と 0 より大きい semantic.daily_request_budget も設定してください")
+
+
+def _qc_jev_problem(scfg: dict, key_present: bool) -> str | None:
+    """Why an explicitly requested Jev QC annotation cannot run, or None."""
+    if scfg.get("judge") == "local":
+        return None
+    if scfg.get("jev_held") is True:
+        return "review_held"
+    if not key_present:
+        return "no_key"
+    if scfg.get("daily_request_budget", 0) <= 0:
+        return "disabled"
+    return None
 
 
 def jev_notice(cfg: dict, root) -> str | None:
     """Name an install that never set up Jev as information, since local-only use is supported."""
     block = cfg.get("semantic")
+    if isinstance(block, dict) and block.get("judge") == "local":
+        return None   # local judgment needs no TypeSafe key
     if block is not None and (not isinstance(block, dict) or "mode" in block) or _extract_qc_requested(cfg):
         return None   # an explicit mode or a requested QC is checked by check_environment
     if mcs_util.private_env_value("TYPESAFE_API_KEY", root):
         return None
     return "Jev: 未導入（Jev への送信は行いません）"
-
-
-def launch_agents_to_check(cfg: dict) -> list[str]:
-    """LaunchAgents this check expects: standalone checks its own host elsewhere, and the resident patient
-    workspace is checked here in either mode."""
-    if cfg.get("runtime_mode") == "standalone":
-        return [service_contract.REMOTE_ACCESS_LABEL] if remote_access(cfg) else []
-    return service_contract.diagnosed_agent_labels(cfg)
 
 
 def _canonical_notice_target(value):
@@ -267,6 +282,7 @@ def _canonical_notice_target(value):
 
 def _patient_notice_targets(cfg: dict) -> frozenset:
     """Concrete destinations that may carry patient content: text, summary and card routes."""
+    import summary_schedule
     found = {_canonical_notice_target(cfg.get("notify_target")),
              _canonical_notice_target(summary_schedule.configured_target(cfg))}
     notify = cfg.get("notify") if isinstance(cfg.get("notify"), dict) else {}
@@ -283,6 +299,42 @@ def _patient_notice_targets(cfg: dict) -> frozenset:
             if isinstance(route.get("channel_id"), str):
                 found.add(_canonical_notice_target(route["transport"] + ":" + route["channel_id"]))
     return frozenset(target for target in found if target is not None)
+
+
+def system_alert_target_warnings(cfg: dict) -> list[str]:
+    """Warn when operational alerts have no separate, deliverable destination."""
+    import notify_sender
+    import summary_schedule
+    warnings = []
+    notify = cfg.get("notify")
+    lineworks = isinstance(notify, dict) and notify.get("interactive") == "lineworks"
+    patient_text_target = _canonical_notice_target(cfg.get("notify_target"))
+    patient_targets = _patient_notice_targets(cfg)
+    system_target = cfg.get("notify_system_target").strip() if isinstance(cfg.get("notify_system_target"), str) else ""
+    system_notice_target = _canonical_notice_target(system_target)
+    lineworks_target = (lineworks or any(target.startswith("lineworks:") for target in patient_targets)
+                        or (system_notice_target or "").startswith("lineworks:"))
+    lineworks_limit = ("（LINE WORKSだけの構成では運用通知だけを別ルームに分けられないため、"
+                       "運用通知には別サービスの通知先を使ってください）" if lineworks_target else "")
+    if patient_targets and not system_target:
+        if patient_text_target is not None:
+            warnings.append("運用の通知先が患者の通知先と同じです。更新・稼働の通知で患者の通知が埋もれにくくなるよう、"
+                            "notify_system_targetに別の通知先を設定してください" + lineworks_limit)
+        else:
+            warnings.append("運用の通知先が未設定です。更新・稼働の通知を確実に受け取るため、"
+                            "notify_system_targetに患者の通知先とは別の通知先を設定してください" + lineworks_limit)
+    elif system_notice_target is not None and system_notice_target in patient_targets:
+        warnings.append("運用の通知先が患者の通知先と同じです。更新・稼働の通知で患者の通知が埋もれにくくなるよう、"
+                        "notify_system_targetに別の通知先を設定してください" + lineworks_limit)
+    if system_target:
+        return warnings
+    summary = summary_schedule.target(cfg)
+    if (isinstance(summary, str) and summary.startswith("slack:")) \
+            and notify_sender.target(cfg, "run_failed") is None:
+        warnings.append("まとめ配信の送り先がSlackで、運用通知の送り先（notify_system_target）が未設定です。"
+                        "現在の送信規則ではrun_failedを含む運用通知は送られません。"
+                        "運用通知が必要なら送り先を設定してください")
+    return warnings
 
 
 def _pmset_value(output: str, key: str) -> int | None:
@@ -341,6 +393,14 @@ def bcp_power_warnings(run, *, platform: str) -> list[str]:
                 "停電後の自動再起動がオフまたは不明です。停電復帰後に収集を再開するため、"
                 "pmsetのautorestartが1になるよう端末の電源設定を確認してください")
     return warnings
+
+
+def launch_agents_to_check(cfg: dict) -> list[str]:
+    """LaunchAgents this check expects: standalone checks its own host elsewhere, and the resident patient
+    workspace is checked here in either mode."""
+    if cfg.get("runtime_mode") == "standalone":
+        return [service_contract.REMOTE_ACCESS_LABEL] if remote_access(cfg) else []
+    return service_contract.diagnosed_agent_labels(cfg)
 
 
 def check_environment(cfg: dict, *, paths: service_management.ServicePaths,
@@ -414,24 +474,7 @@ def check_environment(cfg: dict, *, paths: service_management.ServicePaths,
     exe = mcs_util.hermes_exe(cfg) if cfg.get("runtime_mode") != "standalone" else ""
     lineworks = isinstance(ntf, dict) and ntf.get("interactive") == "lineworks"
     targets = (cfg.get("notify_target"), cfg.get("notify_system_target"))
-    patient_text_target = _canonical_notice_target(cfg.get("notify_target"))
-    patient_targets = _patient_notice_targets(cfg)
-    system_target = cfg.get("notify_system_target").strip() if isinstance(cfg.get("notify_system_target"), str) else ""
-    system_notice_target = _canonical_notice_target(system_target)
-    lineworks_target = (lineworks or any(target.startswith("lineworks:") for target in patient_targets)
-                        or (system_notice_target or "").startswith("lineworks:"))
-    lineworks_limit = ("（LINE WORKSだけの構成では運用通知だけを別ルームに分けられないため、"
-                       "運用通知には別サービスの通知先を使ってください）" if lineworks_target else "")
-    if patient_targets and not system_target:
-        if patient_text_target is not None:
-            warnings.append("運用の通知先が患者の通知先と同じです。更新・稼働の通知で患者の通知が埋もれにくくなるよう、"
-                            "notify_system_targetに別の通知先を設定してください" + lineworks_limit)
-        else:
-            warnings.append("運用の通知先が未設定です。更新・稼働の通知を確実に受け取るため、"
-                            "notify_system_targetに患者の通知先とは別の通知先を設定してください" + lineworks_limit)
-    elif system_notice_target is not None and system_notice_target in patient_targets:
-        warnings.append("運用の通知先が患者の通知先と同じです。更新・稼働の通知で患者の通知が埋もれにくくなるよう、"
-                        "notify_system_targetに別の通知先を設定してください" + lineworks_limit)
+    warnings.extend(system_alert_target_warnings(cfg))
     if mcs_runtime.standalone(cfg):
         # Slack/Discord run on MCS's own connector — Hermes is not used.
         r = run([mcs_runtime.python_executable(cfg),
@@ -471,17 +514,23 @@ def check_environment(cfg: dict, *, paths: service_management.ServicePaths,
                     d + "/" for d in mcs_runtime.GATEWAY_SOURCE_DIRS)
                 + "）が稼働中のサービスより新しくなっています。"
                 "`hermes gateway restart`で新しいプログラムを読み込んでください")
-    from semantic_policy import off_cause
+    from semantic_policy import off_cause, runtime_config
     jev_key_present = bool(mcs_util.private_env_value("TYPESAFE_API_KEY", paths.root))
     cause = off_cause(cfg, key_present=jev_key_present, root=paths.root)
-    if cause is None and not jev_key_present:
+    scfg, _semantic_errors = runtime_config(cfg, root=paths.root)
+    block = cfg.get("semantic") if isinstance(cfg.get("semantic"), dict) else {}
+    qc_requested = _extract_qc_requested(cfg)
+    explicit_mode = isinstance(block, dict) and "mode" in block
+    if (cause is None and not jev_key_present and block.get("judge") != "local"
+            and explicit_mode and not qc_requested):
         # newly diagnosed private-dotenv rule: a warning, so an older updater baseline never sees a new error
         warnings.append("意味解析は有効ですが、TYPESAFE_API_KEYを"
                         "取得できません。外部解析の認証情報を設定してください。エラーコード: "
                         "no_api_key")
-    elif cause is not None and _extract_qc_requested(cfg):
-        warnings.append("抽出の監査注記（semantic.extract_qc=annotate）は、意味解析が無効のため作成されません。"
-                        f"使う場合は{_qc_remedy(cause, jev_key_present)}。エラーコード: extract_qc_inactive")
+    qc_problem = cause or (_qc_jev_problem(scfg, jev_key_present) if qc_requested else None)
+    if qc_requested and qc_problem is not None:
+        warnings.append("抽出の監査注記（semantic.extract_qc=annotate）は作成されません。"
+                        f"使う場合は{_qc_remedy(qc_problem, jev_key_present, local=block.get('judge') == 'local')}。エラーコード: extract_qc_inactive")
     warnings.extend(cloud_setting_warnings(cfg, paths.root))
     labels = launch_agents_to_check(cfg) if paths.platform == "darwin" else []
     if labels:

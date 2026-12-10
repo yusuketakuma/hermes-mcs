@@ -4,7 +4,7 @@ import json
 from contextlib import nullcontext
 import mcs_util
 from mcs_util import strict_json
-from inference_version import CURRENT_VERSION, VERSION_KEY
+from inference_version import CURRENT_VERSION, VERSION_KEY, current_meta_pred, valid_meta_pred
 import provider_registry
 import semantic_audit
 import semantic_jev as jev
@@ -99,27 +99,18 @@ def audit_target(run, t):
 
 
 def _empty_claims(run, t):
-    """Mark an empty claim list for the one repair; True stops the attempts."""
+    """Mark an empty claim list for the one repair, or commit it once that repair is spent; True stops the attempts."""
     ledger, pid, mid = run.ledger, run.pid, t.mid
-    _why(run.diagnostics, "audit_empty_unverified")
-    if t.repaired or t.summary.get("_input_oversize"):
+    if not _prior_audit_bound(run, t):
+        # A malformed or otherwise unbound prior audit of this input is
+        # unknown; do not let a fresh empty result replace that evidence.
+        _why(run.diagnostics, "audit_empty_unverified")
         t.hold_empty(run)
         return True
-    # A malformed or otherwise unbound prior audit is unknown;
-    # do not let a fresh empty candidate replace that evidence.
-    prior_row = ledger.db.execute(
-        "SELECT content,meta FROM artifacts WHERE kind=? AND project_id=? AND message_id=? "
-        "ORDER BY artifact_id DESC LIMIT 1", (KIND_AUDIT, pid, mid)).fetchone()
-    if prior_row is not None:
-        try:
-            prior_bound = (t.prev_audit is not None
-                           and strict_json(prior_row['content']) == t.prev_audit['content']
-                           and strict_json(prior_row['meta']) == t.prev_audit['meta'])
-        except (ValueError, TypeError, RecursionError):
-            prior_bound = False
-        if not prior_bound:
-            t.hold_empty(run)
-            return True
+    if t.repaired or t.summary.get("_input_oversize"):
+        _settle_empty(run, t)
+        return True
+    _why(run.diagnostics, "audit_empty_unverified")
     t.empty_repair = True
     t.empty_prior = _empty_repair_prior(ledger.db, pid, mid)
     t.code_f = [{"code": "summary_empty_unverified"}]
@@ -129,6 +120,48 @@ def _empty_claims(run, t):
     t.claim_input_binding = _claim_input_binding(
         pid, mid, run.fp, run.policy, t.revision, t.summary, t.facts)
     return False
+
+
+# Audit rows a new result for this input would follow: rows of another
+# fingerprint, another (valid) inference version, or a policy proven different
+# judged another input; a row whose meta cannot be read might be of this input
+# and counts. A policy left unreadable still counts: it proves no exclusion.
+_PRIOR_AUDIT_SCOPE = (
+    "CASE WHEN json_valid(meta) THEN CASE WHEN json_type(meta)='object' THEN "
+    "CASE WHEN json_type(meta,'$.fingerprint')='text' AND " + valid_meta_pred('meta') + " "
+    "THEN json_extract(meta,'$.fingerprint')=? AND " + current_meta_pred('meta') + " "
+    "AND CASE WHEN json_type(meta,'$.policy_fingerprint')='text' "
+    "THEN json_extract(meta,'$.policy_fingerprint')=? ELSE 1 END "
+    "ELSE 1 END ELSE 1 END ELSE 1 END")
+
+
+def _prior_audit_bound(run, t):
+    """Whether the latest audit of this input is the one this pass read as its prior audit (or none exists)."""
+    prior_row = run.ledger.db.execute(
+        "SELECT content,meta FROM artifacts WHERE kind=? AND project_id=? AND message_id=? "
+        f"AND {_PRIOR_AUDIT_SCOPE} ORDER BY artifact_id DESC LIMIT 1",
+        (KIND_AUDIT, run.pid, t.mid, run.fp, run.policy)).fetchone()
+    if prior_row is None:
+        return True
+    try:
+        return (t.prev_audit is not None
+                and strict_json(prior_row['content']) == t.prev_audit['content']
+                and strict_json(prior_row['meta']) == t.prev_audit['meta'])
+    except (ValueError, TypeError, RecursionError):
+        return False
+
+
+def _settle_empty(run, t):
+    """Commit an empty claim list whose one repair is spent as NEEDS_REVIEW, disclosing why it is unconfirmed."""
+    limitations = t.summary.get("code_limitations")
+    limitations = list(limitations) if isinstance(limitations, list) else []
+    if semantic_render.EMPTY_SUMMARY_LIMITATION not in limitations:
+        limitations.append(semantic_render.EMPTY_SUMMARY_LIMITATION)
+    t.summary["code_limitations"] = limitations
+    t.status = "NEEDS_REVIEW"
+    t.findings = [{"code": "summary_empty_unverified"}, {"code": "repair_unavailable"}]
+    t.claim_input_binding = _claim_input_binding(
+        run.pid, t.mid, run.fp, run.policy, t.revision, t.summary, t.facts)
 
 
 def _claim_audit(run, t, attempt):
@@ -359,7 +392,12 @@ def _repair(run, t):
         t.summary["_facts"] = t.facts
         return True
     if empty_repair:
-        t.hold_empty(run)
+        if summary2 is None:
+            _settle_empty(run, t)
+        else:
+            # An oversize result keeps the prior pair; with no candidate left,
+            # the next pass releases the marker (empty_repair_result_missing).
+            t.hold_empty(run)
         return False
     t.status = "NEEDS_REVIEW"
     t.findings.append({"code": "repair_unavailable"})

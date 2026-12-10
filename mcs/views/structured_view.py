@@ -652,36 +652,60 @@ URGENCY_REVIEW_LINE = "緊急度: 要確認（対象人物・時点の根拠を�
 URGENCY_REVIEW_RAISED_LINE = "緊急度: 要確認（対象人物・時点の根拠を確認。元の判定は高）"
 
 
+_CONCISE_PREFIXES = (
+    ("薬剤候補（未確認）", "薬剤候補・未確認"),
+    ("依頼候補（未確認）", "依頼候補・未確認"),
+    (URGENT_REQUEST_LINE, "急ぎの確認依頼（緊急状態とは別）"),
+    (URGENCY_REVIEW_RAISED_LINE, "緊急度: 要確認（対象・時点・元判定高）"),
+    (URGENCY_REVIEW_LINE, "緊急度: 要確認（対象・時点）"),
+    ("閾値超過の測定値", "閾値超過"),
+)
+
+
+def _concise_line(line: str) -> str:
+    for old, new in _CONCISE_PREFIXES:
+        if line.startswith(old):
+            return new + line[len(old):]
+    return line
+
+
+def _concise_lines(lines):
+    return [_concise_line(line) for line in lines]
+
+
 def structured_lines(db, mid: int, *, drug_candidates: bool = True, clarity=False,
                      plain: bool = False, request_first: bool = False,
-                     grouped: bool = False, tiered: bool = False) -> list[str]:
+                     grouped: bool = False, tiered: bool = False, concise: bool = False) -> list[str]:
     """Compact structured summary from extract_v1 + the current fact
     artifact (canonical_projection shadows extract_llm).  Returns []
     when nothing usable exists (caller falls back to raw only).
     ``request_first`` (plain only) is the layout-6 card order: 📌 依頼 and
     薬剤 read before the summary."""
     return structured_summary(db, mid, drug_candidates=drug_candidates, plain=plain,
-                              request_first=request_first, grouped=grouped, tiered=tiered, clarity=clarity)[0]
+                              request_first=request_first, grouped=grouped, tiered=tiered, clarity=clarity,
+                              concise=concise)[0]
 
 
 def structured_summary(db, mid: int, *, drug_candidates: bool = True, plain: bool = False,
                        request_first: bool = False, grouped: bool = False,
-                       tiered: bool = False, clarity=False) -> tuple[list[str], dict | None]:
+                       tiered: bool = False, clarity=False, concise: bool = False) -> tuple[list[str], dict | None]:
     """``(structured_lines, urgency)``: the summary lines and the urgency reading they word
     (clinical_urgency.message_urgency_details plus ``qc_note``), or None when nothing usable exists."""
     return _summary(db, mid, drug_candidates=drug_candidates, plain=plain, request_first=request_first,
-                    grouped=grouped, tiered=tiered, clarity=clarity)[:2]
+                    grouped=grouped, tiered=tiered, clarity=clarity, concise=concise)[:2]
 
 
-def tiered_summary(db, mid: int, *, drug_candidates: bool = True, clarity=False) -> tuple[list[str], dict | None, tuple]:
+def tiered_summary(db, mid: int, *, drug_candidates: bool = True, clarity=False,
+                   concise: bool = False) -> tuple[list[str], dict | None, tuple]:
     """``(structured_lines, urgency, zones)`` of the tiered summary. ``zones`` are the
     post_summary_tiers zones behind the lines, each item holding the rows and evidence it stands for;
     empty when the post keeps its legacy lines."""
     return _summary(db, mid, drug_candidates=drug_candidates, plain=True, request_first=True,
-                    grouped=False, tiered=True, clarity=clarity)
+                    grouped=False, tiered=True, clarity=clarity, concise=concise)
 
 
-def _summary(db, mid, *, drug_candidates, plain, request_first, grouped, tiered, clarity=False):
+def _summary(db, mid, *, drug_candidates, plain, request_first, grouped, tiered, clarity=False,
+             concise=False):
     v1 = mcs_queries.current_message_extract(db, "extract_v1", mid) or {}
     selected = mcs_queries.current_message_facts(db, mid)
     llm = selected or {}
@@ -780,15 +804,17 @@ def _summary(db, mid, *, drug_candidates, plain, request_first, grouped, tiered,
             point_items = list(dict.fromkeys(
                 point.strip() for point in _items(llm, "points") if isinstance(point, str) and point.strip()))
             tiered_lines, zones = post_summary_tiers.render_tiered(
-                frame, headline, carried=carried, max_chars=1000, clarity=clarity, point_items=point_items,
-                point_headline=not has_summary)
+                frame, headline, carried=({zone: _concise_lines(found) for zone, found in carried.items()}
+                                           if concise else carried),
+                max_chars=1000, clarity=clarity, point_items=point_items,
+                point_headline=not has_summary, concise=concise)
             if not zones:
-                return lines, details, ()
+                return _concise_lines(lines) if concise else lines, details, ()
             shown_headline = (post_summary_tiers._filtered_point_headline(headline, zones, point_items)
                               if clarity and not has_summary else headline)
             lead = tuple(post_summary_tiers.TierZone(key, '', tuple(post_summary_tiers.TierItem(line, ()) for line in found))
                          for key, found in (('urgent', urgent), ('headline', shown_headline)) if found)
-            return urgent + tiered_lines, details, lead + zones
+            return ((_concise_lines(urgent) if concise else urgent) + tiered_lines), details, lead + zones
         unsupported = unsupported or any(
             group.key == 'requests' and any(row.state.get('verification') == 'candidate' for row in group.rows)
             for group in frame.groups)
@@ -809,7 +835,7 @@ def _summary(db, mid, *, drug_candidates, plain, request_first, grouped, tiered,
             else:
                 detail_lines = free_text + grouped_lines
             lines = urgent + detail_lines
-    return lines, details, ()
+    return (_concise_lines(lines) if concise else lines), details, ()
 
 
 # 緊急度 → 概要・要点 → 依頼 → 薬剤 → 臨床所見（バイタル・検査・症状） → 予定 → 区分

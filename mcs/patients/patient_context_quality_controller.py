@@ -24,10 +24,10 @@ _note = patient_context_refresh_state.record_quality_detail
 
 # Local servers vary in structured-output support. Probe the shared schema/object/plain
 # ladder once per endpoint/model, and degrade one rung when a later call is rejected.
-_FORMAT_REJECT_STATUSES = (400, 404, 422)
+_FORMAT_REJECT_STATUSES = local_llm.FORMAT_REJECT_STATUSES
 _FORMAT_MODES = {}
-_NEXT_FORMAT = {"schema": "object", "object": "plain"}
-_FORMAT_PROBE_RETRY_S = 600
+_NEXT_FORMAT = local_llm.NEXT_FORMAT
+_FORMAT_PROBE_RETRY_S = local_llm.FORMAT_PROBE_RETRY_S
 
 
 # The coarse stop of a repair that ended without a candidate and named no finer gate.
@@ -115,8 +115,6 @@ def _quality_repair_candidate(ledger, pid, cfg, workday_id, doc, identity, claim
                          "AND (meta IS NULL OR NOT json_valid(meta)) LIMIT 1",
                          (patient_context_refresh_state.QUALITY_REPAIR, pid)).fetchone():
         return "held", None
-    if patient_context_quality_receipts._other_summary_repair_spent(ledger.db, pid, identity):
-        return "held", None
     spent = patient_context_quality_receipts._quality_repair_spent(ledger.db, pid, identity["input_key"])
     if spent:
         rows = ledger.db.execute("SELECT artifact_id,content,meta FROM artifacts WHERE kind=? AND project_id=? AND "
@@ -190,6 +188,11 @@ def _quality_repair_candidate(ledger, pid, cfg, workday_id, doc, identity, claim
             return "candidate", {"fact_ids": ids, "identity": next_identity}
         _note("cloud_off")
         return "cloud_off", None
+    # Another input's spent repair refuses only a new paid one: reusing this input's candidate
+    # and repairing locally above spend nothing.
+    if patient_context_quality_receipts._other_summary_repair_spent(ledger.db, pid, identity):
+        _note("repair_other_spent")
+        return "held", None
     if len(prompt) > context_plan.MAX_PROMPT_CHARS:
         _note("repair_prompt_capacity")
         return "deferred", None
@@ -205,16 +208,12 @@ def _quality_repair_candidate(ledger, pid, cfg, workday_id, doc, identity, claim
     # allowance. Spent attempts must still reach shared response recovery.
     request_texts = {"system": extract_llm.anthropic_client.SYSTEM,
                      "messages": [{"content": prompt}]}
-    selection, errors = cloud_profile_contract.resolve_profile(
+    selection, errors = cloud_profile_contract.resolve_runtime_profile(
         cfg, route="patient_context", purpose="quality_repair",
-        root=extract_llm.HOME, ledger=ledger, ordered=True)
-    if selection is None:
-        selection, errors = cloud_profile_contract.resolve_profile(
-            cfg, route="patient_context", purpose="quality_repair",
-            root=extract_llm.HOME)
-        if errors or selection is None:
-            _note("repair_profile")
-            return "deferred", None
+        root=extract_llm.HOME, ledger=ledger)
+    if errors or selection is None:
+        _note("repair_profile")
+        return "deferred", None
     distinct = (selection['profile'] is not None
                 or cloud_inference.cloud_provider_contract(selection=selection) != patient_context_refresh_state._route(cfg, pid)["provider"])
     selected_tokens = cloud_policy.selection_max_tokens(selection)
@@ -339,8 +338,15 @@ _SOURCE_REPAIR_HELD_CODES = frozenset({
 
 
 def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, current, deadline, admit, threshold,
-                                *, cloud_mode):
-    """Advance one reserved source repair unit; no saved slot may dispatch again."""
+                                *, cloud_mode, local_repair=None, local_admit=None):
+    """Advance one source repair unit; no saved slot may dispatch again.
+
+    The header fixes who makes the repair: a cloud header keeps the reserved cloud path and a
+    local one (``repair_backend``) the local LLM, whatever the mode is now. Without a header the
+    cloud repairs while ``cloud_mode`` is ``on``. Otherwise ``local_repair``, the unit's reading
+    of why the cloud is off, decides: ``local`` repairs under ``local_admit``, ``wait`` waits for
+    the cloud, and None (a caller that did not read it) stops as ``cloud_off``. Every repair is
+    bound to the QA identity of the scan it repairs (``captured['qa_binding']``), not the route."""
     import extract_llm
     import cloud_client
     import cloud_inference
@@ -352,27 +358,20 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
     if ledger.db.in_transaction or not current():
         return 'deferred', None
     occurrence = patient_context_refresh_sources._source_occurrence(ledger.db, pid, source)
-    route = patient_context_refresh_state._route(cfg, pid)
-    selection, errors = cloud_profile_contract.resolve_profile(
-        cfg, route='patient_context', purpose='quality_repair',
-        root=extract_llm.HOME, ledger=ledger, ordered=True)
-    if selection is None:
-        selection, errors = cloud_profile_contract.resolve_profile(
-            cfg, route='patient_context', purpose='quality_repair',
-            root=extract_llm.HOME)
-        if errors or selection is None:
-            _note('repair_profile')
-            return 'deferred', None
+    qa_binding = captured['qa_binding']
     def other_spent(db):
         return context_artifacts.other_repair_spent(
             db, pid, context_plan.source_key(source), repair_key,
             source_sig=context_plan.source_signature(source), source_occurrence=occurrence,
             body_size=source['body_length'])
     def read_repair(reader):
-        if other_spent(reader.db):
-            return 'held', None
+        # A stop names its gate in place of the evidence; it is noted once the read is sealed.
         header = patient_context_refresh_sources._source_repair_header(reader.db, pid, repair_key)
         saved_origin = header['meta'] if header is not None else {}
+        try:
+            local = context_artifacts.repair_backend(saved_origin) == context_artifacts.LOCAL_REPAIR
+        except ValueError:
+            raise ValueError('patient_context_source_repair_invalid') from None
         saved_format = saved_origin.get('source_question_format', 1)
         saved_assessment = saved_origin.get('quality_assessment')
         legacy = (semantic_audit.PATIENT_SOURCE_QUESTION_FORMAT != 1
@@ -386,7 +385,7 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
                 # Keep the paid plan bound to its original answers and request fingerprint.
                 # These pages are reconstructed locally; only the current audit can send pages.
                 repair_identity, _ = semantic_audit.patient_source_quality_identity(
-                    source, captured['facts'], occurrence, context_artifacts.quality_binding(route),
+                    source, captured['facts'], occurrence, qa_binding,
                     captured['chunks_sig'], saved_assessment, question_format=saved_format)
                 protected, codes, receipt_sig = patient_context_refresh_sources._source_repair_inputs(
                     reader.db, pid, {**captured, 'identity':repair_identity}, threshold)
@@ -397,54 +396,82 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
             if str(exc) not in ('patient_context_source_repair_unresolved',
                                 'nightly_source_repair_unresolved'):
                 raise
-            return 'held', None
+            return 'held', 'repair_evidence_unresolved'
         existing_units = patient_context_refresh_sources._source_repair_units(reader.db, pid, repair_key)
         reserved_units = [row for row in existing_units if row['phase'] == 'reserved']
         if len(reserved_units) > 1:
             return 'unknown', None
         if existing_units and not reserved_units:
-            patient_context_refresh_sources._source_repair_parts(reader.db, pid, source, context_artifacts.quality_binding(route), repair_key, require_complete=False)
-        return None, (protected, codes, receipt_sig, header, existing_units, reserved_units, repair_identity, legacy)
+            patient_context_refresh_sources._source_repair_parts(reader.db, pid, source, qa_binding, repair_key, require_complete=False)
+        return None, (protected, codes, receipt_sig, header, local, reserved_units, repair_identity, legacy)
 
     (status, evidence), repair_fence = patient_context_quality_receipts._quality_read(ledger, deadline, read_repair)
     if status is not None:
+        if evidence is not None:
+            _note(evidence)
         return status, None
     if not repair_fence():
         return 'deferred', None
-    protected, codes, receipt_sig, header, existing_units, reserved_units, repair_identity, legacy = evidence
-    origin = {VERSION_KEY:patient_context_refresh_state.CURRENT_VERSION, 'repair_input_key':repair_key, 'source_key':context_plan.source_key(source),
-        'source_sig':context_plan.source_signature(source),
-        'original_source_sig':context_plan.original_source_signature(source), 'source_binding':occurrence['source_binding'],
-        'source_occurrence_version':1, 'source_occurrence':occurrence, 'body_length':source['body_length'],
-        'contract':route['contract'], 'original_audit_key':repair_identity['audit_key'], 'original_failure_key':repair_identity['failure_key'],
-        'original_chunks_sig':captured['chunks_sig'], 'protected_sig':patient_context_refresh_state._facts_sig(sorted(protected, key=lambda f:f['id'])),
-        'original_receipts_sig':receipt_sig, 'plan':PLAN_VERSION}
-    if route['provider']:
-        origin.update(provider=route['provider'], model=route['provider']['model'])
+    protected, codes, receipt_sig, header, local, reserved_units, repair_identity, legacy = evidence
+    if header is None and _headerless_repair_work(ledger.db, pid, repair_key):
+        _note('repair_headerless_work')
+        return 'held', None
+    if header is None and cloud_mode != 'on':
+        if local_repair == 'wait':
+            _note('repair_local_wait')
+            return 'deferred', None
+        if local_repair != 'local':
+            _note('cloud_off')
+            return 'cloud_off', None
+        local = True
+    origin = context_artifacts.repair_origin(
+        source, occurrence, qa_binding, repair_input_key=repair_key, audit_key=repair_identity['audit_key'],
+        failure_key=repair_identity['failure_key'], chunks_sig=captured['chunks_sig'],
+        protected_sig=patient_context_refresh_state._facts_sig(sorted(protected, key=lambda f:f['id'])),
+        receipts_sig=receipt_sig, local=local)
     binding = context_artifacts.quality_binding(origin)
-    repair_provider = cloud_inference.cloud_provider_contract(selection=selection)
-    needs_response_proof = selection['profile'] is not None or repair_provider != origin.get('provider')
-    if needs_response_proof:
+    if local:
+        return _local_source_repair_step(ledger, pid, cfg, workday_id, captured, claim, current, deadline, admit,
+                                         local_admit, origin=origin, binding=binding, header=header,
+                                         protected=protected, codes=codes)
+    if other_spent(ledger.db):
+        _note('repair_other_spent')
+        return 'held', None
+    def bind_answers(repair_provider):
+        """Bind the origin to the provider that answers the repair and to its audit."""
         origin.update(repair_provider=repair_provider, quality_assessment=repair_identity['assessment'], quality_threshold=threshold)
         if not legacy:
             origin['source_question_format'] = semantic_audit.PATIENT_SOURCE_QUESTION_FORMAT
         elif 'source_question_format' in header['meta']:
             origin['source_question_format'] = header['meta']['source_question_format']
-    if header is None and (patient_context_refresh_sources._source_repair_units(ledger.db, pid, repair_key) or ledger.db.execute(
-            "SELECT 1 FROM artifacts WHERE kind='cloud_usage_reserve' AND project_id=? AND "
-            "CASE WHEN json_valid(meta) THEN json_extract(meta,'$.owner.repair_input_key') END=? LIMIT 1",
-            (pid, repair_key)).fetchone()):
-        return 'held', None
+    if header is not None and cloud_mode != 'on':
+        # Only the cloud continues a repair it began. A sealing or ready one has no answer left
+        # to ask for: it keeps the provider its answers came from, which the parts' reservations
+        # prove, and no profile is read.
+        if header['phase'] not in ('ready', 'sealing'):
+            if header['phase'] in ('held', 'unknown'):
+                return 'held', None
+            _note('cloud_off')
+            return 'cloud_off', None
+        if 'repair_provider' in header['meta']:
+            bind_answers(header['meta']['repair_provider'])
+        return _source_repair_settled(ledger, pid, source, binding, protected, header, origin, identity,
+                                      claim, current, deadline)
+    selection, errors = cloud_profile_contract.resolve_runtime_profile(
+        cfg, route='patient_context', purpose='quality_repair',
+        root=extract_llm.HOME, ledger=ledger)
+    if errors or selection is None:
+        _note('repair_profile')
+        return 'deferred', None
+    repair_provider = cloud_inference.cloud_provider_contract(selection=selection)
+    needs_response_proof = selection['profile'] is not None or repair_provider != origin.get('provider')
+    if needs_response_proof:
+        bind_answers(repair_provider)
     if header:
-        if header['meta'] != origin or header['phase'] in ('held','unknown'):
-            return 'held', None
-        if header['phase'] == 'ready':
-            ref = {'repair_artifact_id':header['artifact_id'],'repair_input_key':repair_key,
-                   'candidate_key':header['candidate_key'],'chunks_sig':header['chunks_sig']}
-            patient_context_refresh_sources._source_repair_chunks(ledger.db, pid, source, binding, ref)
-            return 'source_candidate', ref
-    if header and header['phase'] == 'sealing':
-        return _source_repair_seal(ledger, pid, source, binding, protected, header, identity, claim, current, deadline)
+        settled = _source_repair_settled(ledger, pid, source, binding, protected, header, origin, identity,
+                                         claim, current, deadline)
+        if settled is not None:
+            return settled
     saved = {key:header[key] for key in ('cursor','split') if header and key in header}
     chunks, cursor, saved, _ = context_plan.scan_plan(source, saved)
     span = [sum(map(len, chunks[:cursor])), sum(map(len, chunks[:cursor + 1]))]
@@ -631,6 +658,149 @@ def _source_quality_repair_step(ledger, pid, cfg, workday_id, captured, claim, c
     return ('pending' if status == 'deferred' else status), ref
 
 
+def _headerless_repair_work(db, pid, repair_key):
+    """Whether this input has repair units or a cloud reservation but no header: work of an
+    earlier repair, which no new one may start over."""
+    return bool(patient_context_refresh_sources._source_repair_units(db, pid, repair_key) or db.execute(
+        "SELECT 1 FROM artifacts WHERE kind='cloud_usage_reserve' AND project_id=? AND "
+        "CASE WHEN json_valid(meta) THEN json_extract(meta,'$.owner.repair_input_key') END=? LIMIT 1",
+        (pid, repair_key)).fetchone())
+
+
+def _source_repair_settled(ledger, pid, source, binding, protected, header, origin, identity, claim, current, deadline):
+    """Settle a saved header that needs no answer, or None while a unit is still to be answered.
+
+    A header of another origin, or a held one, holds; a ready repair is offered for adoption
+    and a sealing one is sealed."""
+    if header['meta'] != origin or header['phase'] in ('held', 'unknown'):
+        return 'held', None
+    if header['phase'] == 'ready':
+        ref = {'repair_artifact_id':header['artifact_id'],'repair_input_key':identity['source_input_key'],
+               'candidate_key':header['candidate_key'],'chunks_sig':header['chunks_sig']}
+        patient_context_refresh_sources._source_repair_chunks(ledger.db, pid, source, binding, ref)
+        return 'source_candidate', ref
+    if header['phase'] == 'sealing':
+        return _source_repair_seal(ledger, pid, source, binding, protected, header, identity, claim, current, deadline)
+    return None
+
+
+# A local repair asks again after any other refusal of a span, up to this many times in all.
+_LOCAL_REPAIR_ATTEMPTS = 3
+
+
+def _local_source_repair_step(ledger, pid, cfg, workday_id, captured, claim, current, deadline, admit, local_admit,
+                              *, origin, binding, header, protected, codes):
+    """Advance one local repair unit: one span per tick, saved with its header in one commit.
+
+    Nothing is reserved or paid, so an answer lost before its commit is asked for again. A
+    refusal the same input always gives holds at once; any other counts against the span, which
+    holds after ``_LOCAL_REPAIR_ATTEMPTS``."""
+    identity, source = captured['identity'], captured['sources'][0]
+    if header is not None:
+        settled = _source_repair_settled(ledger, pid, source, binding, protected, header, origin, identity,
+                                         claim, current, deadline)
+        if settled is not None:
+            return settled
+    saved = {key:header[key] for key in ('cursor','split') if header and key in header}
+    place = {'cursor':saved.get('cursor', 0), 'split':saved.get('split', 0)}
+    chunks, cursor, saved, _ = context_plan.scan_plan(source, saved)
+    span = [sum(map(len, chunks[:cursor])), sum(map(len, chunks[:cursor + 1]))]
+    if patient_context_refresh_state.time.monotonic() + patient_context_refresh_state.CALL_SECONDS + patient_context_refresh_state.COMMIT_MARGIN > deadline:
+        _note('repair_deadline')
+        return 'deferred', None
+    if local_admit is None or not local_admit():
+        _note('repair_local_capacity')
+        return 'deferred', None
+    model = patient_context_refresh_state._local_provenance(cfg)['model']
+    meta = context_artifacts.local_repair_slot_meta(
+        origin, context_artifacts.local_repair_unit_key(identity['source_input_key'], span, saved.get('split', 0)), model)
+    def commit(next_header, **written):
+        return _local_repair_commit(ledger, pid, identity, claim, current, deadline, admit, header, origin,
+                                    next_header, message_id=source['message_id'] or None, **written)
+    try:
+        result = _scan(cfg, source, saved, workday_id, deadline, local_admit,
+                       source_repair={'codes':codes, 'protected':protected,
+                           'historical_by_id':{fact['id']:{'historical':fact['historical']} if 'historical' in fact else {}
+                                               for fact in captured['facts']}})
+    except patient_context_refresh_state.Deferred as exc:
+        _note(str(exc))
+        return 'deferred', None
+    except ValueError as exc:
+        prior = header.get('attempts', 0) if header is not None else 0
+        attempts = prior + 1 if type(prior) is int and prior >= 0 else _LOCAL_REPAIR_ATTEMPTS
+        held = (str(exc) in _SOURCE_REPAIR_HELD_CODES or str(exc) == 'patient_context_source_repair_protected'
+                or attempts >= _LOCAL_REPAIR_ATTEMPTS)
+        _note('repair_local_held' if held else str(exc))
+        if not commit({'phase':'held' if held else 'scanning', **place, 'attempts':attempts}):
+            return 'deferred', None
+        return ('held' if held else 'deferred'), None
+    split = result.get('chunk_span') is None
+    shard_count = 1 if split else max(1, math.ceil(len(result['facts']) / context_plan.MAX_SOURCE_FACTS))
+    parts = [{'phase':'split' if split else 'complete', 'chunk_span':span, 'part':part, 'parts':shard_count,
+              'facts':[] if split else result['facts'][part * context_plan.MAX_SOURCE_FACTS:(part + 1) * context_plan.MAX_SOURCE_FACTS]}
+             for part in range(shard_count)]
+    if not commit({'phase':'sealing' if result['complete'] else 'scanning', 'cursor':result['cursor'],
+                   'split':result.get('split', 0), 'attempts':0}, parts=parts, part_meta=meta, model=model):
+        return 'deferred', None
+    if not result['complete']:
+        return 'pending', None
+    header = patient_context_refresh_sources._source_repair_header(ledger.db, pid, identity['source_input_key'])
+    status, ref = _source_repair_seal(ledger, pid, source, binding, protected, header, identity, claim, current, deadline)
+    # The final unit was durably saved. Resume its seal on the next tick.
+    return ('pending' if status == 'deferred' else status), ref
+
+
+def _local_repair_commit(ledger, pid, identity, claim, current, deadline, admit, header, origin,
+                         next_header, *, message_id, parts=(), part_meta=None, model=None):
+    """Save one local repair step in one commit: its header, created when there is none, and its parts.
+
+    The header must be as it was read; a new one also requires that this input has no repair
+    work. False when the step may not write now."""
+    repair_key = identity['source_input_key']
+    # A withdrawn admission or a live gateway-restart intent ends the wait before its cap.
+    fd, _ = patient_context_refresh_state.wait_run_lock(
+        deadline=deadline, fence=lambda: admit() and not writer_lock.restart_intent_active())
+    if fd is None:
+        return False
+    try:
+        if not current():
+            return False
+        ledger.db.execute('BEGIN IMMEDIATE')
+        try:
+            if (not current() or not patient_context_quality_receipts._quality_owns(ledger.db, pid, identity['input_key'], claim)
+                    or patient_context_refresh_sources._source_repair_header(ledger.db, pid, repair_key) != header
+                    or header is None and _headerless_repair_work(ledger.db, pid, repair_key)):
+                raise ValueError('patient_context_source_repair_changed')
+            before_writes = ledger.db.total_changes
+            expected_writes = len(parts) + 1  # every part plus the header
+            if header is None:
+                ledger.artifact_add_tx(patient_context_refresh_state.SOURCE_REPAIR,
+                                       json.dumps(next_header, separators=(',', ':')), project_id=pid, meta=origin)
+            else:
+                patient_context_refresh_sources._source_repair_update_tx(ledger.db, header, next_header)
+            for part in parts:
+                aid = ledger.artifact_add_tx(patient_context_refresh_state.SOURCE_REPAIR_CANDIDATE,
+                    json.dumps(part, ensure_ascii=False, separators=(',', ':')), project_id=pid,
+                    message_id=message_id, model=model, meta=part_meta)
+                stored = ledger.db.execute('SELECT kind,project_id,message_id,content,model,meta FROM artifacts WHERE artifact_id=?', (aid,)).fetchone()
+                if (stored is None or tuple(stored[:3]) != (patient_context_refresh_state.SOURCE_REPAIR_CANDIDATE, pid, message_id)
+                        or loads_dict(stored[3]) != part or stored[4] != model or loads_dict(stored[5]) != part_meta):
+                    raise ValueError('patient_context_source_repair_changed')
+            stored_header = patient_context_refresh_sources._source_repair_header(ledger.db, pid, repair_key)
+            if (ledger.db.total_changes - before_writes != expected_writes
+                    or stored_header is None or stored_header['meta'] != origin
+                    or any(stored_header.get(key) != value for key, value in next_header.items())
+                    or not current(expected_writes)):
+                raise ValueError('patient_context_source_repair_changed')
+            ledger.db.commit()
+        except BaseException:
+            ledger.db.rollback()
+            raise
+    finally:
+        os.close(fd)
+    return True
+
+
 def _source_repair_seal(ledger, pid, source, binding, protected, header, identity, claim, current, deadline):
     """Seal only a complete verified pass; this checkpoint resumes without another POST."""
     repair_key = identity['source_input_key']
@@ -758,7 +928,7 @@ class _QualityStep:
     """One quality step's inputs, what its stages decide and the live checks they share."""
 
     def __init__(self, ledger, pid, cfg, workday_id, doc, deadline, admit, *, cloud_mode, base_doc, base_meta, source,
-                 source_candidate_ref):
+                 source_candidate_ref, local_repair=None, local_admit=None, source_rescan_key=None):
         self.ledger = ledger
         self.pid = pid
         self.cfg = cfg
@@ -767,19 +937,23 @@ class _QualityStep:
         self.deadline = deadline
         self.admit = admit
         self.cloud_mode = cloud_mode
+        self.local_repair = local_repair
+        self.local_admit = local_admit
         self.base_doc = base_doc
         self.base_meta = base_meta
         self.source = source
         self.source_candidate_ref = source_candidate_ref
+        self.source_rescan_key = source_rescan_key
         # Read and decided before the claim.
         self.source_keys = None
         self.key = None
         self.cloud_key = None
         self.scfg = None
+        self.judge_local = False
         self.out_of_scope = None
         self.optional_quality = None
         self.no_send = None
-        # Why Jev is not asked; a page Jev skipped rebinds it, and every later check reads it.
+        # Why the judge is not asked; a skipped page rebinds it, and every later check reads it.
         self.skip_reason = None
         self.assessment = None
         self.summary = None
@@ -825,19 +999,24 @@ class _QualityStep:
                 return self.refused("skip_condition_changed")
         elif self.skip_reason is not None:
             try:
-                semantic_runtime._jev_window_check()
-                live_used = jev_usage_today(reader)
-                live_cap = semantic_policy.patient_context_jev_cap(
-                    live_semantic["daily_request_budget"], "summary" if self.source is None else "source")
-                still_skipped = ((self.skip_reason == "not_configured" and not live_key)
-                                 or (self.skip_reason == semantic_jev.REVIEW_HELD and live_semantic["jev_held"])
-                                 or (self.skip_reason == "disabled" and live_semantic["daily_request_budget"] <= 0)
-                                 or (self.skip_reason == "backlog_reserved" and live_used >= live_cap)
-                                 or (self.skip_reason == "daily_budget" and live_used >= live_cap)
-                                 or self.skip_reason == "service_unavailable"
-                                 or (self.skip_reason == "circuit_open" and semantic_runtime.circuit_open(reader)
-                                     and semantic_runtime._circuit_state(reader)["failure_class"]
-                                     in semantic_runtime._CIRCUIT_FAILURE_CLASSES))
+                if self.judge_local:
+                    # A local judgment has no TypeSafe window, spend or circuit to re-read.
+                    still_skipped = ((self.skip_reason == "disabled" and live_semantic["mode"] == "off")
+                                     or self.skip_reason == "service_unavailable")
+                else:
+                    semantic_runtime._jev_window_check()
+                    live_used = jev_usage_today(reader)
+                    live_cap = semantic_policy.patient_context_jev_cap(
+                        live_semantic["daily_request_budget"], "summary" if self.source is None else "source")
+                    still_skipped = ((self.skip_reason == "not_configured" and not live_key)
+                                     or (self.skip_reason == semantic_jev.REVIEW_HELD and live_semantic["jev_held"])
+                                     or (self.skip_reason == "disabled" and live_semantic["daily_request_budget"] <= 0)
+                                     or (self.skip_reason == "backlog_reserved" and live_used >= live_cap)
+                                     or (self.skip_reason == "daily_budget" and live_used >= live_cap)
+                                     or self.skip_reason == "service_unavailable"
+                                     or (self.skip_reason == "circuit_open" and semantic_runtime.circuit_open(reader)
+                                         and semantic_runtime._circuit_state(reader)["failure_class"]
+                                         in semantic_runtime._CIRCUIT_FAILURE_CLASSES))
                 if not still_skipped:
                     return self.refused("skip_condition_changed")
             except (semantic_jev.JevError, ValueError, sqlite3.Error):
@@ -851,7 +1030,7 @@ class _QualityStep:
             return self.refused("admission")
         if not extract_llm._writer_current(full=True):
             return self.refused("writer_changed")
-        if live_key != self.key:
+        if not self.judge_local and live_key != self.key:
             return self.refused("jev_key_changed")
         if problems:
             return self.refused("semantic_config_invalid")
@@ -867,7 +1046,7 @@ class _QualityStep:
                 return self.refused("jev_scope_excluded")
         if paused(reader.db, self.pid):
             return self.refused("patient_paused")
-        if cloud_policy.stopped(reader):
+        if cloud_policy.stopped(reader) and not self.judge_local:
             return self.refused("cloud_stopped")
         if cloud_policy.selected_key(extract_llm.HOME, live) != self.cloud_key:
             return self.refused("cloud_key_changed")
@@ -890,7 +1069,7 @@ class _QualityStep:
         patient_context_quality_receipts._quality_integrity(reader.db, pid)
         refreshed = (patient_context_refresh_sources._source_quality_capture(
                         reader.db, pid, live, context_plan.source_key(source), self.assessment,
-                        candidate_ref=self.source_candidate_ref)
+                        candidate_ref=self.source_candidate_ref, rescan_signal_key=self.source_rescan_key)
                      if source is not None else
                      patient_context_refresh_sources._quality_capture(
                         reader.db, pid, live, self.workday_id, self.summary, self.assessment, self.display_projection,
@@ -979,7 +1158,8 @@ class _QualityStep:
             raise patient_context_refresh_state.Deferred("patient_summary_quality_lock")
         try:
             live_cfg, problems = semantic_policy.semantic_config(extract_llm.load_config(), key_present=bool(self.key))
-            if problems or live_cfg["daily_request_budget"] < self.scfg["daily_request_budget"]:
+            if (problems or (not self.judge_local and
+                    live_cfg["daily_request_budget"] < self.scfg["daily_request_budget"])):
                 raise patient_context_refresh_state.Deferred("patient_summary_quality_budget_changed")
             try:
                 # The SQLite writer wait, the reservation's statements and its commit end
@@ -1032,12 +1212,15 @@ def _quality_scope(st):
 
     if ledger.db.in_transaction:
         raise RuntimeError("patient_summary_transaction_active")
-    if cloud_policy.stopped(ledger):
+    requested_judge = cfg.get("semantic") if isinstance(cfg, dict) else None
+    local_requested = isinstance(requested_judge, dict) and requested_judge.get("judge") == "local"
+    if cloud_policy.stopped(ledger) and not local_requested:
         _note("cloud_stopped")
         return "deferred", None   # `cloud-llm stop` also stops sends to Jev without sticking after resume
     st.key = semantic_jev.api_key()
     st.cloud_key = cloud_policy.selected_key(extract_llm.HOME, cfg)
     st.scfg, errors = semantic_policy.semantic_config(cfg, key_present=bool(st.key))
+    st.judge_local = semantic_policy.local_judge(st.scfg)
     route = patient_context_refresh_state._route(cfg, pid)
     # A locally produced artifact (a local fallback or a local route) has optional quality checks.
     local_quality = bool(isinstance(base_meta, dict) and not base_meta.get('provider')
@@ -1045,18 +1228,25 @@ def _quality_scope(st):
     if source is not None:
         scan = patient_context_refresh_sources._current_scans(ledger.db, pid, [source], route, check_quality=False).get(
             context_plan.source_key(source), {})
+        if st.source_rescan_key is not None:
+            scan = patient_context_refresh_sources._current_rescan(
+                ledger.db, pid, source, scan, route, signal=st.source_rescan_key) or {}
         actual = scan.get('_source_meta', {})
         local_quality = bool(not actual.get('provider')
                              and (actual.get('route_provider') or not route['provider']))
     if errors:
         _note("semantic_config_invalid")
         return "deferred", None
-    # Jev cannot be asked: semantic off, the patient outside Jev's scope, or the
-    # facility review withholds Jev.
+    # The configured judge cannot be asked: semantic off, the patient outside its scope,
+    # or (for external Jev) the facility review withholds it.
     st.out_of_scope = semantic_policy.jev_scope_excludes(semantic_policy.jev_scope_policy(cfg)[0], pid)
     jev_off = st.scfg["mode"] == "off" or st.out_of_scope or st.scfg["jev_held"]
     st.optional_quality = local_quality
-    if not local_quality and (not st.cloud_key or jev_off):
+    # LP6 keeps local semantic work available without Jev, but the external
+    # judge still cannot be asked. A cloud-produced input must prove its paid
+    # origins before quality is skipped for that reason.
+    jev_unavailable = not st.key and not st.judge_local
+    if not local_quality and (not st.cloud_key or jev_off or jev_unavailable):
         try:
             with cloud_policy._accounting_snapshot(ledger.db):
                 if source is not None:
@@ -1073,14 +1263,14 @@ def _quality_scope(st):
                 OSError, RecursionError, OverflowError):
             _note("origin_unverified")
             return "unknown", None
-    if not st.cloud_key and not st.optional_quality or jev_off and not st.optional_quality:
+    if (not st.cloud_key or jev_off or jev_unavailable) and not st.optional_quality:
         _note("jev_unavailable")
         return "deferred", None
     return None
 
 
 def _quality_skip(st):
-    """Decide why Jev is not asked, if it is not: Jev out of use, its review hold, budget or open circuit.
+    """Decide why the judge is not asked: scope/mode, external review hold, budget or open circuit.
 
     Returns the step's result when the window, the usage or the circuit cannot be read, else None."""
     import semantic_jev
@@ -1089,11 +1279,13 @@ def _quality_skip(st):
 
     ledger = st.ledger
     from semantic_store import jev_usage_today
-    # Jev is never asked here (semantic off, or the patient outside Jev's scope):
-    # no send deadline, budget or circuit decides, as on an install without Jev.
+    # The judge is never asked here (semantic off, or the patient outside its scope):
+    # no send deadline, budget or circuit decides, as on an install without that judge.
     st.no_send = ("disabled" if st.optional_quality and st.scfg['mode'] == 'off' else
                   patient_context_quality_receipts.OUT_OF_SCOPE if st.out_of_scope else None)
     st.skip_reason = st.no_send
+    if st.no_send is None and st.judge_local:
+        return None
     if st.no_send is None:
         lane_cap = semantic_policy.patient_context_jev_cap(
             st.scfg["daily_request_budget"], "summary" if st.source is None else "source")
@@ -1134,7 +1326,7 @@ def _quality_capture(st):
         patient_context_quality_receipts._quality_integrity(ledger.db, pid)
         st.initial = (patient_context_refresh_sources._source_quality_capture(
                           ledger.db, pid, cfg, context_plan.source_key(source), st.assessment,
-                          candidate_ref=st.source_candidate_ref)
+                          candidate_ref=st.source_candidate_ref, rescan_signal_key=st.source_rescan_key)
                       if source is not None else
                       patient_context_refresh_sources._quality_capture(
                           ledger.db, pid, cfg, st.workday_id, st.summary, st.assessment, st.display_projection,
@@ -1174,7 +1366,7 @@ def _quality_settled(st):
         patient_context_quality_receipts._quality_mark_pass(ledger, pid, identity, claim, selected, current, scfg["match_threshold"], deadline=deadline,
             descriptor=(semantic_runtime.patient_source_assessment_descriptor(st.assessment, scfg)
                         if purpose == "source" else None))
-        return "passed", {**identity, "_keys": patient_context_refresh_state._credential_tag(st.key, st.cloud_key),
+        return "passed", {**identity, "_keys": patient_context_refresh_state.quality_credential_tag(st.cfg),
             **({"_candidate_ref":source_candidate_ref,"_source_chunks_sig":initial["chunks_sig"]}
                if purpose == "source" else {})}
     if st.skip_reason is not None:
@@ -1189,7 +1381,7 @@ def _quality_settled(st):
                 return ("held" if problem == "patient_summary_invalid_exhausted" else "unknown"), identity
         patient_context_quality_receipts._quality_mark_skipped(ledger, pid, identity, claim, selected, current,
                               scfg["match_threshold"], st.skip_reason, deadline=deadline)
-        return "skipped", {**identity, "_keys": patient_context_refresh_state._credential_tag(st.key, st.cloud_key),
+        return "skipped", {**identity, "_keys": patient_context_refresh_state.quality_credential_tag(st.cfg),
             "_skip_reason": st.skip_reason,
             **({"_candidate_ref": source_candidate_ref, "_source_chunks_sig": initial["chunks_sig"]}
                if purpose == "source" else {})}
@@ -1197,7 +1389,7 @@ def _quality_settled(st):
 
 
 def _quality_bind_client(st):
-    """Bind a one-send Jev client to this step's guard, its usage reservation and the seal of a request never sent.
+    """Bind one judgment client to this step's guard, its logical reservation and the seal of a request never sent.
 
     Returns the step's result when the client cannot report its attempts, else None."""
     import semantic_jev
@@ -1217,9 +1409,15 @@ def _quality_bind_client(st):
     # accounting in semantic_usage first. A request without an answer leaves
     # its questions unknown for hours (UNANSWERED_REASK_S), so this one send
     # waits as long as the setting may allow.
-    client = semantic_jev.JevClient(api_key=st.key, model=scfg["model"],
-        attempt_timeout=semantic_policy.ATTEMPT_TIMEOUT_MAX_S, job_budget=scfg["job_budget_seconds"],
-        max_attempts=1)
+    if st.judge_local:
+        import semantic_local_jev
+        client = semantic_local_jev.LocalJevClient(
+            model=scfg["_judge_model"], attempt_timeout=semantic_policy.ATTEMPT_TIMEOUT_MAX_S,
+            job_budget=scfg["job_budget_seconds"], max_attempts=1)
+    else:
+        client = semantic_jev.JevClient(api_key=st.key, model=scfg["model"],
+            attempt_timeout=semantic_policy.ATTEMPT_TIMEOUT_MAX_S, job_budget=scfg["job_budget_seconds"],
+            max_attempts=1)
     if not getattr(client, "supports_attempt_hooks", False):
         _note("jev_client_hooks")
         return "deferred", None
@@ -1267,7 +1465,7 @@ def _quality_pages(st):
             return "unknown", identity
         retry = patient_context_quality_receipts._quality_retry(ledger.db, pid, identity["audit_key"], page_key, purpose=purpose)
         if retry["held"] or retry["next_try"] > patient_context_refresh_state.time.time():
-            _note("retry_wait")
+            _note("retry_held" if retry["held"] else "retry_wait")
             return "deferred", identity
         candidates = [by_id[fid] for fid in ids] if page is None else None
         sources = ({ (fact["source"], fact["source_key"]): by_source[(fact["source"], fact["source_key"])]
@@ -1301,7 +1499,7 @@ def _quality_not_evaluated(st, outcome, page_key):
         except (ValueError, patient_context_refresh_state.Deferred):
             _note("skip_unrecorded")
             return "unknown", identity
-        return "skipped", {**identity, "_keys": patient_context_refresh_state._credential_tag(st.key, st.cloud_key),
+        return "skipped", {**identity, "_keys": patient_context_refresh_state.quality_credential_tag(st.cfg),
             "_skip_reason": reason,
             **({"_candidate_ref": source_candidate_ref, "_source_chunks_sig": initial["chunks_sig"]}
                if purpose == "source" else {})}
@@ -1321,11 +1519,12 @@ def _quality_outcome(st):
     current = st.current
     if patient_context_quality_receipts._quality_failed(ledger.db, pid, identity):
         if purpose == "source":
-            if source_candidate_ref is not None:
+            if source_candidate_ref is not None or st.source_rescan_key is not None:
                 _note("candidate_failed")
                 return "held", identity
             repair_status, ref = _source_quality_repair_step(ledger, pid, cfg, st.workday_id, initial,
-                claim, current, deadline, admit, scfg["match_threshold"], cloud_mode=st.cloud_mode)
+                claim, current, deadline, admit, scfg["match_threshold"], cloud_mode=st.cloud_mode,
+                local_repair=st.local_repair, local_admit=st.local_admit)
             if repair_status in _REPAIR_STOPS:
                 _note(_REPAIR_STOPS[repair_status])
             return repair_status, ref
@@ -1343,21 +1542,23 @@ def _quality_outcome(st):
     patient_context_quality_receipts._quality_mark_pass(ledger, pid, identity, claim, st.selected, current, scfg["match_threshold"], deadline=deadline,
             descriptor=(semantic_runtime.patient_source_assessment_descriptor(st.assessment, scfg)
                         if purpose == "source" else None))
-    return "passed", {**identity, "_keys": patient_context_refresh_state._credential_tag(st.key, st.cloud_key),
+    return "passed", {**identity, "_keys": patient_context_refresh_state.quality_credential_tag(st.cfg),
             **({"_candidate_ref":source_candidate_ref,"_source_chunks_sig":initial["chunks_sig"]}
                if purpose == "source" else {})}
 
 
 def _quality_step(ledger, pid, cfg, workday_id, doc, deadline, admit, *, cloud_mode, base_doc=None, base_meta=None,
-                  source=None, source_candidate_ref=None):
+                  source=None, source_candidate_ref=None, local_repair=None, local_admit=None, source_rescan_key=None):
     """Audit one bounded page of the current candidate outside DB and run locks.
 
-    ``cloud_mode`` is the cloud mode the caller's unit runs under; a repair, which only the cloud
-    makes, is sent only while it is ``on`` and is ``cloud_off`` otherwise. The stages run in
-    order and the first that returns a result ends the step; from the claim on, the claim is
-    released however the step ends."""
+    ``cloud_mode`` is the cloud mode the caller's unit runs under; a cloud repair is sent only
+    while it is ``on``. A source repair the cloud has not begun is made by the local LLM where
+    ``local_repair`` says so (``_source_quality_repair_step``); without it, the repair is
+    ``cloud_off``. The stages run in order and the first that returns a result ends the step;
+    from the claim on, the claim is released however the step ends."""
     st = _QualityStep(ledger, pid, cfg, workday_id, doc, deadline, admit, cloud_mode=cloud_mode, base_doc=base_doc,
-                      base_meta=base_meta, source=source, source_candidate_ref=source_candidate_ref)
+                      base_meta=base_meta, source=source, source_candidate_ref=source_candidate_ref,
+                      local_repair=local_repair, local_admit=local_admit, source_rescan_key=source_rescan_key)
     for stage in (_quality_scope, _quality_skip, _quality_capture):
         stopped = stage(st)
         if stopped is not None:
@@ -1401,57 +1602,52 @@ def _ask(cfg, payload, deadline, admit, *, provider=None, evidence_out=None, loc
         if local_guard is not None:
             local_guard(prompt)
         endpoint, model = local_llm.resolve(cfg)
-        chat = (lambda prompt, **kw: local_llm.admitted_chat("mcs.extract", prompt, **kw)) \
+        chat = (lambda prompt, **kw: local_llm.admitted_chat("mcs.patient_context", prompt, **kw)) \
             if local_llm.admission_enabled() else local_llm.chat
         err: dict = {}
         # the turn wait (lane 2's request) may precede the send: the call
         # window applies from the send, and a turn won with less than a
         # call left is reported busy rather than sent to time out
         format_key = (endpoint, model)
-        cached = _FORMAT_MODES.get(format_key)
-        fmt = (cached[0] if cached is not None and
-               (cached[0] == "schema" or patient_context_refresh_state.time.monotonic() - cached[1] < _FORMAT_PROBE_RETRY_S)
-               else None)
+        fmt = local_llm.cached_format(
+            _FORMAT_MODES, endpoint, model, ("schema", "object", "plain"),
+            _FORMAT_PROBE_RETRY_S, patient_context_refresh_state.time.monotonic)
         if fmt is None and schema is not None:
             probe_err: dict = {}
             with local_llm.call_route(metric_route, inherit=True):
-                probe = (local_llm.admitted_probe_format(
-                    "mcs.extract", endpoint, model, schema, timeout=10, deadline=deadline,
-                    slot=local_llm.request_slot(), error_out=probe_err,
-                    verify=lambda text: loads_dict(text) is not None)
-                         if local_llm.admission_enabled() else
-                         local_llm.probe_format(
-                    endpoint, model, schema, timeout=10, deadline=deadline,
-                    slot=local_llm.request_slot(), error_out=probe_err,
-                    verify=lambda text: loads_dict(text) is not None))
-            if probe is None or (probe == "plain" and probe_err.get("kind") == "transport"):
+                probe = local_llm.probe_format_cached(
+                    endpoint, model, schema, memory=_FORMAT_MODES,
+                    client_route="mcs.patient_context", retry_s=_FORMAT_PROBE_RETRY_S,
+                    timeout=10, deadline=deadline, slot=local_llm.request_slot(),
+                    error_out=probe_err, verify=lambda text: loads_dict(text) is not None, clock=patient_context_refresh_state.time.monotonic)
+            if probe is None:
                 kind = probe_err.get("kind")
                 raise patient_context_refresh_state.Deferred(
                     "patient_context_turn_busy" if kind == "busy" else
                     "patient_context_endpoint_unavailable" if probe_err.get("status") == 503 else
                     "patient_context_endpoint_unsent")
             fmt = probe
-            _FORMAT_MODES[format_key] = (probe, patient_context_refresh_state.time.monotonic())
         fmt = fmt or "object"
-        while True:
-            response_format = ({"type": "json_schema",
-                                "json_schema": {"name": schema_name, "schema": schema}}
-                               if fmt == "schema" and schema is not None else
-                               {"type": "json_object"} if fmt == "object" else None)
-            with local_llm.call_route(metric_route, inherit=True):
-                response = chat(prompt,
-                                endpoint=endpoint, model=model, timeout=patient_context_refresh_state.CALL_SECONDS,
-                                max_tokens=context_plan.LOCAL_COMPLETION_TOKENS, deadline=deadline,
-                                response_format=response_format,
-                                extra_payload={"id_slot": local_llm.request_slot()},
-                                error_out=err, turn_min_s=patient_context_refresh_state.CALL_SECONDS + patient_context_refresh_state.COMMIT_MARGIN)
-            if (response_format is not None and response is not None
-                    and response.get("status") in _FORMAT_REJECT_STATUSES
-                    and fmt in _NEXT_FORMAT):
-                fmt = _NEXT_FORMAT[fmt]
-                _FORMAT_MODES[format_key] = (fmt, patient_context_refresh_state.time.monotonic())
-                continue
-            break
+
+        def _format_downgraded(next_fmt, _response, _err, _count):
+            _FORMAT_MODES[format_key] = (next_fmt, patient_context_refresh_state.time.monotonic())
+
+        def _send_kwargs(_fmt, _response_format, _sends, _downgrades):
+            return {"extra_payload": {"id_slot": local_llm.request_slot()}}
+
+        with local_llm.call_route(metric_route, inherit=True):
+            result = local_llm.formatted_chat(
+                prompt, endpoint=endpoint, model=model, fmt=fmt,
+                client_route="mcs.patient_context", schema=schema,
+                schema_name=schema_name,
+                timeout=patient_context_refresh_state.CALL_SECONDS,
+                max_tokens=context_plan.LOCAL_COMPLETION_TOKENS, deadline=deadline,
+                error_out=err,
+                turn_min_s=patient_context_refresh_state.CALL_SECONDS + patient_context_refresh_state.COMMIT_MARGIN,
+                sender=chat, prepare_send=_send_kwargs,
+                on_downgrade=_format_downgraded)
+        response = result.response
+        fmt = result.format
     if call_metrics is not None and isinstance(response, dict):
         usage = response.get("usage") if isinstance(response.get("usage"), dict) else {}
         row = {"seconds": round(max(0.0, patient_context_refresh_state.time.monotonic() - started), 3),
@@ -1478,12 +1674,15 @@ def _ask(cfg, payload, deadline, admit, *, provider=None, evidence_out=None, loc
     if (evidence_out is not None and isinstance(response, dict) and response.get("status") == 200
             and isinstance(response.get("text"), str)):
         evidence_out.append((prompt, response["text"]))
-    if response and response.get("status") == 200 and response.get("finish_reason") == "length":
+    acceptance = local_llm.acceptance_error(response)
+    if acceptance == "length_stop":
         raise ValueError("patient_context_length_stop")
-    if not response or response.get("finish_reason") != "stop" or response.get("status") != 200:
+    if acceptance is not None and acceptance != "empty":
         raise ValueError("patient_context_incomplete_response")
     answer = loads_dict(response.get("text"))
     if answer is None:
+        # An empty completion reached the structured-output reader before
+        # this consolidation too; keep its domain failure code unchanged.
         raise ValueError("patient_context_invalid_response")
     return answer
 

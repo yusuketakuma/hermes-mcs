@@ -1,4 +1,4 @@
-"""Validate durable Jev usage receipts and patient-quality answer evidence."""
+"""Validate durable judgment usage receipts and patient-quality answer evidence."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -12,7 +12,7 @@ MAX_SQL_INTEGER = 2**63 - 1
 
 @dataclass(frozen=True)
 class JevReservation:
-    """The accounting day and artifact of one committed Jev reservation."""
+    """The accounting day and artifact of one committed judgment reservation."""
     artifact_id: int
     jst_day: int
 
@@ -97,7 +97,11 @@ def _quality_request(identity, body, *, purpose="summary"):
         from semantic_audit import patient_source_question_keys
         # Question keys are planned under the code default's name; the assessment
         # policy binds the resolved model, so any model the resolver selects may send.
-        if not isinstance(body, dict) or semantic_jev.resolve_model(body.get("model")) != body.get("model"):
+        import semantic_local_jev
+        model = body.get("model") if isinstance(body, dict) else None
+        if not isinstance(body, dict) or not (
+                semantic_jev.resolve_model(model) == model
+                or semantic_local_jev.is_local_model_name(model)):
             raise ValueError("patient_source_request_invalid")
         computed = patient_source_question_keys({**body, "model": semantic_jev.JEV_MODEL},
                                                 source_input_key=keys["source_input_key"],
@@ -114,7 +118,17 @@ def _quality_request(identity, body, *, purpose="summary"):
 
 
 def _quality_bound(meta):
-    if (not isinstance(meta, dict) or meta.get("operation") not in {v[0] for v in _QUALITY_PURPOSES.values()}
+    if not isinstance(meta, dict):
+        return None
+    provider = meta.get("judge_provider")
+    if provider is None:
+        if "judge_model" in meta or "judge_prompt" in meta:
+            return None
+    elif (provider != "local"
+          or not isinstance(meta.get("judge_model"), str) or not meta["judge_model"].strip()
+          or not isinstance(meta.get("judge_prompt"), str) or not meta["judge_prompt"].strip()):
+        return None
+    if (meta.get("operation") not in {v[0] for v in _QUALITY_PURPOSES.values()}
             or type(meta.get("jev_requests")) is not int or meta["jev_requests"] != 1
             or meta.get("reserved") is not True or not valid_hash(meta.get("request_fp"))
             or not isinstance(meta.get("reservation_id"), str) or len(meta["reservation_id"]) != 32
@@ -767,6 +781,10 @@ def patient_source_assessment_descriptor(assessment, policy):
     # so descriptors without it stay byte-compatible with existing passes
     if isinstance(extra, list) and extra:
         described['extra_propositions'] = list(extra)
+    if policy.get('judge') == 'local':
+        import semantic_local_jev
+        described.update(judge='local', judge_model=policy.get('_judge_model'),
+                         judge_prompt=semantic_local_jev.PROMPT_VERSION)
     return {'v': 1, 'assessment': dict(assessment), 'policy': described}
 
 
@@ -784,9 +802,17 @@ def patient_source_pass_content(db, pid, identity, descriptor):
             or set(descriptor) != {'v', 'assessment', 'policy'} or type(descriptor['v']) is not int
             or descriptor['v'] != 1 or not isinstance(descriptor['policy'], dict)
             or not set(_SOURCE_PASS_POLICY_KEYS) <= set(descriptor['policy'])
-            or not set(descriptor['policy']) <= set(_SOURCE_PASS_POLICY_KEYS) | {'extra_propositions'}):
+            or not set(descriptor['policy']) <= set(_SOURCE_PASS_POLICY_KEYS)
+            | {'extra_propositions', 'judge', 'judge_model', 'judge_prompt'}):
         raise ValueError('patient_source_descriptor_invalid')
     policy = descriptor['policy']
+    judge_keys = {'judge', 'judge_model', 'judge_prompt'}
+    if policy.get('judge') == 'local':
+        if (not isinstance(policy.get('judge_model'), str) or not policy['judge_model'].strip()
+                or not isinstance(policy.get('judge_prompt'), str) or not policy['judge_prompt'].strip()):
+            raise ValueError('patient_source_descriptor_invalid')
+    elif set(policy) & judge_keys:
+        raise ValueError('patient_source_descriptor_invalid')
     extra = policy.get('extra_propositions')
     if 'extra_propositions' in policy:
         import semantic_jev
@@ -809,7 +835,7 @@ def patient_source_pass_content(db, pid, identity, descriptor):
             or policy['fact_source'] != 'legacy' and not valid_hash(policy['candidate_fingerprint'])):
         raise ValueError('patient_source_descriptor_invalid')
     assessment = descriptor['assessment']
-    code = patient_context_quality_identity.patient_quality_assessment_code()
+    code = patient_context_quality_identity.patient_quality_assessment_code(policy)
     if (assessment != keys['assessment'] or not isinstance(assessment, dict)
             or set(assessment) != {'code', 'policy'} or assessment['code'] != code
             or assessment['policy'] != semantic_policy.policy_fingerprint(policy)):

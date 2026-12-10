@@ -3,7 +3,7 @@
 FOLLOWUP_KINDS = {
     "urgent": "緊急",
     "request": "依頼",
-    "unanswered": "返信の記録なし",
+    "unanswered": "返信記録なし",
     "silence": "沈黙",
     "unusual": "いつもと違う",
     "handoff": "伝達の確認",

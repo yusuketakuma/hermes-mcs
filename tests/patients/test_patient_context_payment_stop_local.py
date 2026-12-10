@@ -70,6 +70,7 @@ def test_payment_stopped_unit_is_answered_locally(runtime, real_cloud, monkeypat
 def _human_resume(ledger, monkeypatch, tmp_path):
     """``mcs cloud-llm resume`` confirmed by a person: the receipted control command."""
     monkeypatch.setattr(cloud_policy, 'selected_key', lambda *args, **kwargs: 'synthetic')
+    monkeypatch.setattr(cloud_policy, 'provider_key', lambda *args, **kwargs: 'synthetic')
     monkeypatch.setattr(mcs_util, 'HOME', str(tmp_path))
     (tmp_path / 'config.json').write_text(json.dumps({
         'mcs_login_id': 'synthetic', 'notify_target': 'synthetic',

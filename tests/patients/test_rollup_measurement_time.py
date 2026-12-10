@@ -1067,7 +1067,7 @@ def test_patient_summary_model_provenance_boundary(store, cfg):
     before = store.db.execute('SELECT body_text FROM messages WHERE message_id=1').fetchone()[0]
     _, text = notify_patient_summary.patient_summary_text(store.db, 1, cfg=cfg)
     if cfg is None:
-        assert '■ 薬・バイタル・予定: 集約の現行性を確認できません' in text
+        assert '■ 薬・バイタル・予定: 集約現行性 不明' in text
         assert '36.4' not in text and '37.2' not in text
     else:
         # owner decision 2026-11-17: a stored extraction keeps the model it

@@ -1,14 +1,22 @@
 """Synthetic runner checks: a reextract request its own paid history ended goes local, recorded."""
+from contextlib import nullcontext
 import json
 
 import pytest
 
 import cloud_client
 import cloud_inference
+import cloud_policy
 import extract_llm as worker
+import extract_llm_provider
 import extract_llm_runner
+from anthropic_client import AnthropicClient
 from extract_testkit import _ledger, _message
+from test_anthropic_runtime import _use_real_cloud_accounting, old, routed as routed
+from test_cloud_response_recovery import legacy_cloud_routes
 from test_extract_provider_provenance import _local
+
+__all__ = ['routed']
 
 
 def _routed(monkeypatch):
@@ -115,3 +123,60 @@ def test_cloud_only_pass_never_replaces(tmp_path, monkeypatch):
         assert superseded == []
     finally:
         ledger.close()
+
+
+def test_missing_key_replaces_settled_reextract_request_and_finishes_locally(routed, monkeypatch):
+    """LP4 end-to-end extraction check: the old waiting case becomes a recorded local replacement."""
+    ledger, cfg, _fixture_calls, _fixture_reserved, _fixture_results = routed
+    old(ledger)
+    _use_real_cloud_accounting(monkeypatch)
+    monkeypatch.setattr(worker.cloud_backlog, 'owner_alive', lambda: True)
+    monkeypatch.setattr(worker.cloud_backlog, 'request_slot', lambda *args: nullcontext(True))
+    sent = []
+
+    def wire(self, method, body, timeout, **kwargs):
+        sent.append(body)
+        return 200, {}, json.dumps({'model': worker.anthropic_client.MODEL,
+            'stop_reason': 'end_turn',
+            'content': [{'type': 'text', 'text': '{"symptoms": [], "summary": "合成の要約"}'}],
+            'usage': {'input_tokens': 10, 'output_tokens': 2}}).encode()
+
+    monkeypatch.setattr(AnthropicClient, 'request', wire)
+    monkeypatch.setattr(cloud_inference, 'load_config', lambda: {} if sent else cfg)
+    persist = extract_llm_runner._persist_chunks
+    monkeypatch.setattr(extract_llm_runner, '_persist_chunks', lambda *args, **kwargs: False)
+    with legacy_cloud_routes():
+        first = worker.run_pending(ledger, limit=1, workers=1, budget_s=180)
+    monkeypatch.setattr(extract_llm_runner, '_persist_chunks', persist)
+    assert first['done'] == 0 and len(sent) == 1
+    assert len(ledger.artifacts('cloud_usage_reserve')) == 1
+    assert len(ledger.artifacts('cloud_usage_result')) == 1
+
+    monkeypatch.setattr(cloud_inference, 'load_config', lambda: cfg)
+    monkeypatch.setattr(cloud_policy, 'api_key', lambda *args: None)
+    monkeypatch.setattr(cloud_policy, 'provider_key', lambda *args: None)
+    monkeypatch.setattr(cloud_policy, 'private_env_problem', lambda *args: 'key_missing')
+    prompts = []
+
+    def local_chat(prompt, **_kwargs):
+        prompts.append(prompt)
+        return {'status': 200, 'finish_reason': 'stop',
+                'text': json.dumps({'symptoms': [], 'summary': '合成の要約'}, ensure_ascii=False)}
+
+    monkeypatch.setattr(worker, '_probe_format', lambda **kwargs: 'plain')
+    monkeypatch.setattr(extract_llm_provider, '_probe_format', worker._probe_format)
+    monkeypatch.setattr(extract_llm_runner, '_probe_format', worker._probe_format)
+    monkeypatch.setattr(worker, '_llm_up', lambda **kwargs: True)
+    monkeypatch.setattr(extract_llm_runner, '_llm_up', worker._llm_up)
+    monkeypatch.setattr(worker.local_llm, 'chat', local_chat)
+    monkeypatch.setattr(worker.local_llm, 'admitted_chat',
+                        lambda _client, prompt, **kwargs: local_chat(prompt, **kwargs))
+    with ledger.db:
+        ledger.db.execute("UPDATE fetch_jobs SET next_try=0 WHERE kind='extract_claim'")
+    second = worker.run_pending(ledger, limit=1, workers=1, budget_s=180)
+    assert second['done'] == 1 and prompts and len(sent) == 1
+    disposition, = ledger.artifacts('cloud_usage_disposition')
+    meta = json.loads(disposition['meta'])
+    assert (meta['disposition'], meta['supersede_reason']) == ('superseded_local', 'cloud_lost')
+    proof = json.loads(ledger.artifacts(worker.KIND, message_id=1)[-1]['meta'])['provider_provenance']
+    assert proof['providers'] == ['local'] and proof['complete'] is True

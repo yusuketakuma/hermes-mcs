@@ -15,7 +15,7 @@ from test_shortcut_debt_request_replies import seed_loop_replies
 
 __all__ = ["ctx"]
 
-UNKNOWN = "返信の記録を確認できない（評価未取得）"
+UNKNOWN = "返信不明（評価未取得）"
 
 
 def _thread_reply(ctx, mid, parent, extraction):

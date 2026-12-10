@@ -410,35 +410,46 @@ def job_deadline(scfg: dict, tick_deadline: float) -> float:
     return min(float(tick_deadline), time.monotonic() + max(0.0, seconds))
 
 
-def accepts_timeout(fn) -> bool:
-    """Whether an injected callable takes a ``timeout`` kwarg — inspect
-    the signature rather than catch a TypeError that could hide a real
-    model failure."""
+def accepts_keyword(fn, name: str) -> bool:
+    """Whether an injected callable takes one keyword — inspect the signature
+    rather than catch a TypeError that could hide a real model failure."""
     try:
         params = inspect.signature(fn).parameters.values()
     except (TypeError, ValueError):
         return False
-    return any(p.name == "timeout"
+    return any(p.name == name
                and p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD,
                                inspect.Parameter.KEYWORD_ONLY)
                or p.kind is inspect.Parameter.VAR_KEYWORD
                for p in params)
 
 
+def accepts_timeout(fn) -> bool:
+    """Whether an injected callable takes a ``timeout`` kwarg."""
+    return accepts_keyword(fn, "timeout")
+
+
 def llm_call(fn, prompt: str, deadline: float,
-             timeout_cap: float | None = None):
+             timeout_cap: float | None = None, **kwargs):
     """Call an injected local model while propagating remaining timeout.
 
     Existing test doubles commonly accept only ``prompt``.  We inspect the
-    callable before adding the keyword, so compatibility does not require a
-    TypeError catch that could hide a model failure.
+    callable before adding keywords, so compatibility does not require a
+    TypeError catch that could hide a model failure. A caller-supplied
+    ``timeout`` is another cap, never permission to overrun ``deadline``.
     """
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise RuntimeBudget("llm")
+    requested = kwargs.pop("timeout", None)
+    if requested is not None:
+        timeout_cap = float(requested) if timeout_cap is None else min(float(requested), timeout_cap)
     timeout = remaining if timeout_cap is None else min(remaining, timeout_cap)
-    return (fn(prompt, timeout=timeout) if accepts_timeout(fn)
-            else fn(prompt))
+    call_kwargs = {"timeout": timeout} if accepts_timeout(fn) else {}
+    for key, value in kwargs.items():
+        if accepts_keyword(fn, key):
+            call_kwargs[key] = value
+    return fn(prompt, **call_kwargs)
 
 
 # Budget a follow-up local-model call must see before it is dispatched.
@@ -458,13 +469,13 @@ class _GuardedLLM:
                          else max(0.0, float(call_reserve)))
         self._calls = 0
 
-    def __call__(self, prompt):
+    def __call__(self, prompt, **kwargs):
         self._guard("llm_attempt")
         if self._calls and self._deadline - time.monotonic() \
                 < self._reserve:
             raise RuntimeBudgetShort("llm_next_call")
         value = llm_call(self._fn, prompt, self._deadline,
-                         timeout_cap=self._timeout_cap)
+                         timeout_cap=self._timeout_cap, **kwargs)
         self._calls += 1
         self._guard("llm_result")
         return value
@@ -605,8 +616,9 @@ def manual_usage_reserver(ledger, *, operation: str, daily_request_budget=None, 
 
 
 def patient_summary_usage_reserver(ledger, *, project_id, guard, daily_request_budget, identity, purpose="summary"):
-    """Reserve one patient-summary Jev request under the shared daily budget."""
+    """Reserve one patient-summary judgment request; only external Jev uses the shared budget."""
     from semantic_jev import JevError, model_in_use
+    import semantic_local_jev
     from semantic_policy import patient_context_jev_cap
     if (type(project_id) is not int or project_id <= 0 or not callable(guard)
             or type(daily_request_budget) is not int or daily_request_budget < 0):
@@ -619,7 +631,8 @@ def patient_summary_usage_reserver(ledger, *, project_id, guard, daily_request_b
         if ledger.db.in_transaction:
             raise RuntimeError("patient_summary_transaction_active")
         if (not isinstance(body, dict) or type(timeout) not in (int, float)
-                or not math.isfinite(timeout) or timeout <= 0):
+                or not math.isfinite(timeout) or timeout <= 0
+                or not semantic_local_jev.valid_request_body(body)):
             raise ValueError("patient_summary_reservation_invalid")
         request = _quality_request(identity, body, purpose=purpose)
         from semantic_store import _jst_day_start
@@ -641,7 +654,8 @@ def patient_summary_usage_reserver(ledger, *, project_id, guard, daily_request_b
             if evidence is not None and evidence["answers"]:
                 raise JevError("contract_error", "patient_source_question_answered")
             day = int(_jst_day_start(time.time()))
-            _daily_cap_check(ledger, limit, retryable=True)
+            if not semantic_local_jev.is_local_model_name(body.get("model")):
+                _daily_cap_check(ledger, limit, retryable=True)
             if int(_jst_day_start(time.time())) != day:
                 raise JevError("budget_exceeded", "reservation_day_changed", retryable=True)
         def write():
@@ -649,7 +663,8 @@ def patient_summary_usage_reserver(ledger, *, project_id, guard, daily_request_b
                 model=model_in_use(body), meta={"jev_requests": 1, "reserved": True,
                     "operation": operation, "request_fp": payload_hash(body),
                     "timeout_seconds": float(timeout), "reservation_id": uuid.uuid4().hex,
-                    "quality_request": request})
+                    "quality_request": request,
+                    **semantic_local_jev.request_provenance(body)})
             _check_reservation_day(ledger, artifact_id, day)
             guard("jev_reserved")
             return JevReservation(artifact_id, day)
@@ -818,7 +833,7 @@ class JevEvaluation:
 
         def windowed(stage):
             guard(stage)
-            if stage != "jev_attempt":
+            if stage != "jev_attempt" or getattr(client, "uses_jev_window", True) is not True:
                 return
             if reserve is None:
                 _jev_window_check(config_path=config_path)

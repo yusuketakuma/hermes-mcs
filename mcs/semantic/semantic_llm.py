@@ -137,10 +137,18 @@ _FACT_V2_REPAIR_SUFFIX = _FACT_V2_REPAIR_SUFFIX_GENERATION1
 
 
 
+_CONCISE_STYLE_RULES = """文体:
+- claim text は体言止めか短い常体にする。です・ます調、前置き、言い換え、繰り返しを書かない
+- 1文に1つの事柄。全角40字前後を目安に、誰・何・いつ・数値・次にすることが分かる短さにする
+- 数値・薬剤名・日付・単位、否定・取消・予定・伝聞・本人以外の区別は必ず残す
+- 「記録なし」と「対応なし」を混同しない。未取得・取得失敗は明示する
+"""
+
 _SUMMARY_PROMPT = """あなたは在宅医療チャット記録の要約器です。対象投稿と同一スレッド文脈、
 検証済み事実候補から、全セクション共通のclaim構造を持つJSONのみ出力してください。
 
 ルール:
+""" + _CONCISE_STYLE_RULES + """
 - 各claimは {"section","text","claim_kind","fact_refs","status","polarity"}
 - 一つのclaimは一つの対象・事象・時点。複数薬剤や複数時点は別claimに分割する
 - section: medication|status|pharmacy|followup|progress|flow|other
@@ -232,8 +240,12 @@ def _verdicts_brief(verdicts: dict) -> str:
 # CJK-dense text can approach 1 token/char, so 12000 chars keeps the
 # prompt under the slot window with headroom for the output budget.
 PROMPT_CHAR_LIMIT = 12000
-OVERSIZE_LIMITATION = "対象投稿または文脈が大きすぎるため要約を生成できませんでした"
-OUTPUT_OVERLONG_LIMITATION = "要約の出力が長すぎるため要約を生成できませんでした"
+OVERSIZE_LIMITATION = "入力過大のため要約なし"
+OUTPUT_OVERLONG_LIMITATION = "出力過長のため要約なし"
+
+
+def attachment_limitation(count: int) -> str:
+    return f"添付{count}件・内容未解析。"
 
 
 def _oversize_stub(bundle: dict, target_id: int) -> dict:
@@ -386,7 +398,7 @@ def summarize(llm_fn, bundle: dict, target_id: int, facts: list,
     code_limitations = []
     attachment_count = sum(len(m.get("attachments", [])) for m in bundle["members"])
     if attachment_count:
-        disclosure = f"対象投稿・文脈に添付{attachment_count}件があります。添付内容は解析していません。"
+        disclosure = attachment_limitation(attachment_count)
         limitations.append(disclosure)
         code_limitations.append(disclosure)
     return result({"summary_id": f"sum_{bundle['bundle_id']}",

@@ -42,6 +42,16 @@ def test_recommended_values_that_follow_the_release_match_the_runtime_defaults()
         "periodic_summary.enabled": False,
         "urgency_escalation.mode": "off",
     }
+    import notify_digest
+    import summary_schedule
+    digest = notify_digest.settings({"daily_digest": {"enabled": True}})
+    summary = summary_schedule.settings({"periodic_summary": {"enabled": True}})
+    runtime.update({
+        "daily_digest.compact_with_periodic": digest["compact_with_periodic"],
+        "daily_digest.skip_when_quiet": digest["skip_when_quiet"],
+        "periodic_summary.morning_brief": summary["morning_brief"],
+        "periodic_summary.morning_brief_suppress_digest": summary["morning_brief_suppress_digest"],
+    })
     assert set(runtime) == setup_wizard.FOLLOWS_RELEASE_DEFAULT
     for key, value in runtime.items():
         assert defaults[key] == value, key
@@ -62,7 +72,8 @@ def _run(monkeypatch, cfg, answers):
 
 def test_detailed_course_explains_each_feature_by_section_and_keeps_release_defaults(monkeypatch, capsys):
     cfg = {"runtime_mode": "standalone", "mcs_login_id": "synthetic", "notify_target": "local",
-           "semantic": {"mode": "off"}}
+           "semantic": {"mode": "off"}, "daily_digest": {"enabled": True},
+           "periodic_summary": {"enabled": True}}
     asked = _run(monkeypatch, cfg, {"setup_detail": "2", "drug_info_watch": "2", "update.mode": "2"})
     out = capsys.readouterr().out
     for title in ("添付資料と患者のまとめ", "更新と保守"):
@@ -72,7 +83,9 @@ def test_detailed_course_explains_each_feature_by_section_and_keeps_release_defa
     # Card-only features stay hidden while notifications are text only.
     assert "stamps.enabled" not in asked and "signals.notify" not in asked
     assert cfg["drug_info_watch"] is False and cfg["update"] == {"mode": "notify"}
-    for key in ("extract.patient_context.enabled", "auto_recovery.enabled", "attachment_ocr.enabled"):
+    for key in ("extract.patient_context.enabled", "auto_recovery.enabled", "attachment_ocr.enabled",
+                "periodic_summary.morning_brief", "periodic_summary.morning_brief_suppress_digest",
+                "daily_digest.compact_with_periodic", "daily_digest.skip_when_quiet"):
         assert key in asked and not setup_wizard.has_key(cfg, key)
     assert not validate_config(cfg)[0]
 
@@ -256,3 +269,19 @@ def test_summary_names_the_missing_operator_when_the_account_is_set():
     cfg["stamps"]["operators"].append("slack:T1:U1")
     line = next(line for line in setup_wizard.feature_summary(cfg) if "MCSへのスタンプ送信" in line)
     assert "MCSへのスタンプ送信: オン（推奨: オン）" in line
+
+
+def test_summary_morning_delivery_toggles_are_shown_with_their_defaults():
+    cfg = {"daily_digest": {"enabled": True}, "periodic_summary": {"enabled": True}}
+    lines = "\n".join(setup_wizard.feature_summary(cfg))
+    assert "朝のまとめ配信への同梱: オン（推奨: オン）" in lines
+    assert "単独の朝のまとめ通知を控える: オン（推奨: オン）" in lines
+    assert "朝のまとめの重複整理: オン（推奨: オン）" in lines
+    assert "静かな朝は送信を省略: オン（推奨: オン）" in lines
+
+
+def test_digest_suppression_cannot_be_on_when_the_morning_brief_is_off():
+    cfg = {"periodic_summary": {"morning_brief": False}}
+    problem = setup_wizard.item_problem(cfg, "periodic_summary.morning_brief_suppress_digest", True)
+    assert problem and "morning_brief が false" in problem
+    assert setup_wizard.item_problem(cfg, "periodic_summary.morning_brief_suppress_digest", False) is None

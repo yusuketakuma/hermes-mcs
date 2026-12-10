@@ -105,22 +105,23 @@ def test_source_normal_fail_repairs_all_units_preserving_original_chunks_and_sup
     assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
 
 
-@pytest.mark.parametrize('case,role,reason', [
-    ('takeover', 'local_takeover', context_refresh.CHILD_WAIT_REASON),
+@pytest.mark.parametrize('case,role', [
+    ('takeover', 'local_takeover'),
     # The patient left the cloud scope: a local lane serves it and no child would repair it.
-    ('left_scope', 'local', 'source_quality_deferred'),
-    ('left_scope', 'local_takeover', 'source_quality_deferred'),
+    ('left_scope', 'local'),
+    ('left_scope', 'local_takeover'),
     # The lane serves the patient outside the cloud scope, and the patient joins it while the
     # unit runs: only a read inside the repair would see the cloud on.
-    ('joins_scope', 'local', 'source_quality_deferred'),
+    ('joins_scope', 'local'),
 ])
-def test_a_local_lane_never_sends_a_source_quality_repair(runtime, source_repair, monkeypatch, case, role, reason):
+def test_a_local_lane_never_sends_a_source_quality_repair(runtime, source_repair, monkeypatch, case, role):
     """Reproduction: a takeover lane audited the child's cloud scan, the audit failed and the
-    repair went to the cloud from the lane. A local lane neither sends nor reserves a repair and
-    keeps the source's quality state as with the cloud off; only where the takeover turned the
-    cloud off does the pass report a wait for a child."""
+    repair went to the cloud from the lane. A local lane neither sends nor reserves a repair.
+    A repair the cloud has not begun is made by the local model there (#851 LP2): its header is
+    local, the child that comes back sends nothing for it, and the candidate is adopted after
+    Jev's re-check."""
     import sys
-    led, clock, _ = runtime
+    led, clock, local_calls = runtime
     for _ in range(20):
         result = step(runtime)
         if led.artifacts('patient_context_source_quality_fail_v1', project_id=1):
@@ -137,22 +138,41 @@ def test_a_local_lane_never_sends_a_source_quality_repair(runtime, source_repair
         monkeypatch.setattr(worker, '_cloud_mode', lambda *args: real(*args) if sys._getframe(1).f_globals[
             '__name__'] == 'patient_context_quality_controller' else 'off')
         follow_cloud_mode(monkeypatch, worker)
+    # The patient is outside the scope; the takeover names its own reason.
+    monkeypatch.setattr(worker, 'cloud_off_reason', lambda *args: 'scope')
+
+    def chat(_owner, text, **_kwargs):
+        # The local model finds both facts, in the paid oracle's item shape.
+        assert not led.db.in_transaction
+        payload = json.loads(text)
+        local_calls.append(payload)
+        if 'reports' in payload:
+            answer = {'fact_ids': [report['id'] for report in payload['reports'][:12]]}
+        else:
+            answer = {'patient_context': [{'category': 'living', 'subject': 'patient', 'text': value,
+                                           'evidence': value, 'details': []}
+                                          for value in (_REPAIR_HOME, _REPAIR_BED) if value in payload['source']]}
+        return {'status': 200, 'finish_reason': 'stop', 'text': json.dumps(answer, ensure_ascii=False)}
+    monkeypatch.setattr(context_refresh.local_llm, 'admitted_chat', chat)
     outcomes = []
     for _ in range(4):
         clock.mono += context_refresh.CHILD_WAIT_S
         clock.wall += 61   # past the deferred source's retry
         outcomes.append(step(runtime, role=role))
     assert len(source_repair['sent']) == sent and len(led.artifacts('cloud_usage_reserve')) == reserved, outcomes
-    assert outcomes[0]['reason'] == reason, outcomes
-    # The deferral is recorded on the source like a plain local deferral, so a restarted lane
-    # or the other lane does not take it up again at once.
-    scan = json.loads(led.artifacts(patient_context_refresh_state.SCAN, project_id=1)[-1]['content'])
-    assert scan['quality_state'] == 'deferred' and scan['next_try'] > clock.wall - 61 and not scan['audited'], scan
+    header, = led.artifacts(patient_context_refresh_state.SOURCE_REPAIR, project_id=1)
+    assert json.loads(header['meta'])['repair_backend'] == 'local', outcomes
+    assert any('source_quality_findings' in payload for payload in local_calls), outcomes
     monkeypatch.setattr(worker, '_cloud_mode', real)
-    # A child pass, once the deferred unit's retry is due, repairs the source in the cloud.
+    # A child pass, once it is back, finishes the local repair and sends nothing for it.
     clock.wall += 3600
     drain(runtime)
-    assert len(source_repair['sent']) == sent + 2
+    assert len(source_repair['sent']) == sent and len(led.artifacts('cloud_usage_reserve')) == reserved
+    snapshot = patient_context_refresh_sources._snapshot(led.db, 1, CFG)
+    scan = patient_context_refresh_sources._current_scans(led.db, 1, snapshot['sources'], snapshot['route'], cfg=CFG)[1]
+    assert scan['accepted_candidate_ref'] and scan['audited']
+    facts = patient_context_refresh_sources._scan_facts(led.db, 1, snapshot['sources'][0], snapshot['route'], scan)
+    assert {fact['text'] for fact in facts} == {_REPAIR_HOME, _REPAIR_BED}
     assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
 
 

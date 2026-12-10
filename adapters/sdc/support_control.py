@@ -5,8 +5,9 @@ import base64
 import binascii
 import re
 
-from .support_contract import (CAPABILITY_REVISION, DIAGNOSTIC_IDS, MAX_SAFE_INTEGER,
-                               canonical, parse_canonical, validate_approval)
+from .contract_primitives import exact_fields, integer as _integer
+from .contract_primitives import check
+from .support_contract import (CAPABILITY_REVISION, DIAGNOSTIC_IDS, canonical, parse_canonical, validate_approval)
 
 POLL = '/v2/support/requests/poll'
 ADMIT = '/v2/support/operations/admit'
@@ -37,12 +38,7 @@ _VERSION = r'(?:[0-9]{1,8}!)?[0-9]{1,8}(?:\.[0-9]{1,8}){0,7}(?:(?:a|b|rc)[0-9]{1
 
 
 def _check(ok):
-    if not ok:
-        raise ValueError('SDC_SUPPORT_CONTROL_INVALID')
-
-
-def _integer(value, minimum=0, maximum=MAX_SAFE_INTEGER):
-    return type(value) is int and minimum <= value <= maximum
+    check(ok, ValueError, 'SDC_SUPPORT_CONTROL_INVALID')
 
 
 def _matches(value, pattern):
@@ -50,7 +46,7 @@ def _matches(value, pattern):
 
 
 def _fields(value, names):
-    _check(type(value) is dict and set(value) == set(names))
+    _check(exact_fields(value, names))
 
 
 def _input(value):

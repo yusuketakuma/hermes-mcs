@@ -1,10 +1,11 @@
 """親案件に束縛した一件の再起動準備・実owner観測・固定要求を保存する。"""
 from contextlib import contextmanager
-import hashlib
 import json
 import secrets
 import uuid
 
+from .contract_primitives import check, sha256_canonical, copy_json as _copy
+from .state_io import read_root_state, write_root_state
 from . import restart_contract as contract
 from . import restart_control as control
 from . import restart_state as change
@@ -28,16 +29,11 @@ class RestartPlanningError(ValueError):
 
 
 def _check(ok, code='INVALID'):
-    if not ok:
-        raise RestartPlanningError(code)
-
-
-def _copy(value):
-    return json.loads(json.dumps(value, ensure_ascii=True, separators=(',', ':'), allow_nan=False))
+    check(ok, RestartPlanningError, code)
 
 
 def _hash(value):
-    return hashlib.sha256(canonical(value, max_bytes=16384).encode('ascii')).hexdigest()
+    return sha256_canonical(value, 16384, canonical)
 
 
 def _wire(path, body, now_ms):
@@ -180,17 +176,7 @@ def _validated(state):
 
 
 def _read(store):
-    try:
-        root = store.root_fingerprint()
-        state = store.read(NAME)
-        _check(state is not None, 'MISSING')
-        state = _validated(state)
-        _check(state['root_fingerprint'] == root, 'CONFLICT')
-        return state
-    except (RestartPlanningError, TimeoutError):
-        raise
-    except (OSError, ValueError, TypeError):
-        raise RestartPlanningError() from None
+    return read_root_state(store, NAME, _validated, RestartPlanningError, pass_timeout=True)
 
 
 def _certain(store):
@@ -200,16 +186,7 @@ def _certain(store):
 
 def _write(store, state):
     _certain(store)
-    state = _validated(state)
-    try:
-        _check(store.root_fingerprint() == state['root_fingerprint'], 'CONFLICT')
-        store.write(NAME, state)
-        _check(store.root_fingerprint() == state['root_fingerprint'], 'CONFLICT')
-    except BaseException as error:
-        store._restart_planning_uncertain = True
-        if isinstance(error, TimeoutError) or not isinstance(error, Exception):
-            raise
-        raise RestartPlanningError('UNCERTAIN') from None
+    write_root_state(store, NAME, state, _validated, RestartPlanningError, '_restart_planning_uncertain')
 
 
 @contextmanager

@@ -75,8 +75,11 @@ def _prune_semantic_usage(con, cutoff):
 
 
 def _source_repair_cloud_pins(con, rows):
-    """Pin only this deletion batch's source-repair receipts and ambiguous patient scopes."""
+    """Pin only this deletion batch's source-repair receipts and ambiguous patient scopes.
+
+    A local repair's rows (``repair_backend``) cite no receipt, so they neither pin nor hold one."""
     from mcs_util import strict_json, valid_hash
+    import patient_context_artifacts
 
     header_kind = 'patient_context_source_quality_repair_v1'
     slot_kind = 'patient_context_source_quality_repair_candidate_v1'
@@ -98,7 +101,9 @@ def _source_repair_cloud_pins(con, rows):
                    "(typeof(project_id)!='integer' OR project_id<=0) LIMIT 1", (header_kind, slot_kind)).fetchone():
         raise MaintenanceError('source_repair_retention_scope_invalid')
     old = [(row, parsed(row[3])) for row in rows if row[1] in receipt_kinds]
-    has_repair = con.execute('SELECT 1 FROM artifacts WHERE kind IN (?,?) LIMIT 1', (header_kind, slot_kind)).fetchone() is not None
+    has_repair = con.execute("SELECT 1 FROM artifacts WHERE kind IN (?,?) AND (CASE WHEN json_valid(meta) "
+                             "THEN json_extract(meta,'$.repair_backend') END IS NOT ?) LIMIT 1",
+                             (header_kind, slot_kind, patient_context_artifacts.LOCAL_REPAIR)).fetchone() is not None
     unattributed_ids = {row[0] for row, meta in old if meta is None} if has_repair else set()
     if (any(not (type(row[2]) is int and row[2] > 0)
             and not (meta is not None and type(meta.get('project_id')) is int and meta['project_id'] > 0)
@@ -141,8 +146,13 @@ def _source_repair_cloud_pins(con, rows):
     query = ("SELECT a.kind,a.project_id,CASE WHEN typeof(a.meta)='text' AND length(a.meta)<=32768 THEN a.meta END "
              'FROM json_each(?) p CROSS JOIN artifacts a WHERE a.project_id=p.value AND a.kind IN (?,?)')
     for kind, pid, raw in con.execute(query, (json.dumps(sorted(projects)), header_kind, slot_kind)):
-        source_projects.add(pid)
         meta = parsed(raw)
+        try:
+            if patient_context_artifacts.repair_backend(meta) == patient_context_artifacts.LOCAL_REPAIR:
+                continue
+        except ValueError:
+            meta = None   # a damaged mark holds the patient's receipts below
+        source_projects.add(pid)
         if (meta is None or not valid_hash(meta.get('repair_input_key'))
                 or 'project_id' in meta and (type(meta['project_id']) is not int or meta['project_id'] != pid)):
             held.add(pid)
@@ -278,7 +288,9 @@ def _context_scan_cloud_pins(con, rows):
     summary_kind = 'patient_context_v1'
     repair_kind = 'patient_context_summary_quality_repair_v1'
     candidate_kind = 'patient_context_summary_quality_repair_candidate_v1'
-    citing_kinds = ('patient_context_scan_chunk_v1', 'patient_context_scan_v1', summary_kind, repair_kind, candidate_kind)
+    citing_kinds = ('patient_context_scan_chunk_v1', 'patient_context_scan_v1',
+                    'patient_context_scan_rescan_chunk_v1', 'patient_context_scan_rescan_v1',
+                    summary_kind, repair_kind, candidate_kind)
     batch = [(row, parsed(row[3])) for row in rows if row[1] in receipt_kinds]
     if not batch:
         return set(), set()

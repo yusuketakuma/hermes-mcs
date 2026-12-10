@@ -294,3 +294,19 @@ def test_system_route_requires_resolved_channel_ids_in_sender_and_recovery(monke
     monkeypatch.setattr(recovery.mcs_recovery_core, '_runtime_config', lambda: cfg)
     monkeypatch.setattr(recovery.subprocess, 'Popen', lambda *a, **kw: pytest.fail('must not send'))
     recovery._notify('synthetic')
+
+
+@pytest.mark.parametrize(('summary_target', 'summary_enabled', 'expected'), [
+    ('slack:C87654321', True, None),
+    ('slack:C87654321', False, 'discord:42'),
+    (None, True, 'discord:42'),
+    ('discord:99', True, 'discord:42'),
+])
+def test_summary_channel_counts_patient_side_in_recovery_separation(
+        monkeypatch, summary_target, summary_enabled, expected):
+    cfg = {'runtime_mode': 'standalone', 'notify_target': 'discord:42',
+           'notify_system_target': 'discord:42',
+           'periodic_summary': {'enabled': summary_enabled, 'target': summary_target}}
+    for kind in notify_sender.SYSTEM_ALERT_KINDS:
+        assert notify_sender.target(cfg, kind) == expected
+    assert _recovery_destination(monkeypatch, cfg) == expected

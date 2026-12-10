@@ -53,7 +53,7 @@ def test_qc_flagged_failed_repair_settles_flag(tmp_path, monkeypatch):
     qc_fix applied=False — the row stops re-entering pending instead of
     burning an LLM call every cycle."""
     db = _ledger(tmp_path)
-    _seed_qc_flagged(db)
+    chash = _seed_qc_flagged(db)
     monkeypatch.setattr(extract_llm, "llm_extract", lambda *a, **k: None)
     monkeypatch.setattr(extract_llm_runner, 'llm_extract', extract_llm.llm_extract)
     monkeypatch.setattr(extract_llm, "_llm_up", lambda **k: True)
@@ -66,6 +66,19 @@ def test_qc_flagged_failed_repair_settles_flag(tmp_path, monkeypatch):
     assert json.loads(art["content"])["vitals"] == {"bs": 48}
     res2 = extract_llm.run_pending(db, limit=10, budget_s=120)
     assert res2["selected"] == 0
+    _qc_artifact(db, 1, art["artifact_id"], chash, {"qc": "done", "items": [
+        {"section": "vitals", "index": "bs", "item": {"vitals": {"bs": 48}},
+         "verdict": "NO_MATCH", "noul": 0.1}]})
+    rows, _ = extract_llm._select_pending(db, 10, None, None, False)
+    assert [(row["message_id"], row["qc_src"], row["qc_cloud"]) for row in rows] == [
+        (1, art["artifact_id"], art["artifact_id"])]
+    res3 = extract_llm.run_pending(db, limit=10, budget_s=120)
+    assert res3["failed"] == 1
+    second = db.artifacts("extract_llm", message_id=1)[-1]
+    assert second["artifact_id"] != art["artifact_id"]
+    meta = json.loads(second["meta"])
+    assert meta["qc_fix"]["applied"] is False and meta["qc_fix"]["attempt"] == 2
+    assert extract_llm.run_pending(db, limit=10, budget_s=120)["selected"] == 0
 
 
 def test_qc_urgency_mismatch_flags_row(tmp_path, monkeypatch):
@@ -179,10 +192,9 @@ def test_newer_clean_qc_supersedes_older_flag(tmp_path, monkeypatch):
     db.close()
 
 
-def test_reaudited_local_fix_is_the_cloud_lanes_second_attempt_not_local_work(tmp_path, monkeypatch):
+def test_reaudited_local_fix_gets_the_common_second_attempt(tmp_path, monkeypatch):
     """The local feedback re-extract is attempt 1 (no marker); a flag that
-    survives it is never re-extracted locally again and names the source the
-    cloud lane may give its single second attempt."""
+    survives it gets one shared second attempt even without a cloud lane."""
     db = _ledger(tmp_path)
     chash = _seed_qc_flagged(db)
     calls = []
@@ -196,17 +208,20 @@ def test_reaudited_local_fix_is_the_cloud_lanes_second_attempt_not_local_work(tm
     _qc_artifact(db, 1, fixed["artifact_id"], chash, {"qc": "done", "items": [
         {"section": "vitals", "index": "hr", "item": {"vitals": {"hr": 48}},
          "verdict": "NO_MATCH", "noul": 0.1}]})
-    assert extract_llm.run_pending(db, limit=10, budget_s=120)["selected"] == 0
-    assert len(calls) == 1
     assert db.db.execute(followup).fetchone()[0] == fixed["artifact_id"]
+    assert extract_llm.run_pending(db, limit=10, budget_s=120)["done"] == 1
+    assert len(calls) == 2
+    second = db.artifacts("extract_llm", message_id=1)[-1]
+    assert second["artifact_id"] != fixed["artifact_id"]
+    assert json.loads(second["meta"])["qc_fix"]["attempt"] == 2
 
 
 @pytest.mark.parametrize("row,attempt", [
     ({"qc_cloud": 7, "_cloud_mode": "on"}, 2),
-    ({"qc_cloud": 7, "_cloud_mode": "off"}, None),
+    ({"qc_cloud": 7, "_cloud_mode": "off"}, 2),
     ({"qc_cloud": None, "_cloud_mode": "on"}, None),
     ({}, None),
 ])
-def test_only_the_adopted_cloud_second_attempt_records_attempt_two(row, attempt):
+def test_every_adopted_second_attempt_records_attempt_two(row, attempt):
     marker = extract_llm_pass_guards._qc_fix(row, {"qc": 9})
     assert marker == {"qc": 9, "applied": True, **({"attempt": attempt} if attempt else {})}

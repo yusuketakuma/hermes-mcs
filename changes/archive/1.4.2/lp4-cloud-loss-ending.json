@@ -1,0 +1,33 @@
+{
+  "category": "fixed",
+  "title": "クラウドのキー欠落や期限切れで保留が止まり続ける問題を修正",
+  "summary": "クラウドのキーを外した環境や利用期間が終了した環境で、それまで保留になっていた投稿の抽出・添付・意味解析・患者コンテキストは、結果不明の有料要求だけを残してローカル処理へ置き換わって進みます。置き換えは superseded_local に記録し、後から届いた回答を二重に採用しません。",
+  "upgrade": "Hermes gateway（standalone では MCS の常駐処理）の再起動後に有効になります。設定変更は不要です。キーを戻すか利用期間を延ばすと、まだ置き換えていない有料要求の回答はクラウド回復時に再送なしで回収できます。置き換え済みの要求はローカル結果を正本に保ち、クラウドへ再送しません。キー欠落や期限切れだけでは cloud-llm resume は不要です。認証・支払いの停止や cloud-llm stop が残る場合は、利用明細を確認して cloud-llm resume --confirm-human で再開してください。今回の変更には semantic_candidate._MODULES の対象ファイルが含まれるため候補指紋が変わります。semantic.fact_source が canonical の環境では現行の評価手順で承認し直すまで意味解析が止まります。shadow の環境では保存済みの意味解析結果と品質確認の合格記録が現行として再利用されません。legacy では再確認は不要です。",
+  "details": [
+    "抽出・意味解析・添付・患者コンテキストが使うクラウド単位の終了判定を cloud_request_guard の共通判定へ集約し、未決・保持・解除を同じ規則で決めます。",
+    "key_missing・env_file_missing・expired を確定的な停止として扱います。私有ファイルの権限・形式・読取りの問題は欠落の証明にならないため、従来どおり保留します。",
+    "結果が確定した要求と、応答のなかったことが確定した要求だけを置き換えます。結果の行がなく送信結果が不明な要求は保留を続け、二重送金や二重採用を避けます。",
+    "分割された抽出要求では、同じ入力へ結び付く済みの chunk をまとめて終えます。別の入力や別の単位の予約は終えません。",
+    "添付ページでは、独立OCRジョブが新しい送信を行わずに旧クラウド要求の終了だけを照合し、既存のローカル解析へ戻します。",
+    "クラウドの QC 再抽出が置き換わったときは試行終了の記録を残し、ローカルの周回が同じ投稿を完了させます。クラウド専用の周回はローカルモデルを実行しません。",
+    "予約・結果・費用集計の行は変更せず、superseded_local の処分記録だけを追加します。2026-12-03 の停止理由の分類と手動再開の契約は変えません。"
+  ],
+  "refs": [
+    "#851",
+    "mcs/llm/cloud_request_guard.py",
+    "mcs/llm/cloud_inference.py",
+    "mcs/llm/admission/cloud_send_admission.py",
+    "mcs/extract/llm/extract_llm_prepare.py",
+    "mcs/extract/llm/extract_llm_runner.py",
+    "mcs/extract/llm/extract_llm_qc.py",
+    "mcs/extract/llm/extract_llm_errors.py",
+    "mcs/semantic/semantic_transport.py",
+    "mcs/extract/attachment_extraction.py",
+    "mcs/extract/attachment_inference.py",
+    "mcs/ops/mcs_ocr.py",
+    "mcs/patients/patient_context_refresh_unit.py",
+    "mcs/extract/llm/extract_llm_selection.py",
+    "mcs/extract/llm/extract_llm_resident.py",
+    "mcs/extract/llm/extract_llm_pass_guards.py"
+  ]
+}

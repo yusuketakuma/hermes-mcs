@@ -13,7 +13,9 @@ discord.py would re-POST on 5xx/ECONNRESET, so every Discord create POST
 runs under ``discord.delivery.single_post``, which stops a second POST unless the
 previous answer was a 429 — verified for discord.py 2.7.1 only, other
 versions fail closed as ``retry_policy_unknown``; edits and deletes are
-not guarded. Slack strips its retry handlers. See hermes_plugin/README.md.)
+not guarded. Slack strips its retry handlers; a 429 is resent once by
+``adapters/slack/wire.py`` itself, only while the send authority still
+allows it. See hermes_plugin/README.md.)
 
 The transport's own wire calls live behind ``_perform`` and
 ``_perform_part``; everything around them — claims, grants, journals,

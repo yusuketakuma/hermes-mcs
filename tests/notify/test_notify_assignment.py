@@ -393,18 +393,18 @@ def test_duty_card_freezes_after_the_window_and_resumes_inside(led, tmp_path, mo
     import notify_render
     card = _card_row(led, "ch-assignee")
     normal = notify_render.card_content(led.db, card, cfg=cfg)
-    assert "更新を止めています" not in normal["containers"][0]["text"]
+    assert "更新停止" not in normal["containers"][0]["text"]
     # end the duty window: the same card re-renders to the terminal display
     hc.execute("UPDATE staff_duties SET ended_at=?, ended_by=1", (NOW,))
     hc.commit()
     frozen = notify_render.card_content(led.db, card, cfg=cfg)
-    assert frozen["containers"][0]["text"] == "💬 更新を止めています"
+    assert frozen["containers"][0]["text"] == "💬 更新停止"
     assert frozen["shown"] == [] and frozen["pages"] == 1
     assert "合成" not in frozen["containers"][1]["text"] and "患者" not in frozen["containers"][1]["text"]
     # the shared-route card is unaffected
     shared = _card_row(led, "ch1")
     normal_shared = notify_render.card_content(led.db, shared, cfg=cfg)
-    assert "更新を止めています" not in normal_shared["containers"][0]["text"]
+    assert "更新停止" not in normal_shared["containers"][0]["text"]
     hc.close()
 
 
@@ -416,11 +416,11 @@ def test_assignee_card_freezes_when_the_assignment_ends(led, tmp_path, monkeypat
     assert _dispatch(led, ev, cfg=cfg, now=NOW)["dispatched"] is True
     import notify_render
     card = _card_row(led, "ch-assignee")
-    assert "更新を止めています" not in notify_render.card_content(led.db, card, cfg=cfg)["containers"][0]["text"]
+    assert "更新停止" not in notify_render.card_content(led.db, card, cfg=cfg)["containers"][0]["text"]
     hc.execute("UPDATE care_team SET ended_at=?, ended_by=1", (NOW,))
     hc.commit()
     frozen = notify_render.card_content(led.db, card, cfg=cfg)
-    assert frozen["containers"][0]["text"] == "💬 更新を止めています"
+    assert frozen["containers"][0]["text"] == "💬 更新停止"
     hc.close()
 
 
@@ -435,7 +435,7 @@ def test_assignment_disabled_never_freezes(led, tmp_path, monkeypatch):
     plain = {"notify": dict(CFG["notify"]), "signals": dict(CFG["signals"]), "notify_target": "discord:ch1"}
     import notify_render
     card = _card_row(led, "ch-assignee")
-    assert "更新を止めています" not in notify_render.card_content(led.db, card, cfg=plain)["containers"][0]["text"]
+    assert "更新停止" not in notify_render.card_content(led.db, card, cfg=plain)["containers"][0]["text"]
     hc.close()
 
 def assign_cfg_multi(shared="keep"):
@@ -643,7 +643,7 @@ def test_frozen_display_hands_a_waiting_reply_to_the_shared_card(led, tmp_path, 
     import notify_urgent
     hc, cfg, event_id, card_id = _reply_waiting_at_the_freeze(led, tmp_path, monkeypatch, "keep")
     frozen, = _render_now(led, cfg, card_id, NOW + 2)
-    assert frozen["parts"]["preview_text"] == "MCS: スレッドの更新を止めています"
+    assert frozen["parts"]["preview_text"] == "MCS: スレッド更新停止"
     assert frozen["delivery"]["intent_event_ids"] == [] and "合成の新しい返信" not in json.dumps(frozen, ensure_ascii=False)
     # the shared-route card carries the reply, so the stopped route no longer owes it
     assert _intent_state(led, event_id, card_id) == "suppressed"

@@ -1,0 +1,16 @@
+{
+  "category": "changed",
+  "title": "入力上限で3回失敗した添付OCRの自動再試行を止める",
+  "summary": "31ページ以上のPDFなど、入力上限で失敗することが確実な添付OCRは、3回失敗した後は同じ実行契約と入力上限の間、自動では再処理しません。手動の再処理と、エンジン更新後の再確認はこれまでどおり行えます。",
+  "upgrade": "常駐の抽出ワーカー（Hermes の gateway、または standalone の抽出 worker）の再起動で適用されます。attachment_ocr.py は意味解析の候補指紋の対象なので指紋が変わります。意味解析の fact_source が shadow・canonical なら承認の再確認が要ります（legacy は不要）。設定の変更は不要です。",
+  "details": [
+    "入力上限以外の失敗は、これまでどおり日次で再処理します。",
+    "手動で直ぐに確かめる場合は python3 mcs/ops/mcs_ocr.py --run --retry-errors を使います。",
+    "失敗の記録には入力上限の版を別キーで残します。既存の記録の検査や運用受付の規則は変わりません。"
+  ],
+  "refs": [
+    "mcs/extract/attachment_ocr.py",
+    "tests/extract/test_attachment_ocr.py",
+    "docs/guides/ATTACHMENT_OCR.md"
+  ]
+}

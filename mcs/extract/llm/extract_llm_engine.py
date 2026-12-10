@@ -79,6 +79,30 @@ def first_request_prompt(body, *, context, hints, medication_hints, references,
                         piece_hints, medication_hints, private=True)
 
 
+def first_request_prompts(body, *, context, hints, medication_hints, references,
+                          feedback, posted_at, chunk_size=_CHUNK_SIZE):
+    """The exact first-call prompts of a local request's root plan, one per piece.
+
+    A one-piece body is first_request_prompt itself; a longer body composes
+    each root piece the way llm_extract dispatches it (piece offset, the
+    piece's own rule hints), so the migration guards every request it sends."""
+    pieces = plan_chunks(body, chunk_size)
+    if len(pieces) <= 1:
+        return [first_request_prompt(body, context=context, hints=hints,
+                                     medication_hints=medication_hints, references=references,
+                                     feedback=feedback, posted_at=posted_at)]
+    prompt, _ = _extract_prompt_context(context, references, feedback)
+    thead = _target_head(posted_at)
+    prompts, start = [], 0
+    for piece in pieces:
+        piece_hints = hints if piece == body and isinstance(hints, dict) else _rule_hints(
+            {"body_text": piece, "posted_at": posted_at})
+        prompts.append(_call_prompt(prompt, thead, piece, start, body, piece_hints,
+                                    medication_hints, private=True))
+        start += len(piece)
+    return prompts
+
+
 def _resume_promotion_refusal(saved, *, body, chunk_size, splits, hints,
                               posted_at):
     """First plain leaf whose hint coverage would promote it under a
@@ -175,8 +199,8 @@ def llm_extract(body: str, *, context: str | None = None,
             return _DEFERRED, None
         if request_guard is not None:
             # The migration entry binds its financial guard to this exact
-            # prompt: a hold verdict defers before any local dispatch, and a
-            # non-first kind (repair) is outside the migrated contract.
+            # prompt (first piece calls and repairs alike): a hold verdict
+            # defers before any local dispatch.
             held = request_guard(args[0], kind=kwargs.get("kind", "first"))
             if held is not None:
                 _CALL_NOTES.defer_reason = held
@@ -448,13 +472,9 @@ def llm_extract(body: str, *, context: str | None = None,
                                 profile_cfg, unit_pin, route="reextract", purpose="quality_repair",
                                 root=HOME, wait=False).selection
                         else:
-                            selected, errors = cloud_profile_contract.resolve_profile(
+                            selected, errors = cloud_profile_contract.resolve_runtime_profile(
                                 profile_cfg, route="reextract", purpose="quality_repair",
-                                root=HOME, ordered=True)
-                            if errors or selected is None:
-                                selected, errors = cloud_profile_contract.resolve_profile(
-                                    profile_cfg, route="reextract", purpose="quality_repair",
-                                    root=HOME)
+                                root=HOME, fallback_on_ordered_block=True)
                             if errors:
                                 selected = None
                         if selected is None:

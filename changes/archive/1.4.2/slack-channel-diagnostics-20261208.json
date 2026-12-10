@@ -1,0 +1,19 @@
+{
+  "category": "security",
+  "title": "Slackチャンネル種別の診断警告",
+  "summary": "Slackの送り先が公開チャンネル、種別未確認、外部共有のとき、mcs setup check が警告を出します。送信や外部共有による保留の判定は変わりません。公開チャンネルでも従来どおり送信は続くため、警告を確認したら非公開チャンネルへ移してください。",
+  "upgrade": "gateway または standalone の送信処理が次回判定したときから、チャンネルの不透明なID・種別・判定時刻だけを data/slack_state/channel_kinds.json へ保存します。診断は保存済みの記録だけを読み、Slackへ新しく問い合わせずトークンも読みません。外部共有からの復旧案内は従来どおりで、共有解除後にgatewayを再起動してください。",
+  "details": [
+    "公開チャンネルでは非公開チャンネルへ移す警告、種別未確認では未確認である警告、外部共有では送信保留中である警告が出ます。非公開チャンネルとDMでは警告は出ません。",
+    "記録がない、現在の設定と一致しない、または読めない場合は問題なしとは表示しません。",
+    "新しい記録ファイル data/slack_state/channel_kinds.json が増えます。チャンネル名・患者名・本文・トークンは保存しません。"
+  ],
+  "refs": [
+    "adapters/slack/channel_kind_store.py",
+    "adapters/slack/delivery.py",
+    "adapters/slack/standalone.py",
+    "mcs/ops/setup/setup_check_warnings.py",
+    "mcs/ops/mcs_setup.py",
+    "docs/guides/compliance/RISK_ASSESSMENT.md"
+  ]
+}

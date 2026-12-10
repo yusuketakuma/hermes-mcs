@@ -16,7 +16,7 @@ from mcs_util import payload_hash, valid_hash
 
 # Capture loaded source once; an on-disk update cannot bless an old worker.
 _MODULES = ('inference_version', 'inference_dependency_loss', 'patient_context_artifacts', 'clinical_events', 'patient_context_projection', 'rollup', 'measurement_sources', 'measurement_timeline', 'intervention_schedule', 'cloud_client', 'anthropic_client', 'openai_client', 'cloud_policy', 'cloud_backlog', 'cloud_inference', 'cloud_send_admission', 'llm_retry', 'mcs_config', 'mcs_util', 'bounded_http', 'patient_context_refresh', 'initial_import_state', 'history_walk', 'semantic_extraction', 'semantic_facts', 'semantic_audit',
-            'semantic_relations', 'semantic_render', 'semantic_notice', 'semantic_send_gate', 'semantic_llm', 'semantic_jev',
+            'semantic_relations', 'semantic_render', 'semantic_notice', 'semantic_send_gate', 'semantic_llm', 'semantic_jev', 'semantic_local_jev',
             'semantic', 'semantic_drain', 'semantic_transport', 'semantic_assessment', 'semantic_loops', 'semantic_projection', 'semantic_policy',
             'semantic_acceptance', 'structured_view', 'clinical_display',
             'extract_schema', 'extract_validation', 'extract_quality', 'semantic_usage_receipts',
@@ -105,7 +105,7 @@ _MODULES += (
 )
 
 # Runtime paths and callable registries are bound by loaded source, not runtime values.
-_RUNTIME_STATE = {'semantic_transport': frozenset({'_FMT_MODE', '_FMT_TS', '_LONG_UNSAVED',
+_RUNTIME_STATE = {'semantic_transport': frozenset({'_FMT_MODE', '_FMT_TS', '_FMT_CACHE', '_FMT_MIRROR', '_LONG_UNSAVED',
                                        '_LONG_MARK_FAILURES', '_LLM_FAILURE'}),
                   'semantic_drain': frozenset({'_BACKLOG_TURN'}),
                   'writer_lock': frozenset({'_MCS_ROOT', 'RUN_LOCK'}),
@@ -123,7 +123,7 @@ _RUNTIME_STATE.update({
     'extract_llm_call_context': frozenset({'_CALL_NOTES', '_SLOT_OVERRIDE'}),
     'extract_llm_engine': frozenset({'HOME', '_CALL_NOTES', '_DEFERRED'}),
     'extract_llm_prepare': frozenset({'HOME', '_LEFT_ESTIMATE'}),
-    'extract_llm_provider': frozenset({'HOME', '_CALL_NOTES', '_DEFERRED', '_FMT_MODE', '_FMT_TS'}),
+    'extract_llm_provider': frozenset({'HOME', '_CALL_NOTES', '_DEFERRED', '_FMT_MODE', '_FMT_TS', '_FMT_CACHE', '_FMT_TARGET'}),
     'extract_llm_resident': frozenset({'CONF_PATH', 'DB', 'HOME', '_LOADED_SOURCE_DIGESTS', '_LOADED_SOURCE_PATHS', '_RESIDENT_FENCE_LOST', '_RESIDENT_SOURCE_ROOT'}),
     'extract_llm_runner': frozenset({'_CALL_NOTES', '_DEFERRED', '_INHERIT_ADM', '_WRITER_STATE'}),
     'extract_llm_selection': frozenset({'HOME', '_FOCUS', '_INHERIT_ADM', '_LEFT_ESTIMATE'}),
@@ -255,32 +255,6 @@ def loaded_source_contract():
     return dict(_LOADED_SOURCES)
 
 
-def _cloud_contract(cfg):
-    import cloud_policy
-    import cloud_profile_contract
-    # Contract identity must agree outside the worker; only route_open may send.
-    if not cloud_policy.semantic_planned(cfg if isinstance(cfg, dict) else {}):
-        return None
-    block = cfg.get("cloud_llm") if isinstance(cfg, dict) else None
-    _, errors = cloud_policy.cloud_config(cfg)
-    if errors or isinstance(block, dict) and block.get("mode") in ("off", "dry_run"):
-        return None
-    settings, errors = cloud_policy.resolve_settings(cfg)
-    if errors or settings["mode"] in ("off", "dry_run"):
-        return None
-    if not cloud_policy.selected_key(cfg=cfg):
-        return None
-    contract = {key: settings[key] for key in ("mode", "routes", "project_ids", "exclude_project_ids", "model", "provider", "provider_order")}
-    profiles = {}
-    for purpose in ("backlog", "quality_repair"):
-        selection, errors = cloud_profile_contract.resolve_profile(cfg, route="semantic_backlog", purpose=purpose)
-        if errors or selection is None:
-            return None
-        profiles[purpose] = dict(selection)
-    contract["profiles"] = profiles
-    return contract
-
-
 # Extract settings that only select which work runs, never how a fact is read.
 # Leaving them out of the fingerprint narrows when an owner-approved promotion
 # stays valid (owner question O-11), so it is NOT active: on approval, the
@@ -333,11 +307,10 @@ def _fingerprint(cfg: dict, omitted_extract: tuple) -> str:
         'loaded_semantic': loaded_sources,
         'local_model': local_llm.resolve(cfg),
         'policy_version': semantic_policy.POLICY_VERSION,
-        'semantic': defaults,
+        'semantic': {k: v for k, v in defaults.items() if k != "_judge_model"},
         'extract': extraction,
         'vital_urgency': extract_validation.vital_threshold_policy(cfg),
         'local_llm': cfg.get('local_llm', {}),
-        'cloud_llm': _cloud_contract(cfg),
     })
 
 

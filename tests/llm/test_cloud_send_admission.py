@@ -117,15 +117,14 @@ TABLE = {
     "local/local": ("expired", "monthly_cap", "provider_monthly_cap", "paused", "mode_off", "scope",
                     "route_closed", "provider_not_approved", "window_cap", "price_expired",
                     "window_history_aged", "local_pinned", "auth_error", "payment_required",
-                    "account_suspected"),
+                    "account_suspected", "env_file_missing", "key_missing"),
     "defer/hold": ("not_started", "deadline",
                    "owner_transaction_active", "checkpoint_unverified"),
     "defer/local": ("cloud_worker_unavailable",),
     "hold/hold": ("pricing_unverified", "profile_invalid", "provider_budget_missing",
                   "window_history_pruned", "window_history_unverified", "transfer_review_unreadable",
-                  "env_file_missing",
                   "env_file_not_regular", "env_file_owner", "env_file_mode_not_0600", "env_file_too_large",
-                  "env_file_not_utf8", "key_missing", "key_export_prefix", "key_duplicate",
+                  "env_file_not_utf8", "key_export_prefix", "key_duplicate",
                   "key_quote_invalid", "key_empty", "key_whitespace_or_control"),
 }
 

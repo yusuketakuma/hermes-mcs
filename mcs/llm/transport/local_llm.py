@@ -20,9 +20,10 @@ import os
 import sys
 import time
 from threading import Lock
+from typing import NamedTuple
 import urllib.error
 import urllib.parse
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from contextvars import ContextVar
 
 import bounded_http
@@ -396,7 +397,7 @@ def admitted_chat(client_route: str, prompt: str, *,
     """Preserve optional admission while binding scheduled MCS calls to physical slots."""
     broker = _broker(broker_path)
     if (scheduling_enabled() and client_route in broker.routes
-            and client_route in ("mcs.extract", "mcs.semantic", "mcs.qc", "mcs.bench", "mcs.realtime")
+            and client_route in ("mcs.extract", "mcs.semantic", "mcs.patient_context", "mcs.qc", "mcs.bench", "mcs.realtime")
             and broker.is_open()):
         _validate_chat_args(prompt, kw.get("endpoint", ENDPOINT), kw.get("timeout", TIMEOUT),
                             kw.get("max_tokens", MAX_TOKENS), deadline)
@@ -541,7 +542,7 @@ def admitted_probe_format(client_route: str, endpoint: str, model: str,
     """Pin each admitted format-probe ladder to one scheduled physical slot."""
     broker = _broker(broker_path)
     if (scheduling_enabled() and client_route in broker.routes
-            and client_route in ("mcs.extract", "mcs.semantic", "mcs.qc", "mcs.bench", "mcs.realtime")
+            and client_route in ("mcs.extract", "mcs.semantic", "mcs.patient_context", "mcs.qc", "mcs.bench", "mcs.realtime")
             and broker.is_open()):
         deadline = kw.get("deadline")
         _validate_chat_args('Reply with {"ok": true}', endpoint, kw.get("timeout", 10), 20, deadline)
@@ -1014,8 +1015,9 @@ def probe_format(endpoint: str, model: str, schema: dict | None,
     — a 200 with prose means the constraint silently failed open.
     Returns the accepted mode, or ``"plain"`` when every constraint was
     rejected; transport failure after the request left aborts probing
-    and also yields ``"plain"`` (callers cache the result for a bounded
-    cooldown), while a probe deferred by admission (``busy``), whose
+    and also yields ``"plain"`` with ``error_out["kind"] == "transport"``,
+    which callers must treat as unconfirmed rather than cache, while a probe
+    deferred by admission (``busy``), whose
     deadline expired before the request was handed to the wire
     (``not_sent``), refused by the connection (``unreachable``) or
     answered 503 (server not ready) returns ``None`` so callers can
@@ -1121,6 +1123,249 @@ def probe_format(endpoint: str, model: str, schema: dict | None,
     # a deadline spent before the first send is an unobserved probe —
     # None defers it like a busy GPU turn, never a cached "plain" verdict
     return "plain" if attempted else None
+
+
+# Shared response-format ladder state. The first rung a caller probes is
+# permanent; lower rungs are retried upward after the cooldown so a server
+# restart/model swap can recover the stronger constraint.
+FORMAT_PROBE_RETRY_S = 600
+FORMAT_REJECT_STATUSES = (400, 404, 422)
+NEXT_FORMAT = {"schema": "object", "object": "plain"}
+
+
+def format_key(endpoint: str, model: str) -> str:
+    """Stable opaque key of one endpoint/model pair for durable format marks."""
+    import hashlib
+    return hashlib.sha256(f"{endpoint}\0{model}".encode("utf-8")).hexdigest()
+
+
+def format_rejection_marks(path: str, retry_s: float = FORMAT_PROBE_RETRY_S) -> dict:
+    """Live durable plain-format rejection marks in ``path`` (hashes and times only)."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            marks = json.load(f)
+    except (OSError, ValueError, RecursionError):
+        return {}
+    if not isinstance(marks, dict):
+        return {}
+    now = time.time()
+    return {k: v for k, v in marks.items()
+            if type(v) in (int, float) and 0 <= now - v < retry_s}
+
+
+def remember_plain_format(path: str, endpoint: str, model: str, *,
+                          retry_s: float = FORMAT_PROBE_RETRY_S,
+                          max_marks: int = 500) -> None:
+    """Persist one plain-format rejection without storing prompt or response text."""
+    import safe_io
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + ".lock", "a", encoding="utf-8") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            marks = format_rejection_marks(path, retry_s)
+            key = format_key(endpoint, model)
+            marks.pop(key, None)
+            marks[key] = time.time()
+            while len(marks) > max_marks:
+                marks.pop(next(iter(marks)))
+            safe_io.atomic_publish_text(path, json.dumps(marks))
+    except OSError:
+        # Persistence is an optimization; the same-call retry and the
+        # in-memory cooldown still work on read-only/full disks.
+        pass
+
+
+def cached_format(memory: dict, endpoint: str, model: str, ladder: tuple,
+                  retry_s: float = FORMAT_PROBE_RETRY_S, clock=None):
+    """The pair's usable cached verdict, or ``None`` when absent/stale."""
+    entry = memory.get((endpoint, model))
+    if entry is None:
+        return None
+    mode, ts = entry
+    if mode == ladder[0]:
+        return mode
+    if mode is not None and (clock or time.monotonic)() - ts < retry_s:
+        return mode
+    return None
+
+
+def probe_format_cached(endpoint: str, model: str, schema: dict | None, *,
+                        memory: dict, client_route: str,
+                        retry_s: float = FORMAT_PROBE_RETRY_S,
+                        durable_path: str | None = None,
+                        timeout: float = 10,
+                        deadline: float | None = None,
+                        request_fn=None, slot: int | None = None,
+                        verify=None, error_out: dict | None = None,
+                        catch_exceptions: bool = False, clock=None) -> str | None:
+    """Probe and remember the strongest response format one endpoint/model accepts.
+
+    ``memory`` is keyed by ``(endpoint, model)`` and holds ``(mode, monotonic_ts)``.
+    The probe returns ``None`` when it is unobserved or its plain answer is
+    unconfirmed by transport, so a stale verdict cannot wave a body through.
+    A durable plain rejection short-circuits probing until its cooldown ends."""
+    if durable_path is not None and format_key(endpoint, model) in format_rejection_marks(durable_path, retry_s):
+        return "plain"
+    ladder = ("schema", "object", "plain") if schema is not None else ("object", "plain")
+    cached = cached_format(memory, endpoint, model, ladder, retry_s, clock)
+    if cached is not None:
+        return cached
+    err_out = error_out if error_out is not None else {}
+    kw = dict(timeout=timeout, deadline=deadline, request_fn=request_fn,
+              slot=slot, error_out=err_out, verify=verify)
+    try:
+        if admission_enabled():
+            mode = admitted_probe_format(client_route, endpoint, model, schema, **kw)
+        else:
+            mode = probe_format(endpoint, model, schema, **kw)
+    except Exception:
+        if not catch_exceptions:
+            raise
+        return None
+    if mode is None or (mode == "plain" and err_out.get("kind") == "transport"):
+        return None
+    memory[(endpoint, model)] = (mode, (clock or time.monotonic)())
+    return mode
+
+
+def response_format_payload(fmt: str, schema: dict | None, schema_name: str | None):
+    """The wire ``response_format`` of one ladder rung."""
+    if fmt == "schema" and schema is not None:
+        return {"type": "json_schema",
+                "json_schema": {"name": schema_name or "mcs_response", "schema": schema}}
+    if fmt == "object":
+        return {"type": "json_object"}
+    return None
+
+
+class FormattedResult(NamedTuple):
+    """Fixed outcome codes of one structured local-LLM invocation."""
+    outcome: str
+    response: dict | None
+    format: str | None
+    acceptance: str | None
+    error: dict
+    downgrades: int
+    sends: int
+    detail: str | None = None
+    probe_error: dict | None = None
+
+
+def formatted_chat(prompt: str, *, endpoint: str, model: str, fmt: str | None = None,
+                   client_route: str, schema: dict | None = None,
+                   schema_name: str | None = None,
+                   timeout: float = TIMEOUT,
+                   deadline: float | None = None,
+                   max_tokens: int = MAX_TOKENS,
+                   extra_payload: dict | None = None,
+                   request_fn=None, error_out: dict | None = None,
+                   turn_min_s: float = 0.0,
+                   probe=None, probe_due: bool = False,
+                   probe_error: dict | None = None,
+                   hold_probe_turn: bool = False,
+                   turn_deadline: float | None = None,
+                   floor_s: float = 0.0,
+                   probe_margin_s: float = 0.0,
+                   turn_slot: int | None = None,
+                   turn_fit=None,
+                   sender=None, prepare_send=None, before_send=None,
+                   interrupt_response=None,
+                   on_downgrade=None, before_retry=None,
+                   reset_error_each_send: bool = False) -> FormattedResult:
+    """Run one structured local-LLM invocation through the shared state machine.
+
+    This is the single local invocation: optional probe and probe+first-body
+    turn ownership, the transport/admission send, response-format downgrade,
+    retry loop and :func:`acceptance_error` result code. Budget and failure
+    policy stay outside through small hooks: ``probe`` performs the caller's
+    cached probe, ``turn_fit`` judges a won probe turn, ``prepare_send``
+    adjusts one send, ``before_send``/``before_retry`` stop work with a
+    caller-owned detail, ``on_downgrade`` records format memory, and
+    ``reset_error_each_send`` reproduces callers whose retry loop used a
+    fresh transport-error mapping for every send."""
+    if fmt is None and not probe_due:
+        raise ValueError("local_llm_format_unprobed")
+    err = error_out if error_out is not None else {}
+    probe_err = probe_error if probe_error is not None else {}
+    if sender is None:
+        sender = ((lambda text, **kw: admitted_chat(client_route, text, **kw))
+                  if admission_enabled() else chat)
+    downgrades = 0
+    sends = 0
+    first = True
+    while True:
+        hold = first and probe_due and hold_probe_turn
+        with (call_turn(turn_deadline, floor_s + probe_margin_s, slot=turn_slot)
+              if hold else nullcontext()) as held:
+            if first:
+                first = False
+                if probe_due:
+                    if (hold and held is None) or (turn_fit is not None and not turn_fit(held)):
+                        return FormattedResult("turn_unfit", None, fmt, None,
+                                               err, downgrades, sends,
+                                               "turn_unfit", probe_err)
+                    fmt = probe(probe_err) if probe is not None else None
+                    if fmt is None:
+                        return FormattedResult("probe_unobserved", None, None,
+                                               None, err, downgrades, sends,
+                                               "probe_unobserved", probe_err)
+            block = (before_send(fmt, sends, downgrades)
+                     if before_send is not None else None)
+            if block is not None:
+                return FormattedResult("send_blocked", None, fmt, None,
+                                       err, downgrades, sends, str(block), probe_err)
+            if reset_error_each_send:
+                err.clear()
+            response_format = response_format_payload(fmt, schema, schema_name)
+            kw = dict(endpoint=endpoint, model=model, timeout=timeout,
+                      max_tokens=max_tokens, deadline=deadline,
+                      response_format=response_format,
+                      extra_payload=extra_payload, request_fn=request_fn,
+                      error_out=err, turn_min_s=turn_min_s)
+            if prepare_send is not None:
+                override = prepare_send(fmt, response_format, sends, downgrades)
+                if override:
+                    kw.update(override)
+            response = sender(prompt, **kw)
+            sends += 1
+            if response is not None and response.get("admission"):
+                return FormattedResult("admission", response, fmt,
+                                       acceptance_error(response), err,
+                                       downgrades, sends, None, probe_err)
+            interruption = (interrupt_response(response, err, sends)
+                            if interrupt_response is not None else None)
+            if interruption is not None:
+                return FormattedResult("send_interrupted", response, fmt,
+                                       acceptance_error(response), err,
+                                       downgrades, sends, str(interruption), probe_err)
+            if (response_format is not None and response is not None
+                    and response.get("status") in FORMAT_REJECT_STATUSES
+                    and fmt in NEXT_FORMAT):
+                fmt = NEXT_FORMAT[fmt]
+                downgrades += 1
+                if on_downgrade is not None:
+                    on_downgrade(fmt, response, err, downgrades)
+                block = (before_retry(fmt, response, err, downgrades)
+                         if before_retry is not None else None)
+                if block is None:
+                    continue
+                return FormattedResult("format_retry_blocked", response, fmt,
+                                       acceptance_error(response), err,
+                                       downgrades, sends, str(block), probe_err)
+            acceptance = acceptance_error(response)
+            if response is not None and response.get("admission"):
+                outcome = "admission"
+            elif response is None:
+                outcome = {"busy": "busy", "unreachable": "unreachable",
+                           "not_sent": "not_sent"}.get(err.get("kind"), "transport")
+            elif response.get("status") == 503:
+                outcome = "unavailable"
+            elif acceptance is None:
+                outcome = "answered"
+            else:
+                outcome = acceptance
+            return FormattedResult(outcome, response, fmt, acceptance, err,
+                                   downgrades, sends, None, probe_err)
 
 
 def _json_obj(text: str):

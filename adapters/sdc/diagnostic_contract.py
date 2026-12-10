@@ -2,9 +2,9 @@
 import hashlib
 import json
 import math
-import re
 from types import MappingProxyType
 
+from .contract_primitives import check, integer, exact_fields, hex_lower, uuid4
 from .support_contract import canonical, MAX_SAFE_INTEGER
 
 LIMITS = MappingProxyType({
@@ -64,24 +64,23 @@ class DiagnosticContractError(ValueError):
 
 
 def _check(ok, code='INVALID_CONTRACT'):
-    if not ok:
-        raise DiagnosticContractError(code)
+    check(ok, DiagnosticContractError, code)
 
 
 def _int(value, minimum=0, maximum=MAX_SAFE_INTEGER):
-    _check(type(value) is int and minimum <= value <= maximum)
+    _check(integer(value, minimum, maximum))
 
 
 def _fields(value, names):
-    _check(type(value) is dict and set(value) == set(names.split()))
+    _check(exact_fields(value, names))
 
 
 def _uuid(value):
-    _check(type(value) is str and re.fullmatch(_UUID, value) is not None)
+    _check(uuid4(value))
 
 
 def _hex(value):
-    _check(type(value) is str and re.fullmatch('[0-9a-f]{64}', value) is not None)
+    _check(hex_lower(value))
 
 
 def _ids(value, names):

@@ -102,8 +102,9 @@ def _candidates(db, ledger, root, limit, scope, counts):
     and does not use a slot."""
     if notify_spool.restore_pending(root) is not None:
         return None
-    parts = _preflight_candidates(db, limit, scope)
-    probes = _probe_candidates(db, limit, scope)
+    tried_cache = {}
+    parts = _preflight_candidates(db, limit, scope, tried_cache=tried_cache)
+    probes = _probe_candidates(db, limit, scope, tried_cache=tried_cache)
     if not parts and not probes:
         return None
     try:
@@ -117,7 +118,7 @@ def _candidates(db, ledger, root, limit, scope, counts):
         counts["held_back"] = 1  # a torn journal line anywhere is retried, never a rejection
         return None
     probes = _probe_candidates(db, limit, scope, lambda delivery_id: recovery.identity_journal_error(
-        ledger, delivery_id, journal_evidence=evidence))
+        ledger, delivery_id, journal_evidence=evidence), tried_cache=tried_cache)
     if not parts and not probes:
         return None
     return parts, probes, evidence
@@ -133,19 +134,35 @@ def _digest(receipt) -> str:
     return payload_hash({key: receipt.get(key) for key in ("kind", "card_id", "targets", "plans", "scope")})
 
 
+def _tried_targets_by_kind(db, kind):
+    """Earlier automatic targets by card for ``kind``; a card maps to None when one is unreadable."""
+    by_card = {}
+    for card_id, raw in db.execute(
+            "SELECT json_extract(receipt_json,'$.card_id'),json_extract(receipt_json,'$.targets') "
+            "FROM command_receipts WHERE CASE WHEN json_valid(receipt_json) "
+            "THEN json_extract(receipt_json,'$.kind')=? ELSE 0 END", (kind,)):
+        if by_card.get(card_id) is None and card_id in by_card:
+            continue
+        try:
+            by_card.setdefault(card_id, set()).update(tuple(target) for target in json.loads(raw))
+        except (TypeError, ValueError):
+            by_card[card_id] = None
+    return by_card
+
+
 def _tried_targets(db, kind, card_id):
     """Targets earlier automatic receipts of ``kind`` covered for the card, or
     None when one is unreadable (which never licenses a retry)."""
-    seen = set()
-    for (raw,) in db.execute(
-            "SELECT json_extract(receipt_json,'$.targets') FROM command_receipts "
-            "WHERE CASE WHEN json_valid(receipt_json) THEN json_extract(receipt_json,'$.kind')=? "
-            "AND json_extract(receipt_json,'$.card_id')=? ELSE 0 END", (kind, card_id)):
-        try:
-            seen.update(tuple(target) for target in json.loads(raw))
-        except (TypeError, ValueError):
-            return None
-    return seen
+    return _tried_targets_by_kind(db, kind).get(card_id, set())
+
+
+def _tried_covers(db, kind, card_id, targets, cache) -> bool:
+    if db.execute("SELECT 1 FROM command_receipts WHERE command_id=? LIMIT 1",
+                  (_command_id(kind, card_id, targets),)).fetchone():
+        return True
+    if kind not in cache:
+        cache[kind] = _tried_targets_by_kind(db, kind)
+    return _covers(cache[kind].get(card_id, set()), targets)
 
 
 def _covers(seen, targets) -> bool:
@@ -173,8 +190,10 @@ def _card_open(db, card_id, scope) -> bool:
 
 # --- (c) pre-send refusals ------------------------------------------------
 
-def _preflight_candidates(db, limit, scope) -> list:
+def _preflight_candidates(db, limit, scope, *, tried_cache=None) -> list:
     """One full plan (with related parts) per open card whose latest render holds a refusal."""
+    if tried_cache is None:
+        tried_cache = {}
     rows = db.execute(
         "SELECT p.delivery_id,p.part_id,r.card_id FROM notification_render_parts p "
         "JOIN notification_renders r ON r.delivery_id=p.delivery_id "
@@ -194,7 +213,7 @@ def _preflight_candidates(db, limit, scope) -> list:
             continue
         targets = sorted([item["part_id"], item["prior_remote_id"]]
                          for item in [plan, *plan.get("related_plans", ())])
-        if not _covers(_tried_targets(db, PART_KIND, row["card_id"]), targets):
+        if not _tried_covers(db, PART_KIND, row["card_id"], targets, tried_cache):
             plans.append({**plan, "_card_id": row["card_id"], "_targets": targets})
     return plans
 
@@ -254,8 +273,10 @@ def part_resolution_witness(saved, row):
 
 # --- (b) attachment identity holds ----------------------------------------
 
-def _probe_candidates(db, limit, scope, journal_blocked=lambda delivery_id: False) -> list:
+def _probe_candidates(db, limit, scope, journal_blocked=lambda delivery_id: False, *, tried_cache=None) -> list:
     """(delivery_id, identity plans) for held latest updates of open cards whose every file has one remote."""
+    if tried_cache is None:
+        tried_cache = {}
     rows = db.execute(
         "SELECT DISTINCT r.delivery_id,r.card_id FROM notification_renders r "
         "JOIN notification_render_parts p ON p.delivery_id=r.delivery_id "
@@ -271,12 +292,9 @@ def _probe_candidates(db, limit, scope, journal_blocked=lambda delivery_id: Fals
         if (latest is None or latest["delivery_id"] != row["delivery_id"]
                 or not _card_open(db, row["card_id"], scope) or recovery.identity_confirm_blocked(db, card)):
             continue
-        # an unreadable earlier receipt settles the card before any planning
-        seen = _tried_targets(db, PROBE_KIND, row["card_id"])
-        if seen is None:
-            continue
         plans = _probe_plans(db, row["delivery_id"])
-        if plans and not journal_blocked(row["delivery_id"]) and not _covers(seen, _probe_targets(plans)):
+        if (plans and not journal_blocked(row["delivery_id"])
+                and not _tried_covers(db, PROBE_KIND, row["card_id"], _probe_targets(plans), tried_cache)):
             found.append((row["delivery_id"], plans))
     return found
 

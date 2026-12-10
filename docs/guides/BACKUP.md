@@ -78,6 +78,8 @@ v3 でも本体は含めない。manifest と復元証拠には `homecare_files_
 
 日次の `ledger-YYYYMMDD.db`（3世代）、更新前の `preupdate-*.db`、患者コンテキストの消去前の
 `patient-context-reset-*.db`（自動では削除しません）は `data/backups` にあります。
+OCR 失敗の受付と通知の取消が適用の前に作る `op-ocr_ack-*.db`・`op-notification_cancel-*.db` も同じ場所にあります。
+操作を記録した実行のコピーは、作成から7日を過ぎると日次の保守が自動で削除します。`restore` では指定できません。
 鍵・policy・外部媒体は使いません。MCS 訪問薬剤管理の台帳（[ローカルのチャット表示](LOCAL_CHAT.md)の
 `--homecare-db`）が `data/homecare.db` にあるときは、その日次の `homecare-YYYYMMDD.db`（3世代）と
 更新前の `homecare-preupdate-YYYYMMDD-HHMMSS-<英数字と_>.db`（適用が成功したときに新しい3つへ整理。`mcs recover` で完了した更新や強制終了で残ったコピーは、次に成功した適用で整理）も同じ場所にあります。この形でない名前の手作りのコピーは自動では削除せず、`restore` でも指定できません。台帳がほかの場所にあるときや
@@ -104,7 +106,7 @@ schema の照合を行い、`check`・`sha256`・`schema`・`last_successful_run
   --backup ledger-YYYYMMDD.db --destination "$NEW_DATA_DIR"
 ```
 
-受け付けるのは `ledger-YYYYMMDD.db`・`preupdate-*.db`・`patient-context-reset-*.db` と、[台帳の世代](#homecare-restore)の名前だけです。symlink・SQLite の
+受け付けるのは `ledger-YYYYMMDD.db`・`preupdate-*.db`・`patient-context-reset-*.db` と、[台帳の世代](#homecare-restore)の名前だけです（`op-*.db` は受け付けません）。symlink・SQLite の
 sidecar 付き・壊れたファイルは拒否します。親ディレクトリ内の一時コピーで SHA-256 と完全検査を
 行ってから、原本 DB の世代は同意待ちのマーカーと `restore.json` を DB より先に置き、`ledger.db` を排他的に配置します
 （台帳の世代はマーカーを置きません。[台帳を戻す](#homecare-restore)を参照）。

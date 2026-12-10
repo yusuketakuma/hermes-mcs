@@ -1122,9 +1122,9 @@ def test_resident_history_turn_selects_cloud_batch_without_expanding_realtime(mo
     assert cloud_policy.send_route('reextract') is False
     history = [r for r in seen if r["oldest_first"]]
     assert len(seen) == 5 and history == [seen[4]]
-    assert history[0]["limit"] == (12 if legacy_open else 1)
+    assert history[0]["limit"] == 1
     assert all(r["allow_cloud"] and r["background"] and r["per_write_lock"] for r in seen)
-    assert all(r["prioritize_patients"] == r["oldest_first"] for r in seen)
+    assert all(r["prioritize_patients"] for r in seen)
     assert all(r["workers"] == 1 and 0 < r["budget_s"] <= 900 for r in seen)
     assert all(r["limit"] == 1 and r["allow_cloud"] and r["background"]
                for r in seen if not r["oldest_first"])
@@ -1564,6 +1564,8 @@ def test_process_job_owned_scope_proven_on_resolved_settings(cloud, variant, ord
         del cfg['cloud_llm']['mode']
         monkeypatch.setattr(cloud_policy, 'api_key', lambda *a: None)
         monkeypatch.setattr(cloud_policy, 'provider_key', lambda *a, **kw: None)
+        # This case is a key read that proves nothing, not LP4's proven absent key file.
+        monkeypatch.setattr(cloud_policy, 'private_env_problem', lambda *a: 'env_file_unreadable')
     elif variant == 'explicit_off':
         cfg['cloud_llm']['mode'] = 'off'
     elif variant == 'dry_run':

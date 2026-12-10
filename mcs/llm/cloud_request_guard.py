@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from decimal import InvalidOperation
+from typing import NamedTuple
 import json
 import math
 import re
@@ -25,6 +26,106 @@ from llm_retry import CLOUD_MAX_ATTEMPTS, http_error
 from mcs_util import payload_hash, strict_json, valid_hash
 
 
+# LP4's shared three-way ending for a cloud-owned unit. ``defer`` waits for a
+# transient stop, ``hold`` keeps an unresolved paid unit out of local work, and
+# ``local`` releases the unit to local replacement. Only these key-loss codes
+# are permanent in themselves; every other private-key problem may be a
+# security or formatting stop a person must repair rather than an absent key.
+TERMINAL_KEY_LOSS_CODES = frozenset({"env_file_missing", "key_missing"})
+TERMINAL_LOSS_CODES = TERMINAL_KEY_LOSS_CODES | {"expired"}
+UNIT_VERDICTS = frozenset({"defer", "hold", "local"})
+
+
+class UnitDecision(NamedTuple):
+    """The shared three-way ending of one cloud-owned unit."""
+    verdict: str
+    code: str | None
+    replace: bool
+
+    @property
+    def keeps_cloud(self):
+        """Whether accounting ownership must still exclude the local result.
+
+        A terminal stop releases the unit only through its replacement receipt;
+        until that write, local work may run but must not satisfy the cloud unit.
+        """
+        return self.verdict != "local" or self.replace
+
+
+def classify_unit_stop(stop, *, progress, history, cloud_requested=True):
+    """One shared ``(verdict, code, replace)`` judgment for a cloud unit stop.
+
+    ``progress`` is whether cloud work for the unit has already been stored,
+    ``history`` whether any paid reservation exists. ``replace`` means the
+    unit may record its earlier paid requests as superseded by local work; it
+    is never permission to erase them. A wait for a cloud this installation
+    never asked for the unit is a hold, not a promise that anything can come back."""
+    import cloud_send_admission
+    stage, code = stop if type(stop) is tuple and len(stop) == 2 else ("pre_send", "unknown")
+    code = code if code in cloud_send_admission.REFUSAL_CODES else "unknown"
+    verdict = cloud_send_admission.classify_refusal(stage, code, progress=progress)
+    if verdict == "defer" and not cloud_requested:
+        verdict = "hold"
+    return verdict, code, verdict == "local" and (history or stage != "pre_send")
+
+
+def terminal_loss_code(cfg=None, *, root=None, provider=None, settings=None, key_present=None):
+    """The permanent cloud-loss stop for this installation, or None.
+
+    A cloud window whose ``until`` has passed is definitive. A key that is
+    absent because its private file or key entry is absent is definitive too.
+    A temporarily unreadable or malformed file is not: it neither proves loss
+    nor permits a paid request to be replaced.
+    """
+    try:
+        import cloud_policy
+        if settings is None:
+            if cfg is None:
+                from mcs_util import load_config
+                cfg = load_config()
+            settings, _errors = cloud_policy.resolve_settings(cfg, root)
+        if cloud_policy.setting_block_reason(settings) == "expired":
+            return "expired"
+        provider = provider or settings.get("provider")
+        module = provider_registry.provider_module(provider)
+        # The unit's guard passes the key observation it already made (selected
+        # for an unpinned unit, provider-specific for a pinned one). Coarse
+        # ownership scans have no unit yet and use the provider's own reader.
+        if module is None:
+            return None
+        if key_present is None:
+            key_present = bool(cloud_policy.provider_key(provider, root))
+        if key_present:
+            return None
+        problem = cloud_policy.private_env_problem(module.KEY_ENV, root)
+        return problem if problem in TERMINAL_LOSS_CODES else None
+    except (AnthropicError, OSError, ValueError, TypeError, KeyError):
+        return None
+
+
+def owned_unit_decision(cfg, *, route, project_id, owned, off_reason=None,
+                        progress=True, history=True, cloud_requested=True):
+    """The shared ending decision for one cloud-owned unit.
+
+    ``owned`` is the caller's accounting ownership observation. Explicit
+    scope revocation releases without replacement: the unit is outside cloud
+    scope, not evidence of cloud loss. A closed send route alone is not an
+    ``off_reason`` here because it retires new sends while paid recovery must
+    continue. Key loss and expiry pass through the same classifier everywhere.
+    """
+    if not owned:
+        return UnitDecision("local", None, False)
+    import cloud_policy
+    if cloud_policy.scope_revoked(cfg, route, project_id):
+        return UnitDecision("local", "scope", False)
+    if off_reason is None:
+        return UnitDecision("hold", "cloud_owned", False)
+    verdict, code, replace = classify_unit_stop(("pre_send", off_reason),
+                                                progress=progress, history=history,
+                                                cloud_requested=cloud_requested)
+    return UnitDecision(verdict, code, replace)
+
+
 def owns_request(db, *, route, project_id, message_id):
     """A durable reservation already owns this message's cloud unit on `route`.
 
@@ -39,12 +140,20 @@ def owns_unit_request(db, *, route, project_id, unit_key):
     whose meta binds the key but cannot prove a different route stays a
     conservative hold.
 
-    The literal kind and the shared unit-key expression let the optional
-    CLOUD_USAGE_UNIT_INDEX answer this; without it the plan is unchanged."""
-    return db.execute(f"SELECT 1 FROM artifacts WHERE kind='{KINDS[0]}' AND project_id=? "
-        f"AND {CLOUD_USAGE_UNIT_KEY_SQL}=? AND json_valid(meta) "
-        "AND (json_extract(meta,'$.route')=? OR json_extract(meta,'$.route') IS NULL) "
-        "LIMIT 1", (project_id, unit_key, route)).fetchone() is not None
+    The literal kind and the shared unit-key expression keep the scan narrow;
+    rows proven ended by their bound local-replacement receipt own nothing."""
+    rows = db.execute(f"SELECT project_id,message_id,model,meta FROM artifacts WHERE kind='{KINDS[0]}' "
+        f"AND project_id=? AND {CLOUD_USAGE_UNIT_KEY_SQL}=? AND json_valid(meta) "
+        "AND (json_extract(meta,'$.route')=? OR json_extract(meta,'$.route') IS NULL)",
+        (project_id, unit_key, route)).fetchall()
+    for row in rows:
+        try:
+            reservation = _receipt_meta(row['meta'])
+        except (AnthropicError, ValueError, TypeError, KeyError):
+            return True
+        if not _superseded_local_ended(db, reservation, row):
+            return True
+    return False
 
 
 def owns_member_request(db, *, route, project_id, target_id, identity=None):
@@ -134,21 +243,30 @@ def owns_any_request(db, *, route, project_id, message_ids):
     """owns_request over a set of member targets: thread jobs reserve per
     member, so ownership is membership in the job's payload targets. A
     reservation whose meta cannot prove a different route stays a
-    conservative hold — never an authorization to restart a unit locally."""
+    conservative hold — never an authorization to restart a unit locally.
+    Rows proven ended by their bound local-replacement receipt own nothing."""
     ids = sorted({m for m in message_ids if type(m) is int and m > 0})
     if not ids:
         return False
     q = ",".join("?" * len(ids))
-    return db.execute("SELECT 1 FROM artifacts WHERE kind=? AND project_id=? AND ("
+    rows = db.execute("SELECT project_id,message_id,model,meta FROM artifacts WHERE kind=? AND project_id=? AND ("
         "(json_valid(meta) AND json_extract(meta,'$.route')=? AND "
         f"(message_id IN ({q}) OR json_extract(meta,'$.message_id') IN ({q}) "
         f"OR json_extract(meta,'$.unit_key') IN ({q}) "
         f"OR json_extract(meta,'$.logical_target_id') IN ({q}) "
         f"OR json_extract(meta,'$.owner.semantic_target_id') IN ({q}))) OR "
         f"(message_id IN ({q}) AND (NOT json_valid(meta) OR json_extract(meta,'$.route') IS NULL)) "
-        ") LIMIT 1",
+        ")",
         (KINDS[0], project_id, route, *ids, *ids,
-         *(str(m) for m in ids), *ids, *ids, *ids)).fetchone() is not None
+         *(str(m) for m in ids), *ids, *ids, *ids)).fetchall()
+    for row in rows:
+        try:
+            reservation = _receipt_meta(row['meta'])
+        except (AnthropicError, ValueError, TypeError, KeyError):
+            return True
+        if not _superseded_local_ended(db, reservation, row):
+            return True
+    return False
 
 
 def _logical_request_fp(body):
@@ -428,7 +546,7 @@ def _result_stale(row, previous, now):
 
 def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallback=False,
                             supersede=None, supersede_reasons=None, already_ended=None, now=None,
-                            account_stopped=False, answer_current=None):
+                            account_stopped=False, cloud_lost=False, answer_current=None):
     """Keep an unresolved or already answered logical request from being sent again.
 
     With ``supersede`` (a list; local fallback on a :data:`SUPERSEDE_ROUTES` route) the guard
@@ -453,10 +571,13 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
     without it. Without ``local_fallback`` the clock is never read.
 
     ``account_stopped`` (the provider's account stop latched the circuit until a person
-    resumes it, owner decision of 2026-12-03) lets the strict replacement also end a request
-    the send path would send again: each own-unit row whose result is settled (a paid answer
-    included) or answered nothing (not sent, or a 4xx without usage), which is then never sent
-    or adopted again. A result still missing, and any other unsettled one, refuses as before."""
+    resumes it, owner decision of 2026-12-03) and ``cloud_lost`` (the provider's key is
+    permanently absent or the cloud period expired) let the strict replacement also end a
+    request the send path would send again: each own-unit row of that provider whose result
+    is settled (a paid answer included) or answered nothing (not sent, or a 4xx without usage),
+    which is then never sent or adopted again. Terminal cloud loss also reaches another chunk
+    prompt bound to the same unit input. A result still missing before its stale threshold,
+    and any other unsettled one, refuses as before."""
     if supersede is not None and (type(supersede) is not list or not local_fallback
                                   or candidate.get('route') not in SUPERSEDE_ROUTES):
         raise ValueError('cloud_supersede_scope_invalid')
@@ -513,11 +634,18 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
             # Only this unit key's own requests are replaced: another unit (another source,
             # contract or provider) holding the same prompt keeps its refusal.
             own_unit = previous.get('unit_key') == candidate['unit_key']
+            same_provider = model_provider(previous['model']) == model_provider(candidate['model'])
+            same_input = (isinstance(previous.get('input_binding'), str)
+                          and previous.get('input_binding') == candidate.get('input_binding'))
+            cloud_loss_unit_input = bool(cloud_lost and own_unit and same_input)
             if old_fp is not None and new_fp is not None:
                 if old_fp != new_fp:
-                    continue
-                prompt_verified = True
-                guard_match = 'logical_equal'
+                    if not cloud_loss_unit_input:
+                        continue
+                    guard_match = 'cloud_loss_unit_input'
+                else:
+                    prompt_verified = True
+                    guard_match = 'logical_equal'
             elif _legacy_request_effort(previous, current_body) is not None:
                 prompt_verified = True
                 guard_match = 'legacy_low_verified'
@@ -561,7 +689,7 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
                 if local_fallback and candidate['route'] in SUPERSEDE_ROUTES:
                     # Local work already replaced this request; it is never sent again.
                     if ended == {SUPERSEDED_LOCAL}:
-                        if already_ended is not None and prompt_verified and own_unit:
+                        if already_ended is not None and own_unit and (prompt_verified or cloud_loss_unit_input):
                             already_ended.append(previous['reservation_id'])
                         continue
                     # First disposition wins: an ended request needs no new row.
@@ -576,7 +704,8 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
                 # Staleness is the missing result's own age diagnostic; the prompt
                 # and unit proofs gate only what that age may decide below.
                 stale = _result_stale(row, previous, now)
-                if supersede is not None and prompt_verified and own_unit and stale:
+                if supersede is not None and own_unit and stale and (
+                        prompt_verified or cloud_loss_unit_input and same_provider):
                     if strict:
                         ended_rows.append((_accounting_meta(row['meta']), 'result_missing_stale'))
                     else:
@@ -593,9 +722,14 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
                 refusal = 'disposition'
                 raise ValueError('discarded')
             http_class = result.get('http_class')
-            if strict and prompt_verified and own_unit:
-                if account_stopped and (settled or _answerless_rejection(result)):
-                    ended_rows.append((_accounting_meta(row['meta']), 'account_stopped'))
+            if strict and own_unit and (prompt_verified or cloud_loss_unit_input):
+                # Account stops and key loss belong to one provider. A same-prompt
+                # row another provider may still answer never becomes evidence
+                # for this provider's terminal replacement.
+                terminal_stop = (account_stopped or cloud_lost) and same_provider
+                if terminal_stop and (settled or _answerless_rejection(result)):
+                    ended_rows.append((_accounting_meta(row['meta']),
+                                       'account_stopped' if account_stopped else 'cloud_lost'))
                     continue
                 # Collected here and decided after the scan: whether the request can ever
                 # be sent again depends on all of its rows (the shared retry cap).
@@ -774,7 +908,7 @@ def guard_local_fallback(ledger, *, route, project_id, message_id, unit_key, req
     reservation ids of those requests: empty when there is nothing left to record, as after
     that function ran, and always empty without ``allow_supersede``."""
     if allow_supersede and (route not in SUPERSEDE_ROUTES
-                            or route != 'patient_context' and message_id is None):
+                            or route not in ('patient_context', 'reextract') and message_id is None):
         raise ValueError('cloud_supersede_scope_invalid')
     targets, reasons = [], {}
     with _accounting_snapshot(ledger.db):
@@ -804,21 +938,23 @@ def _account_stopped(ledger, candidate):
 
 
 def supersede_local_tx(ledger, *, route, project_id, message_id, unit_key, request_factory, now=None,
-                       ended=None, local_admits=None):
+                       ended=None, local_admits=None, cloud_lost=False):
     """Record this unit key's verified paid requests as replaced by local work, in the caller's transaction.
 
     Appends one ``superseded_local`` disposition per replaced reservation and returns their
     artifact ids, each a newly written row; reservation and result rows, and so every total,
     stay as they are. The targets are what ``guard_local_fallback(allow_supersede=True)``
     passes with a replacement: on patient context same-prompt requests whose stored
-    ``unit_key`` is this one, at any age; on semantic and reextract (a message unit only) such
+    ``unit_key`` is this one, at any age; on semantic and reextract (including a messageless attachment unit) such
     a request only once the send path will never send it again, each row with its
     ``supersede_reason``. Any refusal, by the guard or by a write, raises with none of this
     call's rows left in the transaction. The caller commits them together with the local
     result, or ahead of the local work that replaces them: no paid send follows either way.
     ``ended`` (a list; semantic and reextract only) receives the reservation ids of every
     same-prompt request of this unit that is now ended by local replacement, including ones an
-    earlier call already recorded: empty means nothing proved the request ended. While the
+    earlier call already recorded. Terminal cloud loss also ends another chunk prompt
+    when its reservation binds the same unit input; an unknown missing result still holds.
+    Empty means nothing proved the request ended. While the
     provider's account stop holds the circuit (read in this transaction), semantic also ends
     such a request the send path would send again after a resume, but only when
     ``local_admits`` (a callable read on this connection after those rows are written) says
@@ -826,7 +962,8 @@ def supersede_local_tx(ledger, *, route, project_id, message_id, unit_key, reque
     is judged as without the stop, so it stays held for the cloud once a person resumes it."""
     if not ledger.db.in_transaction:
         raise RuntimeError('cloud_disposition_transaction_required')
-    if route not in SUPERSEDE_ROUTES or route != 'patient_context' and message_id is None:
+    if (route not in SUPERSEDE_ROUTES
+            or route not in ('patient_context', 'reextract') and message_id is None):
         raise ValueError('cloud_supersede_route_invalid')
     with _accounting_snapshot(ledger.db):
         rows = _verified_request_history(ledger, route=route, project_id=project_id,
@@ -837,13 +974,14 @@ def supersede_local_tx(ledger, *, route, project_id, message_id, unit_key, reque
             return []
         candidate, body = request_factory()
         stopped = route == 'semantic_backlog' and local_admits is not None and _account_stopped(ledger, candidate)
-        # The stop may end a request the send path would send again after a resume, so it
-        # applies only to a member local work takes over; otherwise the ordinary rules judge.
-        for account_stopped in ((True, False) if stopped else (False,)):
+        # A terminal stop may end a request the send path would send again after a resume,
+        # so it applies only to work local takes over; otherwise the ordinary rules judge.
+        passes = ([(True, False)] if stopped else []) + ([(False, True)] if cloud_lost else [])
+        for account_stopped, terminal_loss in passes + [(False, False)]:
             targets, reasons, earlier = [], {}, ([] if ended is not None else None)
             _guard_repeated_request(ledger, candidate, current_body=body, local_fallback=True,
                                     supersede=targets, supersede_reasons=reasons, now=now,
-                                    account_stopped=account_stopped,
+                                    account_stopped=account_stopped, cloud_lost=terminal_loss,
                                     **({'already_ended': earlier} if earlier is not None else {}))
             written, seen = [], set()
             ledger.db.execute('SAVEPOINT cloud_supersede_local')
@@ -854,7 +992,8 @@ def supersede_local_tx(ledger, *, route, project_id, message_id, unit_key, reque
                         written.append(cloud_usage_record.record_disposition_tx(
                             ledger, reservation, SUPERSEDED_LOCAL,
                             reason=reasons.get(reservation['reservation_id'])))
-                admitted = not account_stopped or local_admits() is True
+                terminal = account_stopped or terminal_loss
+                admitted = (not terminal or local_admits is None or local_admits() is True)
             except BaseException:
                 ledger.db.execute('ROLLBACK TO cloud_supersede_local')
                 ledger.db.execute('RELEASE cloud_supersede_local')

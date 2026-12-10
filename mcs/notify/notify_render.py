@@ -46,10 +46,11 @@ import structured_view
 from notify_scope import latest_signals, notify_cfg
 from signal_store import _signal_tier
 import clinical_urgency
-from notify_card_identity import ACTION_FIRST_LAYOUT as ACTION_FIRST_LAYOUT, QUIET_STAMP_LAYOUT as QUIET_STAMP_LAYOUT, REPLY_LAYOUTS as REPLY_LAYOUTS, TIERED_LAYOUT as TIERED_LAYOUT, SUMMARY_CLARITY_LAYOUT as SUMMARY_CLARITY_LAYOUT, quiet_stamp_layout as quiet_stamp_layout, UNKNOWN_DATE as UNKNOWN_DATE, anchor_keys as anchor_keys, batch_message_ids as batch_message_ids, inline_text as inline_text, mmdd as mmdd, own_post as own_post, patient_label as patient_label, patient_name as patient_name, plain_notice as plain_notice, posted_time_label as posted_time_label, project_display_name as project_display_name, project_identity as project_identity, reply_layout as reply_layout, reply_source as reply_source, room_url as room_url
+from notify_card_identity import ACTION_FIRST_LAYOUT as ACTION_FIRST_LAYOUT, QUIET_STAMP_LAYOUT as QUIET_STAMP_LAYOUT, REPLY_LAYOUTS as REPLY_LAYOUTS, TIERED_LAYOUT as TIERED_LAYOUT, SUMMARY_CLARITY_LAYOUT as SUMMARY_CLARITY_LAYOUT, CONCISE_LAYOUT as CONCISE_LAYOUT, quiet_stamp_layout as quiet_stamp_layout, UNKNOWN_DATE as UNKNOWN_DATE, anchor_keys as anchor_keys, batch_message_ids as batch_message_ids, inline_text as inline_text, mmdd as mmdd, own_post as own_post, patient_label as patient_label, patient_name as patient_name, plain_notice as plain_notice, posted_time_label as posted_time_label, project_display_name as project_display_name, project_identity as project_identity, reply_layout as reply_layout, reply_source as reply_source, room_url as room_url
 from notify_signal_text import SIGNAL_TYPE_LABEL as SIGNAL_TYPE_LABEL, URGENCY_PLAIN as URGENCY_PLAIN, _signal_compact as _signal_compact, patient_heading as patient_heading, signal_evidence as signal_evidence, signal_label as signal_label, signal_state_suffix
 from notify_preview import _preview_post as _preview_post, extraction_failed as extraction_failed, masked_name as masked_name, notification_preview as notification_preview, preview_header as preview_header, preview_line as preview_line, preview_privacy as preview_privacy, structured_block as structured_block
 from notify_card_footer import UNKNOWN_ACTOR as UNKNOWN_ACTOR, _footer as _footer, actor_label as actor_label, card_reaction_lines as card_reaction_lines, card_reactions as card_reactions, current_ackers as current_ackers, feedback_pending as feedback_pending, lineworks_member_names as lineworks_member_names, open_tasks as open_tasks, today_jst as today_jst
+from notify_render_ocr import OCR_STATE_LABELS as OCR_STATE_LABELS, attachment_ocr_records as attachment_ocr_records, _ocr_label as _ocr_label, _ocr_unrecovered_label as _ocr_unrecovered_label, _ocr_analysis_label as _ocr_analysis_label, original_post_text as original_post_text, _ocr_generations as _ocr_generations
 
 
 # heading icon by card state on layout-6 thread cards (owner 2026-11-15):
@@ -247,11 +248,12 @@ def summary_empty_state(db, mid, progress) -> str:
 
 def _summary_block(db, mid, *, cfg=None, progress_by_mid=None, label=True,
                    include_progress=True, compact_progress=True, legacy_ocr=False,
-                   request_first=False, tiered=False, clarity=False) -> dict:
+                   request_first=False, tiered=False, clarity=False, concise=False) -> dict:
     """📋 要約 of one post, or its visible empty state — a post with no
     usable extraction says whether it is still queued or exhausted its
     retries instead of silently showing nothing."""
-    block = structured_block(db, mid, plain=not label, request_first=request_first, grouped=True, tiered=tiered, clarity=clarity)
+    block = structured_block(db, mid, plain=not label, request_first=request_first, grouped=True, tiered=tiered, clarity=clarity,
+                             concise=concise)
     if block and not label:
         # layout 2: the post line above already heads the summary
         block = dict(block, text=block["text"].removeprefix("📋 要約\n"))
@@ -280,102 +282,6 @@ def _summary_block(db, mid, *, cfg=None, progress_by_mid=None, label=True,
         if rejected:
             block['text'] += "\nOCR除外資料の原本: " + rejected['original_project_url']
     return block
-
-
-def attachment_ocr_records(db, mid):
-    """Read current OCR sources for this post without treating their text as metadata."""
-    import attachment_ocr
-    import attachment_extraction
-    from mcs_util import load_config
-    cfg = load_config()
-    records = []
-    for row in db.execute(
-            "SELECT a.attachment_id,a.name,m.project_id FROM attachments a "
-            "JOIN messages m ON m.message_id=a.message_id "
-            "WHERE a.message_id=? AND m.body_state IS NOT 'deleted' ORDER BY a.attachment_id", (mid,)):
-        doc = attachment_ocr.current(db, row["attachment_id"], project_id=row["project_id"])
-        status = (doc if doc else attachment_ocr.view(
-            db, row["attachment_id"], project_id=row["project_id"], cfg=cfg))
-        # A pruned original without a current result stays hidden like an unprocessed one,
-        # so its card source generation does not move when its state is reclassified.
-        if not doc and (status["state"] in ("unprocessed", "unavailable") and not status.get("artifact_id")
-                        or status.get("original_available") is False):
-            continue
-        analysis = []
-        for page in doc['pages'] if doc else []:
-            if not page['text'].strip():
-                continue
-            key = f"attachment_ocr:{doc['artifact_id']}:{page['page']}"
-            result = attachment_extraction.current(db, row['project_id'], key, cfg=cfg)
-            analysis.append((result['artifact_id'], result['result_hash'], result['stage'],
-                             result['require_cloud'], result['ready']) if result else None)
-        records.append({"attachment_id": row["attachment_id"], "name": row["name"],
-                        "state": status["state"], "artifact_id": status.get("artifact_id"),
-                        "text_hash": status.get("text_hash"), "pages": doc["pages"] if doc else [],
-                        'analysis': analysis, **({'rejection': status} if status['state'] == 'rejected_by_policy' else {})})
-    return records
-
-
-# Every state attachment_ocr.view / current reports; an unknown one says so instead of a wrong word.
-OCR_STATE_LABELS = {"complete": "完了", "empty": "文字なし", "unprocessed": "未処理", "failed": "失敗",
-                    "unsupported": "対応していない形式", "unavailable": "原本を取得できていないため作成できず",
-                    "rejected_by_policy": "表の読み取りが不確かなため除外",
-                    "original_pruned": "原本の保持期間が過ぎたため作成できず"}
-
-
-def _ocr_label(record):
-    return OCR_STATE_LABELS.get(record["state"], "状態不明")
-
-
-def _ocr_unrecovered_label(record):
-    import attachment_ocr
-    count = attachment_ocr.tables_unrecovered(record["pages"])
-    return f"（読み取れなかった表 {count}件）" if count else ""
-
-
-def _ocr_analysis_label(record, *, legacy=False):
-    pages = record['analysis']
-    if not pages:
-        return ''
-    local = sum(value is not None for value in pages)
-    local_label = '✓' if local == len(pages) else f'{local}/{len(pages)}'
-    if legacy:
-        cloud = sum(value is not None and value[2] == 'cloud' and value[4] for value in pages)
-        cloud_label = ('待ち' if any(value is None for value in pages)
-            else '?' if any(value[3] is None for value in pages)
-            else '対象外' if all(value[3] is False for value in pages)
-            else '✓' if cloud == len(pages) else f'{cloud}/{len(pages)}')
-        return f'🖥 {local_label} · ☁ {cloud_label}'
-    return f'🖥 {local_label}'
-
-
-def original_post_text(db, mid, message):
-    """Keep the chat body intact and append separately labelled attachment text."""
-    body = message["body_text"] or ("（本文なし）" if message["body_state"] in (None, "full")
-                                    else "（本文未取得）")
-    records = attachment_ocr_records(db, mid)
-    if not records:
-        return body
-    sections = [body, SECTION_RULE, "📎 添付の文字起こし"]
-    for record in records:
-        name = inline_text(record["name"] or "添付ファイル", 120)
-        sections.append(f"{name} · {_ocr_label(record)}{_ocr_unrecovered_label(record)} "
-                        f"{_ocr_analysis_label(record)}".rstrip())
-        if record.get("rejection"):
-            sections.append("原本の投稿: " + record["rejection"]["original_project_url"])
-        for page in record["pages"]:
-            sections.extend([f"{page['page']}ページ", page["text"]])
-            if page.get("tables_unrecovered"):
-                sections.append(f"（このページの表 {page['tables_unrecovered']}件は読み取れなかったため含まれていません。"
-                                "原本を確認してください）")
-    return "\n".join(sections)
-
-
-def _ocr_generations(db, mids):
-    return {mid: [(r["attachment_id"], r["name"], r["artifact_id"], r["text_hash"], r["state"], r['analysis'],
-                  *([r['rejection']] if r.get('rejection') else []))
-                  for r in records]
-            for mid in mids if (records := attachment_ocr_records(db, mid))}
 
 
 def quiet_thread_card(db, card):
@@ -565,13 +471,14 @@ def _message_post(db, mid, m, sender, head="", stamps=True, *, cfg=None,
         out.append(_summary_block(db, mid, cfg=cfg, label=layout < 2,
                                   include_progress=include_progress,
                                   request_first=layout >= ACTION_FIRST_LAYOUT,
-                                  tiered=layout >= TIERED_LAYOUT, clarity=layout >= SUMMARY_CLARITY_LAYOUT)["text"])
+                                  tiered=layout >= TIERED_LAYOUT, clarity=layout >= SUMMARY_CLARITY_LAYOUT,
+                                  concise=layout >= CONCISE_LAYOUT)["text"])
     stamp_line = ""
     if stamps:
         stamp_line = thread_stamp_row(
             db, mid, m["sender_id"] if "sender_id" in m.keys() else None,
             observed_time=stamp_time)
-    body = original_post_text(db, mid, m)
+    body = original_post_text(db, mid, m, concise=layout >= CONCISE_LAYOUT)
     if layout >= 2:
         if stamp_line:
             out.append(stamp_line)
@@ -669,8 +576,8 @@ def card_body_text(db, card, man, max_chars=BODY_MAX_CHARS,
                  else "シグナル — 本文")
     if max_chars is not None and len(text) > max_chars:
         text = text[:max_chars - 1] + "…\n（省略 — 原本を参照）"
-    return title, text or "（表示できる本文がありません）"
-
+    empty = "（表示本文なし）" if layout >= CONCISE_LAYOUT else "（表示できる本文がありません）"
+    return title, text or empty
 
 
 def _thread_message_rows(db, card, *, legacy_scope=False):
@@ -712,15 +619,20 @@ def _terminal_content(db, card) -> dict:
     no patient facts, no post contents, no buttons — only why the updates stopped.
     The source fingerprint is the live one so the pre-send seal check passes;
     ``frozen`` tells the render path to drop the action rows and thread bodies."""
-    return {"containers": [{"type": "heading", "text": "💬 更新を止めています"},
-                           {"type": "text", "text": "担当・当番の変更により、このスレッドの新しい返信は"
-                            "このカードに表示されません。担当が戻ると更新を再開します。"}],
+    concise = (card["layout"] if "layout" in card.keys() else 1) >= CONCISE_LAYOUT
+    heading = "💬 更新停止" if concise else "💬 更新を止めています"
+    detail = ("担当変更で更新停止。担当復帰で再開。" if concise else
+              "担当・当番の変更により、このスレッドの新しい返信はこのカードに表示されません。"
+              "担当が戻ると更新を再開します。")
+    return {"containers": [{"type": "heading", "text": heading},
+                           {"type": "text", "text": detail}],
             "footer": [], "shown": [], "shown_kind": "message_ids",
             "page": 0, "pages": 1, "source_fp": source_fingerprint(db, card),
             "toggles": {"acked": False, "assigned": False, "has_tasks": False},
             "actor_fp": payload_hash([]),
             "urgent": False, "card_state": None,
-            "preview_text": "MCS: スレッドの更新を止めています", "frozen": True}
+            "preview_text": "MCS: スレッド更新停止" if concise else "MCS: スレッドの更新を止めています",
+            "frozen": True}
 
 
 def _card_content(db, card, *, cfg=None, waiting=frozenset(), visible_providers=None,
@@ -803,7 +715,8 @@ def _card_content(db, card, *, cfg=None, waiting=frozenset(), visible_providers=
                 (card["root_message_id"], card["project_id"],
                  card["root_message_id"])).fetchone()[0]
             if replies:
-                containers.append({"type": "text", "text": f"↳ 返信 {replies}件を保存済み"})
+                containers.append({"type": "text", "text": (f"↳ 返信 {replies}件保存" if layout >= CONCISE_LAYOUT
+                                                               else f"↳ 返信 {replies}件を保存済み")})
         # per post: sender line + its full 📋 要約 (or its empty state)
         rendered = []
         post_sequences = []
@@ -834,7 +747,8 @@ def _card_content(db, card, *, cfg=None, waiting=frozenset(), visible_providers=
                                              label=layout < 2, include_progress=(layout < 2 if _provider_version == 0 else _provider_version in (1, 2)),
                                              compact_progress=_provider_version >= 4, legacy_ocr=True,
                                              request_first=layout >= ACTION_FIRST_LAYOUT,
-                                             tiered=layout >= TIERED_LAYOUT, clarity=layout >= SUMMARY_CLARITY_LAYOUT))
+                                             tiered=layout >= TIERED_LAYOUT, clarity=layout >= SUMMARY_CLARITY_LAYOUT,
+                                             concise=layout >= CONCISE_LAYOUT))
             rendered.append(_fit_item(blocks))
         item_shown = [[m["message_id"]] for m in msgs]
         max_count = PAGE_THREAD

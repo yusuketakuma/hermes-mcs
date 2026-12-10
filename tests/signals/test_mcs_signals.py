@@ -189,6 +189,25 @@ def test_comm_concentration(led):
     assert "重症度ではありません" not in sig["note"]
 
 
+def test_comm_concentration_ignores_deleted_posts(led):
+    for i in range(signal_policy.CONC_MIN_POSTS):
+        _msg(led.db, 100 + i, ts=NOW - 3600)
+    led.db.execute("UPDATE messages SET body_state='deleted' WHERE message_id=100")
+    assert _ev(led)["open"] == 0
+
+
+
+def test_comm_concentration_resolves_when_only_deleted_posts_cross_threshold(led):
+    key = "comm_concentration:1:current"
+    for i in range(signal_policy.CONC_MIN_POSTS):
+        _msg(led.db, 100 + i, ts=NOW - 3600)
+    _ev(led)
+    assert _states(led.db)[key] == "open"
+    led.db.execute("UPDATE messages SET body_state='deleted' WHERE message_id=100")
+    result = _ev(led)
+    assert result["resolved"] == 1 and _states(led.db)[key] == "resolved"
+
+
 
 def test_comm_concentration_compares_the_patient_baseline(led):
     # 3 posts/day over the preceding 28 days makes the same-length baseline about

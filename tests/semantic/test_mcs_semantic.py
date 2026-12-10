@@ -229,7 +229,7 @@ def test_verdict_thresholds():
 
 def test_config_fail_closed():
     scfg, errs = semantic_policy.semantic_config({})
-    assert scfg["mode"] == "off" and errs == []
+    assert scfg["mode"] == "assist" and errs == []
     scfg, errs = semantic_policy.semantic_config({"semantic": "yes"})
     assert scfg["mode"] == "off" and errs
     scfg, errs = semantic_policy.semantic_config(

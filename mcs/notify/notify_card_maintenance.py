@@ -172,9 +172,9 @@ def revoke_card(db, card_id, now) -> list:
     # A delivered card's unsent thread/body/attachment parts would
     # otherwise resume from the retained spec. 'held' marks them
     # planned-but-blocked. The worker reports only results, so a part it
-    # already posted is still 'pending' here and is held too; its later
-    # receipt meets a terminal part and settle_part_receipt answers
-    # part_conflict (not applied).
+    # already posted is still 'pending' here and is held too; a late
+    # receipt is still applied — settle_part_receipt keeps a
+    # card_revoked hold non-terminal so the true outcome is recorded.
     withdrawn = db.execute(
         "SELECT DISTINCT r.delivery_id,r.transport FROM notification_renders r "
         "JOIN notification_render_parts p ON p.delivery_id=r.delivery_id "

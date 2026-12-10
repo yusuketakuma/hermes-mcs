@@ -13,6 +13,7 @@ import writer_lock
 import cloud_client
 import cloud_backlog_codes
 import cloud_inference
+import cloud_request_guard
 import extract_schema
 import extract_validation
 import extract_quality
@@ -41,9 +42,10 @@ from extract_llm_context import (
     _extraction_dispatch_current,
     _frame_medications,
     _frame_refs,
+    _guard_superseded_request,
 )
 from extract_llm_engine import (
-    first_request_prompt,
+    first_request_prompts,
     llm_extract,
 )
 from extract_llm_errors import (
@@ -149,8 +151,9 @@ _SETTLED_REPEAT_REFUSALS = frozenset({"repeat_success", "repeat_failed"})
 # How long a local lane holds such a settled repeat.
 _SETTLED_REPEAT_HOLD_S = 3600
 # Prepare refusals whose head keeps a bounded claim, so the next pass reaches the rows behind it.
-# The cloud lookahead holds only the hold set and a superseded multi-piece load: its other
-# prepare-context refusals are selected again by the next pass (c0f5bfb85).
+# The cloud lookahead holds only the hold set and a superseded load (a frame's retired records
+# in its own model scope): its other prepare-context refusals are selected again by the next
+# pass (c0f5bfb85).
 _LOCAL_PREPARE_HOLDS = cloud_backlog_codes._PREPARE_CONTEXT_REJECTION_CODES | cloud_backlog_codes._HOLD_DEFER_REASONS
 _CLOUD_PREPARE_HOLDS = cloud_backlog_codes._HOLD_DEFER_REASONS | {"prepare_context_load_superseded"}
 
@@ -233,7 +236,8 @@ def run_pending(ledger, limit: int = 20, budget_s: float = 180,
                 background: bool = False, cloud_only: bool = False,
                 prioritize_patients: bool = False, run_lock_fd: int | None = None,
                 approved_first: bool = False, approved_fill: bool = False,
-                approved_adm_ids=_INHERIT_ADM) -> dict:
+                approved_adm_ids=_INHERIT_ADM,
+                lock_deadline: float | None = None) -> dict:
     """Extract up to `limit` pending/stale messages with bounded inference.
     Returns the pass report: at least 'done', 'failed', 'left' (None when
     unknown), 'deferred' and 'carry', plus the counters, defer reasons and
@@ -256,6 +260,9 @@ def run_pending(ledger, limit: int = 20, budget_s: float = 180,
     bounds inference and cloud claim admission; cloud-only selection also
     cooperatively interrupts SQL and receipt checks on a separate reader.
 
+    ``lock_deadline`` bounds only reacquiring a borrowed run lock after a
+    transport; omitted, it is the inference deadline as before.
+
     `batch_k` groups context-free single-chunk rows K-to-a-call — the
     fixed per-call cost (queue wait, spec eval, decode ramp) amortizes
     across the backlog. Rows with thread context, saved chunk
@@ -275,9 +282,16 @@ def run_pending(ledger, limit: int = 20, budget_s: float = 180,
         return {"done": 0, "failed": 0, "left": None, "deferred": 0,
                 "pids": [], "updated": True, "carry": carry or []}
     deadline = time.monotonic() + budget_s
+    if lock_deadline is None:
+        lock_deadline = deadline
     if carry:
         return _settle_retained_pass(ledger, carry, per_write_lock=per_write_lock,
                                      write_wait_s=write_wait_s, deadline=deadline)
+    try:
+        terminal_cloud_loss = bool(allow_cloud and not cloud_only
+                                   and cloud_request_guard.terminal_loss_code(load_config()) is not None)
+    except Exception:
+        terminal_cloud_loss = False
     return _ExtractPass(
         ledger, deadline, limit=limit, admitted_ids=admitted_ids,
         per_write_lock=per_write_lock, workers=workers, shard=shard,
@@ -285,8 +299,10 @@ def run_pending(ledger, limit: int = 20, budget_s: float = 180,
         write_wait_s=write_wait_s, carry=carry, archived_first=archived_first,
         fair_oldest=fair_oldest, allow_cloud=allow_cloud, background=background,
         cloud_only=cloud_only, prioritize_patients=prioritize_patients,
+        terminal_cloud_loss=terminal_cloud_loss,
         run_lock_fd=run_lock_fd, approved_first=approved_first,
-        approved_fill=approved_fill, approved_adm_ids=approved_adm_ids).run()
+        approved_fill=approved_fill, approved_adm_ids=approved_adm_ids,
+        lock_deadline=lock_deadline).run()
 
 
 def _settle_retained_pass(ledger, carry, *, per_write_lock, write_wait_s, deadline) -> dict:
@@ -328,9 +344,10 @@ class _ExtractPass:
     def __init__(self, ledger, deadline, *, limit, admitted_ids, per_write_lock, workers, shard,
                  oldest_first, batch_k, vital_policy, write_wait_s, carry, archived_first,
                  fair_oldest, allow_cloud, background, cloud_only, prioritize_patients,
-                 run_lock_fd, approved_first, approved_fill, approved_adm_ids):
+                 terminal_cloud_loss, run_lock_fd, approved_first, approved_fill, approved_adm_ids, lock_deadline):
         self.ledger = ledger
         self.deadline = deadline
+        self.lock_deadline = lock_deadline
         self.limit = limit
         self.admitted_ids = admitted_ids
         self.per_write_lock = per_write_lock
@@ -347,6 +364,7 @@ class _ExtractPass:
         self.background = background
         self.cloud_only = cloud_only
         self.prioritize_patients = prioritize_patients
+        self.terminal_cloud_loss = terminal_cloud_loss
         self.run_lock_fd = run_lock_fd
         self.approved_first = approved_first
         self.approved_fill = approved_fill
@@ -387,6 +405,7 @@ class _ExtractPass:
                 archived_first=self.archived_first,
                 fair_oldest=self.fair_oldest, cloud_only=self.cloud_only,
                 prioritize_patients=self.prioritize_patients,
+                terminal_cloud_loss=self.terminal_cloud_loss,
                 approved_first=self.approved_first,
                 approved_fill=self.approved_fill,
                 approved_adm_ids=self.approved_adm_ids,
@@ -504,8 +523,8 @@ class _ExtractPass:
             candidates, extra_fresh = _select_pending(
                 self.ledger, self.limit, self.admitted_ids, self.shard, self.oldest_first,
                 archived_first=self.archived_first, fair_oldest=self.fair_oldest,
-                prioritize_patients=self.prioritize_patients, exclude_ids=seen,
-                approved_first=self.approved_first, approved_fill=self.approved_fill,
+                prioritize_patients=self.prioritize_patients, terminal_cloud_loss=self.terminal_cloud_loss,
+                exclude_ids=seen, approved_first=self.approved_first, approved_fill=self.approved_fill,
                 approved_adm_ids=self.approved_adm_ids)
             if not candidates:
                 break
@@ -741,6 +760,19 @@ class _ExtractPass:
                     provider.discard()
                 # An unknown send keeps its source/backend claim; only a known outcome can fall back.
                 r["_cloud_failed"] = provider.possibly_sent
+                replaced = (str(error) == "cloud_send_blocked"
+                            and cloud_inference.supersede_refused(provider))
+                refusal = getattr(provider, "refusal", None)
+                terminal_loss = (type(refusal) is tuple and len(refusal) == 2
+                                 and refusal[1] in cloud_request_guard.TERMINAL_LOSS_CODES)
+                if terminal_loss and r.get("_cloud_owned") and not replaced:
+                    _CALL_NOTES.defer_reason = "cloud_unit_unresolved"
+                    return _DEFERRED
+                if replaced and r.get("qc_cloud"):
+                    # The paid cloud attempt is over even though the local lane
+                    # still has to produce the replacement extraction.
+                    self._owner_call(lambda: _close_cloud_attempt(
+                        self.ledger, r, superseded_local=True))
                 unresolved = getattr(provider, 'unresolved', provider.possibly_sent)
                 if self.cloud_only or unresolved or (str(error) == "cloud_send_blocked" and (saved or chunks_out)):
                     _CALL_NOTES.defer_reason = "cloud_unit_unresolved" if unresolved else "cloud_fallback"
@@ -802,40 +834,41 @@ class _ExtractPass:
             # All ledger reads marshal to the owner thread: pool workers
             # share one sqlite connection and would raise ProgrammingError.
             binding = {"value": None}
+            # Repair prompts this run cleared; the adoption re-verifies them too.
+            repairs = []
             def request_guard(prompt, kind="first"):
-                if kind != "first":
+                if kind not in ("first", "repair"):
                     return "cloud_unit_unresolved"
                 def check():
                     if binding["value"] is None:
                         binding["value"] = _chunk_context(r, ctx, checkpoint=True)
-                    cloud_inference.guard_reextract_local(
-                        self.ledger, load_config(), prompt,
-                        project_id=r["project_id"], message_id=r["message_id"],
-                        unit_key=str(r["message_id"]), owner={},
-                        input_binding=binding["value"])
+                    _guard_superseded_request(self.ledger, load_config(), r, (prompt,),
+                                              binding["value"])
                 try:
                     self._owner_call(check)
                 except (cloud_client.CloudError, cloud_inference.CloudFallback,
                         ValueError, TypeError, KeyError, sqlite3.Error,
                         OSError, RuntimeError):
                     return "cloud_unit_unresolved"
+                if kind == "repair":
+                    repairs.append(prompt)
                 return None
             # The adoption boundary re-verifies the same request inside the
-            # commit transaction: any reservation/result/disposition that
+            # commit transaction: every root piece's first prompt and every
+            # repair this run sent. Any reservation/result/disposition that
             # appeared after dispatch must still satisfy the strict
             # all-valid/different-fingerprint rule or the write is rejected.
             def adoption_guard():
                 try:
-                    cloud_inference.guard_reextract_local(
-                        self.ledger, load_config(),
-                        first_request_prompt(
+                    _guard_superseded_request(
+                        self.ledger, load_config(), r,
+                        [*first_request_prompts(
                             r["body_text"], context=ctx, hints=hints,
                             medication_hints=_frame_medications(r),
                             references=_frame_refs(r), feedback=None,
-                            posted_at=r["posted_at"]),
-                        project_id=r["project_id"], message_id=r["message_id"],
-                        unit_key=str(r["message_id"]), owner={},
-                        input_binding=_chunk_context(r, ctx, checkpoint=True))
+                            posted_at=r["posted_at"], chunk_size=r["_chunk_size"]),
+                         *repairs],
+                        _chunk_context(r, ctx, checkpoint=True))
                 except (cloud_client.CloudError, cloud_inference.CloudFallback,
                         ValueError, TypeError, KeyError, sqlite3.Error,
                         OSError, RuntimeError):
@@ -1122,13 +1155,15 @@ class _ExtractPass:
                     # A QC-flagged row that failed its feedback re-
                     # extract keeps the audited artifact — re-mint it
                     # with qc_fix so the flag settles instead of
-                    # burning an LLM call every cycle. The cloud second
-                    # attempt never re-stores (cloud_retry).
+                    # burning an LLM call every cycle. A cloud second
+                    # attempt never re-stores (cloud_retry); a local one
+                    # settles with the same attempt-2 evidence.
                     src = self.ledger.db.execute(
                         "SELECT content FROM artifacts WHERE artifact_id=?",
                         (qc["src"],)).fetchone()
                     prior = _prior_extract(self.ledger.db, r)
-                    if (not r.get("qc_cloud") and src is not None and prior is not None
+                    if (not (r.get("qc_cloud") and r.get("_cloud_mode") == "on")
+                            and src is not None and prior is not None
                             and prior["artifact_id"] == qc["src"]
                             and prior["content"] == src["content"]):
                         # these writes are never carried: a skipped one
@@ -1138,7 +1173,7 @@ class _ExtractPass:
                             if held:
                                 _commit_extraction_atomic(
                                     self.ledger, r, src["content"], ctx, None,
-                                    {"qc": qc["qc"], "applied": False}, _rebuild_meta(r, None), (),
+                                    {**_qc_fix(r, qc), "applied": False}, _rebuild_meta(r, None), (),
                                     check_current=False, mark_context=False,
                                     expected_prior=_prior_identity(prior),
                                     adoption_guard=_rebuild_guard(self.ledger, r))
@@ -1457,7 +1492,8 @@ class _ExtractPass:
         try:
             if self.run_lock_fd is not None:
                 _CALL_NOTES.transport_context = functools.partial(
-                    writer_lock.unlocked_transport, self.ledger.db, self.run_lock_fd, deadline=self.deadline)
+                    writer_lock.unlocked_transport, self.ledger.db, self.run_lock_fd,
+                    deadline=self.lock_deadline)
             # Work units preserve selection order: context-bearing, multi-
             # chunk, or checkpointed rows run single; context-free single-
             # chunk bodies batch batch_k-to-a-call so queue wait, spec

@@ -6,7 +6,7 @@ from html import escape
 
 from adapters.common.announce import has_header_part, is_header_part  # noqa: F401 - re-exported for Slack callers
 from adapters.common.context_view import context_entries, safe_url  # noqa: F401 - safe_url re-exported for cards
-from adapters.common.provider_assets import PROVIDER_ASSETS as _PROVIDERS
+from adapters.common.provider_assets import PROVIDER_ASSETS as _PROVIDERS, with_provider_logos
 
 SECTION_MAX = 3000
 HEADER_MAX = 150
@@ -20,9 +20,6 @@ _DIVIDER = {"type": "divider"}
 _MENTION = re.compile(r"<@[UW][A-Z0-9]{1,30}>")
 MEMBER_LABEL = "メンバー"
 _PROVIDER_NAMES = tuple((key, name) for key, name, _ in _PROVIDERS) + (("local", "💻"),)
-_STATE_LABELS = {"done": "実行済み", "partial": "一部実行・一部省略", "skipped": "省略", "unused": "未使用",
-                 "pending": "処理待ち", "failed": "失敗", "unknown": "不明", "used": "使用あり",
-                 "incomplete": "未完了", "attention": "要確認", "unverified": "状況未確認"}
 _STATE_MARKS = {"done": "✓", "partial": "✓↷", "skipped": "↷", "unused": "−", "pending": "…", "failed": "!", "unknown": "?", "used": "✓"}
 
 
@@ -32,26 +29,19 @@ def escape_mrkdwn(text: str) -> str:
     return escape(text, quote=False)
 
 def _visible_providers(value):
-    keys = [key for key, _ in _PROVIDER_NAMES]
-    if (not isinstance(value, list) or value != [key for key in keys if key in value]
-            or "jev" not in value or "local" not in value):
-        raise ValueError("bad_provider_states")
-    return value
+    from processing_route import validate_visible_providers
+    return validate_visible_providers(value)
 
 
 def _ordered_providers(visible, sequence):
-    if sequence is not None:
-        if (not isinstance(sequence, list) or len(sequence) != 2
-                or not all(isinstance(key, str) and key in visible for key in sequence)
-                or len(set(sequence)) != 2 or "jev" not in sequence):
-            raise ValueError("bad_provider_states")
-        return sequence + [key for key in visible if key not in sequence]
-    return visible
+    from processing_route import display_provider_order
+    return display_provider_order(visible, sequence)
 
 
-def _provider_context(states, prefix=None, visible=None, sequence=None, *, compact=False, display_version=None):
+def _provider_context(states, prefix=None, visible=None, sequence=None, *, compact=False,
+                      display_version=None, ordered=None):
     visible = visible if visible is not None else [key for key, _ in _PROVIDER_NAMES]
-    ordered = _ordered_providers(visible, sequence)
+    ordered = list(ordered) if ordered is not None else _ordered_providers(visible, sequence)
     if compact:
         # The prefix is already compacted by processing_route.compact_header_parts.
         from processing_route import compact_marks
@@ -59,21 +49,21 @@ def _provider_context(states, prefix=None, visible=None, sequence=None, *, compa
         ordered = [key for key in ordered if states[key] in marks]
     else:
         marks = _STATE_MARKS
+    from processing_route import provider_display_entry
+    displays = with_provider_logos(provider_display_entry(states, key) for key in ordered)
     elements = ([{"type": "plain_text", "text": prefix}] if prefix else [])
-    providers = {key: (name, url) for key, name, url in _PROVIDERS}
-    for index, key in enumerate(ordered):
+    for index, provider in enumerate(displays):
         if not compact and sequence is not None and index == len(sequence):
             elements.append({"type": "plain_text", "text": "その他（順序不明）"})
-        if key == "local":
-            text = f"💻 {marks[states[key]]}"
+        if provider.image_url is None:
+            text = f"{provider.name} {marks[provider.state]}"
             if not compact:
-                text += f" {_STATE_LABELS[states[key]]}"
+                text += f" {provider.label}"
             elements.append({"type": "plain_text", "text": text})
         else:
-            name, url = providers[key]
-            elements.append({"type": "image", "image_url": url,
-                             "alt_text": f"{name} {_STATE_LABELS[states[key]]}"})
-            elements.append({"type": "plain_text", "text": marks[states[key]]})
+            elements.append({"type": "image", "image_url": provider.image_url,
+                             "alt_text": f"{provider.name} {provider.label}"})
+            elements.append({"type": "plain_text", "text": marks[provider.state]})
     return {"type": "context", "elements": elements}
 
 
@@ -81,21 +71,24 @@ def _compact_header_context(header, quiet=False, display_version=None):
     """The sealed compact header as context blocks: the Jev logo image
     plus the local 💻 mark. The frozen 👤 context stays inside the text
     prefix, split into plain context blocks when it overflows."""
-    from processing_route import compact_header_parts
-    prefix, ordered = compact_header_parts(header, quiet, display_version)
+    from processing_route import compact_header_view
+    view = compact_header_view(header, quiet, display_version)
+    prefix = view.prefix
     blocks = []
     if len(prefix) > CONTEXT_MAX:
         blocks.extend(contexts(prefix[:-CONTEXT_MAX]))
         prefix = prefix[-CONTEXT_MAX:]
     context = _provider_context(header["provider_states"], prefix,
-                                visible=ordered, compact=True, display_version=display_version)
+                                visible=list(view.ordered), compact=True, display_version=display_version,
+                                ordered=view.ordered)
     if context["elements"]:
         blocks.append(context)
     return blocks
 
 
 def _provider_line(text, *, version=1, visible=None):
-    supported = {key: label for key, label in _STATE_LABELS.items() if key != "used" or version in (2, 3, 4)}
+    from processing_route import STATE_LABELS
+    supported = {key: label for key, label in STATE_LABELS.items() if key != "used" or version in (2, 3, 4)}
     labels = "|".join(map(re.escape, supported.values()))
     names = [(key, name) for key, name in _PROVIDER_NAMES if visible is None or key in visible]
     pattern = " · ".join(rf"{re.escape(name)} ({labels})" for _, name in names)
@@ -313,16 +306,12 @@ def render_parts(parts, names=None, silent=False, card_kind=None, stamp_control=
             sequence = item.get("provider_sequence") if version == 4 else None
             selected = visible if visible is not None else [key for key, _ in _PROVIDER_NAMES]
             ordered = _ordered_providers(selected, sequence)
-            provider_names = dict(_PROVIDER_NAMES)
-            fallback_items = [f"{provider_names[key]} {_STATE_LABELS[states[key]]}" for key in ordered]
-            if sequence is not None and len(ordered) > len(sequence):
-                fallback_items.insert(len(sequence), "その他（順序不明）")
-            fallback = " · ".join(fallback_items)
-            prefix = text[:-len(fallback)].removesuffix(" · ")
+            from processing_route import provider_text_prefix
+            prefix = provider_text_prefix(text, states, selected, sequence)
             if len(prefix) > CONTEXT_MAX:
                 blocks.extend(contexts(prefix[:-CONTEXT_MAX]))
                 prefix = prefix[-CONTEXT_MAX:]
-            blocks.append(_provider_context(states, prefix, visible, sequence))
+            blocks.append(_provider_context(states, prefix, visible, sequence, ordered=ordered))
             continue
         if card_kind == "thread" and item.get("rule") and kind == "text":
             states = item.get("provider_states")

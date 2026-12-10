@@ -54,6 +54,8 @@ def test_report_counts_every_fixed_reason_and_reads_only(tmp_path):
     assert notify_recovery.card_part_resolve_plan(db, "d2", "p1").get("error") is None
     assert notify_recovery.card_part_resolve_plan(db, "d2", "p2")["error"] == "part_not_resolvable"
     assert out["specs"] == {"stored_json": 2, "published_files": 2, "kept_for_edit_check": 1}
+    assert db.db.execute("SELECT 1 FROM sqlite_schema WHERE type='index' "
+                         "AND name='idx_nrenders_spec_published'").fetchone()
     assert "synthetic_worker_code" not in json.dumps(out)
     db.close()
 
@@ -65,6 +67,8 @@ def test_health_shows_the_report_and_an_over_budget_read_is_unknown(tmp_path, mo
     assert out["parts"]["held"]["part_budget_exceeded"] == 1
     monkeypatch.setattr(notify_recovery_guidance, "part_hold_report",
                         lambda _db: (_ for _ in ()).throw(RuntimeError("observation_limit")))
-    assert health_report.part_holds_health(db.db, 6.0) == {
-        "status": "unknown", "observed_at": 6.0, "reason": "observation_limit"}
+    report = health_report.part_holds_health(db.db, 6.0)
+    observation = report.pop("observation")
+    assert report == {"status": "unknown", "observed_at": 6.0, "reason": "observation_limit"}
+    assert observation["phase"] == "connection_setup"
     db.close()

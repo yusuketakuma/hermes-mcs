@@ -488,11 +488,12 @@ def _publish_skip(prev: dict, sig, dest: str, *, dirty: bool, now: float) -> str
 
 def _commands_urgent(prev: dict, sig, dest: str, *, dirty: bool, now: float) -> bool:
     """Whether the commands snapshot publisher copies now: a dirty mark with no
-    fresh copy or with more than appended rows, or any change once the last
-    publish is SNAPSHOT_MIN_INTERVAL_S old."""
+    fresh copy, with more than appended rows, or once the last publish is
+    SNAPSHOT_MIN_INTERVAL_S old; or any content change after that interval."""
     return bool(
         dirty and (not _published_copy_fresh(prev, dest, now)
-                   or sig is not None and not _rows_appended_only(prev.get("sig"), sig))
+                   or sig is not None and not _rows_appended_only(prev.get("sig"), sig)
+                   or not _recent(prev.get("published_at"), now, SNAPSHOT_MIN_INTERVAL_S))
         or sig is not None and prev.get("sig") != sig
         and not _recent(prev.get("published_at"), now, SNAPSHOT_MIN_INTERVAL_S))
 
@@ -649,7 +650,8 @@ def refresh_snapshot(db_path: str, *, force: bool = False, dirty: bool = False,
     urgent change (more than appended rows since the success marker, or no
     published copy younger than SNAPSHOT_MAX_AGE_S) or, with or without the
     flag, any change once the last publish is SNAPSHOT_MIN_INTERVAL_S old (a
-    large ledger's tick has no window for its own publish); any other change is
+    ledger whose copy+verify budget eats the window, or any tick that
+    reaches finish late, has no window for its own publish); any other change is
     'deferred'. ``force`` and every
     other caller publish as before."""
     snapshots._reset_status()

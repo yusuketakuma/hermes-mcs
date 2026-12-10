@@ -541,6 +541,18 @@ def test_check_flags_duplicate_key_and_nan_like_every_reader(monkeypatch, tmp_pa
     assert mcs_util.load_config(str(conf)) == {}
 
 
+def test_check_names_the_morning_delivery_form_in_one_line(monkeypatch, capsys):
+    _check_only(monkeypatch)
+    monkeypatch.setattr(mcs_setup, "_diagnostic_config", lambda: {
+        "mcs_login_id": "synthetic", "mcs_account_user_id": 77, "notify_target": "local",
+        "daily_digest": {"enabled": True},
+        "periodic_summary": {"enabled": True, "target": "slack:C22222222"}})
+    assert mcs_setup.cmd_check(None) == 0
+    out = capsys.readouterr().out
+    lines = [line for line in out.splitlines() if "朝の配信:" in line]
+    assert lines == ["  情報: 朝の配信: まとめ配信に合流（日次サマリーは抑止）"]
+
+
 def test_check_prints_prioritized_blocker_summary(monkeypatch, capsys):
     """Blockers end the output in priority order (runtime before config),
     each with a one-line fix."""
@@ -834,3 +846,12 @@ def test_queue_warning_names_oversized_ledger(tmp_path, monkeypatch):
                         lambda value: 1024 ** 3 if value == str(path) else real_getsize(value))
     warnings = setup_check_warnings._queue_warnings({}, home=str(tmp_path))
     assert any("保存台帳が1GBを超えています" in warning for warning in warnings)
+
+
+def test_check_explicit_local_judge_without_private_key_is_not_a_jev_key_warning(monkeypatch):
+    _linux_probe(monkeypatch)
+    monkeypatch.setattr(mcs_util, "private_env_value", lambda *a, **k: None)
+    errors, warnings = mcs_setup.check_environment(
+        {"notify_target": "slack", "semantic": {"mode": "shadow", "project_ids": [1], "judge": "local"}})
+    assert not any("no_api_key" in w for w in warnings)
+    assert not any("no_api_key" in e for e in errors)

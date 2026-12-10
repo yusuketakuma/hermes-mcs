@@ -10,7 +10,6 @@ import os
 from pathlib import Path
 import sqlite3
 import sys
-import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -27,6 +26,7 @@ from notify_sender import SYSTEM_ALERT_KINDS  # noqa: E402
 from card_worker_status import REASONS, TRANSPORTS, VERSION  # noqa: E402
 from notify_spool import notify_dirs  # noqa: E402
 from safe_io import read_regular_nofollow  # noqa: E402
+from local_backup import operation_backup  # noqa: E402
 
 
 def _target(db, event_id, requested_event_ids):
@@ -302,9 +302,10 @@ def apply(root, request, *, wait_seconds=0):
         raise ValueError("human_confirmation_reason_and_identity_required")
     if request.keys() != {"command_id", "actor", "reason", "human_confirmed", "plan"}:
         raise ValueError("unknown_field")
-    data = Path(root) / "data"
+    # Absolute, so the receipt names the same backup from any working directory.
+    data = Path(root).absolute() / "data"
     archive = data / "notification_cancellations" / request["command_id"]
-    if (data.is_symlink() or (data / "ledger.db").is_symlink()
+    if (data.is_symlink() or (data / "ledger.db").is_symlink() or (data / "backups").is_symlink()
             or archive.parent.is_symlink() or archive.is_symlink()):
         raise ValueError("unsafe_data_path")
     locks = []
@@ -360,13 +361,9 @@ def apply(root, request, *, wait_seconds=0):
                 archive.mkdir(mode=0o700, parents=True, exist_ok=True)
                 # A pre-commit failure leaves its evidence intact; a retry
                 # gets a fresh backup without overwriting that earlier copy.
-                fd, backup_name = tempfile.mkstemp(prefix="before-", suffix=".db", dir=archive)
-                os.close(fd)
-                backup = Path(backup_name)
-                with closing(sqlite3.connect(str(backup))) as dest:
-                    db.backup(dest)
-                    if dest.execute("PRAGMA quick_check").fetchone()[0] != "ok":
-                        raise ValueError("backup_verification_failed")
+                # Room-checked (backup_disk_low) and verified in data/backups.
+                backup = operation_backup(str(data / "ledger.db"), "notification_cancel",
+                                          backup_dir=str(data / "backups"))
                 db.execute("BEGIN IMMEDIATE")
                 if build_plan(db, ids, action=action) != plan:
                     raise ValueError("stale_plan")
@@ -399,7 +396,7 @@ def apply(root, request, *, wait_seconds=0):
                            "outcome": "applied",
                            "command_id": request["command_id"], "actor": request["actor"],
                            "reason": request["reason"], "processed_at": now,
-                           "event_ids": cancel_ids, "backup": str(backup), "plan": plan,
+                           "event_ids": cancel_ids, "backup": backup, "plan": plan,
                            "notice_specs": [s for e in plan["events"] for s in e["notice_specs"]],
                            "remote_operations": 0}
                 if action == "retire_operational_alert":

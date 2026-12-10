@@ -38,6 +38,8 @@ from mcs_queries import HOLD_PROGRESS_SET
 from mcs_util import CONF_PATH
 from mcs_util import positive
 from notify_event_format import _RENDER_CONFIG, format_event
+from notify_flush_progress import _has_sent_progress, _send_never_began, _owned_progress, _progress
+from notify_flush_errors import _TRANSIENT_SEND_CODES as _TRANSIENT_SEND_CODES, TRANSIENT_HOLD_AFTER_S as TRANSIENT_HOLD_AFTER_S, PRE_SEND_MAX_ATTEMPTS as PRE_SEND_MAX_ATTEMPTS, _retry_backoff as _retry_backoff, _transient_failing_for as _transient_failing_for, _transient_pre_send as _transient_pre_send
 TEXT_CHUNK_WIDTH = 1900
 SUMMARY_FLEX_WIDTH = 900
 
@@ -52,23 +54,6 @@ def _format_event(ledger, ev) -> tuple[str, list[tuple[str, str]]]:
     return format_event(ledger, ev, _config)
 
 
-def _has_sent_progress(ev) -> bool:
-    raw = ev["progress"]
-    if raw is None or raw == "":
-        return False
-    try:
-        progress = mcs_util.strict_json(raw)
-        if not isinstance(progress, dict) or "invalid_progress" in progress:
-            return True
-        count, sent = progress.get("next", 0), progress.get("sent", [])
-        if (type(count) is not int or count < 0 or not isinstance(sent, list)
-                or len(sent) != count or any(not isinstance(item, str) or not item.isdigit() for item in sent)):
-            return True
-        return count > 0 or progress.get("sending") is not None
-    except (TypeError, ValueError, UnicodeError, RecursionError, OverflowError):
-        return True
-
-
 def _drop_turned_off_summary(ledger, ev, cfg, res) -> bool:
     """Suppress a まとめ配信 turned off before any of it was sent, in either runtime and whether or
     not the Hermes command exists — dropped like the formatter's StaleSend, never sent late."""
@@ -77,27 +62,6 @@ def _drop_turned_off_summary(ledger, ev, cfg, res) -> bool:
     ledger.outbox_suppress(ev["event_id"])
     res["suppressed"] += 1
     return True
-
-
-def _send_never_began(ev) -> bool:
-    """No delivery could have happened: the progress receipt is absent
-    entirely (the pre-send marker write precedes any subprocess) or it
-    records no accepted AND no in-flight chunk. An UNPARSEABLE receipt
-    is ambiguous — a corrupted record of a real send — so it fails
-    safe (False)."""
-    raw = ev["progress"]
-    if raw is None or raw == "":
-        return True
-    try:
-        progress = mcs_util.strict_json(raw)
-    except (TypeError, ValueError, UnicodeError, RecursionError, OverflowError):
-        return False
-    if not isinstance(progress, dict) or "invalid_progress" in progress or "hold_reason" in progress:
-        return False
-    count, sent = progress.get("next", 0), progress.get("sent", [])
-    return (type(count) is int and count == 0 and isinstance(sent, list) and not sent
-            and progress.get("sending") is None
-            and (progress.get("fingerprint") is None or isinstance(progress["fingerprint"], str)))
 
 
 def hold_event(ledger, ev, cfg, proven_undelivered=False,
@@ -164,39 +128,6 @@ def hold_event(ledger, ev, cfg, proven_undelivered=False,
     ledger.outbox_hold(ev["event_id"], reason)
 
 
-# Direct-sender codes (exit 75) that prove nothing was accepted AND name a
-# condition that heals on its own: connectivity/DNS/timeout before any post,
-# a busy local sender lock, or a platform rate limit. The standalone
-# Slack/Discord sender reports every not_sent outcome (including its
-# identity check failing on a network error) as delivery_not_accepted.
-_TRANSIENT_SEND_CODES = frozenset({
-    "transport_unknown", "rate_limited", "sender_busy",
-    "delivery_not_accepted", "http_429", "slack_identity_unreachable",
-    "discord_unreachable", "lineworks_token_unavailable",
-    "slack_configuration_changed_restart_required", "channel_external_shared"})
-# Transient pre-send failures quarantine on elapsed time, not on a retry
-# count: a ~45 min network outage must not park every text notification
-# for manual release. Auth/config/attachment failures keep the 5-attempt cap.
-TRANSIENT_HOLD_AFTER_S = 86400
-PRE_SEND_MAX_ATTEMPTS = 4
-
-
-def _retry_backoff(attempts: int) -> int:
-    return min(3600, 60 * (2 ** min(int(attempts), 6)))
-
-
-def _transient_failing_for(attempts: int) -> int:
-    """Lower bound of seconds spent failing after ``attempts`` failed
-    tries — each retry waits at least its backoff, so the schedule sum
-    never overstates the real elapsed time."""
-    return sum(_retry_backoff(i) for i in range(max(0, int(attempts))))
-
-
-def _transient_pre_send(exc) -> bool:
-    return (isinstance(exc, notify_sender.SendFailed) and not isinstance(exc, notify_sender.SendBudget)
-            and exc.code in _TRANSIENT_SEND_CODES)
-
-
 class _IntakeSnapshotChanged(Exception):
     """The semantic hold witness changed before a send marker was committed."""
 
@@ -221,12 +152,6 @@ def _hold_if_snapshot(ledger, ev, cfg, reason, *, rescue=True):
     return True
 
 
-def _owned_progress(ev, next_chunk, sent_ids, fingerprint, sending=None):
-    if isinstance(ev, dict) and ev.get('kind') == 'semantic_notice':
-        ev['_failure_progress'] = json.dumps({'next': next_chunk, 'sent': list(sent_ids),
-                                              'fingerprint': fingerprint, 'sending': sending})
-
-
 def _send_marked(ledger, ev, i: int, sent_ids: list[str],
                  fingerprint: str, argv: list[str], chunk: str,
                  files: list[tuple[str, str]] | None,
@@ -235,6 +160,11 @@ def _send_marked(ledger, ev, i: int, sent_ids: list[str],
                  mark_guard=None) -> None:
     """Retain the in-flight marker unless non-delivery is established."""
     notify_sender.send_budget(deadline)
+    if not notify_sender.direct_sender(argv):
+        import notify_spool
+        import writer_lock
+        if writer_lock.gateway_restart_pause(notify_spool.data_root(ledger)) is not None:
+            raise notify_sender.SendBudget("gateway_restart_pending")
     try:
         ev["state"], ev["next_try"], ev["payload"]
         baseline = ev
@@ -278,29 +208,6 @@ def _send_marked(ledger, ev, i: int, sent_ids: list[str],
             ledger.outbox_progress(ev["event_id"], len(sent_ids), list(sent_ids), fingerprint)
             _owned_progress(ev, len(sent_ids), sent_ids, fingerprint)
         raise
-
-
-def _progress(raw: str, count: int) -> tuple[int, list[str], str | None,
-                                            int | None]:
-    try:
-        d = mcs_util.strict_json("{}" if raw is None or raw == "" else raw)
-    except (TypeError, ValueError, UnicodeError, RecursionError, OverflowError):
-        raise ValueError("progress_invalid") from None
-    if (not isinstance(d, dict) or "invalid_progress" in d or "hold_reason" in d
-            or type(d.get("next", 0)) is not int):
-        raise ValueError("progress_invalid")
-    next_chunk = d.get("next", 0)
-    sent = d.get("sent", [])
-    fingerprint = d.get("fingerprint")
-    sending = d.get("sending")
-    if (next_chunk < 0 or next_chunk > count or not isinstance(sent, list)
-            or len(sent) != next_chunk
-            or any(not isinstance(x, str) or not x.isdigit() for x in sent)
-            or (fingerprint is not None and not isinstance(fingerprint, str))
-            or (sending is not None and (type(sending) is not int
-                                         or sending != next_chunk + 1 or sending > count))):
-        raise ValueError("progress_invalid")
-    return next_chunk, sent, fingerprint, sending
 
 
 def _route(ev) -> str:
@@ -366,7 +273,6 @@ def _dispatch_interactive(ledger, ev, cfg, res) -> bool:
     except Exception:
         _dispatch_raised(ledger, ev, res)
     return True
-
 
 
 def _text_fallback_in_audience(cfg, ev, db) -> bool:
