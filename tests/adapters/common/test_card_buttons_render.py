@@ -302,13 +302,21 @@ def test_discord_escape_is_literal_and_length_preserving():
     assert "＜t:1:R>" in out
 
 
-@pytest.mark.parametrize("raw,expected", [
-    ("https://e.invalid/a[x]", "https://e.invalid/a［x］"),
-    ("https://e.invalid/a|x", "https://e.invalid/a｜x"),
+@pytest.mark.parametrize("raw", [
+    "https://e.invalid/a[x]",
+    "http://[2001:db8::1]:8080/a",
+    "https://e.invalid/search?x[]=1&y[0]=2",
 ])
-def test_discord_escape_stops_url_before_markup_delimiter(raw, expected):
+def test_discord_escape_keeps_brackets_inside_a_url(raw):
     out = discord_cards.escape_md(raw)
-    assert out == expected
+    assert out == raw
+    assert len(out) == len(raw)
+
+
+def test_discord_escape_stops_url_before_markup_delimiter():
+    raw = "https://e.invalid/a|x"
+    out = discord_cards.escape_md(raw)
+    assert out == "https://e.invalid/a｜x"
     assert len(out) == len(raw)
 
 
@@ -318,3 +326,14 @@ def test_discord_card_text_is_escaped_but_prefixes_are_not(monkeypatch):
     face = "\n".join(c.content for c in inner if hasattr(c, "content"))
     assert face.startswith("## 💬")
     assert "＊＊太字＊＊ ［x］(https://e.invalid) # 見出し" in face
+
+@pytest.mark.parametrize("raw", [
+    "https://a.invalid/x[偽リンク](https://evil.invalid)",
+    "https://a.invalid/[click](https://evil.invalid/)",
+    "[https://a.invalid](https://evil.invalid/)",
+    "https://a.invalid/x]tail",
+])
+def test_masked_link_brackets_do_not_join_the_url(raw):
+    out = discord_cards.escape_md(raw)
+    assert "](https://evil.invalid" not in out
+    assert len(out) == len(raw)
