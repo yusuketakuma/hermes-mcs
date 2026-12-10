@@ -19,7 +19,7 @@ from notify_testkit import (CFG, NOW, _add_request, _begin, _patient,
 
 __all__ = ["led"]
 
-DAILY = {**CFG, "daily_digest": {"enabled": True, "hour_jst": 0}}
+DAILY = {**CFG, "daily_digest": {"enabled": True, "hour_jst": 0, "skip_when_quiet": False}}
 
 
 def _enqueue(led, cfg=DAILY, now=NOW):

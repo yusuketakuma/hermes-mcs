@@ -23,19 +23,18 @@ into that text; the record keeps none of it, only a flag when it could not be re
 from __future__ import annotations
 
 import json
-import re
 import time
 from datetime import datetime
 
 import mcs_queries
 import self_identity
-from addressee import own_target_words, target_text_matches
+from addressee import own_target_words
 from mcs_config import positive_number_problem
-from medication_queries import CHANGE_ACTIONS, med_capability_evidence, med_is_patient_current
 from mcs_queries import JST
 from notify_card_identity import plain_notice, project_display_name, project_identity
 from notify_preview import masked_name, preview_privacy
 from notify_render import live_notification_rows
+from notify_morning_brief import clinical_section
 from structured_view import structured_summary
 import homecare_mcs_context
 import summary_markup as markup
@@ -58,33 +57,6 @@ SECTIONS = {
     "eol": ("🕊", "逝去・看取り", "ご逝去・お看取り"),
     "unsummarized": ("⏳", "要約待ち", "要約がまだない投稿"),
 }
-# medication_management details that describe how the medicines are actually taken and kept
-_ADHERENCE_KEYS = frozenset({
-    "actual_dose", "actual_frequency", "residual_quantity", "missed_doses", "swallowing", "self_management",
-    "supporter", "support_method", "medication_manager", "storage_status", "storage_place"})
-# Body/summary words that make a post medication-related even when its
-# request target was absent or extracted for another profession. The
-# own-office target itself is centralized in addressee.py.
-_PHARMACY_TEXT = re.compile(r"薬剤師|薬局|調剤|処方|残薬|一包化")
-
-
-def _patient_items(facts, key) -> list:
-    """Items the post states about the patient: not negated, not another person's."""
-    items = facts.get(key) if isinstance(facts.get(key), list) else []
-    return [i for i in items if isinstance(i, dict) and i.get("negated") is not True
-            and i.get("subject") in (None, "patient", "unknown")]
-
-
-def _events(facts) -> set:
-    """Event kinds of the post — from records when extraction kept their subject and time."""
-    if isinstance(facts.get("event_records"), list) and facts["event_records"]:
-        # 「入院した場合は連絡を」 is not an admission; a scheduled one is still an admission notice
-        return {r["kind"] for r in _patient_items(facts, "event_records") if isinstance(r.get("kind"), str)
-                and r.get("status") not in ("past", "conditional") and r.get("unverified") is not True}
-    return {e for e in facts.get("events") or [] if isinstance(e, str)} \
-        if isinstance(facts.get("events"), list) else set()
-
-
 def _summary(db, mid, facts) -> str | None:
     """The post's summary: the extraction's own text, else the first lines the cards show
     (a canonical projection carries facts but no free-text summary)."""
@@ -103,28 +75,7 @@ def _summary(db, mid, facts) -> str | None:
 
 def _section(facts, row, own_names, summary, target_words) -> str:
     """The one place a summarized post is reported under."""
-    events = _events(facts)
-    for key, kinds in (("eol", {"eol"}), ("admission", {"admission"}), ("discharge", {"discharge", "transfer"})):
-        if events & kinds:
-            return key
-    meds = _patient_items(facts, "meds")
-    # the same reading of "the prescription changed" as the signals: not a past report, not 「〜は出来ない」
-    if any(m.get("action") in CHANGE_ACTIONS and med_is_patient_current(m)
-           and not med_capability_evidence(m.get("evidence")) for m in meds):
-        return "med_change"
-    if any(c.get("category") == "medication_management" and c.get("unverified", False) is False
-           and any(isinstance(d, dict) and isinstance(d.get("key"), str) and d["key"] in _ADHERENCE_KEYS
-                   for d in (c["details"] if isinstance(c.get("details"), list) else ()))
-           for c in _patient_items(facts, "patient_context")):
-        return "adherence"
-    requests = facts.get("requests") if isinstance(facts.get("requests"), list) else []
-    if (meds or "prescription_inquiry" in events
-            or any(isinstance(r, dict) and target_text_matches(r.get("to"), target_words) for r in requests)):
-        return "pharmacy"
-    text = f"{row['body_text'] or ''}\n{summary or ''}"
-    if row["organization"] in own_names or any(name in text for name in own_names):
-        return "own"
-    return "pharmacy" if _PHARMACY_TEXT.search(text) else "other"
+    return clinical_section(facts, row, own_names, summary, target_words)
 
 
 def _rows(db, cfg, since, until) -> list:

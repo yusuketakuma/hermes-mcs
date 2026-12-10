@@ -18,7 +18,8 @@ import clinical_urgency
 __all__ = ["led"]
 
 ON = {"notify_target": "discord:1", "daily_digest": {"enabled": True,
-                                                     "hour_jst": 8}}
+                                                     "hour_jst": 8,
+                                                     "skip_when_quiet": False}}
 
 
 T = _at("2026-10-01", 8, 5)
@@ -665,3 +666,19 @@ def test_snapshot_without_notify_levels_table_has_no_review_section(led):
     flt = notify_digest.parse_scope("")
     parts = notify_digest.build(led.db, {}, T - 100, T, flt, private=True)
     assert "見直し" not in notify_digest.parts_text(parts, "plain")
+
+
+def test_quiet_morning_is_recorded_as_suppressed_by_default(led):
+    cfg = {"notify_target": "discord:1", "daily_digest": {"enabled": True, "hour_jst": 8}}
+    assert notify_digest.maybe_enqueue(led, cfg, now=T) == 0
+    rows = _digests(led)
+    assert len(rows) == 1 and rows[0]["state"] == "suppressed" and rows[0]["next_try"] is None
+    payload = json.loads(rows[0]["payload"])
+    assert payload["date"] == "2026-10-01" and payload["until"] == T
+    assert set(payload["metrics"]) == {"open_tasks", "late_tasks", "stale_alerts", "urgent", "ocr_unacked"}
+    assert notify_digest.maybe_enqueue(led, cfg, now=T + 600) == 0 and len(_digests(led)) == 1
+
+
+def test_quiet_morning_opt_out_still_sends(led):
+    assert notify_digest.maybe_enqueue(led, ON, now=T) == 1
+    assert _digests(led)[0]["state"] == "pending"
