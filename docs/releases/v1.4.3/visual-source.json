@@ -1,0 +1,23 @@
+{
+  "artifacts": [
+    {
+      "path": "docs/releases/v1.4.3/morning-brief-v143.svg",
+      "sha256": "49bcdf65346021678125d7a2d4544229be179aa945fc38012f029680f834ba97"
+    },
+    {
+      "path": "docs/releases/v1.4.3/morning-brief-v143.png",
+      "sha256": "b40f310b4792ecc1eed1ed520d56d3976738e6edae09a37f6e3f170a835a9a98"
+    }
+  ],
+  "kind": "synthetic explanatory diagram",
+  "source": "docs/releases/v1.4.3/morning-brief-v143.svg",
+  "code": [
+    "mcs/notify/notify_morning_brief.py",
+    "mcs/notify/notify_digest.py",
+    "mcs/notify/notify_periodic_summary.py",
+    "mcs/notify/notify_flush.py"
+  ],
+  "renderer": "macOS sips, 800x430",
+  "visual_check": "Generated at 800x430; the full-size PNG was inspected for missing or overlapping labels. Small-width rendering was not separately inspected in this worktree.",
+  "publication": "tag公開前のため releases/download/v1.4.3/ への到達・表示は未確認。公開後に確認する"
+}

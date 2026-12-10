@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="430" viewBox="0 0 800 430">
+  <rect width="800" height="430" fill="#f8fafc"/>
+  <text x="400" y="38" text-anchor="middle" font-family="Hiragino Sans, Arial" font-size="24" font-weight="700" fill="#172033">v1.4.3 朝の配信の流れ</text>
+  <text x="400" y="64" text-anchor="middle" font-family="Hiragino Sans, Arial" font-size="13" fill="#526071">合成の説明図です。実画面・実患者・実投稿ではありません。</text>
+
+  <rect x="42" y="92" width="205" height="250" rx="16" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+  <text x="144" y="124" text-anchor="middle" font-family="Hiragino Sans, Arial" font-size="18" font-weight="700" fill="#334155">これまで</text>
+  <rect x="70" y="150" width="149" height="46" rx="8" fill="#e0f2fe" stroke="#38bdf8"/>
+  <text x="144" y="178" text-anchor="middle" font-family="Hiragino Sans, Arial" font-size="14" fill="#075985">日次サマリー</text>
+  <rect x="70" y="214" width="149" height="46" rx="8" fill="#ede9fe" stroke="#a78bfa"/>
+  <text x="144" y="242" text-anchor="middle" font-family="Hiragino Sans, Arial" font-size="14" fill="#5b21b6">定期まとめ</text>
+  <text x="144" y="292" text-anchor="middle" font-family="Hiragino Sans, Arial" font-size="13" fill="#64748b">朝の情報が分かれて届く</text>
+  <text x="144" y="318" text-anchor="middle" font-family="Hiragino Sans, Arial" font-size="13" fill="#64748b">静かな朝も送る</text>
+
+  <path d="M262 217 H315" stroke="#64748b" stroke-width="4" fill="none" marker-end="url(#arrow)"/>
+  <defs><marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L0,6 L9,3 z" fill="#64748b"/></marker></defs>
+
+  <rect x="326" y="92" width="205" height="250" rx="16" fill="#ffffff" stroke="#38bdf8" stroke-width="3"/>
+  <text x="428" y="124" text-anchor="middle" font-family="Hiragino Sans, Arial" font-size="18" font-weight="700" fill="#0c4a6e">v1.4.3</text>
+  <rect x="354" y="150" width="149" height="76" rx="10" fill="#e0f2fe" stroke="#0284c7"/>
+  <text x="428" y="180" text-anchor="middle" font-family="Hiragino Sans, Arial" font-size="15" font-weight="700" fill="#075985">朝ブリーフ</text>
+  <text x="428" y="204" text-anchor="middle" font-family="Hiragino Sans, Arial" font-size="12" fill="#075985">要対応 + 本日訪問</text>
+  <text x="428" y="256" text-anchor="middle" font-family="Hiragino Sans, Arial" font-size="13" fill="#475569">まとめ配信が有効なら</text>
+  <text x="428" y="280" text-anchor="middle" font-family="Hiragino Sans, Arial" font-size="13" fill="#475569">朝の1通に合流</text>
+  <text x="428" y="318" text-anchor="middle" font-family="Hiragino Sans, Arial" font-size="13" fill="#475569">静かな朝は送信しない</text>
+
+  <path d="M546 217 H599" stroke="#64748b" stroke-width="4" fill="none" marker-end="url(#arrow)"/>
+
+  <rect x="610" y="92" width="149" height="250" rx="16" fill="#ecfdf5" stroke="#34d399" stroke-width="2"/>
+  <text x="684" y="124" text-anchor="middle" font-family="Hiragino Sans, Arial" font-size="18" font-weight="700" fill="#065f46">利用者</text>
+  <text x="684" y="170" text-anchor="middle" font-family="Hiragino Sans, Arial" font-size="14" fill="#047857">確認する場所が</text>
+  <text x="684" y="194" text-anchor="middle" font-family="Hiragino Sans, Arial" font-size="14" fill="#047857">1通にまとまる</text>
+  <text x="684" y="246" text-anchor="middle" font-family="Hiragino Sans, Arial" font-size="14" fill="#047857">用件がない朝は</text>
+  <text x="684" y="270" text-anchor="middle" font-family="Hiragino Sans, Arial" font-size="14" fill="#047857">通知が来ない</text>
+
+  <rect x="70" y="362" width="660" height="42" rx="10" fill="#fff7ed" stroke="#fdba74"/>
+  <text x="400" y="388" text-anchor="middle" font-family="Hiragino Sans, Arial" font-size="14" fill="#9a3412">あわせて、更新中のHermes再起動と重なる通知送信は次回へ延期します</text>
+</svg>
