@@ -27,7 +27,7 @@ class Element {
 }
 const nodes = new Map();
 const listeners = {};
-const document = {body: Object.assign(new Element("body"), {dataset: {}}), activeElement: null, addEventListener(type, handler) {(listeners[type] ||= []).push(handler);}, getElementById(id) {if (!nodes.has(id)) nodes.set(id, new Element("div")); return nodes.get(id);}, querySelectorAll: () => [], createElement: tag => new Element(tag), createDocumentFragment: () => new Element("fragment")};
+const document = {body: Object.assign(new Element("body"), {dataset: {}}), activeElement: null, addEventListener(type, handler) {(listeners[type] ||= []).push(handler);}, removeEventListener() {}, getElementById(id) {if (!nodes.has(id)) nodes.set(id, new Element("div")); return nodes.get(id);}, querySelectorAll: () => [], createElement: tag => new Element(tag), createDocumentFragment: () => new Element("fragment")};
 // Polls wait on timers the checks step by hand; dialogs answer what each check sets.
 const timers = [];
 function Option(text, value) {const option = new Element("option"); option.textContent = text; option.value = value; return option;}
@@ -1733,6 +1733,42 @@ async function checkTodayScreen() {
   const again = byId("panel-view").querySelectorAll("button").filter(node => /確認した/.test(node.textContent));
   assert.deepEqual(again.map(node => [node.textContent, node.disabled]), [["確認した", false]]);
   assert.equal(byId("panel-view").querySelectorAll("button").some(node => node.textContent === "巡回をはじめる"), true);
+  // The full-screen round is one item at a time, with progress at the top, actions at the bottom and one-step undo.
+  const first = {...item}, second = {...item, item_id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", message_id: 101};
+  sandbox.api = async kind => {
+    if (kind === "followups") return {items: [first, second], next_cursor: null, not_counted: [], snapshot: {generated_at: 0}};
+    if (kind === "hc/followup-marks") return {items: []};
+    if (kind === "ops/round.marks") return {items: []};
+    if (kind === "ops/closing.carryover") return {count: 0, items: []};
+    if (kind === "ops/closing.history") return {items: []};
+    if (kind === "evidence") return {message: {message_id: 100, patient_name: "合成 花子", body_text: "合成本文", body_state: "full", stamps: [], metadata_flags: []}};
+    if (kind === "thread") return {items: []};
+    return {items: []};
+  };
+  let command = 0;
+  sandbox.opsPost = async (route, body) => route.endsWith("preview")
+    ? {payload: {...body, command_id: `cmd-${++command}`}, payload_hash: "hash"}
+    : {receipt: {command_id: body.payload.command_id, payload_hash: body.payload_hash}};
+  sandbox.fetch = async () => ({json: async () => ({receipt: {outcome: "applied"}})});
+  await run("showToday()");
+  button(byId("panel-view"), "巡回をはじめる").onclick();
+  await tick(); await tick();
+  let round = document.body.querySelector(".round-screen");
+  assert.ok(round, "round overlay opens");
+  assert.match(content(round), /残り 2 件（1\/2）/);
+  assert.match(content(round), /合成本文/);
+  assert.equal(round.children.at(-1).className, "round-actions");
+  button(round, "確認した").onclick();
+  await tick(); await tick(); await tick();
+  assert.match(content(round), /残り 1 件（1\/1）/);
+  const undo = button(round, "やり直す");
+  assert.equal(undo.disabled, false);
+  undo.onclick();
+  await tick(); await tick(); await tick();
+  round = document.body.querySelector(".round-screen");
+  assert.match(content(round), /残り 2 件（1\/2）/);
+  button(round, "巡回を終える").onclick();
+  assert.equal(document.body.querySelector(".round-screen"), null);
   run('hc.resident = false; hc.user = null; hc.enabled = false');
 }
 function checkResidencyDisplay() {

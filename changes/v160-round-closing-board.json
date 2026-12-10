@@ -10,7 +10,8 @@
     "全患者ボードは投稿本文を読まず、取り込み時に作った patient_day_marks と台帳の訪問予定から印を作ります。",
     "前日の締めで残った未確認は、翌日の「今日」の先頭に投稿 ID へのリンクとして出ます。",
     "巡回で記録した確認は、受領後に原本DBの記録を直接読み、次のスナップショットを待たずに画面へ重ねて出します。",
-    "受領前の巡回操作は「送信待ち」と表示し、確認済みとして数えません。"
+    "受領前の巡回操作は「送信待ち」と表示し、確認済みとして数えません。",
+    "mcs_stats の operational preset と daily_closing stat が、最新版の締めだけを母数に未確認ゼロの日の割合を出します。"
   ],
   "refs": [
     "mcs/views/confirmation_view.py",
@@ -25,6 +26,8 @@
     "docs/guides/LOCAL_CHAT.md",
     "mcs/views/local_chat/app.js",
     "mcs/views/local_chat_view.py",
-    "mcs/notify/notify_card_footer.py"
+    "mcs/notify/notify_card_footer.py",
+    "mcs/views/mcs_stats.py",
+    "tests/views/test_mcs_stats.py"
   ]
 }

@@ -7,7 +7,8 @@
     "連携済みの患者は1行にまとめ、台帳だけ・MCSだけの患者も一覧に残ります。対応付けのない患者同士を推測で結びません。",
     "連携済み患者のページではタイムライン・患者シート・訪問・業務・台帳を同じページのタブで開けます。",
     "下のタブの「今日」には未確認件数、「訪問」には当日の訪問件数を色と文字で示します。0件のときは表示しません。",
-    "薬局まとめ配信などの追加画面は下のタブを増やさず、「その他」から開きます。"
+    "薬局まとめ配信などの追加画面は下のタブを増やさず、「その他」から開きます。",
+    "巡回の全画面は、進み具合・戻る・キーボード操作を持つ1件ずつの共通枠で描き、確認した件は残りから外れます。"
   ],
   "refs": [
     "mcs/views/patient_directory.py",
@@ -19,6 +20,7 @@
     "mcs/core/mcs_config.py",
     "tests/views/test_patient_directory.py",
     "tests/views/test_local_chat.py",
-    "tests/notify/test_notify_card_footer.py"
+    "tests/notify/test_notify_card_footer.py",
+    "tests/views/local_chat_dom_checks.js"
   ]
 }

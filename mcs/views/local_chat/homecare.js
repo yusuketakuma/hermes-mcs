@@ -1592,14 +1592,16 @@ async function showRoundScreen(items, labels, actionLabels) {
         batch.disabled = true;
         const result = await submitRoundBatch(item.project_id, batchItems, frame.status);
         if (result?.applied) {
+          const position = queue.indexOf(item);
+          const removedBefore = batchItems.filter(candidate => queue.indexOf(candidate) < position).length;
           for (const entry of result.entries || []) {
             const done = batchItems.find(candidate => candidate.message_id === entry.message_id);
-            if (done) undoStack.push({item: done, commandId: entry.entry_command_id});
+            if (done) undoStack.push({item: done, commandId: entry.entry_command_id, position: queue.indexOf(done)});
           }
           for (const done of batchItems) queue.splice(queue.indexOf(done), 1);
           frame.syncCount(queue.length);
           if (!queue.length) frame.close();
-          else frame.render();
+          else frame.go(Math.min(position - removedBefore, queue.length - 1));
         } else batch.disabled = false;
       };
       frame.actions.append(batch);
@@ -1609,9 +1611,12 @@ async function showRoundScreen(items, labels, actionLabels) {
       button.onclick = async () => {
         const result = await submitRoundAction(item, action, button, frame.status);
         if (result?.applied) {
-          undoStack.push({item, commandId: result.commandId});
-          frame.forward();
-          if (index === queue.length - 1) frame.close();
+          const position = queue.indexOf(item);
+          undoStack.push({item, commandId: result.commandId, position});
+          queue.splice(position, 1);
+          frame.syncCount(queue.length);
+          if (!queue.length) frame.close();
+          else frame.go(Math.min(position, queue.length - 1));
         }
       };
       frame.actions.append(button);
@@ -1621,7 +1626,11 @@ async function showRoundScreen(items, labels, actionLabels) {
     undo.onclick = async () => {
       const last = undoStack.pop();
       if (!last) return;
-      if (await withdrawRoundAction(last.item, last.commandId, frame.status)) frame.go(queue.indexOf(last.item));
+      if (await withdrawRoundAction(last.item, last.commandId, frame.status)) {
+        if (!queue.includes(last.item)) queue.splice(Math.min(last.position ?? queue.length, queue.length), 0, last.item);
+        frame.syncCount(queue.length);
+        frame.go(queue.indexOf(last.item));
+      }
     };
     frame.actions.append(undo);
     try {

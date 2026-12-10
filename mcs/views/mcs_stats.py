@@ -478,6 +478,57 @@ def st_card_parts(db, scope):
                   "parts: visible in by_state, never silently omitted"]})
 
 
+def st_daily_closing(db, scope):
+    """Daily-closing record coverage: latest version per close date, with zero-unconfirmed-day ratio."""
+    exists = db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='daily_closings'").fetchone()
+    if exists is None:
+        return stats_contract.stat_result("unavailable", scope, {
+            "reason": "daily_closings_table_absent",
+            "notes": ["snapshots published before the closing feature carry no closing records"]})
+    rows = db.execute(
+        """SELECT close_date,version,counts_json,unconfirmed_json,uncounted_json FROM daily_closings
+           ORDER BY close_date,version""").fetchall()
+    latest = {}
+    for row in rows:
+        latest[row["close_date"]] = row
+    malformed = 0
+    totals = {name: 0 for name in ("confirmed", "assigned", "deferred", "external_done", "unconfirmed")}
+    zero_unconfirmed = 0
+    uncounted_days = 0
+    for row in latest.values():
+        try:
+            counts = json.loads(row["counts_json"] or "{}")
+            unconfirmed = json.loads(row["unconfirmed_json"] or "[]")
+            uncounted = json.loads(row["uncounted_json"] or "[]")
+        except (TypeError, ValueError, RecursionError):
+            malformed += 1
+            continue
+        if not isinstance(counts, dict) or not isinstance(unconfirmed, list) or not isinstance(uncounted, list):
+            malformed += 1
+            continue
+        for name in totals:
+            value = counts.get(name, 0)
+            if type(value) is int and value >= 0:
+                totals[name] += value
+        if not unconfirmed:
+            zero_unconfirmed += 1
+        if uncounted:
+            uncounted_days += 1
+    days = len(latest)
+    return stats_contract.stat_result("ok", scope, {
+        "close_days": days,
+        "closing_rows": len(rows),
+        "latest_versions": sum(row["version"] for row in latest.values()),
+        "zero_unconfirmed_days": stats_contract.ratio(zero_unconfirmed, days, "close_days"),
+        "category_totals": totals,
+        "days_with_uncounted_rooms": uncounted_days,
+        "malformed_rows": malformed,
+        "notes": ["only the newest version of each close date enters the ratios",
+                  "closing records do not mean clinical work finished",
+                  "--as-of/--since/--until/--project do not apply: records already bind their date and scope"]})
+
+
 REGISTRY = {
     "validation_drops": {"tier": "T1", "needs": ["extraction_audit"]},   # served by extraction_audit.collect
     "prefilter_cue_conflict": {"tier": "T1", "needs": ["extraction_audit"]},   # served by extraction_audit.collect
@@ -523,6 +574,9 @@ REGISTRY = {
     "card_parts": {"tier": "T2",
                    "needs": ["notification_render_parts"],
                    "fn": st_card_parts},
+    "daily_closing": {"tier": "T1",
+                      "needs": ["daily_closings"],
+                      "fn": st_daily_closing},
     "signal_feedback": {"tier": "T2", "needs": ["signal_v1", "notification_manifests"],
                         "fn": st_signal_feedback},
     "interaction_latency": {"tier": "T2",
@@ -536,7 +590,7 @@ PRESETS = {
     "operational": ["data_quality", "patient_activity",
                     "med_change_burden", "open_loop_aging",
                     "med_change_followup", "rx_expiry",
-                    "transition_reconciliation"],
+                    "transition_reconciliation", "daily_closing"],
     "pharmacy": ["meds", "med_mentions", "adherence_events"],
 }
 
