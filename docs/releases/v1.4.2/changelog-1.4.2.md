@@ -188,14 +188,14 @@
 
 ### 更新時の注意
 
-- 利用者の操作は不要です。
-
 - Hermes gateway と抽出・意味解析の worker、standalone の常駐処理、LINE WORKS アダプターを再起動してください。deployment/ の復旧ツールの写しは、導入・更新手順で入れ替えるまで反映されません。
 - semantic.fact_source が shadow または canonical の環境では、抽出・意味解析の候補指紋が変わるため、新しい候補で評価と承認をやり直してください。canonical では再承認まで意味解析が止まります。legacy ではこの再確認は不要です。
 - 外部APIの鍵がない新規導入では、意味解析をローカルAIで assist として実行します。クラウドLLMの既定予算は Anthropic・OpenAI それぞれ1日20ドル・1か月180ドルです。明示した off・上限・対象設定は維持します。
 - semantic.judge=local を使う場合は、実モデルでのJev同等性が未確認であることを確認してから明示設定してください。既定は従来どおり jev です。運用通知を分ける場合は notify_system_target を確認してください。
 - 自動公開を運用する場合は、Actions variable または environment `mcs-release-publish` に `MCS_PUBLISH_API_BASE`・`MCS_RELEASE_POLICY_SHA256`・`MCS_VERIFIER_CLOSURE_SHA256`・`MCS_PUBLISH_TOOLCHAIN_SHA256` を設定してください。不足すると公開処理は開始前に止まります。
 - そのほかの保存形式・既存の抽出結果・通知カードに後方互換のない移行はありません。保留中だった投稿や患者コンテキストは、再起動後の通常処理で順に再試行されます。
+
+- 公開照合資料の更新に伴う、利用者の追加の操作はありません。
 
 ### 技術詳細
 
