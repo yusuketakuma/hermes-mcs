@@ -436,4 +436,4 @@ workerとspecの形式は変わらないため、Hermesのgateway再起動は不
 ## ジャーナルの健全性と事前検証の理由
 
 - Slack の編集事前検証で止まったパート送信は、固定語彙の `preflight_reason` がジャーナルの結果行に残ります。`card_part_check` の `journal.preflight_reason` で読めます。語彙外の値は無効として null です。
-- ヘルスレポートの notify 節にある `journal_state` は `clean` / `incomplete` / `unreadable` / `read_limited` / `absent` のいずれかです。`incomplete`・`unreadable`・`read_limited` では状態理由に `notification_journal_incomplete` が加わります。ワーカーは従来どおりジャーナルが読めない間は新規送信を止めます（このゲート自体は変わっていません）。破損したジャーナル行の点検と復旧手順は本文書の復旧節に従ってください。
+- ヘルスレポートの notify 節にある `journal_state` は `clean` / `incomplete` / `unreadable` / `read_limited` / `absent` のいずれかです。`incomplete`・`unreadable` では状態理由に `notification_journal_incomplete` が加わります。`read_limited` は破損ではなくその tick の観測が予算内に終わらなかった読み切れですが、未解決の行でジャーナルが容量を超えたままだと後ろの壊れた行にいつまでも届かないため、状態理由に `notification_journal_unavailable` が加わります。単発の混雑で鳴らさないよう、警報は3回連続した場合に限られます。ワーカーは従来どおりジャーナルが読めない間は新規送信を止めます（このゲート自体は変わっていません）。破損したジャーナル行の点検と復旧手順は本文書の復旧節に従ってください。

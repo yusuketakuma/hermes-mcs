@@ -83,9 +83,13 @@ def test_journal_states_surface_in_health(ledger, monkeypatch):
     assert report["notify"]["journal_state"] == "incomplete"
     assert "notification_journal_incomplete" in report["state_reasons"]
 
-    # a tight read budget is this tick being busy, never journal damage:
-    # the state is reported but no reason fires
+    # a tight read budget is an unmeasurable read, never journal damage:
+    # the scan can never reach torn lines behind an over-cap journal, so the
+    # transient unavailability reason fires — and it alerts only in a streak
+    import health_watch
     monkeypatch.setattr(notify_auto_verify, "JOURNAL_MAX_BYTES", 1)
     report = health_report.build_health(stored.db, {"errors": []}, "ok", cfg=CFG)
     assert report["notify"]["journal_state"] == "read_limited"
     assert "notification_journal_incomplete" not in report["state_reasons"]
+    assert "notification_journal_unavailable" in report["state_reasons"]
+    assert "notification_journal_unavailable" in health_watch.TRANSIENT_REASONS

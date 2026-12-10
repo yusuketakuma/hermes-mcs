@@ -51,6 +51,7 @@ TRANSIENT_REASONS = frozenset({"stage_errors", "run_deadline_exceeded", "collect
                                "notification_cards_unavailable",
                                "notification_pending_unavailable",
                                "notification_parts_unavailable",
+                               "notification_journal_unavailable",
                                "notification_delivery_unverified",
                                "provider_settings_unreadable"})
 STREAK_ALERT = 3
@@ -89,6 +90,7 @@ _RECORDED_DELIVERY_JA = {
     "notification_cards_unavailable": "通知カードの配送状況が未確認",
     "notification_pending_unavailable": "通知の送信待ち件数が未確認",
     "notification_journal_incomplete": "通知の配送記録を読み取れません",
+    "notification_journal_unavailable": "通知の配送記録の読み取りが未完了",
 }
 _WORKER_OBSERVATION_JA = {
     "witness_missing": "起動記録を読み取れません",

@@ -825,8 +825,10 @@ def _notification_section(db, result: dict, cfg, now: float, remaining) -> dict:
         notify_state = "incomplete"
     # the worker's crash-safety witness: an unclean journal stops new sends
     # silently, so its state is observed here even though health never gates them.
-    # read_limited is reported but never a fault: the explicit byte/row budget is
-    # generous, so hitting it means this tick was busy, not that the journal is damaged
+    # read_limited is not damage but an unmeasurable read: the byte/row budget is
+    # generous, yet a journal left over the cap by an unresolved fault keeps every
+    # scan from ever reaching the torn lines behind it — so it is reported the
+    # same way as the parts/cards measurements, as a transient unavailability
     import notify_journal
     import notify_spool
     import notify_auto_verify
@@ -836,10 +838,12 @@ def _notification_section(db, result: dict, cfg, now: float, remaining) -> dict:
         max_bytes=notify_auto_verify.JOURNAL_MAX_BYTES,
         max_rows=notify_auto_verify.JOURNAL_MAX_ROWS)
     journal_unhealthy = journal_state in ("incomplete", "unreadable")
-    if journal_unhealthy:
+    journal_unavailable = journal_state == "read_limited"
+    if journal_unhealthy or journal_unavailable:
         notify_state = "incomplete"
     return {"result": notify_res, "state": notify_state, "journal_state": journal_state,
-            "journal_unhealthy": journal_unhealthy, "cards": cards_health,
+            "journal_unhealthy": journal_unhealthy, "journal_unavailable": journal_unavailable,
+            "cards": cards_health,
             "cards_unknown": cards_unknown, "incomplete_parts": incomplete_parts,
             "active_part_rows": active_part_rows, "parts_unmeasured": parts_unmeasured,
             "parts_incomplete": parts_incomplete, "part_holds": part_holds, "outbox": outbox,
@@ -1130,6 +1134,7 @@ def _state_reasons(status: str, errors: list, real_errors: list, coll: dict, not
             ("notification_parts_unavailable", notify["parts_unmeasured"]),
             ("notification_cards_unavailable", notify["cards_unknown"]),
             ("notification_journal_incomplete", bool(notify.get("journal_unhealthy"))),
+            ("notification_journal_unavailable", bool(notify.get("journal_unavailable"))),
             ("disk_low", disk_low),
             ("backup_deferred_deadline", backup_deferred),
             ("backup_local_overdue", backup_local_overdue),
