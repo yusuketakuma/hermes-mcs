@@ -1,0 +1,18 @@
+{
+  "category": "fixed",
+  "title": "lane2の抽出がsemanticに埋もれる停滞を修正",
+  "summary": "日中に抽出の残件が減りやすくなります。患者コンテキストの作成は変わりません。lane2だけ、移動1時間窓で抽出がlane時間の半分に届くまではsemantic passの開始を遅らせます。実行中の処理は中断しません。",
+  "upgrade": "追加の操作は不要です。lane2のログでは extraction_share、extraction_floor、semantic_extraction_floor を確認できます。",
+  "details": [
+    "抽出turnとcarry処理をlane2の抽出時間として計ります。lane時間に対する割合が半分に届かず、選択可能な抽出がある間は、次のsemantic passを開始しません。開幕のJev-only semantic passも同じ境界で遅らせます。",
+    "新着と対話の優先は変えません。recent windowに選択可能な抽出がある間は新着優先を保ち、窓が空のときだけ通常のbackfillへ進みます。",
+    "lane3、RT枠、患者コンテキストscanの上限、admission、lease、品質検査は変更していません。患者コンテキストの作成経路と上限も同じです。",
+    "LLM circuitが開いている間、またはdiskが不足している間は抽出を進められないため、その間はsemanticをこの床で止めません。",
+    "状態はプロセス内のmonotonicな移動窓だけに保持し、DBや共有ファイルへは書き込みません。観測用にlane2のpass logへ3項目を追加しました。"
+  ],
+  "refs": [
+    "mcs/extract/llm/extract_llm_resident.py",
+    "tests/extract/llm/test_resident_lane_fairness.py",
+    "tests/extract/llm/test_lane_slot_and_lock.py"
+  ]
+}
