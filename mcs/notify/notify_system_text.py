@@ -1,8 +1,11 @@
 """運用アラートと更新通知のシステム文面を組み立てる。"""
 
+from datetime import datetime
 import json
 import re
+import backup_receipt_notice
 import collection_diagnostics
+from mcs_queries import JST
 
 
 _SYSTEM_TEXT = {
@@ -16,6 +19,8 @@ _SYSTEM_TEXT = {
                             '保存先の空き容量と書込み権限を確認してください。'),
     'health_watch_stalled': ('🔴 監視処理の停止', '収集・通知の異常があっても監視警報が届かない状態です。収集は動いています。',
                              'python3 mcs/ops/mcs_setup.py check で監視（local.mcs-health / mcs-health.timer）の登録と稼働を確認してください。'),
+    'backup_receipt': ('✅ 外部backupのSHA控え', '復元用bundleを照合するための控えの写しです。',
+                       'この通知への対応は不要です。正式な独立保管先と認めるかはオーナーの決定に従ってください。'),
 }
 
 
@@ -119,6 +124,12 @@ def _system_event_text(kind, payload):
         if kind == 'run_failed':
             action = todo
     lines.append('次の操作: ' + action)
+    if kind == 'backup_receipt':
+        receipt = {key: value for key, value in payload.items() if key != 'ops_aggregate'}
+        if backup_receipt_notice.valid_payload(receipt):
+            created = datetime.fromtimestamp(receipt['created_at'], JST).isoformat(timespec='seconds')
+            lines += ['対象: ' + receipt['bundle'], 'SHA-256: ' + receipt['sha256'],
+                      '作成: ' + created, 'policy_id: ' + receipt['policy_id']]
     run_id = payload.get('run_id')
     if type(run_id) is int and 0 < run_id < 2**63:
         lines.append(f'実行: run {run_id}')
@@ -134,7 +145,7 @@ def _system_event_text(kind, payload):
         lines.append('/mcsの操作を許可したチャンネルで実行（適用前の確認）: /mcs ' + json.dumps(command, ensure_ascii=False, separators=(',', ':')))
     aggregate = payload.get('ops_aggregate') if isinstance(payload, dict) else None
     if isinstance(aggregate, dict) and type(aggregate.get('count')) is int and aggregate['count'] >= 2:
-        lines.append(f"重複整理: 同じ内容の通知は今日すでに{aggregate['count']}件記録され、2件目以降をこの1通にまとめました")
-        lines.append('これ以降、今日の同じ内容の通知は省略します')
+        lines.append(f"重複整理: 同じ種類の通知は今日すでに{aggregate['count']}件記録され、2件目以降をこの1通にまとめました")
+        lines.append('これ以降、今日の同じ種類の通知は省略します')
     lines.append('コード: ' + ('MCS-UPD-' + code.upper().replace('_', '-') if code else kind))
     return '\n'.join(lines)

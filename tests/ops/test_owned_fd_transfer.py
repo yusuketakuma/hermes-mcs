@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import attachment_payloads
 import mcs_backup as backup
 import backup_evidence
 import held_restore
@@ -173,16 +174,19 @@ def test_successful_key_fd_handoff_preserves_borrowed_descriptor(tmp_path, monke
 
     monkeypatch.setattr(backup.os, "dup", dup)
 
-    def offsite(snapshot, policy, read_key):
+    receipt = {"bundle": "/synthetic/snapshot-" + "0" * 32 + ".mcsb", "sha256": "1" * 64,
+               "created_at": 1.0, "policy_id": "synthetic-policy"}
+
+    def offsite(snapshot, policy, read_key, *, homecare_snapshot=None, homecare_in_use=False):
         observed.append(read_key())
-        return {"synthetic": "complete"}
+        return receipt
 
     monkeypatch.setattr(backup, "offsite", offsite)
     try:
         assert backup.main(["offsite", "--policy", "synthetic-policy", "--state-dir", str(private),
                             "--key-fd", str(original), "--snapshot", "synthetic.db"]) == 0
         assert observed == [bytes(range(32))]
-        assert json.loads(capsys.readouterr().out) == {"synthetic": "complete"}
+        assert json.loads(capsys.readouterr().out) == receipt
         assert os.fstat(original).st_ino == key.stat().st_ino
         assert len(duplicates) == 1 and duplicates[0] != original
         _closed(duplicates[0])
@@ -223,6 +227,7 @@ def test_shared_owned_stream_failure_closes_at_actual_entry(tmp_path, monkeypatc
     policy = SimpleNamespace(validate=lambda: None, max_snapshot_bytes=4096, max_snapshots=2,
                              destination=str(medium), scratch_dir=str(scratch), policy_id="synthetic")
     monkeypatch.setattr(backup_evidence, "inventory_snapshot", lambda path: {"last_successful_run": 100})
+    monkeypatch.setattr(attachment_payloads, "collect_attachment_payloads", lambda *a, **k: ([], []))
     monkeypatch.setattr(backup_evidence, "check_fresh", lambda *a: None)
     monkeypatch.setattr(backup, "_openssl", lambda source, dest, key: dest.write_bytes(b"synthetic ciphertext"))
     monkeypatch.setattr(backup, "_mac_key", lambda *a: b"s" * 32)

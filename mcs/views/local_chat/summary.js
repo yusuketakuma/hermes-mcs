@@ -153,7 +153,12 @@ async function showSummaries() {
     const held = document.activeElement === more;
     more.disabled = true;
     let data;
-    try {data = await api("summaries", {cursor});} catch (error) {
+    const query = {cursor};
+    if (hc.enabled && hc.scope !== "all") {
+      query.scope = hc.scope;
+      if (hc.actor != null) query.actor = hc.actor;
+    }
+    try {data = await api("summaries", query);} catch (error) {
       if (!current()) return;
       status.hidden = false; status.textContent = "まとめを読み込めませんでした。「更新」で読み直してください。"; fail(error);
       // the slots shown so far stay, and the same page can be asked for again

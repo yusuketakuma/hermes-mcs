@@ -54,6 +54,9 @@ CONTROL_FIELDS = {
     },
     "signal_dismiss": _CONTROL_COMMON_FIELDS | {
         "signal_key", "reason", "reason_code", "expected_signal_artifact_id"},
+    "handled_outside": _CONTROL_COMMON_FIELDS | {
+        "target_kind", "channel", "reason", "note", "signal_key",
+        "expected_signal_artifact_id", "loop_artifact_id", "request_id", "expected_revision"},
     "extract_feedback": _CONTROL_COMMON_FIELDS | {
         "message_id", "artifact_id", "field", "reason", "source_key"},
     "signal_policy": _CONTROL_COMMON_FIELDS | {"policy", "reason"},
@@ -69,7 +72,7 @@ _PROJECTLESS_OPS = frozenset({"ops.update_apply", "ops.update_rollback",
                               "ops.restore_approve"})
 # Project ops whose payload names a stored record (signal, extraction,
 # refstat) that _control_reference re-checks at preview and confirm.
-_REFERENCE_OPS = frozenset({"ops.signal_dismiss", "ops.extract_feedback",
+_REFERENCE_OPS = frozenset({"ops.signal_dismiss", "ops.handled_outside", "ops.extract_feedback",
                             "ops.signal_policy", "ops.refstat_approve"})
 _CONFIRM_FIELDS = frozenset({"op", "phase", "payload", "payload_hash", "origin"})
 
@@ -214,7 +217,7 @@ def _new_control(
 
 def _control_reference(view, payload):
     """Check the snapshot reference again at preview and confirmation."""
-    if payload["cmd"] == "ops.signal_dismiss":
+    if payload["cmd"] in ("ops.signal_dismiss", "ops.handled_outside") and payload.get("target_kind", "signal") == "signal":
         row = view.db.execute(
             "SELECT artifact_id,project_id,content FROM artifacts WHERE kind='signal_v1' "
             "AND json_valid(meta) AND json_extract(meta,'$.key')=? "

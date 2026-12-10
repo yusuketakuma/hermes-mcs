@@ -262,6 +262,7 @@ grace をこの仕様から補わない。`status` は私有ローカル記録�
 |---|---|---|
 | collection=incomplete | 次回 tick で再試行 + `health_watch.py` が degraded 遷移・新しい理由を system 通知（mcs_check.sh の stdout 行はログのみ） | ✅ |
 | health.json stale/missing/corrupt/failed・disk_low | `health_watch.py` が dedup 済みの警報を stdout とともに `notify_system_target`へ直接送信。患者情報にSlackを使う場合は患者情報先へ戻さず、運用先が未確定なら保留。それ以外は未設定時に`notify_target`を使用 | ✅ |
+| `health.heartbeat_url` 設定時の外部死活監視 | 未読収集の snapshot を取れた tick で本文なし GET を1回送る。失敗は固定理由 `heartbeat_failed` を health.json へ残し、収集を止めない | ✅ |
 | notify pending/failed | outbox リトライ + 閾値超過で hold・system 通知 | ✅ |
 | extract drainer 滞留 | 昼間2枠・夜間3枠の常駐 drain、新着の次空き枠優先、6時間ごとの bounded retry 登録 | ✅ |
 | llama-server 停滞/異常 | `llamacpp daily restart` 04:00・最大15分 idle を待ち、busy 継続時も再起動 | ✅ |

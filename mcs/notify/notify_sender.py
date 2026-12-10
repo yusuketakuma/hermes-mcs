@@ -22,14 +22,14 @@ SEND_MIN_BUDGET_S = 30
 
 SYSTEM_ALERT_KINDS = frozenset({
     "session_expired", "session_recovered", "run_failed", "update_notice",
-    "health_write_failed", "health_watch_stalled",
+    "health_write_failed", "health_watch_stalled", "backup_receipt",
 })
 
-# Restore-time exemption subset: run_failed keeps its system-alert
-# routing, but a pre-restore operational alert can never prove it was
-# not delivered, so it is quarantined (restore_text_unverified) like any
-# other text event instead of being automatically re-sent.
-RESTORE_BYPASS_ALERT_KINDS = SYSTEM_ALERT_KINDS - {"run_failed"}
+# Restore-time exemption subset: run_failed and backup_receipt keep their
+# system-alert routing, but pre-restore operational evidence can never prove
+# it was not delivered, so it is quarantined (restore_text_unverified) like
+# any other text event instead of being automatically re-sent.
+RESTORE_BYPASS_ALERT_KINDS = SYSTEM_ALERT_KINDS - {"run_failed", "backup_receipt"}
 
 
 def _channel_target(value, cfg):

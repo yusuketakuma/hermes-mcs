@@ -8,7 +8,7 @@ from collection_diagnostics import error_counts, validated
 SCHEMA_VERSION = "mcs.support-diagnostics.v1"
 CHECKS = ("configuration", "interpreter", "runtime", "recovery_runtime", "llm",
           "services", "credentials", "data", "desired_recovery_runtime",
-          "recovery_selection", "card_worker", "restore_delivery")
+          "recovery_selection", "card_worker", "restore_delivery", "bcp")
 STATUSES = frozenset({"healthy", "warning", "blocked", "not_checked", "unknown", "stale"})
 
 

@@ -684,6 +684,30 @@ def test_quiet_morning_opt_out_still_sends(led):
     assert _digests(led)[0]["state"] == "pending"
 
 
+def test_digest_loop_candidates_respect_external_handling(led, monkeypatch):
+    import request_loops
+    _patient(led, 1)
+    _seen(led, 1, T - 60)
+    with led.db:
+        loop_id = led.artifact_add_tx(
+            "loop_candidate", "{}", project_id=1, message_id=1, meta={})
+        led.artifact_add_tx("external_handling_v1", json.dumps({
+            "type": "external_handling_v1", "target_kind": "loop",
+            "loop_artifact_id": loop_id, "channel": "phone",
+            "reason": "電話で確認した", "actor": "synthetic", "handled_at": T}),
+            project_id=1, meta={"type": "external_handling_v1"})
+
+    def eligible(_db, rows, **_kwargs):
+        return [{"artifact_id": row["artifact_id"], "project_id": row["project_id"],
+                 "message_id": row["message_id"]} for row in rows]
+
+    monkeypatch.setattr(request_loops, "effective_loop_states", eligible)
+    parts = notify_digest.build(
+        led.db, {}, T - 100, T, notify_digest.parse_scope(""), private=True,
+        snapshot_data={"today_visits": {}, "health": {"ocr": {}}, "delta": {}})
+    assert "Loop候補" not in notify_digest.parts_text(parts, "plain")
+
+
 def test_morning_snapshot_visits_respect_scope_and_archive(led, monkeypatch):
     import notify_morning_brief
     for pid, archived in ((1, 0), (2, 0), (3, 1)):
