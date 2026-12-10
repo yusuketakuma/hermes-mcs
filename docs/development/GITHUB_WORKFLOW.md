@@ -45,6 +45,14 @@
 4. **merge・リリース**: default branch 向けの解決キーワード付きPRをそこへmergeすると、対応するissueが自動で閉じます。別branch向けの補助PRではキーワードが無視され、自動で閉じません。リリースは `release-mcs` skill と [RELEASE_NOTES.md](RELEASE_NOTES.md) の手順に従います。
 5. **配備**: `要実機作業`・`要再起動` の付いた変更は、配備のあとに gateway・LINE WORKS アダプターの再起動まで済んだか確認します。
 
+## 修正済み issue の close
+
+- main に入る PR の本文には、直した issue ごとに `Closes #番号` を書きます。`group/*` への merge では自動で close されないため、main 向けの PR でまとめて書きます。
+- 手で close するときは、修正の commit と `ファイル:行`、動作を確かめた commit をコメントに書いてから close します。
+- 一部だけ直した issue は開いたままにし、残りをコメントに書きます。残りを新しい issue へ切り出してから close してもかまいません。
+- 追跡の issue は、子がすべて close されるか、別の issue へ移されたら close します。
+- リリースの前に、その版のラベルで開いている issue が「未修正」か「次の版へ回すと記録したもの」だけになっていることを確かめます。
+
 ## 実装グループ（グループごとの worktree とブランチ）
 
 main へのマージ回数を減らすため、まとまった作業は「実装グループ」に分けて進めます。
