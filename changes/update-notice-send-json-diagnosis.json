@@ -5,6 +5,7 @@
   "upgrade": "追加操作は不要です。すでに配送結果不明として保持されている通知の内容は、この変更では遡って分類されません。",
   "details": [
     "Slack APIが明確なエラーコードを返した場合はslack_api_<code>の形で残し、トークンや宛先ID、本文は保存しません。Hermes内部で配送前に停止した今回の形はhermes_async_runner_missingとして残ります。",
+    "--jsonを知らない古いHermesからの引数エラーだけは送信前と証明できるため、その場合に一度だけ--jsonを外して送り直します。",
     "ネットワーク接続が確立する前に失敗したことがHermesのretryable応答で証明できる場合は、配送未開始として再試行します。",
     "合成テストはtests/notify/test_notify_sender_boundary.py、test_notification_reliability.py、test_hold_event_progress.py、test_stab_transient_pre_send_hold.pyに残しています。"
   ],

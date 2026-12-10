@@ -87,3 +87,50 @@ def test_hermes_json_delivery_errors_remain_uncertain_but_coded(monkeypatch, pay
     with pytest.raises(notify_sender.SendUncertain) as caught:
         notify_sender.send(['hermes', 'send'], 'synthetic')
     assert caught.value.code == code
+
+
+def test_unknown_json_option_retries_once_without_json(monkeypatch):
+    calls=[]
+    def child(argv, **kwargs):
+        calls.append(argv)
+        if '--json' in argv:
+            return SimpleNamespace(returncode=2, stdout='', stderr='usage: x\nerror: unrecognized arguments: --json')
+        return SimpleNamespace(returncode=0, stdout='{"success":true}', stderr='')
+    monkeypatch.setattr(notify_sender.subprocess,'run',child)
+    notify_sender.send(['hermes','send','--json'],'synthetic')
+    assert len(calls)==2 and '--json' not in calls[1]
+
+
+def test_other_usage_errors_do_not_retry(monkeypatch):
+    calls=[]
+    def child(argv, **kwargs):
+        calls.append(argv)
+        return SimpleNamespace(returncode=2, stdout='', stderr='usage: x\nerror: synthetic bad argument')
+    monkeypatch.setattr(notify_sender.subprocess,'run',child)
+    with pytest.raises(notify_sender.SendUsage):
+        notify_sender.send(['hermes','send','--json'],'synthetic')
+    assert len(calls)==1
+
+
+def test_delivery_markers_block_pre_send_reclassification(monkeypatch):
+    import json
+    payload={'success':True,'error':"Send failed: name '_run_async' is not defined"}
+    monkeypatch.setattr(notify_sender.subprocess,'run',lambda *a,**k:SimpleNamespace(returncode=1,stdout=json.dumps(payload),stderr=''))
+    with pytest.raises(notify_sender.SendUncertain) as caught:
+        notify_sender.send(['hermes','send'],'synthetic')
+    assert caught.value.code=='hermes_send_error'
+
+
+def test_nonexact_internal_error_is_not_pre_send(monkeypatch):
+    import json
+    payload={'error':"Send failed: name '_run_async' is not defined elsewhere"}
+    monkeypatch.setattr(notify_sender.subprocess,'run',lambda *a,**k:SimpleNamespace(returncode=1,stdout=json.dumps(payload),stderr=''))
+    with pytest.raises(notify_sender.SendUncertain):
+        notify_sender.send(['hermes','send'],'synthetic')
+
+
+def test_negative_returncode_is_named_by_signal(monkeypatch):
+    monkeypatch.setattr(notify_sender.subprocess,'run',lambda *a,**k:SimpleNamespace(returncode=-15,stdout='',stderr=''))
+    with pytest.raises(notify_sender.SendUncertain) as caught:
+        notify_sender.send(['hermes','send'],'synthetic')
+    assert caught.value.code=='hermes_sig_15'

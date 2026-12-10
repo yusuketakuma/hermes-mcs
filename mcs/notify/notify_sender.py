@@ -262,12 +262,10 @@ _HERMES_PRE_SEND_PREFIXES = (
     ("Refusing to send", "hermes_target_refused"),
     ("No live adapter for platform", "hermes_platform_adapter_missing"),
     ("send_message MEDIA delivery is currently only supported", "hermes_media_unsupported"),
-    ("Interrupted", "hermes_interrupted"),
-    ("Send failed: name '_run_async' is not defined", "hermes_async_runner_missing"),
 )
 
 _PLATFORM_NOT_CONFIGURED_RE = re.compile(r"Platform '[^']+' is not configured\.")
-_SLACK_API_ERROR_RE = re.compile(r"Slack API error: ([a-z0-9_]{2,64})")
+_SLACK_API_ERROR_RE = re.compile(r"Slack API error: ([a-z0-9_]{2,54})")
 _SLACK_TOKEN_NOT_CONFIGURED_RE = re.compile(
     r"Slack send failed: [A-Z0-9_]*TOKEN not configured")
 
@@ -282,6 +280,13 @@ def _hermes_pre_send_code(payload: dict | None) -> str | None:
     error = _hermes_error(payload)
     if not error:
         return None
+    if isinstance(payload, dict) and any(payload.get(key) for key in (
+            "success", "message_id", "delivered_message_ids", "media_dropped")):
+        return None
+    if error == "Interrupted":
+        return "hermes_interrupted"
+    if error == "Send failed: name '_run_async' is not defined":
+        return "hermes_async_runner_missing"
     if _SLACK_TOKEN_NOT_CONFIGURED_RE.fullmatch(error):
         return "slack_bot_token_not_configured"
     if _PLATFORM_NOT_CONFIGURED_RE.match(error):
@@ -363,6 +368,17 @@ def send(argv: list[str], content: str,
     except OSError as e:
         raise SendFailed("hermes send could not start") from e
     detail = (r.stderr or r.stdout or "").strip()[:400]
+    if (r.returncode == 2 and not direct and "--json" in argv
+            and "unrecognized arguments" in (r.stderr or "") and "--json" in (r.stderr or "")):
+        retry_argv = [arg for arg in argv if arg != "--json"]
+        try:
+            r = subprocess.run(retry_argv, input=body, text=True,
+                               capture_output=True, timeout=send_budget(deadline))
+        except subprocess.TimeoutExpired as e:
+            raise SendUncertain("hermes send timed out") from e
+        except OSError as e:
+            raise SendFailed("hermes send could not start") from e
+        detail = (r.stderr or r.stdout or "").strip()[:400]
     if r.returncode == 2:
         raise SendUsage(detail or "hermes send usage error")
     if r.returncode == 75 and direct:
@@ -386,7 +402,10 @@ def send(argv: list[str], content: str,
             exc.code = code
             raise exc
         exc = SendUncertain(detail or f"hermes send exit {r.returncode}")
-        exc.code = "direct_exit_nonzero" if direct else _hermes_uncertain_code(payload, r.returncode)
+        if r.returncode < 0:
+            exc.code = f"hermes_sig_{-r.returncode}"
+        else:
+            exc.code = "direct_exit_nonzero" if direct else _hermes_uncertain_code(payload, r.returncode)
         raise exc
 
 
