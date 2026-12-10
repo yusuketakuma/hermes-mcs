@@ -371,9 +371,10 @@ def send(argv: list[str], content: str,
     if (r.returncode == 2 and not direct and "--json" in argv
             and "unrecognized arguments" in (r.stderr or "") and "--json" in (r.stderr or "")):
         retry_argv = [arg for arg in argv if arg != "--json"]
+        retry_timeout = send_budget(deadline)
         try:
             r = subprocess.run(retry_argv, input=body, text=True,
-                               capture_output=True, timeout=send_budget(deadline))
+                               capture_output=True, timeout=retry_timeout)
         except subprocess.TimeoutExpired as e:
             raise SendUncertain("hermes send timed out") from e
         except OSError as e:

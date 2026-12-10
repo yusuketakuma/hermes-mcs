@@ -368,6 +368,26 @@ def test_context_scan_share_cap_blocks_another_scan():
     assert obs["scan_s"] == 70.0 and obs["lane_s"] == 100.0
 
 
+def test_scan_end_prunes_periods_outside_the_rolling_window():
+    """Repeated lane passes must not keep every ended scan for the process lifetime."""
+    meter = extract_llm_resident._ContextScanShare(0.0, window_s=100.0, cap=0.70)
+    for index in range(20):
+        started = index * 200.0
+        meter.begin_scan(started)
+        meter.end_scan(started + 10.0)
+    assert list(meter.periods) == [(3800.0, 3810.0)]
+
+
+def test_scan_end_clips_only_the_part_inside_the_rolling_window():
+    """The lane-2 share meter keeps window history while discarding only expired time."""
+    meter = extract_llm_resident._ContextScanShare(0.0, window_s=100.0, cap=0.70)
+    meter.periods.append((0.0, 150.0))
+    meter.begin_scan(150.0)
+    meter.end_scan(160.0)
+    assert list(meter.periods) == [(60.0, 150.0), (150.0, 160.0)]
+    assert meter.scan_seconds(160.0) == 100.0
+
+
 @pytest.mark.parametrize("night,expected", [(True, True), (False, False)])
 def test_lane2_scans_only_at_night(monkeypatch, night, expected):
     """Lane 2 is a patient-context scan lane only during the night window."""
