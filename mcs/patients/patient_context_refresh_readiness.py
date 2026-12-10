@@ -417,17 +417,18 @@ def _overview_input_matches(db, pid, cfg, meta, snapshot, *, read=None):
         return False
     if meta.get('source_sig') == snapshot['source_sig']:
         return True
-    if meta.get('source_scope') is not None or snapshot.get('source_scope') is not None:
-        return False
     route = _publication_route(cfg, meta)
     if route is None or not valid_hash(meta.get('source_sig')):
         return False
     try:
         pinned = patient_context_refresh_sources._snapshot(
-            db, pid, cfg or {}, hydrate=False, route=route, read=read)
+            db, pid, cfg or {}, hydrate=False, route=route,
+            source_keys=meta.get('source_scope'), read=read)
     except (ValueError, TypeError, KeyError, sqlite3.Error, RuntimeError):
         return False
-    return pinned['source_sig'] == meta.get('source_sig') and pinned.get('input_sig') == snapshot.get('input_sig')
+    same_sources = (tuple(context_plan.source_key(source) for source in pinned['sources'])
+                    == tuple(context_plan.source_key(source) for source in snapshot['sources']))
+    return same_sources and pinned['source_sig'] == meta.get('source_sig')
 
 
 def _overview_quality_snapshot(cfg, meta, snapshot, overview_bound):
