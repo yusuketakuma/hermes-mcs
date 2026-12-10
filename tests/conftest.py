@@ -510,6 +510,21 @@ def _private_health_file():
 
 
 @pytest.fixture(autouse=True)
+def _reset_extract_format_probe_state():
+    """Start each test with unprobed extract format state.
+
+    An unloaded provider module is already in that initial state, so this
+    avoids importing the LLM stack into unrelated suites.
+    """
+    provider = sys.modules.get("extract_llm_provider")
+    if provider is not None:
+        provider._FMT_CACHE.clear()
+        provider._FMT_TARGET = None
+        provider._FMT_MODE = None
+        provider._FMT_TS = 0.0
+
+
+@pytest.fixture(autouse=True)
 def _no_leftover_watchdog_deadline():
     """run_check._WATCHDOG_EXIT_AT is process-wide: the real tick arms it once
     and exits, but a test that arms it and returns leaves a hard deadline that
