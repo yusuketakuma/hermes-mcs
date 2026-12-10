@@ -482,10 +482,15 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
                                   or fallback_current is not None and not fallback_current(mid)))
         return error
 
-    def call_local(prompt, timeout):
+    def call_local(prompt, timeout, max_tokens=None):
         if not scoped_current():
             raise runtime.LLMNotSent('cloud_fallback_source_changed')
-        result = local_fallback(prompt) if timeout is None else local_fallback(prompt, timeout=timeout)
+        kwargs = {}
+        if timeout is not None:
+            kwargs['timeout'] = timeout
+        if max_tokens is not None and runtime.accepts_keyword(local_fallback, 'max_tokens'):
+            kwargs['max_tokens'] = max_tokens
+        result = local_fallback(prompt, **kwargs)
         if not scoped_current():
             raise runtime.LLMNotSent('cloud_fallback_source_changed')
         return result
@@ -500,7 +505,7 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
                     or (not send_capable() and not member_unbound(mid))
                     or fallback_current is not None and not fallback_current(mid))
 
-    def local(prompt, timeout, *, ended=False):
+    def local(prompt, timeout, *, ended=False, max_tokens=None):
         nonlocal switched
         mid = target_id()
         if not scoped_current():
@@ -509,21 +514,21 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
             raise local_refused(mid, ended=ended)
         switched.add(switch_key(mid))
         _job_model.set(None)
-        return call_local(prompt, timeout)
+        return call_local(prompt, timeout, max_tokens=max_tokens)
 
-    def chat(prompt, timeout=None):
+    def chat(prompt, timeout=None, max_tokens=None):
         mid = target_id()
         if switch_key(mid) in switched and not target_owned(mid):
             if not local_open(mid):
                 raise local_refused(mid)
             _job_model.set(None)
-            return call_local(prompt, timeout)
+            return call_local(prompt, timeout, max_tokens=max_tokens)
         if not send_capable() and member_unbound(mid):
             # A member proven unbound on a closed route never builds a
             # CloudInferenceUnit: a missing key or unverifiable config cannot
             # hold its local path. local() re-checks the member binding,
             # persisted-chunk provenance and the source snapshot per call.
-            return local(prompt, timeout)
+            return local(prompt, timeout, max_tokens=max_tokens)
         try:
             provider = get_provider(_inference_purpose.get())
         except (cloud_inference.CloudFallback, TypeError, ValueError, KeyError, AttributeError, OSError) as error:
@@ -578,7 +583,7 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
                         # cloud prefix refuses that lane's local path too.
                         raise local_refused(provider.message_id, ended=True,
                                             stage='cloud_superseded_local') from error
-                    return local(prompt, timeout, ended=True)
+                    return local(prompt, timeout, ended=True, max_tokens=max_tokens)
             if (reason == 'cloud_unit_unresolved' and local_fallback is not None
                     and provider.message_id not in possibly_sent_targets
                     and not target_owned(provider.message_id)):
@@ -587,7 +592,7 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
                 # this target is provably unbound, so its local path cannot
                 # replace any paid unit of its own. local() re-checks the same
                 # member binding and persisted-chunk provenance.
-                return local(prompt, timeout)
+                return local(prompt, timeout, max_tokens=max_tokens)
             not_sent = runtime.LLMNotSent("cloud_not_sent" if reason == "not_sent" else reason)
             # Only this call's guard verdict that the same request already
             # settled, with no unit work begun, proves a stop that lasts until
@@ -609,7 +614,7 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
             if provider.possibly_sent and not sent_before:
                 possibly_sent_targets.add(provider.message_id)
             if local_fallback is not None and not target_owned(provider.message_id):
-                return local(prompt, timeout)
+                return local(prompt, timeout, max_tokens=max_tokens)
             raise runtime.LLMNotSent("cloud_capacity") from None
         except cloud_inference.CloudFallback as error:
             if provider.possibly_sent and not sent_before:
@@ -617,7 +622,7 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
             if (local_fallback is not None and str(error) != 'cloud_unit_changed'
                     and provider.message_id not in possibly_sent_targets
                     and not target_owned(provider.message_id)):
-                return local(prompt, timeout)
+                return local(prompt, timeout, max_tokens=max_tokens)
             if str(error) == 'cloud_send_blocked':
                 # A history-checked fresh request denied before reservation is
                 # a wait in the cloud-only lane, never a failed paid generation.
@@ -630,7 +635,7 @@ def backlog_inference(ledger, cfg, job, deadline, current, transport, *, local_f
                     # with superseded_local receipts and local work answers.
                     # A member local work cannot take over (a kept cloud chunk, another live
                     # request) records nothing and stays held for the cloud.
-                    return local(prompt, timeout, ended=True)
+                    return local(prompt, timeout, ended=True, max_tokens=max_tokens)
                 not_sent = runtime.LLMNotSent('cloud_unit_unresolved' if owned else 'cloud_not_sent')
                 # This process may not send this phase at all, so no retry of
                 # its own can settle the owned unit: only a process that may
@@ -682,6 +687,7 @@ LLM_TIMEOUT = 600
 # A length-truncated document fails acceptance and must not become an
 # endless model retry. The ceiling bounds output; timeout bounds wall time.
 LLM_MAX_TOKENS = 4096
+LLM_SUMMARY_MAX_TOKENS = 2048
 
 
 # ---------- local LLM (existing endpoint, same isolation) ----------
@@ -738,22 +744,24 @@ def _format_memory(endpoint: str, model: str) -> dict:
     return _FMT_CACHE
 
 
-def _cached_format(endpoint: str, model: str) -> str | None:
+def _cached_format(endpoint: str, model: str, memory: dict | None = None) -> str | None:
     """The endpoint/model pair's usable verdict, mirroring the probe's early returns."""
     if _format_key(endpoint, model) in _format_marks():
         return "plain"
+    memory = _format_memory(endpoint, model) if memory is None else memory
+    ladder = ("schema", "object", "plain") if memory is _SUMMARY_FMT_CACHE else ("object", "plain")
     return local_llm.cached_format(
-        _format_memory(endpoint, model), endpoint, model, ("object", "plain"),
-        _PROBE_RETRY_S)
+        memory, endpoint, model, ladder, _PROBE_RETRY_S)
 
 
 def _probe_format(endpoint: str, model: str, timeout: float = 10,
                   deadline: float | None = None,
-                  error_out: dict | None = None) -> str | None:
+                  error_out: dict | None = None, *, schema: dict | None = None,
+                  schema_name: str | None = None, memory: dict | None = None) -> str | None:
     global _FMT_MODE, _FMT_TS
-    memory = _format_memory(endpoint, model)
+    memory = _format_memory(endpoint, model) if memory is None else memory
     mode = local_llm.probe_format_cached(
-        endpoint, model, None, memory=memory, client_route="mcs.semantic",
+        endpoint, model, schema, memory=memory, client_route="mcs.semantic",
         retry_s=_PROBE_RETRY_S, durable_path=_FMT_PATH,
         timeout=min(10, timeout), deadline=deadline,
         request_fn=local_llm.bounded_request, slot=local_llm.request_slot(),
@@ -761,10 +769,37 @@ def _probe_format(endpoint: str, model: str, timeout: float = 10,
         catch_exceptions=True)
     if mode is None:
         return None
-    entry = _FMT_CACHE.get((endpoint, model))
-    if entry is not None:
+    entry = memory.get((endpoint, model))
+    if schema is None and entry is not None:
         _mirror_format(*entry)
     return mode
+
+
+# Summary answers have a fixed machine-checked envelope. Keeping their schema
+# probe cache separate prevents a schema verdict for summaries from changing the
+# object/plain path of fact extraction on the same endpoint/model.
+_SUMMARY_FMT_CACHE = {}
+_SUMMARY_SCHEMA_NAME = "semantic_summary"
+_SUMMARY_RESPONSE_SCHEMA = {
+    "type": "object", "additionalProperties": False,
+    "properties": {
+        "claims": {"type": "array", "items": {
+            "type": "object", "additionalProperties": False,
+            "properties": {
+                "section": {"type": "string"},
+                "text": {"type": "string", "minLength": 1},
+                "claim_kind": {"type": "string"},
+                "fact_refs": {"type": "array", "items": {"type": "integer", "minimum": 0}},
+                "status": {"type": "string"},
+                "polarity": {"type": "string"}},
+            "required": ["section", "text", "claim_kind", "fact_refs", "status", "polarity"]}},
+        "limitations": {"type": "array", "items": {"type": "string"}}},
+    "required": ["claims", "limitations"]}
+
+
+def _summary_target() -> bool:
+    target = _inference_target.get()
+    return isinstance(target, tuple) and len(target) == 2 and target[1] == "summary"
 
 
 # Fact-rich messages may exceed the normal output ceiling. Repeating
@@ -926,6 +961,13 @@ def llm_chat(prompt: str, timeout: int = LLM_TIMEOUT,
     call_deadline = time.monotonic() + timeout
     key = _long_key(model, prompt)
     level = _long_marks().get(key, 0)
+    summary_target = _summary_target()
+    if summary_target:
+        max_tokens = min(max_tokens, LLM_SUMMARY_MAX_TOKENS)
+        if level:
+            if level < 2:
+                _long_mark(key, 2)
+            return _failed("long_ceiling")
     if level >= 2:
         return _failed("long_ceiling")   # even the long ceiling stopped on length
     remaining = call_deadline - time.monotonic()
@@ -940,7 +982,10 @@ def llm_chat(prompt: str, timeout: int = LLM_TIMEOUT,
     # resolve the format cache once: a hit is used to completion and only a
     # miss pays the probe margin inside the shared turn — a TTL crossing
     # between two reads must not split probe and body turns
-    cached = _cached_format(endpoint, model)
+    format_memory = _SUMMARY_FMT_CACHE if summary_target else _format_memory(endpoint, model)
+    schema = _SUMMARY_RESPONSE_SCHEMA if summary_target else None
+    schema_name = _SUMMARY_SCHEMA_NAME if summary_target else None
+    cached = _cached_format(endpoint, model, format_memory)
     probe_due = cached is None
     margin = local_llm.PROBE_TURN_MIN_S if probe_due else 0.0
     fmt = cached
@@ -950,6 +995,11 @@ def llm_chat(prompt: str, timeout: int = LLM_TIMEOUT,
     first_call = True
 
     def _probe(probe_error):
+        if summary_target:
+            return _probe_format(endpoint, model, timeout,
+                                 call_deadline - floor, probe_error,
+                                 schema=schema, schema_name=schema_name,
+                                 memory=format_memory)
         return _probe_format(endpoint, model, timeout,
                              call_deadline - floor, probe_error)
 
@@ -990,8 +1040,10 @@ def llm_chat(prompt: str, timeout: int = LLM_TIMEOUT,
                 else min(_TURN_MIN_CALL_S, remaining / 2)}
 
     def _format_downgraded(next_fmt, _response, _err, _count):
-        _mirror_format(next_fmt, time.monotonic())
-        _FMT_CACHE[(endpoint, model)] = (_FMT_MODE, _FMT_TS)
+        format_memory[(endpoint, model)] = (next_fmt, time.monotonic())
+        if not summary_target:
+            _mirror_format(next_fmt, time.monotonic())
+            _FMT_CACHE[(endpoint, model)] = (_FMT_MODE, _FMT_TS)
         if next_fmt == "plain":
             _remember_plain(endpoint, model)
 
@@ -1000,7 +1052,8 @@ def llm_chat(prompt: str, timeout: int = LLM_TIMEOUT,
         with local_llm.call_route(metric_route):
             result = local_llm.formatted_chat(
                 prompt, endpoint=endpoint, model=model, fmt=fmt,
-                client_route="mcs.semantic", timeout=timeout,
+                client_route="mcs.semantic", timeout=timeout, schema=schema,
+                schema_name=schema_name,
                 deadline=call_deadline, max_tokens=max_tokens,
                 request_fn=local_llm.bounded_request, error_out=err_out,
                 probe=_probe, probe_due=probing, probe_error=probe_err,
@@ -1044,16 +1097,20 @@ def llm_chat(prompt: str, timeout: int = LLM_TIMEOUT,
             raise runtime.LLMNotSent(f"llm_admission:{response['admission']}")
 
         if response is not None and response.get("finish_reason") == "length":
-            level += 1
-            long_ceiling = _long_output_budget(prompt, response)
-            if level == 1 and long_ceiling <= max_tokens:
-                # The retry cannot add output room inside this slot. Treat it
-                # as the already-exhausted ceiling so later runs do not keep
-                # buying the same first length stop.
+            if summary_target:
                 level = 2
-            _long_mark(key, level)
-            if level == 1 and call_deadline - time.monotonic() >= LONG_MIN_CALL_S:
-                continue  # one long-ceiling retry in what is left
+                _long_mark(key, level)
+            else:
+                level += 1
+                long_ceiling = _long_output_budget(prompt, response)
+                if level == 1 and long_ceiling <= max_tokens:
+                    # The retry cannot add output room inside this slot. Treat it
+                    # as the already-exhausted ceiling so later runs do not keep
+                    # buying the same first length stop.
+                    level = 2
+                _long_mark(key, level)
+                if level == 1 and call_deadline - time.monotonic() >= LONG_MIN_CALL_S:
+                    continue  # one long-ceiling retry in what is left
         break
 
     if response is None and err_out.get("kind") == "busy":

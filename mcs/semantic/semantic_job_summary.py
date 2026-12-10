@@ -121,8 +121,9 @@ def _obtain_summary(ledger, scfg, bundle, llm_fn, guard, pid, mid, fp, policy,
                     llm_fn, bundle, mid, facts, verdicts.get(mid, {}),
                     deadline=deadline, return_reason=True,
                     error_out=summary_error)
+                first_error_code = summary_error.get("code")
                 if summary is None and summary_reason == "model" \
-                        and summary_error.get("code") \
+                        and first_error_code \
                         and summary_error.get("llm_failure") not in _NO_FORMAT_REPAIR_FAILURES \
                         and current_artifact(ledger.db, KIND_SUMMARY_FORMAT_REPAIR,
                                      mid, fp, policy) is None:
@@ -138,7 +139,7 @@ def _obtain_summary(ledger, scfg, bundle, llm_fn, guard, pid, mid, fp, policy,
                               "repair_count": 1})
                     (summary, summary_reason), producer = _summarize_observed(
                         llm_fn, bundle, mid, facts, verdicts.get(mid, {}),
-                        format_repair=True,
+                        format_repair=first_error_code,
                         deadline=deadline, return_reason=True,
                         error_out=summary_error)
                 if summary is None and summary_reason == "model" \
