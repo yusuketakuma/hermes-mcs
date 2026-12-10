@@ -25,7 +25,7 @@
 
 区分の意味: 必須記録＝薬剤服用歴等・調剤録への記載が算定要件または法定義務。必須報告(医師)／必須報告(ケアマネ)＝文書等での提供が要件。必須(法定義務)＝法律上の行為義務。計画＝薬学的管理指導計画の内容。条件付き報告＝必要に応じて行う提供。指針推奨＝行政指針の推奨。
 
-既存抽出フィールドは `mcs/extract/llm/extract_llm.py`（`meds`・`symptoms`・`requests`・`events`）と `mcs/patients/patient_context.py`（`patient_context.<category>.<detail>`）に対応させた。`events` の値は `visit, exam, admission, discharge, transfer, fall, eol, care, family_contact, prescription_inquiry, other` に限られる（`prescription_inquiry` は詳細契約3で追加。「疑義照会」「処方提案」、または処方・薬と同じ節の照会が本文にある場合だけ残る）。
+既存抽出フィールドは `mcs/extract/llm/extract_schema.py`（`meds`・`symptoms`・`requests`・`events`）と `mcs/patients/patient_context.py`（`patient_context.<category>.<detail>`）に対応させた。`events` の値は `visit, exam, admission, discharge, transfer, fall, eol, care, family_contact, prescription_inquiry, other` に限られる（`prescription_inquiry` は詳細契約3で追加。「疑義照会」「処方提案」、または処方・薬と同じ節の照会が本文にある場合だけ残る）。
 
 | ID | 項目 | 定義 | 区分 | 出典 | 既存抽出フィールド対応 |
 |---|---|---|---|---|---|

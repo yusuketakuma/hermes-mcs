@@ -718,8 +718,9 @@ def _refresh_snapshot_locked(db_path: str, *, force: bool, dirty: bool, now, dea
     # but still bounds each copy so a wedged child cannot run forever.
     # A missing or SNAPSHOT_MAX_AGE_S-old copy is urgent too: crashes or
     # restart pauses must not leave readers without any refresh.
-    # Any change waits at most SNAPSHOT_MIN_INTERVAL_S even when a large
-    # ledger's tick has no window left for its own gated publish.
+    # Any change waits at most SNAPSHOT_MIN_INTERVAL_S even when a tick has
+    # no window left for its own publish (the copy+verify budget eats the
+    # window, or the tick reaches finish late).
     urgent_commands = commands_retry and _commands_urgent(prev, sig, dest, dirty=dirty, now=now)
     if commands_retry and not force and not urgent_commands:
         snapshots._record_timing(defer_reason="commands_background",
