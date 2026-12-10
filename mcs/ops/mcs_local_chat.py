@@ -28,6 +28,8 @@ from mcs_view import View
 import access_log
 import local_chat_homecare as hc
 import local_chat_requests
+import local_chat_closing
+import local_chat_rounds
 import local_chat_stamps
 import local_chat_view
 import local_chat_vocabulary
@@ -81,7 +83,11 @@ FILES = {"": ("index.html", "text/html; charset=utf-8"),
 MCS_ERRORS = frozenset({"cursor_scope_or_generation_changed", "project_not_allowed", "bad_search_filter",
                         "search_cursor_invalid", "search_query_empty"})
 REQUEST_OPS = {"api/ops/request.preview": local_chat_requests.preview,
-               "api/ops/request.confirm": local_chat_requests.confirm}
+               "api/ops/request.confirm": local_chat_requests.confirm,
+               "api/ops/round.preview": local_chat_rounds.preview,
+               "api/ops/round.confirm": local_chat_rounds.confirm,
+               "api/ops/closing.preview": local_chat_closing.preview,
+               "api/ops/closing.confirm": local_chat_closing.confirm}
 _NO_BODY = object()
 ROOM_ROUTES = frozenset({"counts", "registered", "sources", "brief", "panel", "context",
                          "timeline", "search", "thread", "senders", "attachments", "evidence"})
@@ -148,7 +154,7 @@ def response(snapshot, allowed, route, query):
         if project is not None or message is not None or cursor:
             raise ValueError("bad_arguments")
         return local_chat_view.sections() if route == "sections" else local_chat_view.drugs(text)
-    if route in ("summaries", "followups"):
+    if route in ("summaries", "followups", "board"):
         if project is not None or message is not None or text:
             raise ValueError("bad_arguments")
     elif route != "patients":
@@ -168,6 +174,9 @@ def response(snapshot, allowed, route, query):
                                              kinds=None if kinds is None else kinds.split(","))
         if route == "summaries":
             return periodic_summary_view.summaries(view, allowed, cursor=cursor)
+        if route == "board":
+            import patient_board
+            return patient_board.board(view, allowed)
         if route in ("counts", "registered"):
             if text or cursor or message:
                 raise ValueError("bad_arguments")
@@ -200,7 +209,7 @@ def read_subject(route, query, result=None):
         return None, [row["project_id"] for row in (result or {}).get("items", ())], searched
     if route == "summaries":
         return None, periodic_summary_view.listed_projects(result), searched
-    if route == "followups":
+    if route in ("followups", "board"):
         result = result or {}
         rows = [*result.get("items", ()), *result.get("not_counted", ())]
         return None, list(dict.fromkeys(row["project_id"] for row in rows)), searched
@@ -462,6 +471,10 @@ class ChatHandler(BaseHTTPRequestHandler):
             local_chat_stamps.status(self, query)
         elif route == "api/ops/receipt":
             local_chat_requests.receipt(self, query)
+        elif route == "api/ops/round.marks":
+            local_chat_rounds.marks(self, query)
+        elif route == "api/ops/closing.history":
+            local_chat_closing.history(self, query)
         elif route == "api/requests":
             local_chat_requests.read(self, query)
         elif route.startswith("api/hc/"):

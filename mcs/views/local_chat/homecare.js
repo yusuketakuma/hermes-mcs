@@ -453,6 +453,17 @@ function identityManager(person, refresh) {
   render();
   return wrap;
 }
+function officeTabBar(current) {
+  return tabs([["staff", "職員"], ["closing", "締めの履歴"], ["system", "システムの状態"]], current,
+    key => setScreen("office", {section: key}));
+}
+
+function officePage(current, ...nodes) {
+  const page = el("div", null, "hc-page");
+  page.append(officeTabBar(current), ...nodes);
+  return page;
+}
+
 function showStaff() {
   const current = hcScreen(); closeDetail(); markPatient(null);
   shell.heading("職員", "操作者と担当職員の名簿");
@@ -496,8 +507,65 @@ function showStaff() {
       }
     }
   }
-  hcMain(card(`職員 ${hc.staff.length}人`, [...intro, add.area, ...(firstRun ? [] : [table])], {wide: true, actions: sessionActions}));
+  hcMain(officePage("staff", card(`職員 ${hc.staff.length}人`, [...intro, add.area, ...(firstRun ? [] : [table])], {wide: true, actions: sessionActions})));
 }
+async function showClosingHistory() {
+  const current = hcScreen(); closeDetail(); markPatient(null);
+  shell.heading("締めの履歴", "1日1回の締めの記録");
+  hcMain(el("p", "締めの履歴を読込中…", "empty"));
+  if (!opsAvailable()) {
+    hcMain(el("p", "締めの履歴は職員セッションのある常駐画面で表示できます。", "empty"));
+    return;
+  }
+  let data;
+  try {data = await api("ops/closing.history");}
+  catch {
+    if (current()) hcMain(el("p", "締めの履歴を読み込めませんでした。", "empty"));
+    return;
+  }
+  if (!current()) return;
+  const latest = new Map();
+  for (const row of data.items || []) if (!latest.has(row.close_date)) latest.set(row.close_date, row);
+  const {table, body} = rowTable(["日付", "版", "確認済み", "担当", "まとめ", "外部対応", "未確認", "数えられなかった部屋"]);
+  const today = new Date();
+  for (let offset = 0; offset < 14; offset++) {
+    const day = new Date(today.getTime() - offset * 86400000);
+    const iso = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}-${String(day.getDate()).padStart(2, "0")}`;
+    const row = latest.get(iso);
+    if (!row) body.append(expandRow([iso, el("span", "記録なし", "hc-quiet"), "", "", "", "", "", ""], () => el("span"), 8));
+    else {
+      const counts = row.counts || {};
+      body.append(expandRow([iso, row.version, counts.confirmed || 0, counts.assigned || 0, counts.deferred || 0,
+        counts.external_done || 0, counts.unconfirmed || 0, (row.uncounted || []).length], () => el("span"), 8));
+    }
+  }
+  hcMain(officePage("closing", card("直近14日の締め", [table, el("p", "締めの記録は、臨床的な対応が完了したことを意味しません。", "state-note")], {wide: true})));
+}
+
+function showOfficeSystem() {
+  closeDetail(); markPatient(null);
+  shell.heading("システムの状態", "患者名を出さない動作状態");
+  const rows = [
+    ["常駐画面", hc.resident ? "有効" : "無効"],
+    ["職員セッション", hc.user ? `${hc.user.name}で利用中` : "なし"],
+    ["スナップショット", state.snapshotAt ? postTime(state.snapshotAt) : "未取得"],
+    ["スタンプ送信", hc.stamps === true ? "利用可" : "利用不可"],
+    ["まとめ配信", hc.summary ? "有効" : "無効"],
+    ["通知先の設定", hc.routes ? "あり" : "なし"],
+  ];
+  const {table, body} = rowTable(["項目", "状態"]);
+  for (const row of rows) body.append(expandRow(row, () => el("span"), 2));
+  hcMain(officePage("system", card("システムの状態", [table], {wide: true})));
+}
+
+function showOffice(options = {}) {
+  const section = options.section || hc.officeSection || "staff";
+  hc.officeSection = section;
+  if (section === "closing") return showClosingHistory();
+  if (section === "system") return showOfficeSystem();
+  return showStaff();
+}
+
 async function loadHcPatients() {
   const request = ++hc.request;
   const data = await api("hc/patients", {q: $("patient-search").value.trim()});
@@ -1264,6 +1332,226 @@ function showMissingScreen(place) {
 }
 hcScreens.register("today", {label: "今日", order: 10, show: options => showToday(options), available: () => true, listKind: "none"});
 
+const roundStates = {confirmed: "confirmed", assigned: "assigned", deferred: "deferred_to_summary", external_done: "external_done"};
+
+async function submitRoundAction(item, action, button, status) {
+  button.disabled = true;
+  status.textContent = "";
+  try {
+    const sent = await opsPost("api/ops/round.preview", {project_id: item.project_id, message_id: item.message_id, state: roundStates[action]});
+    const answer = await opsPost("api/ops/round.confirm", {payload: sent.payload, payload_hash: sent.payload_hash});
+    status.textContent = "受理されました。記録を確認しています。";
+    const query = new URLSearchParams({command_id: answer.receipt.command_id, payload_hash: answer.receipt.payload_hash});
+    return await new Promise(resolve => pollUntil(async attempt => {
+      let receipt = {};
+      try {receipt = (await (await fetch(`api/ops/receipt?${query}`, {credentials: "same-origin"})).json()).receipt || {};} catch {}
+      if (receipt.outcome === "applied") {
+        button.textContent = `${button.textContent}済み`;
+        status.textContent = "記録されました。";
+        resolve({applied: true, commandId: answer.receipt.command_id});
+        return true;
+      }
+      if (receipt.outcome === "rejected") {
+        button.disabled = false;
+        status.textContent = `拒否されました（${receipt.error || "理由不明"}）。操作は記録されていません。`;
+        resolve(false);
+        return true;
+      }
+      if (attempt < 75) return false;
+      button.disabled = false;
+      status.textContent = "結果不明です。操作が記録されたか確認してから再度実行してください。";
+      resolve(false);
+      return true;
+    }));
+  } catch (error) {
+    button.disabled = false;
+    status.textContent = error.unknown ? "通信結果が不明です。記録されたか確認してください。" : `送信できませんでした（${error.message}）。`;
+    return false;
+  }
+}
+
+async function submitRoundBatch(projectId, batchItems, status) {
+  status.textContent = "";
+  try {
+    const sent = await opsPost("api/ops/round.preview", {project_id: projectId, item_ids: batchItems.map(item => item.item_id)});
+    const answer = await opsPost("api/ops/round.confirm", {payload: sent.payload, payload_hash: sent.payload_hash});
+    status.textContent = "まとめて確認を受理しました。記録を確認しています。";
+    const query = new URLSearchParams({command_id: answer.receipt.command_id, payload_hash: answer.receipt.payload_hash});
+    return await new Promise(resolve => pollUntil(async attempt => {
+      let receipt = {};
+      try {receipt = (await (await fetch(`api/ops/receipt?${query}`, {credentials: "same-origin"})).json()).receipt || {};} catch {}
+      if (receipt.outcome === "applied") {
+        status.textContent = `${batchItems.length}件をまとめて確認しました。`;
+        resolve({applied: true, entries: sent.payload.entries});
+        return true;
+      }
+      if (receipt.outcome === "rejected") {
+        status.textContent = `拒否されました（${receipt.error || "理由不明"}）。操作は記録されていません。`;
+        resolve(false);
+        return true;
+      }
+      if (attempt < 75) return false;
+      status.textContent = "結果不明です。記録を確認してください。";
+      resolve(false);
+      return true;
+    }));
+  } catch (error) {
+    status.textContent = error.unknown ? "通信結果が不明です。記録されたか確認してください。" : `まとめて確認できませんでした（${error.message}）。`;
+    return false;
+  }
+}
+
+async function withdrawRoundAction(item, commandId, status) {
+  const sent = await opsPost("api/ops/round.preview", {project_id: item.project_id, message_id: item.message_id, confirmation_command_id: commandId});
+  const answer = await opsPost("api/ops/round.confirm", {payload: sent.payload, payload_hash: sent.payload_hash});
+  status.textContent = "やり直しを受理しました。記録を確認しています。";
+  const query = new URLSearchParams({command_id: answer.receipt.command_id, payload_hash: answer.receipt.payload_hash});
+  return await new Promise(resolve => pollUntil(async attempt => {
+    let receipt = {};
+    try {receipt = (await (await fetch(`api/ops/receipt?${query}`, {credentials: "same-origin"})).json()).receipt || {};} catch {}
+    if (receipt.outcome === "applied") {status.textContent = "やり直しました。"; resolve(true); return true;}
+    if (receipt.outcome === "rejected") {status.textContent = `やり直せませんでした（${receipt.error || "理由不明"}）。`; resolve(false); return true;}
+    if (attempt < 75) return false;
+    status.textContent = "結果不明です。記録を確認してください。";
+    resolve(false);
+    return true;
+  }));
+}
+
+async function submitClosing(button, status) {
+  button.disabled = true;
+  status.textContent = "";
+  try {
+    const preview = await opsPost("api/ops/closing.preview", {});
+    const counts = preview.closing.counts || {};
+    const lines = [`確認済み ${counts.confirmed || 0}件`, `担当あり ${counts.assigned || 0}件`,
+      `まとめ済み ${counts.deferred || 0}件`, `MCSの外で対応済み ${counts.external_done || 0}件`,
+      `未確認 ${counts.unconfirmed || 0}件`];
+    if (preview.closing.uncounted_count) lines.push(`数えられなかった部屋 ${preview.closing.uncounted_count}件`);
+    lines.push("締めの記録は、臨床的な対応が完了したことを意味しません。");
+    if (!globalThis.confirm(`今日を締めますか？\n${lines.join("\n")}`)) {button.disabled = false; return;}
+    const answer = await opsPost("api/ops/closing.confirm", {payload: preview.payload, payload_hash: preview.payload_hash});
+    status.textContent = "締めを受理しました。記録を確認しています。";
+    const query = new URLSearchParams({command_id: answer.receipt.command_id, payload_hash: answer.receipt.payload_hash});
+    pollUntil(async attempt => {
+      let receipt = {};
+      try {receipt = (await (await fetch(`api/ops/receipt?${query}`, {credentials: "same-origin"})).json()).receipt || {};} catch {}
+      if (receipt.outcome === "applied") {status.textContent = "今日を締めました。"; return true;}
+      if (receipt.outcome === "rejected") {
+        button.disabled = false;
+        status.textContent = `締められませんでした（${receipt.error || "理由不明"}）。`;
+        return true;
+      }
+      if (attempt < 75) return false;
+      button.disabled = false;
+      status.textContent = "結果不明です。締めの履歴で確認してください。";
+      return true;
+    });
+  } catch (error) {
+    button.disabled = false;
+    status.textContent = error.unknown ? "通信結果が不明です。締めの履歴で確認してください。" : `締められませんでした（${error.message}）。`;
+  }
+}
+
+async function showRoundScreen(items, labels, actionLabels) {
+  const queue = items.filter(item => item.message_id);
+  if (!queue.length) return;
+  const overlay = el("section", null, "round-screen");
+  overlay.setAttribute("role", "dialog");
+  overlay.setAttribute("aria-modal", "true");
+  document.body.append(overlay);
+  let index = 0;
+  const undoStack = [];
+  const close = () => {document.removeEventListener("keydown", keys); overlay.remove(); showToday();};
+  const keys = event => {
+    if (event.key === "Escape") close();
+    if (event.key === "ArrowLeft" && index > 0) {index--; render();}
+    if (event.key === "ArrowRight" && index < queue.length - 1) {index++; render();}
+  };
+  document.addEventListener("keydown", keys);
+
+  async function render() {
+    const item = queue[index];
+    overlay.replaceChildren();
+    const head = el("header", null, "round-head");
+    const exit = el("button", "巡回を終える", "button");
+    exit.onclick = close;
+    head.append(exit, el("strong", `残り ${queue.length - index} 件（${index + 1}/${queue.length}）`));
+    const body = el("div", null, "round-body");
+    body.append(el("h2", `${item.patient_name || `患者ID ${item.project_id}`} — ${labels[item.kind] || item.kind}`));
+    body.append(el("p", `${item.reason} — 検出 ${postTime(item.first_seen_at)}`, "hc-quiet"));
+    const evidence = el("div", null, "round-evidence");
+    evidence.append(el("p", "投稿を読込中…", "empty"));
+    body.append(evidence);
+    const status = el("p", null, "hc-quiet round-status");
+    const actions = el("footer", null, "round-actions");
+    const back = el("button", "戻る", "button");
+    back.disabled = index === 0;
+    back.onclick = () => {index--; render();};
+    actions.append(back);
+    const batchableKinds = new Set(["own_unreacted", "rx_period"]);
+    const batchItems = queue.filter(candidate => candidate.project_id === item.project_id && candidate.item_id && candidate.message_id && batchableKinds.has(candidate.kind));
+    if (batchItems.length) {
+      const batch = el("button", `この患者の新着${batchItems.length}件をまとめて確認`, "button round-batch");
+      batch.onclick = async () => {
+        batch.disabled = true;
+        const result = await submitRoundBatch(item.project_id, batchItems, status);
+        if (result?.applied) {
+          for (const entry of result.entries || []) {
+            const done = batchItems.find(candidate => candidate.message_id === entry.message_id);
+            if (done) undoStack.push({item: done, commandId: entry.entry_command_id});
+          }
+          for (const done of batchItems) queue.splice(queue.indexOf(done), 1);
+          if (!queue.length) close();
+          else {index = Math.min(index, queue.length - 1); render();}
+        } else batch.disabled = false;
+      };
+      actions.append(batch);
+    }
+    for (const [action, label] of Object.entries(actionLabels)) {
+      const button = el("button", label, "button round-action");
+      button.onclick = async () => {
+        const result = await submitRoundAction(item, action, button, status);
+        if (result?.applied) {
+          undoStack.push({item, commandId: result.commandId});
+          if (index < queue.length - 1) {index++; render();}
+          else close();
+        }
+      };
+      actions.append(button);
+    }
+    const undo = el("button", "やり直す", "button");
+    undo.disabled = !undoStack.length;
+    undo.onclick = async () => {
+      const last = undoStack.pop();
+      if (!last) return;
+      if (await withdrawRoundAction(last.item, last.commandId, status)) {
+        index = queue.indexOf(last.item);
+        render();
+      }
+    };
+    actions.append(undo);
+    overlay.append(head, body, status, actions);
+    try {
+      const [source, replies] = await Promise.all([
+        api("evidence", {project: item.project_id, message: item.message_id}),
+        api("thread", {project: item.project_id, message: item.message_id})
+      ]);
+      if (!overlay.isConnected || queue[index] !== item) return;
+      evidence.replaceChildren(section("本文と根拠"));
+      evidence.append(post(source.message, true));
+      const thread = section("前後の投稿・返信");
+      if (replies.items?.length) for (const reply of chronological(replies.items).slice(-5)) thread.append(post(reply, true));
+      else thread.append(el("p", "保存済みの返信はありません。"));
+      if (source.message.reply_count > source.message.stored_replies) thread.append(el("p", "未取得の返信があります。", "state-note"));
+      evidence.append(thread);
+    } catch {
+      if (overlay.isConnected && queue[index] === item) evidence.replaceChildren(el("p", "投稿を読み込めませんでした。", "empty"));
+    }
+  }
+  await render();
+}
+
 async function showToday() {
   shell.heading("今日の対応");
   const host = el("div", null, "hc-page");
@@ -1276,42 +1564,73 @@ async function showToday() {
   filter.value = hc.todayKind || "";
   filter.onchange = () => {hc.todayKind = filter.value; showToday();};
   host.append(el("label", "種類 ", "hc-quiet"), filter);
+  const roundStart = el("button", "巡回をはじめる", "button");
+  roundStart.hidden = !opsAvailable();
+  host.append(" ", roundStart);
+  const closeButton = el("button", "今日を締める", "button");
+  closeButton.hidden = !opsAvailable();
+  const closeStatus = el("span", null, "hc-quiet");
+  closeButton.onclick = () => submitClosing(closeButton, closeStatus);
+  host.append(" ", closeButton, closeStatus);
+  const carryover = el("p", null, "hc-quiet state-note");
+  host.append(carryover);
+  if (opsAvailable()) {
+    api("ops/closing.history").then(data => {
+      const latest = (data.items || []).find(row => (row.unconfirmed || []).length);
+      if (latest) carryover.textContent = `前日からの残り ${(latest.unconfirmed || []).length}件`;
+    }).catch(() => {});
+  }
   const list = el("div", null, "hc-card-list");
   host.append(list);
   let marksFailed = false;  // said once per screen, however many pages are loaded
 
   async function appendItems(data) {
     const itemIds = data.items.map(item => item.item_id).filter(Boolean);
+    const messageIds = data.items.map(item => item.message_id).filter(Boolean);
     // Marks that could not be read are said so: an unmarked button must not look like "nobody handled this".
-    let marks = {items: []};
+    let marks = {items: []}, rounds = {items: []};
     if (hc.enabled && itemIds.length) {
       try {marks = await api("hc/followup-marks", {items: itemIds.join(",")});}
       catch {if (!marksFailed) list.append(el("p", "確認操作の記録を取得できませんでした。ボタンの表示は記録を反映していません。", "hc-quiet state-note")); marksFailed = true;}
     }
+    if (opsAvailable() && messageIds.length) {
+      try {rounds = await api("ops/round.marks", {message_ids: messageIds.join(",")});}
+      catch {if (!marksFailed) list.append(el("p", "巡回の記録を取得できませんでした。ボタンの表示は記録を反映していません。", "hc-quiet state-note")); marksFailed = true;}
+    }
     const marksByItem = {};
     for (const mark of marks.items) (marksByItem[mark.item_id] ||= {})[mark.action] = mark;
+    const roundsByMessage = {};
+    for (const row of rounds.items || []) {
+      for (const confirmation of row.confirmations || []) {
+        const action = confirmation.state === "deferred_to_summary" ? "deferred" : confirmation.state;
+        const current = (roundsByMessage[row.message_id] ||= {})[action];
+        if (!current || confirmation.at > current.marked_at) {
+          (roundsByMessage[row.message_id] ||= {})[action] = {action, marked_at: confirmation.at, actor: confirmation.actor};
+        }
+      }
+    }
     for (const item of data.items) {
       const card = el("article", null, "card");
       const title = el("button", `${labels[item.kind] || item.kind} — ${item.patient_name || `患者ID ${item.project_id}`}${item.is_archived ? "（アーカイブ済み）" : ""}`, "text-button");
       title.onclick = () => {if (item.message_id) openLinkedMessage(item.project_id, item.message_id); else openLinkedPatient(item.project_id);};
       card.append(title, el("p", `${item.reason} — 検出 ${postTime(item.first_seen_at)}`, "hc-quiet"));
-      if (hc.enabled && item.item_id) {
+      if (opsAvailable() && item.item_id && item.message_id) {
         const actions = el("div", null, "card-actions");
         for (const [action, label] of Object.entries(actionLabels)) {
           // The item id survives a close and reopen, so a mark made before the item's latest (re)open is
           // about the earlier occurrence: only a mark at or after ``opened_at`` counts as done now. A priority
           // change (a due date passing) moves last_seen_at but not opened_at, so it keeps the mark.
-          const recorded = marksByItem[item.item_id]?.[action];
+          const recorded = marksByItem[item.item_id]?.[action] || roundsByMessage[item.message_id]?.[action];
           const opened = item.opened_at ?? item.last_seen_at;
           const mark = recorded && !(recorded.marked_at < opened) ? recorded : null;
           const button = el("button", mark ? `${label}済み` : label, "button");
           button.disabled = Boolean(mark);
+          const status = el("span", null, "hc-quiet");
           button.onclick = async event => {
             event.stopPropagation();
-            try {await hcPost("followup.mark", {item: item.item_id, action}); await showToday();}
-            catch (error) {fail(error);}
+            await submitRoundAction(item, action, button, status);
           };
-          actions.append(button);
+          actions.append(button, status);
         }
         card.append(actions);
       }
@@ -1319,11 +1638,15 @@ async function showToday() {
     }
   }
 
+  let roundItems = [];
+  roundStart.onclick = () => showRoundScreen(roundItems, labels, actionLabels);
+
   async function load(cursor=null) {
     const params = {};
     if (hc.todayKind) params.kinds = hc.todayKind;
     if (cursor) params.cursor = cursor;
     const data = await api("followups", params);
+    if (!cursor) roundItems = data.items || [];
     await appendItems(data);
     // A snapshot from before the follow-up table existed has not computed them yet: that is not "none found".
     if (!cursor && data.computed === false) list.append(el("p", "対応待ちはまだ集計されていません。次の更新の後に表示されます。", "empty"));
@@ -1632,7 +1955,7 @@ hcScreens.register("patients", {label: "患者", order: 20, show: options => sho
 hcScreens.register("facilities", {label: "施設", order: 30, show: () => showFacilities(), available: () => hc.enabled, listKind: "hc"});
 hcScreens.register("visits", {label: "訪問", order: 40, show: options => showDay(options.date || hc.day || siteToday()),
   available: () => hc.enabled, listKind: "hc", usesPatientSheet: true});
-hcScreens.register("office", {label: "事業所", order: 50, show: () => showStaff(), available: () => hc.enabled,
+hcScreens.register("office", {label: "事業所", order: 50, show: options => showOffice(options), available: () => hc.enabled,
   listKind: "hc", usesPatientSheet: true});
 
 const LEGACY_MODE_MAP = {
@@ -1662,7 +1985,7 @@ function currentScreenHash() {
   } else if (hc.mode === "visits") {
     params.set("date", hc.day || siteToday());
   } else if (hc.mode === "office") {
-    params.set("section", "staff");
+    params.set("section", hc.officeSection || "staff");
   } else if (hc.mode.includes(".") && hc.patient != null) {
     params.set("id", String(hc.patient));
   }
@@ -1834,13 +2157,79 @@ async function showLinkReview() {
   }
   hcMain(card("MCS との対応付け候補", pieces, {wide: true}));
 }
-function showPatientsScreen(options = {}) {
+async function showPatientBoard() {
+  shell.heading("患者", "直近7日の変化");
+  const host = el("div", null, "hc-page");
+  hcMain(host);
+  host.append(el("p", "患者ボードを読込中…", "empty"));
+  let data;
+  try {data = await api("board");}
+  catch (error) {host.replaceChildren(el("p", error.message || "患者ボードを読み込めませんでした。", "empty")); return;}
+  if (hc.enabled) {
+    try {
+      const register = await api("hc/patients");
+      const projects = new Map((register.items || []).map(row => [row.patient_id, row.project_id]).filter(([, project]) => project));
+      const visitDays = await Promise.all((data.days || []).map(day => api("hc/visits", {date: day}).catch(() => ({items: []}))));
+      const visits = new Map();
+      for (const [dayIndex, answer] of visitDays.entries()) {
+        for (const visit of answer.items || []) {
+          if (visit.status === "cancelled") continue;
+          const project = projects.get(visit.patient_id);
+          if (!project) continue;
+          const key = `${project}:${data.days[dayIndex]}`;
+          visits.set(key, (visits.get(key) || 0) + 1);
+        }
+      }
+      for (const patient of data.items || []) {
+        for (const day of patient.days || []) {
+          const count = visits.get(`${patient.project_id}:${day.date}`) || 0;
+          if (count) day.marks.push({kind: "visit", label: "訪", count, refs: []});
+        }
+      }
+    } catch { /* the MCS board still stands; the ledger's visits are an optional overlay */ }
+  }
+  host.replaceChildren();
+  if (data.computed === false) {
+    host.append(el("p", "日ごとの変化はまだ集計されていません。次の更新の後に表示されます。", "empty"));
+    return;
+  }
+  const table = el("table", null, "patient-board"), head = el("thead"), headRow = el("tr");
+  headRow.append(el("th", "患者"));
+  for (const day of data.days || []) headRow.append(el("th", day.slice(5).replace("-", "/")));
+  head.append(headRow); table.append(head);
+  const body = el("tbody");
+  for (const patient of data.items || []) {
+    const row = el("tr", null, patient.days.every(day => !day.marks.length) ? "board-quiet" : null);
+    const name = el("th"), button = el("button", patient.patient_name || `患者ID ${patient.project_id}`, "text-button");
+    button.onclick = () => openLinkedPatient(patient.project_id);
+    name.append(button); row.append(name);
+    for (const day of patient.days || []) {
+      const cell = el("td");
+      if (day.state === "incomplete") cell.append(el("span", "？", "board-missing"));
+      for (const mark of day.marks || []) {
+        const chipNode = el("button", `${mark.label}${mark.count > 1 ? mark.count : ""}`, `board-mark board-${mark.kind}`);
+        chipNode.type = "button";
+        const ref = (mark.refs || []).find(item => item.message_id);
+        if (ref) chipNode.onclick = () => openLinkedMessage(patient.project_id, ref.message_id);
+        else chipNode.disabled = true;
+        cell.append(chipNode);
+      }
+      row.append(cell);
+    }
+    body.append(row);
+  }
+  table.append(body);
+  host.append(table, el("p", "印: 宛=宛先の確認 シ=シグナル 緊=緊急 依=期限のある作業 薬=処方期間 返=反応待ち。? は流入を数えられていない患者です。", "hc-quiet"));
+}
+
+async function showPatientsScreen(options = {}) {
   if (hc.patientView === "mcs") {
     shell.heading("患者を選んでください");
     ++state.contextRequest; ++state.mainRequest; $("patient-context").replaceChildren(); $("older").hidden = true;
     $("timeline").replaceChildren(); $("panel-view").replaceChildren();
     $("timeline-status").textContent = "患者を選ぶと投稿を表示します。";
     $("panel-view").hidden = !state.panel; $("timeline").hidden = false; $("timeline-status").hidden = false;
+    if (!options.project) return showPatientBoard();
     return;
   }
   if (options.newPatient) return showHcPatient(null);

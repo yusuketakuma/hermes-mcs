@@ -1668,8 +1668,8 @@ async function checkSummaryScreen() {
 async function checkTodayScreen() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
   const asked = [];
-  run('hc.enabled = false; hc.todayKind = ""');
-  const item = {item_id: "a".repeat(32), kind: "task", project_id: 1, patient_name: "合成 花子", reason: "依頼の期限が近いか過ぎています", first_seen_at: 1793491200, last_seen_at: 1793491200, opened_at: 1793491200};
+  run('hc.enabled = false; hc.todayKind = ""; hc.resident = false; hc.user = null');
+  const item = {item_id: "a".repeat(32), kind: "task", project_id: 1, message_id: 100, patient_name: "合成 花子", reason: "依頼の期限が近いか過ぎています", first_seen_at: 1793491200, last_seen_at: 1793491200, opened_at: 1793491200};
   sandbox.api = async (kind, params) => {
     asked.push([kind, params.cursor || null]);
     if (!params.cursor) return {items: [item], next_cursor: "next", not_counted: [{project_id: 2, patient_name: "合成 太郎", fetch_state: "incomplete", fetch_reason_label: "合成の理由", history_floor: -1, last_complete_fetch: null}]};
@@ -1694,11 +1694,16 @@ async function checkTodayScreen() {
   await run("showToday()");
   assert.match(content(byId("panel-view")), /対応待ちはまだ集計されていません。/);
   assert.doesNotMatch(content(byId("panel-view")), /見つかりませんでした/);
-  // With the ledger on, marks that cannot be read are said so; marks that were read disable their button.
+  // Without a resident staff session the write buttons do not appear, even when the ledger is on.
   run("hc.enabled = true");
+  await run("showToday()");
+  assert.equal(byId("panel-view").querySelectorAll("button").filter(node => node.textContent === "確認した").length, 0);
+  // In a resident staff session, marks that cannot be read are said so; marks that were read disable their button.
+  residentSession();
   let marksFail = true;
   sandbox.api = async kind => {
     if (kind === "followups") return {items: [item], next_cursor: null, not_counted: []};
+    if (kind === "ops/round.marks") return {items: []};
     if (marksFail) throw new Error("x");
     return {items: [{item_id: item.item_id, action: "confirmed", marked_at: item.last_seen_at + 60}]};
   };
@@ -1712,23 +1717,21 @@ async function checkTodayScreen() {
   // A priority change (a due date passing) moves last_seen_at but not opened_at: the mark still counts.
   sandbox.api = async kind => kind === "followups"
     ? {items: [{...item, last_seen_at: item.last_seen_at + 86400}], next_cursor: null, not_counted: []}
+    : kind === "ops/round.marks" ? {items: []}
     : {items: [{item_id: item.item_id, action: "confirmed", marked_at: item.last_seen_at + 60}]};
   await run("showToday()");
   const kept = byId("panel-view").querySelectorAll("button").filter(node => /確認した/.test(node.textContent));
   assert.deepEqual(kept.map(node => [node.textContent, node.disabled]), [["確認した済み", true]]);
   // The item id survives a close and reopen: a mark made before the latest reopen leaves the button usable.
   const reopened = {...item, last_seen_at: item.last_seen_at + 3600, opened_at: item.opened_at + 3600};
-  const posted = [], realPost = sandbox.hcPost;
-  sandbox.hcPost = async (op, body) => {posted.push([op, body.item, body.action]); return {};};
   sandbox.api = async kind => kind === "followups" ? {items: [reopened], next_cursor: null, not_counted: []}
+    : kind === "ops/round.marks" ? {items: []}
     : {items: [{item_id: item.item_id, action: "confirmed", marked_at: item.last_seen_at + 60}]};
   await run("showToday()");
   const again = byId("panel-view").querySelectorAll("button").filter(node => /確認した/.test(node.textContent));
   assert.deepEqual(again.map(node => [node.textContent, node.disabled]), [["確認した", false]]);
-  await again[0].onclick({stopPropagation() {}});
-  assert.deepEqual(posted[0], ["followup.mark", item.item_id, "confirmed"]);
-  sandbox.hcPost = realPost;
-  run("hc.enabled = false");
+  assert.equal(byId("panel-view").querySelectorAll("button").some(node => node.textContent === "巡回をはじめる"), true);
+  run('hc.resident = false; hc.user = null; hc.enabled = false');
 }
 function checkResidencyDisplay() {
   const run = code => vm.runInContext(code, sandbox);

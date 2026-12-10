@@ -12,7 +12,6 @@ from typing import TypedDict
 import signal_evidence_queries
 import self_identity
 import notify_spool
-import notify_render
 from notify_values import valid_epoch
 from mcs_queries import (FACT_KINDS_SQL, JST, current_extract_pred,
                          current_fact_pred, json_or_null)
@@ -168,22 +167,13 @@ def _base(db: sqlite3.Connection, row: sqlite3.Row, now) -> tuple:
     return None, None
 
 
-def _confirmed(db, mid):
-    cards = db.execute("""
-        SELECT DISTINCT c.* FROM notification_cards c
-        JOIN notification_acknowledgements a ON a.card_id=c.card_id
-        JOIN notification_view_manifests m ON m.manifest_id=a.manifest_id
-        JOIN json_each(m.shown) j
-        WHERE a.withdrawn_at IS NULL AND c.kind='thread'
-          AND m.source_generation=c.source_generation
-          AND j.type='integer' AND j.value=?""", (mid,)).fetchall()
-    return any(c["source_fp"] == notify_render.source_fingerprint(db, c) for c in cards)
+def _confirmed(db, mid, as_of):
+    import confirmation_view
+    return bool(confirmation_view.confirmations(db, [mid], as_of=as_of)[mid])
 
 
 def _engagement(db, row, cfg, now):
     mid, pid = row["message_id"], row["project_id"]
-    if _confirmed(db, mid):
-        return "confirmation_observed"
     # 担当中・保留（期限内）のthread cardが投稿を含むなら人が引き受け済み
     if db.execute("""
             SELECT 1 FROM notification_cards c
@@ -195,6 +185,8 @@ def _engagement(db, row, cfg, now):
                    OR (t.state='deferred' AND t.defer_until>?))
             LIMIT 1""", (mid, now)).fetchone():
         return "triage_claimed"
+    if _confirmed(db, mid, now):
+        return "confirmation_observed"
     if signal_evidence_queries.request_registered(db, mid):
         return "request_registered"
     self_id = self_identity.self_sender_id(db)

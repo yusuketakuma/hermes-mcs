@@ -314,3 +314,26 @@ button.summary-count[aria-pressed="true"] { border-color: var(--accent); box-sha
   .output-table { font-size: 10px; }
   .output-table th, .output-table td { padding: 3px 4px; }
 }
+
+/* 巡回モードはスマホでは画面全体、広い画面でも1件だけに集中する。 */
+.round-screen { position: fixed; inset: 0; z-index: 40; display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto; padding: 12px; background: var(--bg); }
+.round-head, .round-actions { display: flex; align-items: center; gap: 8px; padding: 8px 0; }
+.round-head { justify-content: space-between; border-bottom: 1px solid var(--line); }
+.round-body { min-width: 0; overflow-y: auto; padding: 12px 0; }
+.round-evidence { display: grid; gap: 12px; max-width: 900px; }
+.round-actions { position: sticky; bottom: 0; flex-wrap: wrap; justify-content: center; padding: 10px 0 calc(10px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--bg); }
+.round-action { min-width: 9em; min-height: 48px; font-size: var(--fs-lg); }
+.round-status { min-height: 1.5em; margin: 0; text-align: center; }
+@media (min-width: 700px) {
+  .round-screen { inset: 24px 8vw; border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 12px 40px rgb(0 0 0 / 25%); }
+}
+
+/* 全患者ボード: 変化だけが目に入り、未取得は空欄と区別する。 */
+.patient-board { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
+.patient-board th, .patient-board td { padding: 4px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+.patient-board thead th { position: sticky; top: 0; background: var(--bg); font-size: var(--fs-xs); color: var(--muted); }
+.patient-board td { min-width: 44px; }
+.board-quiet { opacity: .48; }
+.board-mark { display: inline-block; margin: 0 2px 2px 0; padding: 1px 5px; border: 1px solid var(--line-strong); border-radius: 8px; font-size: var(--fs-xs); font-weight: 650; }
+.board-urgent { border-color: var(--warn); }
+.board-missing { display: inline-block; padding: 1px 5px; border-radius: 8px; background: var(--bg-hover); color: var(--muted); }

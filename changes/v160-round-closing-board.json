@@ -1,0 +1,24 @@
+{
+  "category": "added",
+  "title": "巡回・1日の締め・全患者ボードを追加",
+  "summary": "常駐画面の職員セッションで、対応待ちを1件ずつ確認・担当・まとめへ回す・外部対応済みにでき、記録は receipt つきで原本DBに残ります。患者ごとの一括確認はサーバーが許可する種類だけです。1日の締めは入力集合と状態を固定して版として残し、全患者ボードは患者×直近7日の変化を印で表示します。",
+  "upgrade": "原本DBは起動時の移行で round_confirmations・daily_closings・patient_day_marks を追加します。既存のデータは変えません。常駐画面の巡回と締めを使うには、職員セッションのある端末で開いてください。",
+  "details": [
+    "巡回の操作は preview・confirm と receipt の経路を通り、カードのある担当は通知カードの担当記録へ、カードのない担当は巡回の記録へ残ります。",
+    "緊急・依頼・シグナルは一括確認できません。やり直しは記録を消さず取消時刻を残します。",
+    "締めは同じ日の再締めを新しい版として残し、未確認の投稿は翌日の対象に引き継ぎます。",
+    "全患者ボードは投稿本文を読まず、取り込み時に作った patient_day_marks と台帳の訪問予定から印を作ります。"
+  ],
+  "refs": [
+    "mcs/views/confirmation_view.py",
+    "mcs/views/closing_view.py",
+    "mcs/views/patient_board.py",
+    "mcs/views/patient_day_marks.py",
+    "mcs/ops/local_chat/local_chat_rounds.py",
+    "mcs/ops/local_chat/local_chat_closing.py",
+    "mcs/ops/commands/mcs_operations.py",
+    "mcs/ops/commands/operation_contract.py",
+    "mcs/views/local_chat/homecare.js",
+    "docs/guides/LOCAL_CHAT.md"
+  ]
+}

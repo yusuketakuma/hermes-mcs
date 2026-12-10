@@ -1718,3 +1718,151 @@ def test_patient_notify_level_operation_is_append_only_audited_and_idempotent(tm
         assert rejected["error"] == "bad_notify_level"
     finally:
         db.close()
+
+
+def test_round_confirmation_command_is_receipted_idempotent_and_visible_to_the_read_model(tmp_path):
+    import confirmation_view
+    db = Ledger(str(tmp_path / "ledger.db"))
+    try:
+        db.ensure_patient(1)
+        db.db.execute(
+            """INSERT INTO messages(message_id,project_id,sender_name,profession,organization,posted_at,posted_at_ts,
+                                  body_text,content_hash,body_state,parent_id)
+               VALUES(100,1,'合成 職員','','', '2026-01-01T09:00',1000,'合成 本文',?, 'full',NULL)""",
+            ("a" * 64,))
+        db.db.commit()
+        req = _command("ops.round_confirmation", message_id=100, state="confirmed",
+                       source_hash="a" * 64, reason="巡回で確認")
+
+        first = mcs_requests.apply_command(db, req)
+        assert first["outcome"] == "applied" and first["record"] == "round_confirmations"
+        assert mcs_requests.apply_command(db, req) == first
+        row = db.db.execute("SELECT * FROM round_confirmations WHERE message_id=100").fetchone()
+        assert row["actor"] == "synthetic-cco" and row["command_id"] == req["command_id"]
+        found = confirmation_view.confirmations(db.db, [100], as_of=time.time() + 1)[100]
+        assert [(row["source"], row["state"]) for row in found] == [("local_round", "confirmed")]
+
+        changed = _command("ops.round_confirmation", message_id=100, state="confirmed",
+                           source_hash="b" * 64, reason="巡回で確認")
+        rejected = mcs_requests.apply_command(db, changed)
+        assert rejected["outcome"] == "rejected" and rejected["error"] == "message_changed"
+    finally:
+        db.close()
+
+
+def test_round_assignment_uses_an_existing_card_instead_of_a_second_assignment_table(tmp_path):
+    db = Ledger(str(tmp_path / "ledger.db"))
+    try:
+        db.ensure_patient(1)
+        db.db.execute(
+            """INSERT INTO messages(message_id,project_id,sender_name,profession,organization,posted_at,posted_at_ts,
+                                  body_text,content_hash,body_state,parent_id)
+               VALUES(100,1,'合成 職員','','', '2026-01-01T09:00',1000,'合成 本文',?, 'full',NULL)""",
+            ("a" * 64,))
+        db.db.execute(
+            """INSERT INTO notification_cards(card_key,kind,project_id,root_message_id,anchor_key,created_at,updated_at)
+               VALUES('round-card','thread',1,100,'anchor',1,1)""")
+        card_id = db.db.execute("SELECT card_id FROM notification_cards WHERE card_key='round-card'").fetchone()[0]
+        db.db.execute(
+            """INSERT INTO notification_view_manifests(card_id,render_rev,source_generation,presentation_generation,digest,
+                                                       shown,invalidated,created_at)
+               VALUES(?,1,1,1,0,'[100]',0,1)""", (card_id,))
+        db.db.commit()
+        req = _command("ops.round_confirmation", message_id=100, state="assigned",
+                       source_hash="a" * 64, reason="自分が担当")
+        receipt = mcs_requests.apply_command(db, req)
+        assert receipt["outcome"] == "applied" and receipt["record"] == "notification_triage"
+        triage = db.db.execute("SELECT * FROM notification_triage WHERE card_id=?", (card_id,)).fetchone()
+        assert triage["owner"] == "synthetic-cco" and triage["state"] == "assigned"
+        assert db.db.execute("SELECT count(*) FROM round_confirmations").fetchone()[0] == 0
+    finally:
+        db.close()
+
+
+def test_round_confirmation_withdraw_marks_the_same_actor_record_without_deleting_it(tmp_path):
+    import confirmation_view
+    db = Ledger(str(tmp_path / "ledger.db"))
+    try:
+        db.ensure_patient(1)
+        db.db.execute(
+            """INSERT INTO messages(message_id,project_id,sender_name,posted_at,posted_at_ts,body_text,content_hash,body_state)
+               VALUES(100,1,'合成 職員','2026-01-01T09:00',1000,'合成 本文',?, 'full')""", ("a" * 64,))
+        db.db.commit()
+        req = _command("ops.round_confirmation", message_id=100, state="confirmed",
+                       source_hash="a" * 64, reason="巡回で確認")
+        assert mcs_requests.apply_command(db, req)["outcome"] == "applied"
+        undo = _command("ops.round_confirmation_withdraw", confirmation_command_id=req["command_id"], message_id=100,
+                        reason="押し間違い")
+        receipt = mcs_requests.apply_command(db, undo)
+        assert receipt["outcome"] == "applied" and receipt["withdrawn"] is True
+        row = db.db.execute("SELECT * FROM round_confirmations WHERE command_id=?", (req["command_id"],)).fetchone()
+        assert row["withdrawn_at"] is not None
+        assert confirmation_view.confirmations(db.db, [100], as_of=time.time() + 1)[100] == []
+        other = _command("ops.round_confirmation_withdraw", confirmation_command_id=req["command_id"], message_id=100, reason="他人")
+        assert mcs_requests.apply_command(db, other)["outcome"] == "rejected"
+    finally:
+        db.close()
+
+
+def test_round_confirmation_batch_writes_one_receipted_row_per_post(tmp_path):
+    db = Ledger(str(tmp_path / "ledger.db"))
+    try:
+        db.ensure_patient(1)
+        for mid in (100, 101):
+            db.db.execute(
+                """INSERT INTO messages(message_id,project_id,sender_name,posted_at,posted_at_ts,body_text,content_hash,body_state)
+                   VALUES(?,1,'合成 職員','2026-01-01T09:00',1000,'合成 本文',?, 'full')""",
+                (mid, f"{mid:064x}"))
+        db.db.commit()
+        entries = [{"message_id": mid, "source_hash": f"{mid:064x}", "entry_command_id": str(uuid.uuid4())}
+                   for mid in (100, 101)]
+        req = _command("ops.round_confirmation_batch", entries=entries, reason="まとめて確認")
+        receipt = mcs_requests.apply_command(db, req)
+        assert receipt["outcome"] == "applied" and receipt["count"] == 2
+        rows = db.db.execute("SELECT message_id,command_id,receipt_ref FROM round_confirmations ORDER BY message_id").fetchall()
+        assert [row["message_id"] for row in rows] == [100, 101]
+        assert [row["command_id"] for row in rows] == [entry["entry_command_id"] for entry in entries]
+        assert all(row["receipt_ref"] == req["command_id"] for row in rows)
+        assert mcs_requests.apply_command(db, req) == receipt
+    finally:
+        db.close()
+
+
+def test_daily_close_freezes_the_input_set_counts_and_next_day_carryover(tmp_path):
+    import closing_view
+    db = Ledger(str(tmp_path / "ledger.db"))
+    try:
+        db.ensure_patient(1)
+        day_start = 1793631600  # 2026-11-03 00:00 JST
+        for mid in (100, 101):
+            db.db.execute(
+                """INSERT INTO messages(message_id,project_id,sender_name,posted_at,posted_at_ts,first_seen,
+                                      body_text,content_hash,body_state)
+                   VALUES(?,1,'合成 職員','2026-11-03T09:00',?,?,'合成 本文',?, 'full')""",
+                (mid, day_start + 3600, day_start + 3600, f"{mid:064x}"))
+        db.db.execute(
+            """INSERT INTO round_confirmations(message_id,project_id,actor,state,command_id,at)
+               VALUES(100,1,'homecare:1','confirmed',?,?)""",
+            (str(uuid.uuid4()), day_start + 7200))
+        db.db.commit()
+        current = closing_view.closing_input(db.db, "2026-11-03", None, now=day_start + 8000)
+        assert current["counts"]["confirmed"] == 1 and current["counts"]["unconfirmed"] == 1
+        req = _command("ops.daily_close", project_id=None, close_date="2026-11-03",
+                       input_hash=current["input_hash"], reason="今日を締める")
+        receipt = mcs_requests.apply_command(db, req)
+        assert receipt["outcome"] == "applied" and receipt["version"] == 1
+        stored = db.db.execute("SELECT * FROM daily_closings WHERE close_date='2026-11-03'").fetchone()
+        assert json.loads(stored["counts_json"])["confirmed"] == 1
+        assert json.loads(stored["unconfirmed_json"]) == [101]
+        # A later confirmation does not rewrite the fixed closing record.
+        db.db.execute(
+            """INSERT INTO round_confirmations(message_id,project_id,actor,state,command_id,at)
+               VALUES(101,1,'homecare:1','confirmed',?,?)""",
+            (str(uuid.uuid4()), day_start + 9000))
+        db.db.commit()
+        assert json.loads(db.db.execute("SELECT counts_json FROM daily_closings").fetchone()[0])["unconfirmed"] == 1
+        # The next day's input starts with the leftover even though the post was first seen the day before.
+        nxt = closing_view.closing_input(db.db, "2026-11-04", None, now=day_start + 9100)
+        assert nxt["message_ids"] == [101]
+    finally:
+        db.close()

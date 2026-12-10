@@ -532,8 +532,8 @@ def prune_history(con, now: float | None = None) -> dict:
     Kept on purpose: delivered renders and their parts/attempts (proof of
     what was shown, read by stats and reconcile), command_receipts
     (approval, stamp, dictionary and update provenance and command
-    idempotency), notification_acknowledgements (human action record),
-    thread_read_marks and message_reaction_actor_fetch (one current-state
+    idempotency), notification_acknowledgements, round_confirmations and
+    daily_closings (human action records), thread_read_marks and message_reaction_actor_fetch (one current-state
     row per thread/message, not a log), message_revisions (the edit audit trail), done/failed
     fetch_jobs (dedupe and state markers: reply reconciliation, the
     semantic scheduler row, QC gating), every other outbox kind and every

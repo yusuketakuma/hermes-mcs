@@ -34,10 +34,13 @@ def env(tmp_path):
     with store.db:
         store.db.execute("INSERT INTO patients(project_id,patient_name,fetch_state) VALUES(1,'合成 花子','incomplete')")
         store.db.execute("INSERT INTO messages(message_id,project_id,sender_id,sender_name,posted_at_ts,"
-                         "body_text,body_state,content_hash) VALUES(100,1,7,'合成 看護師',1000,'合成記録','full',?)",
+                         "body_text,body_state,content_hash,first_seen) VALUES(100,1,7,'合成 看護師',1000,'合成記録','full',?,1000)",
                          (HASH1,))
         store.db.execute("INSERT INTO requests(project_id,source_message_id,source_hash,title,status,revision,"
                          "created_at,updated_at) VALUES(1,100,?,'合成の依頼','open',1,1000,1000)", (HASH1,))
+        store.db.execute("INSERT INTO followup_items(item_id,source_key,kind,project_id,message_id,priority,"
+                         "first_seen_at,last_seen_at,opened_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                         ("a" * 32, "own:100", "own_unreacted", 1, 100, 20, 1000, 1000, 1000))
     snapdir = root / "data" / "snapshots"
     snapshot = ledger.publish_snapshot(str(live), str(snapdir))
     store.close()
@@ -396,3 +399,74 @@ def test_nonfinite_json_numbers_are_refused_as_bad_request(env):
                        {"payload": {**answer["payload"], "due_date": float("nan")}, "payload_hash": answer["payload_hash"]},
                        cookie=env.cookie)
     assert status == 400 and json.loads(raw)["error"] == "bad_request"
+
+
+def round_preview(env, body=None, **kw):
+    kw.setdefault("cookie", env.cookie)
+    return call(env.server, "POST", "/api/ops/round.preview",
+                body or {"project_id": 1, "message_id": 100, "state": "confirmed"}, **kw)
+
+
+def test_round_preview_and_confirm_enqueue_a_server_built_operation(env):
+    status, raw = round_preview(env)
+    answer = json.loads(raw)
+    assert status == 200 and answer["operation"] == "round"
+    payload = answer["payload"]
+    assert payload["cmd"] == "ops.round_confirmation"
+    assert payload["actor"] == f"homecare:{env.staff['staff_id']}"
+    assert payload["source_hash"] == HASH1
+    assert payload["reason"] == "巡回画面で「確認した」を選択"
+
+    status, raw2 = call(env.server, "POST", "/api/ops/round.confirm",
+                        {"payload": payload, "payload_hash": answer["payload_hash"]}, cookie=env.cookie)
+    outcome = json.loads(raw2)
+    assert status == 200 and outcome["receipt"]["outcome"] == "queued"
+    queued = list(env.inbox.glob("*.json"))
+    assert len(queued) == 1 and json.loads(queued[0].read_text())["command_id"] == payload["command_id"]
+
+
+def test_round_operations_reject_browser_actor_bad_state_and_missing_session(env):
+    assert round_preview(env, {"project_id": 1, "message_id": 100, "state": "confirmed", "actor": "homecare:1"})[0] == 400
+    assert json.loads(round_preview(env, {"project_id": 1, "message_id": 100, "state": "closed"})[1])["error"] == "bad_state"
+    assert round_preview(env, cookie=None)[0] == 403
+    env.server.tailnet_host = None
+    assert call(env.server, "POST", "/cap/api/ops/round.preview", {"project_id": 1, "message_id": 100, "state": "confirmed"}, cookie=env.cookie, capability=True)[0] == 404
+
+
+def test_round_batch_preview_builds_one_operation_with_per_post_command_ids(env):
+    status, raw = round_preview(env, {"project_id": 1, "item_ids": ["a" * 32]})
+    answer = json.loads(raw)
+    assert status == 200
+    payload = answer["payload"]
+    assert payload["cmd"] == "ops.round_confirmation_batch"
+    assert payload["entries"] == [{"message_id": 100, "source_hash": HASH1,
+                                   "entry_command_id": payload["entries"][0]["entry_command_id"]}]
+    assert payload["entries"][0]["entry_command_id"] != payload["command_id"]
+    status, raw2 = call(env.server, "POST", "/api/ops/round.confirm",
+                        {"payload": payload, "payload_hash": answer["payload_hash"]}, cookie=env.cookie)
+    assert status == 200 and json.loads(raw2)["receipt"]["outcome"] == "queued"
+
+
+def test_round_batch_preview_rejects_individual_attention_kinds(env, tmp_path):
+    store = ledger.Ledger(str(env.live))
+    with store.db:
+        store.db.execute("UPDATE followup_items SET kind='urgent' WHERE item_id=?", ("a" * 32,))
+    store.close()
+    env.server.snapshot = ledger.publish_snapshot(str(env.live), str(tmp_path / "data" / "snapshots"))
+    status, raw = round_preview(env, {"project_id": 1, "item_ids": ["a" * 32]})
+    assert status == 400 and json.loads(raw)["error"] == "batch_forbidden_kind"
+    assert not list(env.inbox.glob("*.json"))
+
+
+def test_closing_preview_confirm_and_history_are_resident_operations(env):
+    status, raw = call(env.server, "POST", "/api/ops/closing.preview", {"close_date": "1970-01-01"}, cookie=env.cookie)
+    answer = json.loads(raw)
+    assert status == 200 and answer["operation"] == "closing"
+    assert answer["payload"]["cmd"] == "ops.daily_close"
+    assert answer["closing"]["counts"]["unconfirmed"] == 1
+    status, raw2 = call(env.server, "POST", "/api/ops/closing.confirm",
+                        {"payload": answer["payload"], "payload_hash": answer["payload_hash"]}, cookie=env.cookie)
+    assert status == 200 and json.loads(raw2)["receipt"]["outcome"] == "queued"
+    status, raw3 = call(env.server, "GET", "/api/ops/closing.history", cookie=env.cookie)
+    assert status == 200 and json.loads(raw3)["items"] == []
+    assert call(env.server, "POST", "/api/ops/closing.preview", {}, cookie=None)[0] == 403
