@@ -1,6 +1,6 @@
 # AIエージェントからこのMacへ導入する
 
-Claude Code・Codexやデスクトップ版のAIエージェントに、リポジトリのURLを渡してこのMacへMCSを導入してもらうときの手順です。[READMEの依頼文](../../README.md#quickstart)ではstandaloneを指定し、既存環境があれば新規取得を増やさず更新・設定の再開へ分岐します。
+Claude Code・Codexやデスクトップ版のAIエージェントに、リポジトリのURLを渡してこのMacへMCSを導入してもらうときの手順です。[AGENT_STARTの依頼文](AGENT_START.md#利用者へ提案する依頼文)ではstandaloneを指定し、既存環境があれば新規取得を増やさず更新・設定の再開へ分岐します。
 エージェントはリポジトリを一時的な作業フォルダへ取得することが多いため、そのまま`install.sh`を実行すると、
 常駐サービスやプラグインが一時フォルダを参照してしまいます。
 `scripts/install_local.py`は、恒久的な置き場所を決めてから、その場所の`install.sh`を実行します。

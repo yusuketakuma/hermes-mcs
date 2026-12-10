@@ -2,196 +2,146 @@
 
 ### MCSの連絡を、探せる記録と次の確認へ。
 
-**MedicalCareStation（MCS）の記録を、自分のMacで収集・整理・検索。**
-<strong>Slack（推奨）</strong>の通知カードから、連絡の確認、担当の記録、タスクの作成までつなげます。
-在宅医療・介護のチームで交わされた相談や経過を、あとからたどるためのローカルシステムです。
-Slack・DiscordはHermes連携または独立接続、[LINE WORKS](docs/guides/LINEWORKS.md)は独立した独自アダプターを使います。
-Hermesを入れない[スタンドアローンモード](docs/guides/STANDALONE.md)では、Slack・Discordの直接接続と共通の操作経路を選べます。接続先SDKと実機運用の受入は別に確認します。
-LINE WORKSでは同じ要約・原文・添付をトークルームの連続投稿で配信します。
-Slack・Discordでは、元の投稿をチャンネルのカードに、後から届いた返信を1件ずつのカードとして元の会話のスレッドに表示します。
+**MedicalCareStation（MCS）の記録を、自分のMacで収集・整理・検索。** Slack（推奨）・Discord・LINE WORKSへ届く通知から、連絡の確認、担当の記録、タスクの作成までつなげるローカルシステムです。
 
-[画面を見る](#demo) · [できること](#features) · [使い方を選ぶ](#use-cases) · [導入する](#quickstart) · [データの行き先](#data) · [対象版とリリース情報](#release)
+| 導入のメリット | 具体的に |
+|---|---|
+| 連絡を見落としにくくする | 新しい連絡と返信を患者ごとにたどれます |
+| 次の担当を共有する | カードから確認・担当・タスクを記録できます |
+| 経過をまとめて確かめる | 薬・症状・予定・添付OCRを出典付きで整理し、過去の原文へ戻れます |
+| データを手元に置く | 基本保存先は自分のMacです。外部送信の境界は導入前に確認できます |
 
-> **AIエージェントへ:** このリポジトリのURLを渡されて導入・更新・復旧を頼まれたら、まず次で判断し、該当する手順書を最初から実行してください。
->
-> | このMacの状態 | 従う手順書 |
-> |---|---|
-> | `~/.mcs/config.json` も `~/.mcs-recovery/repo_path` も無い（新規） | [SETUP_AGENT.md](docs/guides/SETUP_AGENT.md)（[raw](https://raw.githubusercontent.com/yusuketakuma/hermes-mcs/main/docs/guides/SETUP_AGENT.md)）。一時フォルダに取得した場合は [LOCAL_AGENT_INSTALL.md](docs/guides/LOCAL_AGENT_INSTALL.md) |
-> | 設定ファイルはあるが初期設定が未完了 | 既存の checkout と導入状況を確認し、ソフトの準備が完了していれば [SETUP_AGENT.md](docs/guides/SETUP_AGENT.md) の初期設定から再開する。設定ファイルの存在だけで導入完了とは判断しない |
-> | 既存環境の更新・復旧 | [UPGRADE_AGENT.md](docs/guides/UPGRADE_AGENT.md)（[raw](https://raw.githubusercontent.com/yusuketakuma/hermes-mcs/main/docs/guides/UPGRADE_AGENT.md)）。checkout は `repo_path` の場所（`--no-recovery` で導入して無い場合は [§1](docs/guides/UPGRADE_AGENT.md#1-対象と-python-の特定) の手順で特定）を使い、新しく clone しない |
-> | 更新が途中で止まった・`mcs/ops/mcs_update.py status` の `applying` が `null` でない | [UPGRADE_AGENT.md §7 失敗時・巻戻し](docs/guides/UPGRADE_AGENT.md#7-失敗時巻戻し) |
->
-> 「スタンドアローンで」と指定された新規導入は、`--mode standalone`を明示してHermesの導入手順を省きます。既存環境はcheckoutと設定を保持し、新しくcloneせず、更新か初期設定の再開として進めます。方式の切替が必要なら、先に影響と残る確認事項を説明します。
->
-> 秘密値はチャットに書かせず、ユーザーの端末で入力してもらいます。投稿の収集・通知・既読化・サービス起動は、依頼された範囲でだけ行います。ソフトの準備、設定の保存、ブラウザーと通知先の接続、利用開始の確認を分けて報告してください。新規導入では、初期設定後の正常動作を確認するまで同じセッションを維持し、`mcs setup postinstall` の結果を確かめてください。
+[画面を見る](#screens) · [できること](#features) · [導入する](#quickstart) · [データの行き先](#data) · [対象版](#release)
 
-| 収集 | 保存・整理 | 通知・操作 |
-|---|---|---|
-| 24時間・既定10分間隔 | Mac上のSQLite + ローカル / クラウドAI | Slack（推奨） / Discord / LINE WORKS |
+> AIエージェントで導入・更新・復旧する場合は、最初に [docs/guides/AGENT_START.md](docs/guides/AGENT_START.md)（[raw](https://raw.githubusercontent.com/yusuketakuma/hermes-mcs/main/docs/guides/AGENT_START.md)）を読んでください。
 
-MCSサーバーの負荷対策として、自動取得の間隔を5分から10分へ変更しています。サーバーが混雑の応答（HTTP 429）を返した回は、指定の待ち時間を守り、2回受けたら残りの取得を次の定期実行へ回します。
+<a name="screens"></a>
 
-このREADMEはmainの機能を説明します。[任意のローカル支援](#candidate)は機能ごとに適用条件があり、実機・外部の受入条件は分けて記載します。導入する版の変更・更新手順は[CHANGELOG](CHANGELOG.md)と[Releases](https://github.com/yusuketakuma/hermes-mcs/releases)で確認してください。
-通知を有効にすると患者名・本文・送信対象の添付が設定先へ送られます。端末のロック画面にも患者名・投稿内容が表示され得るため、通知プレビュー設定と端末の閲覧権限を確認してください。[情報の行き先と安全境界](#data)を導入前に確認してください。
+## 画面イメージ
 
-<a name="demo"></a>
+掲載画像の名前・投稿・数値はすべて架空の説明用データです。実患者・実投稿・秘密値を使っていません。
 
-## 画面イメージ — Slack
-
-**通知先とカード操作はSlackを推奨します。** 掲載画像の名前・投稿・数値はすべて架空の説明用データで、実画面のキャプチャではありません。[導入前に資格情報なしで画面をたどる](docs/screenshots/slack-gallery/README.md#導入前に画面をたどる)案内では、原文・返信・添付・スタンプと配送保留の文章シナリオを確認できます。
+### Slack：通知から確認・担当・タスクまで
 
 ![Slackの全体像：元投稿と返信それぞれのカードに画像・PDFをまとめた画面例](docs/screenshots/slack-gallery/01-overview.png)
 
-元の投稿のカードに要約と折りたたんだ原文、後から届いた返信は1件ずつのカードとして元の会話のスレッドに表示します。画像・PDFなどの添付は、その投稿の原文の下にまとめて表示します。スマートフォンの通知には患者名・発信者・所属・投稿時間・短い要約を含む通知文を送り、実際の表示は端末の通知プレビュー設定に従います。
+元の投稿と返信を、同じ会話の流れの中で確認できます。
 
-![通知から確認・タスクまで：新しい投稿がカードとスレッドで届き、職員の確認・担当・タスク作成が記録されてカード表示に戻る流れ](docs/assets/diagrams/notification-flow.svg)
+![Slack通知カード：要約・原文・スタンプ・操作を表示する画面例](docs/screenshots/slack-gallery/02-notification.png)
 
-[確認・担当](#slack-card) · [操作メニュー](#slack-menu) · [タスク入力・確定](#slack-task) · [タスク一覧](#slack-tasks) · [患者の記録まとめ](#slack-summary)
+要約と原文、確認・担当の状態を1枚のカードで見ます。
 
-<a name="slack-card"></a>
+![Slackのスタンプ操作：メニューを開き種類を選ぶ画面例](docs/screenshots/slack-gallery/03-actions.png)
 
-### 確認・担当を、カードから共有
+スタンプの確認と送信を同じエリアで行います。
 
-![Slack通知カード：元の投稿のカードとスレッド内の返信カードに、それぞれの要約・原文・スタンプ・操作を表示する画面例](docs/screenshots/slack-gallery/02-notification.png)
+![Slackのタスク入力フォーム](docs/screenshots/slack-gallery/04-task-form.png)
 
-`確認する`・`担当する`の結果をカードの状態欄に名前で表示し、確認と担当はカードごとに記録します。返信のカードで選んだ操作はその返信だけが対象です。**カードの確認済み表示やMCSの「完了」スタンプは、正式なタスク完了を意味しません。** スタンプの種類・押下者・取消の条件は[操作と設定](docs/specs/stamp-management.md)を確認してください。
+下書きに担当・期限・理由を入力します。
 
-<a name="slack-menu"></a>
+![Slackのタスク確認画面](docs/screenshots/slack-gallery/05-task-preview.png)
 
-### 必要な操作を、メニューから選ぶ
+`確定する`まで登録しません。
 
-![Slackの操作メニュー：患者の記録まとめ・検索などの画面例](docs/screenshots/slack-gallery/03-actions.png)
+![Slackの本人向けタスク一覧：対応中・完了を記録する画面例](docs/screenshots/slack-gallery/06-task-list.png)
 
-Slack・Discord・LINE WORKSとも、よく使う`確認する`・`担当する`はボタンで、`タスク作成`などの通常操作は`操作を選ぶ…`にまとめています。`👤 患者情報`は本人だけに背景・療養情報の原記録抜粋を、`🔎 この患者を検索`では同じ患者の別スレッドと添付OCRを含む取得済み原文を探せます。
+スレッドのタスクを、人が対応中・完了へ進めます。
 
-<a name="slack-task"></a>
+![Slackの本人向け患者情報と別スレッド検索の画面例](docs/screenshots/slack-gallery/07-patient-summary.png)
 
-### タスクは、入力してから内容を確認・確定
+薬・予定・未完了タスクと、同じ患者の別スレッドをたどります。
 
-| ① 入力フォーム | ② 本人だけに表示される確認画面 |
-|---|---|
-| [![Slackのタスク入力フォーム：内容・担当者・期限・理由の画面例](docs/screenshots/slack-gallery/04-task-form.png)](docs/screenshots/slack-gallery/04-task-form.png) | [![Slackのタスク確認画面：内容と理由を照合して確定する画面例](docs/screenshots/slack-gallery/05-task-preview.png)](docs/screenshots/slack-gallery/05-task-preview.png) |
-| 投稿に由来する下書きを確認し、担当者・期限・理由を入力して`確認へ`。 | 内容・担当・期限・理由を照合し、`確定する`を選ぶまで登録しません。 |
+![本人の緊急度再確認候補を元スレッドに追加する画面例](docs/screenshots/slack-gallery/08-urgent-notice.png)
 
-スタッフ一覧を取得できる場合は担当者を選択でき、一覧がない場合は手入力です。タスク作成はMCSへの依頼投稿を自動化する機能ではありません。
+急ぎの再確認候補は根拠と確認先を示して元のスレッドへ追加します。
 
-<a name="slack-tasks"></a>
+![Slackの朝ブリーフ：要対応と新着を朝の1通で読む画面例](docs/screenshots/slack-gallery/10-morning-brief.png)
 
-### スレッドのタスクを、対応中・完了へ
+急ぎでない連絡を朝の1通で確認し、静かな朝は送りません。
 
-![Slackの本人向けタスク一覧：タスクごとに対応中・完了を記録する画面例](docs/screenshots/slack-gallery/06-task-list.png)
+![Slackの定期まとめ：臨床区分と未取得を分けた画面例](docs/screenshots/slack-gallery/11-periodic-summary.png)
 
-未完了タスクがあるカードの`タスク一覧`から、このスレッドの一覧を本人に表示します。対象のタスクを選び、人が`対応中`・`完了`を記録します。本文からAIが抽出した「完了」とも区別します。
+昼・夕のまとめで、新着と未取得を分けて確認できます。
 
-<a name="slack-summary"></a>
+![Slackの患者コンテキスト詳細：背景・進捗・原資料への導線](docs/screenshots/slack-gallery/12-patient-context-detail.png)
 
-### 患者情報から、別スレッドの原資料をたどる
+暫定集約の背景、進捗、原資料への戻り方を確認できます。
 
-![Slackの本人向け患者情報と、同じ患者の別スレッド・添付OCRを検索して原資料を開く画面例](docs/screenshots/slack-gallery/07-patient-summary.png)
+![Slackの検索結果：患者と語句で絞る画面例](docs/screenshots/slack-gallery/13-search-results.png)
 
-![返信から患者情報・検索へ進み、同じ患者の別スレッドや添付OCRを探して出典とMCSへ戻る説明図](docs/releases/v1.1.2/patient-find-v112.png)
+患者と語句で絞り、原資料へ戻れます。
 
-`👤 患者情報`から、取得済み投稿の薬・最新バイタル・次回予定・未完了タスク・履歴取得状況を本人に表示します。走査を終えた資料から概況を作り、資料の品質確認で不合格・保留・結果不明になった資料は外して作り直します。未反映の資料は区別します。`🔎 この患者を検索`は同じ患者の取得済み投稿と添付OCRを新しい投稿順に探し、検索語は500文字まで・結果は5件ずつです。LLMの完了を待たず生成回数も消費せず、Slack・Discordは本人向けの非公開表示、LINE WORKSは本人DMです。**暫定集約であり、確定した処方一覧ではありません。未取得の記録も「無い」とは扱いません。**
+![Slackの既読・スタンプ操作：観測済みと送信を分けた画面例](docs/screenshots/slack-gallery/14-stamp-actions.png)
 
-住所・連絡先・キーパーソン・駐車場・家族構成・現病名など、保存された投稿の明示情報も背景としてたどれます。各記録は原文の後ろに出典を短く添えます。利用中の契約や主担当は推定しません。
+観測済みスタンプと、送信・取消の操作を区別できます。
 
-[患者コンテキスト作成](docs/guides/USER_GUIDE.md#患者コンテキスト作成既定は有効)は、過去の記録を24時間少しずつ点検し、保存済みの投稿と添付OCRが現行のローカルLLMで解析され、取得・根拠の条件を満たした患者から患者コンテキストを作ります。資料の品質確認は並行して進め、確認で不合格・保留・結果不明になった資料は外れます。クラウドを使う場合は、患者コンテキストの作成・更新に使用します。個別投稿の再抽出・意味解析は、所有者が期限付きの再開期間と費用上限を設定した間だけクラウドへ送ります（[設定ガイド](docs/guides/CLOUD_LLM.md)）。生成・限定閲覧とも既定で有効です。既存環境も設定を省略して更新すると有効になり、明示した `false` は維持します。
+![旧版で届いた初回履歴まとめの画面例](docs/screenshots/slack-gallery/09-initial-history.png)
 
-[Slackの導入・接続・許可ユーザー設定](docs/guides/INSTALLATION.md) · [操作の詳しい使い方](docs/guides/USER_GUIDE.md) · [検索の対象と条件](docs/specs/patient-search.md) · [画面画像のソースと更新手順](docs/screenshots/slack-gallery/README.md)
+旧版の表示例です。現在は初回履歴の通知を送りません。
 
-### 該当スレッドで、対象と根拠を確認する
+### Discord・LINE WORKS
 
-![本人の緊急度再確認候補を元スレッドに追加する完全合成の画面例](docs/screenshots/slack-gallery/08-urgent-notice.png)
+![Discord通知カードの画面例](docs/screenshots/discord-card.png)
 
-本人・家族・他者と、現在・過去・予定を原文から区別します。再確認候補と薬剤シグナルは元投稿の既存スレッドに追加し、原文根拠・投稿日・確認先を短く示します。解析状態は投稿カード上部の処理サービス欄に表示し、既存の投稿を更新します。
+![Discordの返信スレッドの画面例](docs/screenshots/discord-thread.png)
 
-新しいカードは患者名の下に緊急度・投稿数・解析状態と処理サービスをまとめ、投稿ごとの要約を項目順に表示します。クラウド提供元のアイコンを省き、カード作成または独立した理由で更新した時点の患者コンテキスト進捗を`👤 73%`のように表示します。この数値だけを理由にカードを更新しません。進捗の表示の段階と、確認できない場合の表示は[患者コンテキスト作成](docs/guides/USER_GUIDE.md#患者コンテキスト作成既定は有効)を参照してください。薬剤の確認と辞書検索は押した本人だけに表示し、Slack・Discordでは同じスレッド、LINE WORKSでは1:1トークで確認します。辞書の検索は承認済み辞書が有効な場合だけ使えます。
+Discordでも、カードとスレッドで同じ確認・担当・タスク操作を使えます。
 
-## MCS 訪問薬剤管理
+![LINE WORKS通知：要約カード・原文・添付を連続投稿する画面例](docs/screenshots/lineworks-gallery/01-delivery.png)
 
-**開発中のため、現時点では日常業務での利用を推奨していません。**
+![LINE WORKSの1:1トーク：タスク入力・確認・確定の画面例](docs/screenshots/lineworks-gallery/02-task-confirm.png)
 
-薬局のMacで、訪問前の情報確認、当日の予定、訪問後の記録、処方歴の確認ができるブラウザ画面です。Slackへの接続は不要です。MCSで収集した投稿は閲覧専用で、薬局が入力する訪問・処方は専用の在宅ケア台帳に保存します。以下はすべて架空の患者・職員・処方を登録し、実際の画面を撮影したものです。
+![LINE WORKSの朝ブリーフ画面例](docs/screenshots/lineworks-gallery/03-morning-brief.png)
 
-### 訪問前に、患者ひとりの情報を確認する
+LINE WORKSでは共有トークルームへ連続投稿し、入力や確認は本人との1:1トークで行います。朝ブリーフは、通常通知先とは別に設定した専用トークルームへ届きます。
 
-「患者台帳」から患者を選ぶと、最初に「訪問時の情報」が開きます。訪問先・連絡先・注意事項と、次の訪問、前回の記録、直近の処方を一画面で確認できます。閲覧を許可されたMCSの患者と対応付けてあれば、「タイムラインを開く」から元の投稿を確認できます。氏名が一致しても自動では対応付けません。
+### 訪問薬剤管理（開発中）
 
-![患者の訪問時の情報。注意事項の下に連絡先、次回・前回の訪問、薬剤ごとの処方が並ぶ](docs/screenshots/visit-pharmacy/01-visit-sheet.png)
+**現時点では日常業務での利用を推奨していません。** 薬局のMacで、訪問前の確認、当日予定、訪問後の記録、処方歴を扱う画面です。
 
-### 当日の予定を見て、訪問を記録する
+![患者の訪問時の情報](docs/screenshots/visit-pharmacy/01-visit-sheet.png)
 
-「訪問予定」は患者をまたいで時刻順に並びます。日付や担当職員で絞り込み、訪問カードを押すと、その患者の情報に戻れます。患者の台帳では、訪問薬剤管理と配薬を区別し、予定・実施・中止を記録できます。訪問薬剤管理を「実施」にするには、記録する人と訪問した人の両方に薬剤師資格が必要です。
+訪問先・連絡先・次回の予定・前回の記録・直近の処方を確認できます。
 
-![日別の訪問予定。日付、担当者、予定件数と、時刻ごとの訪問先を確認できる](docs/screenshots/visit-pharmacy/04-visits.png)
+![当日の訪問予定](docs/screenshots/visit-pharmacy/04-visits.png)
 
-<details>
-<summary>スマートフォン幅での訪問予定を見る</summary>
+当日の予定を時刻順に確認し、訪問カードから患者情報へ戻れます。
 
-スマホでは下のタブから「訪問予定」を開けます。薬局のMacから別端末で閲覧するには、常駐モードの設定と、登録職員に対応するTailscaleログインが必要です。
+![携帯画面の訪問予定](docs/screenshots/visit-pharmacy/05-mobile-visits.png)
 
-<img src="docs/screenshots/visit-pharmacy/05-mobile-visits.png" width="390" alt="スマートフォン幅の訪問予定。時刻順のカードと画面下の切替タブ">
+スマートフォン幅でも訪問予定を確認できます。
 
-</details>
+![訪問記録の入力](docs/screenshots/visit-pharmacy/02-register.png)
 
-### 患者台帳と処方歴を更新する
+患者台帳と訪問記録を患者ごとに更新します。
 
-「台帳を編集」では、連絡先や訪問先、担当薬剤師を登録し、訪問と処方を患者ごとに残せます。処方は処方日・医療機関・処方医ごとにまとめ、薬剤名・用量・用法・日数を明細に記録します。ほかの職員が先に更新した場合は上書きせず、入力を残して知らせます。
+![処方歴の確認](docs/screenshots/visit-pharmacy/03-prescription.png)
 
-| 患者台帳の編集 | 処方歴と薬剤の明細 |
-| --- | --- |
-| [![患者台帳の基本情報。氏名、優先連絡先、訪問先を編集する欄](docs/screenshots/visit-pharmacy/02-register.png)](docs/screenshots/visit-pharmacy/02-register.png) | [![処方の登録内容。医療機関、処方医、薬剤ごとの用量・用法・日数を確認する欄](docs/screenshots/visit-pharmacy/03-prescription.png)](docs/screenshots/visit-pharmacy/03-prescription.png) |
+処方日・医療機関・処方医ごとに薬剤の明細を確認できます。
 
-<details>
-<summary>職員名簿とMCSのタイムラインを見る</summary>
+![職員と権限の管理](docs/screenshots/visit-pharmacy/06-staff.png)
 
-管理者は「職員」で、職員ごとの資格・管理者権限・在籍状態を管理します。患者のケアチームでは、在籍中の薬剤師を担当に指定できます。
+職員の資格・管理者権限・在籍状態を管理します。
 
-![職員名簿。職員の氏名、資格、管理者権限、在籍状態が並ぶ](docs/screenshots/visit-pharmacy/06-staff.png)
+![MCSタイムライン](docs/screenshots/visit-pharmacy/07-timeline.png)
 
-「MCS」には保存済みの投稿が古い順に並びます。患者別に本文や投稿者を検索し、訪問前後の連絡を原文で確認できます。ここでの閲覧や台帳への入力が、MCSやSlackへ投稿されることはありません。
+保存済みの投稿を患者別にたどり、原文で確認できます。
 
-![患者別のMCSタイムライン。訪問後の連絡と薬局からの投稿を時刻順に表示](docs/screenshots/visit-pharmacy/07-timeline.png)
+### 運用確認
 
-</details>
+![ローカル患者ワークスペース画面例](docs/screenshots/local-chat/01-patient-workspace.png)
 
-試す場合は、[架空データで画面を開く手順](docs/guides/LOCAL_CHAT.md#完全合成デモ)から始められます。台帳への入力には起動時に専用DBの指定が必要です。通常起動のURLはそのMacで操作できる人だけが扱ってください。[起動・台帳・スマホの設定](docs/guides/LOCAL_CHAT.md) · [在宅ケア台帳のバックアップ](docs/guides/BACKUP.md)
+ローカル画面で患者ごとの記録と原資料を確認できます。
 
-## Discord・LINE WORKSの画面例
+![初期設定と診断の画面例](docs/screenshots/setup-check.png)
 
-<details>
-<summary><strong>Discordを使う場合の画面例を開く</strong></summary>
+初期設定と診断の状態を確認できます。
 
-![Discord通知カードの画面例](docs/screenshots/discord-card.svg)
+![signals-cliの候補表示](docs/screenshots/signals-cli.png)
 
-Discordでも通知カードを利用できます。画像・PDFなどの添付は、対応する投稿の原文の下にまとめて表示します。
+![view-statusの処理状態表示](docs/screenshots/view-status.png)
 
-薬剤辞書が未設定の対話初期設定では、追加照合を既定「はい」で提案します。利用条件と採用方針の確認後に有効化し、既存辞書や非対話設定を自動変更しません。
-
-詳細は[利用者ガイド](docs/guides/USER_GUIDE.md)を参照してください。
-
-</details>
-
-<details>
-<summary><strong>LINE WORKSを使う場合の画面例を開く</strong></summary>
-
-**要約・原文・添付を、トークルームへ連続投稿**
-
-![LINE WORKS通知：要約カード・原文・添付をトークルームへ連続投稿する画面例](docs/screenshots/lineworks-gallery/01-delivery.png)
-
-同じ要約・原文・送信対象の添付を、共有トークルームへ順に配信します。
-表示の更新は新しい投稿になり、古いボタンと開いている確認画面は無効になります。
-
-**タスクは、本人との1:1トークで入力・確認・確定**
-
-![LINE WORKSの1:1トーク：操作を選ぶ…のメニューと、タスクの入力・確認・確定の画面例](docs/screenshots/lineworks-gallery/02-task-confirm.png)
-
-許可ユーザーがカードから操作すると、入力や回答は本人との1:1トークへ届きます。`確認する`・`担当する`はカードのボタンで、`操作を選ぶ…`を押すと、タスク作成などの操作が1:1トークに届きます。カードのボタンを押すと、LINE WORKSの仕様でボタン名がトークルームに投稿されます。
-タスクは内容・担当・期限・理由を照合し、本人が`確定する`を選ぶまで登録しません。画像内のボタンは説明用です。
-
-[LINE WORKSの導入・接続・許可範囲](docs/guides/LINEWORKS.md) · [画像のソースと更新手順](docs/screenshots/lineworks-gallery/README.md)
-
-</details>
+処理候補、取得状況、待ち件数、費用の状態を、本文を出さない診断画面で確認できます。
 
 <a name="features"></a>
 
@@ -199,283 +149,52 @@ Discordでも通知カードを利用できます。画像・PDFなどの添付�
 
 | したいこと | hermes-mcsでできること |
 |---|---|
-| 新しい連絡を確認する | 要約カードで通知。Slack・Discordは元の投稿と返信を1件ずつのカードで表示し、返信のカードは元の会話のスレッドへ。投稿ごとの原文の下に、その投稿の添付をまとめて表示。LINE WORKSは連続投稿で確認 |
-| 新しい連絡をまとめて確認する | 決めた時刻ごとに新着を1件へまとめる「まとめ配信」（専用の送り先、既定はオフ）と、患者・施設ごとに急ぎでない投稿を時間窓で1枚にまとめる通知。まとめ配信を有効にした環境では、朝は要対応も同梱した1通にまとめられ、完全に静かな朝は送信を省略。緊急・未判定・自事業所宛ての投稿は従来どおり即時に通知 |
-| 担当ごとに通知を届ける | 受け持ち担当・当番の時間帯の職員の経路へ通知を振り分け（要設定・在宅台帳の登録）。担当の登録がない患者は、有効な薬剤師全員の担当として扱う |
-| 過去のやり取りを探す | 履歴の保存・全文検索・患者ごとのタイムライン。全角・半角や英字の大小を揃えて検索し、途中で止まった履歴取得は再開 |
-| 長い連絡の要点を読む | 薬・症状・依頼・バイタル・検査値などを抽出。新着・添付OCRの個別解析はローカルLLMのみ。過去分の再抽出・意味解析は、期限付きの再開期間と費用上限を設定した間だけクラウドへ送ることがある（[クラウドLLM設定](docs/guides/CLOUD_LLM.md)） |
-| 患者の記録をまとめて見る | 薬・最新バイタル・次回予定・未完了タスク・服薬管理の報告・MCS連携サマリーを暫定集約 |
-| 処理状況と費用を確認する | 見出しに`👤 73%`のようにカード作成または独立した理由で更新した時点の患者コンテキスト進捗を表示。進捗だけでは既存カードを更新しない。表示の段階は[患者コンテキスト作成](docs/guides/USER_GUIDE.md#患者コンテキスト作成既定は有効)を参照。個別投稿のローカル・Jevの利用状況と、クラウドの利用先・API別と合計の予算も確認 |
-| 処理の失敗を調べる | `mcs jobs failed`で本文なしの理由診断。対策と人の確認を照合して対象ジョブの再試行を予約 |
-| 患者情報と運用情報を分ける | Slackの患者情報と、稼働状況・エラー・復旧を送る`mcslog`を別チャンネルに分離。運用情報には患者の本文・添付・OCR結果を含めない |
-| 次に確認する記録を見つける | 処方期間の候補の終了前・終了後や、後続の記録が見つからない状態などをアラートとして提示 |
-| 確認・担当・依頼を共有する | カードの確認・担当を記録。タスクは内容と理由を確認してから確定 |
-| 全体の傾向を把握する | 投稿量・職種別内訳・未解決依頼などの読み取り専用統計。任意の日次ダイジェスト |
+| 新しい連絡を確認する | 要約カードで通知。Slack・Discordはカードとスレッド、LINE WORKSは連続投稿で確認 |
+| 急ぎと通常を分ける | 緊急・未判定・自事業所宛ては即時通知。急ぎでない投稿は時間窓や朝のまとめで確認 |
+| 患者ごとに経過をたどる | 投稿・返信・添付を患者ごとのタイムラインと全文検索で確認 |
+| 長い連絡の要点を読む | 薬・症状・依頼・バイタル・検査値を出典付きで整理 |
+| 患者の記録をまとめて見る | 薬・最新バイタル・次回予定・未完了タスクなどを暫定集約 |
+| 確認・担当を共有する | カードの確認・担当を記録し、設定時に押下した人を表示できます |
+| タスクを進める | 内容・担当・期限・理由を確認してから登録し、対応中・完了を記録 |
+| 添付を読む | 画像・PDFを保存し、有効化した環境ではOCR結果を出典付きで整理 |
+| 運用を診断する | 失敗理由・待ち件数・処理時間・費用を本文なしで点検 |
+| 薬局の訪問記録を扱う | 訪問薬剤管理画面で予定・記録・処方歴を確認（開発中のため非推奨） |
 
-Slack・Discordでは通知カードと操作メニューに加え、`/mcs`コマンドから閲覧・依頼管理・運用承認を行えます。
-LINE WORKSではカードのボタンと本人との1:1トークの `mcs JSON` を使います。Hermesあり・なしで共通の機能と人承認条件を使い、LINE WORKSの接続はどちらも独立アダプターが所有します。
-`全体の新着集計`から全体・施設・患者・記録上の担当で絞り込めます。Slackは`/mcs-summary`、Discordは`/mcs`の`summary`、LINE WORKSは本人DMの「サマリー」でも呼び出せます。元データは読取り専用スナップショットです。
-
-要約の項目別の短い文字数・件数制限は外し、作成待ちと再試行上限に達した失敗を区別します。通知先の表示上限は維持し、長いカードはページに分け、単一投稿が上限を超える場合は省略して本文表示や原本へ案内します。抽出の保存後に表示を更新し、押下者取得を有効にした環境では取得完了後に氏名も反映します。
-
-服薬管理のうち薬の保管状況・保管場所・管理者、疑義照会・処方提案の結果、重複・相互作用の確認は、原文の値を引用した1行でカードにも表示します。
-
-原文の測定値・薬剤・確認や連絡の候補が欠けている場合は、既存の時間枠で一度だけ再確認します。初回に読み取れた内容を保持し、補完待ちや確認できなかった箇所は「要確認」と区別します。意味解析では取りこぼしを補完した後も再監査を行い、不完全な結果を公開しません。
-
-履歴取得・抽出・統計の重複走査とメモリ使用を抑え、一時的な障害からの再試行を改善しています。抽出やカード配送の停滞は稼働状態へ記録します。記録が多い環境でも、モデル・取得間隔・任意機能の既定値は変えません。
-
-収集エラーの警報は、18の原因分類ごとに何が起きたかと利用者の対処を示します。時間切れ・通信・取得未完了などの自然に回復しやすい異常は同じ異常が3回続いたときに通知し、ログイン切れ・保存できないなどの重い異常はすぐ通知します。health.jsonではDB本体の使用量・空きページ量、バックアップの種類別容量、日次・週次保守の経過時間も確認でき、日次保守が2日以上完了しないと警告します（[判定の説明図](docs/releases/v1.1.0/collection-alerts.png)）。
-
-AIが緊急度を高と判定した投稿で元の本文を取得できていない場合は、「緊急度: 要確認」と表示し、本文で裏付けられない「高」の表示や緊急通知はしません。
-
-
-薬剤辞書が未設定の対話初期設定では、追加照合を既定「はい」で提案します。利用条件と採用方針の確認後に有効化し、既存辞書や非対話設定を自動変更しません。
-
-詳細は[利用者ガイド](docs/guides/USER_GUIDE.md)と[プラグインガイド](hermes_plugin/README.md)を参照してください。
-
-**AIの抽出は候補です。患者サマリーは確定した処方一覧ではなく、カードの確認済み表示もタスク完了を意味しません。**
-
-<a name="candidate"></a>
-
-<a name="1013のローカル支援既定off実機受入は別途"></a>
-
-### 任意のローカル支援と受入条件
-
-次はmainにあるローカル支援の入口です。利用条件と有効化の手順は各行のガイド・仕様で確認してください。合成検証や固定版SDKの結果は、対象版の[受入記録](docs/releases/README.md)で追跡します。実APIの未読保持・権限、canonicalの人手評価と昇格、緊急再通知の実運用、鍵の保管と相手側の受入は別条件です。機能の自動有効化や外部GET・公開・配備の承認を意味しません。
-
-| ローカルで確認できる支援 | 入口と適用条件 |
-|---|---|
-| 日次ローカルbackupの一覧・完全検査・別配置への復元 | `mcs_local_backup.py`。鍵・policyは不要。復元は新しい私有ディレクトリへの配置だけで、同意待ちで停止し、採用は`mcs_restore.py`の承認、配送は保留のまま。[ローカル日次 backup の確認と復元](docs/guides/BACKUP.md#local) |
-| 暗号化offsite・鍵escrow・別配置への復元 | `mcs_backup.py`。保存先・鍵・独立SHA receipt・保持のオーナー承認が必要。定期運用は明示opt-in、新端末の復元は同意待ちで停止。[バックアップ・端末喪失ガイド](docs/guides/BACKUP.md) |
-| 構造化薬歴・観測値とチャット候補の別出典閲覧 | `project_metadata.py`（明示sync）と`mcs_view.py`のsnapshot読取り。表示は`--publication`で明示し、`include_chat`は既定off。同一項目・正本・対応完了を自動判定しません。GETはsession・未読保持・権限の実受入後に承認。[MCS連携データの条件](docs/roadmap/mcs-api-survey.md) |
-| 薬剤の表層名とは独立した候補注釈・照会 | 私有辞書の出所・SHA・承認に束縛した成分・一般名処方・製品候補を併記し、`mcs drug`で照会・参考検索・更新差分を確認できます。別名の薬剤行を統合せず、総称や複数候補を成分に確定しません。公式master原本は[システム更新に同梱](resources/drug-master/README.md)し、`mcs drug install-bundled`で運用者の確認日・確認者を入力して私有辞書を作れます。辞書の承認・有効化は運用者が行います。[抽出の範囲と残条件](docs/roadmap/extraction.md) |
-| 薬剤の変更経緯と記録の照合 | `mcs drug timeline/reconcile`で、商品名・一般名をまたぐ言及、開始・中止・増減・予定、構造化薬歴との違いを取得範囲・情報時点付きで確認します。本人・家族・過去・予定を区別し、服用中や処方の正本を自動確定しません。 |
-| 規格・剤形・マスター更新の確認 | `mcs drug related/check-surface/master-impact`で名称候補、記載された規格・剤形・単位の差、公式マスターの名称・廃止・経過措置変更と採用辞書への影響を確認します。辞書の採用・有効化は別の人承認操作です。[薬剤ワークフロー仕様](docs/specs/DRUG_MASTER_WORKFLOWS.md) |
-| 状態監視・遠隔支援（CSDC） | コードのみ同梱しています。顧客への接続や遠隔での実行は行いません。`sdc.enabled` を省略すると専用ジョブを登録します（明示した `false` は維持）。接続（`mcs connect`）・別の送信同意・`state_root` の設定がない限り、状態は送信しません。`state_root` を設定済みで `enabled` を省略している環境では、保存済みの同意の範囲で送信が始まる場合があります。登録案内を表示するかどうかは `mcs setup features` で選べます（既定は表示しない） |
-| 薬局のMacで訪問・処方を記録 | [MCS 訪問薬剤管理](docs/guides/LOCAL_CHAT.md)（現時点では利用を推奨していません）。患者別の投稿・添付を閲覧でき、在宅ケア台帳を指定すると訪問記録・処方歴を管理できます。常駐モードでは登録済みの職員セッションから、理由つきのスタンプ送信とMCS依頼の作成・更新もできます。 |
-| 導入・更新・設定・ローカル診断の統一入口 | `sh scripts/mcs install`、導入後の`mcs setup`・`mcs settings`・`mcs update`・`mcs doctor`。設定切替は[運用設定ガイド](docs/guides/SETTINGS.md)、診断結果やSDK版の取得は接続・更新後プロセスの受入証明ではありません。[更新時の確認](docs/guides/UPGRADE_AGENT.md) |
-
-<a name="use-cases"></a>
-
-## 使い方を選ぶ
-
-<details>
-<summary><strong>新着連絡を読み、チームで確認・担当を共有したい</strong></summary>
-
-1. 通知カードの送信者・要約を読み、必要な本文や添付を確認します。Slack・Discordは投稿ごとの原文の下に添付をまとめ、LINE WORKSは同じトークルームへ連続投稿します。
-2. `確認する`で今の表示内容を確認したことを記録し、必要なら`担当する`で担当を記録します。
-3. 作業が必要ならタスクを作り、確認画面で内容・担当・期限・理由を確認して確定します。
-
-確認状態はカードごとに記録します。確認記録と実作業の完了は別に扱います。
-[カードの操作と表示条件](docs/guides/USER_GUIDE.md)
-
-</details>
-
-<details>
-<summary><strong>訪問前に、患者の経過と過去の相談をたどりたい</strong></summary>
-
-患者サマリーで暫定集約を確認し、検索やタイムラインで根拠となる投稿をたどれます。
-薬の変更、症状、相談、判断、実施、再評価を、保存済みの記録から確認します。
-まだ取得していない範囲は検索されません。履歴の取得状況も合わせて確認してください。
-[患者サマリー・検索・タイムライン](docs/guides/USER_GUIDE.md)
-
-</details>
-
-<details>
-<summary><strong>後続の記録や期限を、もう一度確認したい</strong></summary>
-
-アラートは「記録上、確認するとよい状態」を提示します。
-薬の期間表現や依頼・経過の記録を根拠に、原文を読み、人が確認・判断します。
-日次ダイジェストを有効にすると、未完了タスクや滞留アラートなどもまとめて確認できます。
-機械がMCSへ依頼を自動送信することはありません。
-[アラートの意味・対象・限界](docs/guides/USER_GUIDE.md)
-
-</details>
-
-<details>
-<summary><strong>MCSの記録から、どんな傾向を見られる？</strong></summary>
-
-診療と診療の間の多職種コミュニケーションを、次の7分野で扱います。
-
-| 分野 | 記録からたどれること |
-|---|---|
-| 患者経過 | 症状、バイタル、状態変化、入退院、問題の反復 |
-| 薬物療法 | 開始、中止、増減量、期間表現、再評価 |
-| 多職種連携 | 誰から誰への相談、回答、判断、実施 |
-| 組織間連携 | 薬局・診療所・訪看・居宅のやり取り |
-| 時系列 | 記録上の対応時間、変化点、再発間隔 |
-| 業務 | 記録の集中、未解決依頼、長期滞留 |
-| 確認支援 | 通常との差、フォロー記録が見つからない候補 |
-
-投稿数は重症度を、薬剤名の記載は現在の服用を、記録上の前後関係は因果関係を証明しません。
-多職種の多さは連携の質を保証せず、アラートがないことも患者の安全を保証しません。
-未来を予測する機能ではありません。[データ一覧と解釈の限界](docs/guides/USER_GUIDE.md)
-
-</details>
+詳しい操作は[利用者ガイド](docs/guides/USER_GUIDE.md)、画面の根拠は[Slack画像の案内](docs/screenshots/slack-gallery/README.md)と[LINE WORKS画像の案内](docs/screenshots/lineworks-gallery/README.md)を参照してください。
 
 <a name="quickstart"></a>
 
-## クイックスタート
+## 導入の流れ
 
-**導入前提:** macOS 13以降、普段のユーザー（sudo不要）、Xcode Command Line Tools、Homebrew、空き約12GB、利用権限のあるMCSアカウント。Pythonはインストーラーが用意します。
-今回の初回受入候補はmacOS・Apple silicon・Slackのstandaloneです。下の例はこの方式を明示します。正式対応・実機受入は別途確認し、既存環境の方式は維持します。
-[能力・既定条件・確認済み範囲・残る受入](docs/guides/INSTALLATION.md#capabilities-acceptance)は導入ガイドの単一表で確認してください。
+必要なものはmacOS 13以降のMac、Xcode Command Line Tools、Homebrew、空き約12GB、利用権限のあるMCSアカウントです。初回の推奨はApple silicon・Slack・standaloneです。
 
 ```bash
 git clone https://github.com/yusuketakuma/hermes-mcs.git
 cd hermes-mcs
-sh scripts/mcs install --mode standalone --preflight   # 読取り専用の事前チェック
-sh scripts/mcs install --mode standalone               # 依存を導入し、初期設定へ進む
-PY="$HOME/.mcs/venv/bin/python3"                   # 以後のMCS用Python
+sh scripts/mcs install --mode standalone --preflight
+sh scripts/mcs install --mode standalone
 ```
 
-![導入の4段階：ソフト準備→初期設定→browserと通知接続→checkと利用開始の流れを示す説明図](docs/releases/v1.1.2/setup-steps-v112.png)
+1. `--preflight` で導入を妨げる問題を0件にします。
+2. 初期設定でMCSログインと通知先を接続します。
+3. `mcs setup postinstall` で正常動作を確認します。
 
-説明図は実画面ではありません。各段階の詳細と止まったときの再開は[導入ガイド](docs/guides/INSTALLATION.md)と[更新・復旧](docs/guides/UPGRADE_AGENT.md)に従います。
-
-事前チェックの「要対処」に表示される`対処:`を確認し、`導入を妨げる問題 0件`になってから導入します。
-共通入口の`sh scripts/mcs install`は既存の`install.sh`を実行します。方式を省略した初回はHermes経由かHermesなし（[スタンドアローン](docs/guides/STANDALONE.md)）かを尋ね、新規導入の推奨とEnterの既定はstandalone（MCS単独）です。既存の接続方法は維持します。Hermes連携を選ぶ場合は、上の2コマンドを`--mode hermes`で実行します。 Hermes連携では、以後の`PY`を`"<Hermesホーム>/hermes-agent/venv/bin/python"`（既定は`$HOME/.hermes`）に読み替えます。
-導入後は、そのまま初期設定へ進むか、後で行うかを選べます。後で行う場合は、完了画面に表示される設定コマンドを使います。
-初期設定の推奨コースは必要な項目を順番に案内し、詳細コースでは全項目を確認できます。分からない必須情報は中止して確認できます。HermesモードのSlack/DiscordではHermesとの同期も行います。[初めての導入・更新・復旧](docs/guides/EASY_SETUP.md)に操作の流れをまとめています。
-本体の初回設定後は、`mcs setup browser`の案内に沿って専用ChromeでMCSへ本人がログインし、診断に残った項目を解消します。新規導入で外部AI（Anthropic・OpenAI・Jev）を使う場合は、初回収集の後に、施設の責任者が契約と患者への周知を確認し、`"$PY" mcs/ops/mcs_compliance.py acknowledge --by 氏名 --reason 根拠 --services サービス --confirm-human`で確認を記録すると、記録に含めたサービスにだけ送信が始まります。LINE WORKSは[接続ガイド](docs/guides/LINEWORKS.md)で接続を確認し、カード・操作を使う場合はCallbackと再診断も続けます（Hermes連携では独立アダプターの常駐設定も行います。スタンドアローンでは独立hostがアダプターを起動するため、別に常駐させません）。
-既存環境を更新する場合は[更新エージェント手順](docs/guides/UPGRADE_AGENT.md)を使います。移行先版の更新コードで計画・バックアップ・適用を行い、再導入は必要な場合に明示指定します。
-
-**AIに導入を任せる場合**は、リポジトリを開いたエージェントに次のように依頼できます。デスクトップ版のClaude・Codexが一時フォルダへ取得した場合は、`python3 scripts/install_local.py` で恒久的な置き場所へ導入します（[手順](docs/guides/LOCAL_AGENT_INSTALL.md)）。
-
-```text
-https://github.com/yusuketakuma/hermes-mcs を読んで、このMacへスタンドアローンで導入してください。
-SETUP_AGENT.mdに従い、必要な依存ソフトから初期設定まで、1段階ずつ結果と次の操作を案内してください。
-既存環境があれば新しくcloneせず、既存checkoutから更新または設定の再開として進めてください。
-決まっている回答は再利用し、通知先・操作を許可する人・対象範囲の未決事項だけ確認してください。
-認証情報は私が端末へ直接入力します。収集・通知・既読化・サービス起動は依頼した範囲で行ってください。
-ソフトの準備と実際の接続・通知の確認を分け、未完了の項目と再開コマンドを報告してください。
-初期設定後は mcs setup postinstall で正常動作を確認するまでセッションを維持してください。
-```
-
-| 次に進む先 | 内容 |
-|---|---|
-| [standaloneのSlackを設定する](docs/guides/STANDALONE.md#slackとdiscordの接続準備) | Slack app・接続・許可範囲。Hermes連携は[導入ガイド](docs/guides/INSTALLATION.md)へ |
-| [LINE WORKSを設定する](docs/guides/LINEWORKS.md) | 独自接続アダプター・秘密値入力・許可範囲・必要な場合のCallback設定 |
-| [Hermesなしで使う](docs/guides/STANDALONE.md) | `install.sh --mode standalone`・Slack/Discordの直接接続・切り替え |
-| [導入ガイド](docs/guides/INSTALLATION.md) | 最短手順・成功の目安・通知先の設定・トラブル対応 |
-| [AIエージェント向け導入手順](docs/guides/SETUP_AGENT.md) | エージェントに導入を任せるときの確認・実行手順 |
-| [更新・バックアップ・復旧](docs/specs/lifecycle-spec.md) | 導入後の運用と更新時の確認 |
-
-困ったときは、表示された同じインタープリターで`mcs_setup.py doctor`を実行します。
-診断コマンドは`mcs doctor`です。既定はローカル診断で、LLM通信やサービス状態のprobeは明示指定します。診断が成功しても、SDKの通信・カード操作や配備済みworkerの反映まで検証したとは扱いません。
-
-処理が進んでいるかを確認するときは、doctorで運用記録の鮮度、待ち件数、中断検出、日次バックアップの状態を確認できます。`--probe data` を付けると、収集エラーの原因分類と件数、未取得の本文の最長経過時間も表示します（[収集の診断](docs/guides/COLLECTION_DIAGNOSTICS.md)）。サポートへ状況を伝えるときは `doctor --share` で、患者件数・設定値・パスを含めない共有用のJSONを確認してから渡せます（自動送信はしません）。詳しい工程別の残数・実測速度・条件付きの見通しは、[処理の残数・停滞の確認](docs/guides/USER_GUIDE.md#cli--処理の残数停滞の確認)へ進んでください。未確認の値は0件と区別し、工程間の件数は合算しません。
+詳しい手順は[初めての導入・更新](docs/guides/EASY_SETUP.md)と[導入ガイド](docs/guides/INSTALLATION.md)へ。Hermesを使わない構成は[スタンドアローン](docs/guides/STANDALONE.md)、LINE WORKSは[接続ガイド](docs/guides/LINEWORKS.md)、更新・復旧は[UPGRADE_AGENT](docs/guides/UPGRADE_AGENT.md)を参照してください。AIエージェントに任せる場合は[AGENT_START](docs/guides/AGENT_START.md)を最初に読ませてください。
 
 <a name="data"></a>
 
-## 仕組みと情報の行き先
+## データの行き先と安全
 
-全体の処理分担は[ローカル・クラウドと患者コンテキスト](#processing-flow)の図で確認できます。
+| 確認する境界 | 内容 |
+|---|---|
+| 保存先 | 投稿・患者情報とローカルAIによる整理結果は、このMacのSQLiteへ保存します。添付の実体は、MCS保存領域の`data/attachments/`へファイルとして保存します。SQLiteへ保存するのは`local_path`などの管理情報で、DBバックアップには添付実体が含まれません。 |
+| 通知先と画面 | 通知を有効にすると、患者名・本文・要約・対象添付がSlack・Discord・LINE WORKSへ送られます。端末のロック画面にも患者名や本文が表示され得るため、通知プレビュー設定と閲覧権限を確認してください。 |
+| 外部AI | 外部AIは任意です。TypeSafe Jev、Anthropic、OpenAIへは、患者名を含み得る本文や文脈を匿名化なしで送ります。新規導入では施設の確認記録に含めたサービスだけを利用します。確認制度導入前の既存環境では、確認記録がなくてもキーと設定に応じて自動利用します。対象・費用・停止条件は[クラウドLLM設定](docs/guides/CLOUD_LLM.md)で管理します。 |
+| 人の承認 | 依頼登録・更新、アラートの却下、スタンプ送信は人の確認と承認記録を伴います。外部AIの施設確認が必要な環境では、確認記録に含めたサービスだけへ送信します。MCSへの依頼投稿を自動化しません。 |
+| 暫定集約 | 患者情報とアラートは取得済み記録からの暫定集約です。確定した処方一覧ではなく、記録がないことを「対応していない」「情報がない」と断定しません。 |
+| 既読化 | 患者単位の既読化は、取得完了・DB保存・snapshot timestampを条件にします。返信は原則として本文を補完してから既読化します。ただし、保存済み抜粋の取得が再試行上限に達した場合は既読化を進めます。確認後に届いた返信も既読になる場合があります。 |
 
-収集した記録をMac上に保存し、通知・検索・統計・アラートとして提示します。整理にはローカルAIを使い、APIキーと設定に応じて外部AIも使用します。
-
-<a name="processing-flow"></a>
-
-
-![MCSの投稿・返信・添付をMacへ保存し、走査済みの資料から患者コンテキストを作り、資料の品質確認と必要な概況の確認を並行して進める流れの説明図](docs/releases/v1.3.4/patient-context-flow-v134.png)
-
-説明図は実画面や速度の測定結果ではありません。患者データ・実投稿は使用していません。
-
-<details>
-<summary>患者コンテキスト作成と原資料検索の流れ（補足図・横長5枚）を開く</summary>
-
-![処理の流れ1/5：MCSの投稿・返信・添付を保存し、任意のローカルOCRと個別抽出・品質確認を経て採用する資料集合を固定する流れの説明図](docs/releases/v1.1.2/landscape-01.png)
-
-![処理の流れ2/5：資料の全区間点検（B）と根拠照合（C）の説明図](docs/releases/v1.1.2/landscape-02.png)
-
-![処理の流れ3/5：概況の項目と順序（A）・品質確認・採用直前の再照合から本人向けの患者情報への説明図](docs/releases/v1.1.2/landscape-03.png)
-
-![処理の流れ4/5：検索・通知の独立経路と設定次第のJev外部監査の説明図](docs/releases/v1.1.2/landscape-04.png)
-
-![処理の流れ5/5：待ち・不明時の扱いと、概況の回数・巡回配分・昼夜の処理枠の説明図](docs/releases/v1.1.2/landscape-05.png)
-
-</details>
-
-MCSの投稿・返信・添付情報をこのMacへ保存します。新着と過去のチャット、添付OCRの個別抽出・意味解析はローカルLLMで進めます。患者コンテキストの作成・更新はローカルで進め、クラウドLLMは設定したとき対象の患者の作成・更新にも使用します。個別投稿の再抽出・意味解析は、所有者が期限付きの再開期間と費用上限を設定した間だけクラウドへ送ります（[設定ガイド](docs/guides/CLOUD_LLM.md)）。どちらも推論エンジンv1.0に従い、原文・処理対象・根拠・品質・結果の世代を照合して保存します。
-
-| 処理 | 主に進める仕事 | 使用する条件と結果の扱い |
-|---|---|---|
-| ローカルの常駐処理 | 新着・対話を優先し、過去の投稿と添付OCRも端末内で個別解析 | 日本時間08:00〜20:00は新着1枠＋背景2枠、20:00〜08:00は背景に最大3枠。夜間の新着は次の空き枠を優先し、実行中の処理は中断しない。クラウド待ちは別の子処理へ分ける |
-| クラウドLLM | 患者コンテキストの作成・更新と、その品質修復 | 採用する資料の要約・チャット原文・添付OCR全文を、出典・版・区間を照合して分割入力する。Anthropic / OpenAIの設定、合計・API別予算、対象、送信前条件を確認する。個別投稿の再抽出・意味解析は、所有者が期限付きの再開期間（`cloud_llm.reextract_backlog_until`・`semantic_backlog_until`）と費用上限を設定した間だけクラウドへ送る。添付ページの解析は送らない |
-| 共通の保存経路 | 根拠付きの部分結果を保持し、中断後は保存済み回答から再開 | LLM通信中は共有ロックを解放し、保存時に入力と証拠を再確認する。結果不明の送信をローカルへ自動でやり直さない |
-| 患者コンテキスト | 背景、前回からの変化、連絡・返答、訪問前の確認事項をまとめる | 走査を終えた資料から部分作成し、資料の品質確認で不合格・保留・結果不明になった資料は外します。新しい情報や訂正、遅れて完了したOCRを回数・間隔の条件内で反映し、未取得・未反映を全体完了として扱わない |
-
-概況の新規作成は、患者ごとに日本時間の1日4回まで、原則3時間以上の間隔です。全資料の処理完了を初めて反映するときは間隔だけを省き、1日4回は超えません。同じ入力の回復と有限回の品質修復は同じ1回にまとめます。送信結果が不明な処理の記録と回数は残し、クラウドの費用・送信回数の上限も別に適用します。資料単位の解析・品質確認、検索、閲覧はこの回数制限の対象外です。
-
-画面に載せる要点の件数・長さの上限と、推論に使う資料の範囲は別です。個別投稿を確認するJev形式の意味監査は継続し、生成クラウドLLMの用途制限とは分けて扱います。
-
-通知は患者コンテキストの完成を待つ仕組みではありません。原文や投稿の処理状況を先に表示し、確認できた投稿の解析結果で更新します。`👤 73%`はカード作成または独立した理由で更新した時点の進捗です。進捗だけを理由にカードは更新しません。進捗の表示の段階と、確認できない場合の表示は[患者コンテキスト作成](docs/guides/USER_GUIDE.md#患者コンテキスト作成既定は有効)を参照してください。未完了・保留・送信結果不明は完了と区別し、割合は内容の正確さを示す数値として扱いません。
-
-患者コンテキストの生成と本人向け限定閲覧は既定で有効ですが、以前の報告を抽出入力へ渡す `extract.patient_state_context` は別の設定で、既定offです。有効にした抽出でも、入力の取得範囲・鮮度・出典の条件を満たした情報だけを参考にし、抽出する値と引用は対象投稿の原文に基づきます。明示したOFFや閲覧権限は維持します。
-
-添付OCRは、画像・PDFの文章を投稿本文とは別の資料として保存します。
-診療情報提供書、看護・薬剤管理等の報告書、PCAポンプの文字を出典付きで整理します。
-文字起こし後の個別解析はローカルLLMで行います。クラウドを使う場合は、対象範囲・予算を守り、患者コンテキスト作成時の入力にOCR全文を含めます。
-必要な解析が完了した原資料を患者コンテキストへ取り込み、チャットでは原文と分けて表示します。
-既定は無効で、Yomitokuを専用環境へ導入してから有効にします。
-[対象・利用条件・導入手順](docs/guides/ATTACHMENT_OCR.md)を確認してください。
-
-[API選択・予算・外部送信の設定](docs/guides/CLOUD_LLM.md) · [患者コンテキストの生成と入力利用](docs/guides/USER_GUIDE.md#患者コンテキスト作成既定は有効)
-
-| 経路 | 保存・送信される情報 | 条件 |
-|---|---|---|
-| このMac | 投稿・添付・患者情報と、ローカルAIによる整理結果 | 収集・保存・構造化抽出の基本経路 |
-| MCSへのスタンプ操作 | 選択した投稿の識別子、スタンプの種類または取消。MCS収集アカウント名義で送信 | 本人IDと操作者（複数可）を設定し、その操作者が操作した場合。結果不明は照合し、自動再送しない |
-| Slack（推奨） / Discord / LINE WORKS | 患者名・本文・要約・送信対象の添付。タスク通知には内容・担当者名、押下者表示には氏名・職種も含む | 通知先・対話カード・関連機能を設定した場合。押下者取得は既定OFF |
-| 公開医薬品情報の照会（PMDA添付文書・Mindsガイドライン） | 同梱の公開マスターと一致した薬品名、一般的な疾患のキーワード、公式URL。患者データ・私有辞書は送らない | `mcs drug info-lookup`・`info-guideline`・添付文書の改訂確認を使う場合。ローカルのTinyFishゲートウェイを使い、トークンがない場合は照会を停止。取得内容は医学的な評価を経ていない参考資料 |
-| TypeSafe Jev API | 患者名を含み得る本文と必要なスレッド文脈。匿名化なし | `semantic.judge=jev`（既定）で、MCSの `.env` にキーがありmode未指定ならassistで自動使用。新規導入では施設の確認記録に含めた場合だけ使用。再試行を含め1日10000要求まで。明示OFF・対象・低い上限は維持 |
-| ローカルJev形式判定器 | 確認用の設問と本文をこのMacのローカルLLMで処理。TypeSafeへは送信しない | `semantic.judge=local` を明示した場合の opt-in。実モデルでのJev同等性は未確認のため既定ではない。判定は `local-jev/<モデル>` として区別して記録 |
-| Anthropic / OpenAI API | 患者名を含み得る本文と患者文脈。匿名化なし | MCS専用 `.env` のキーと利用先の設定に応じ、患者コンテキストの作成・更新と、その品質修復だけに使用。個別投稿・添付OCRの抽出や意味解析はローカルLLMで処理。既定はAnthropic優先。cloud_llm.provider が auto のとき、一方の提供元が認証・支払いで止まっても、キーがあり施設の確認で許可された別の提供元で処理を続けます。使える提供元がなければ、従来どおり待つかローカルで処理します。Anthropicの既定モデルは、患者コンテキストと品質修復がSonnet 5.5。過去分の再抽出・意味解析の再開期間を開けた場合だけ、その送信にHaiku 5.5を使う。新規導入では施設の確認記録に含めたサービスだけへ送信。課金済みで回答のない失敗は、同じ内容への課金が初回を含めて最大6回になるまで再送するため追加課金がある。DBを復元すると送信を自動で止め、人の`cloud-llm resume`まで再開しない。合計上限とAPI別上限を同時に適用し、明示OFF・対象は維持。[設定・外部送信の確認](docs/guides/CLOUD_LLM.md) |
-| 知識ストア向けローカル出力 | 患者名・病名・要約・薬剤等を含むMarkdown。匿名化なし | 明示的にエクスポート。出力後の同期・LLM利用は別経路で管理 |
-
-「ローカルLLM」は、システム全体が外部へ送信しないという意味ではありません。
-送信先と閲覧権限、AIの使用箇所は[SECURITY.md](SECURITY.md)で確認してください。
-
-### 人が確認して判断するための境界
-
-- **記録がない ≠ 対応していない。** アラートは記録上の候補で、対応漏れを断定しません。
-- **人承認を記録。** 依頼登録・更新、アラートの却下、閾値変更は所定の承認とreceiptの記録を伴います。MCSへの依頼送信を自動化しません。
-- **保存完了後に既読化。** 患者単位の既読化は、取得完了・DBへのcommit・snapshot timestampを条件にします。本文を取得できていない親投稿がある患者は既読にせず、後続の収集で補完します。既読化を指定した定期収集（`--mark-read`）では、直近7日以内に保存した返信のスレッドを1回最大10件確認します。返信は未保存・抜粋のみの内容を先に補完します。ただし、保存済みの抜粋が取得の再試行上限に達した場合は、補完を諦めてスレッドの既読化を進めます。未保存の返信が残る場合は既読にしません。返信の既読化は収集時点に限定できないため、確認後に届いた返信も既読になる場合があります。読取り時に見つかった追加返信は取得ジョブへ登録します。
-- **スタンプは観測情報。** 件数・本人反応・観測日時を本文と分けて保存し、未取得と0件を区別します。取得日時は押下時刻ではありません。スタンプだけで確認・担当・業務完了を変更しません。専用の再取得は既定で無効です。有効化すると直近30日活動スレッドの先頭・返信を対象に、活動時期に応じた間隔で最大8件/回を再取得します。押下者取得も既定で無効で、有効化すると直近7日活動スレッドの全投稿について氏名・所属・職種を取得し、氏名・職種をSlackの新形式カード、本文スレッド、LINE WORKSの投稿見出しに表示します。押下者ごとの最後の観測状態を無期限に保持し、取消を観測した時刻を残します。再押下時には取消状態を解除し、過去の全操作履歴は復元しません。未読保持の実証後に定期shadowを有効化できます。既定では反応値を通常表示へ反映せず、公開を別途有効化した場合だけ正常な取得値を表示へ反映します。本人の承知・完了を未応答候補の判定に使う設定も既定で無効で、正式タスクの完了とは別です。
-- **スタンプ操作の権限。** 設定した操作者（`stamps.operators` で複数可）だけが、MCS収集アカウント名義で追加・変更・取消を依頼できます。操作時点の投稿・本人の状態を再確認し、送信前の記録を保持します。結果不明の操作は自動では再送しません。常駐のローカル画面からの送信は、登録済みの職員セッションと理由を必須とし、操作者・根拠はサーバーが台帳から確定します。
-- **閲覧・操作の記録。** Slack・Discord・LINE WORKSの`/mcs`操作とサマリーは、操作者・操作・患者ID・結果を改ざんを検知できる記録として`data/access_log/`に残してから回答します。記録できない場合は、患者情報を含む回答を返しません。
-- **添付の送信範囲。** 通知で送るファイルはMCSのデータ保存先の`attachments`内に限定します。保存先の外を指すファイルは送信しません。
-- **認証とログの境界。** no-redirect / no-proxy。定期実行のログへ本文・氏名を出しません。明示的な閲覧出力は別に扱います。
-- **説明用の架空データだけをリポジトリへ。** 患者データ・秘密情報・実投稿の匿名化例を入れません。
-
-<a name="faq"></a>
-
-## よくある質問
-
-<details>
-<summary><strong>AIが処方や医療判断を確定する？</strong></summary>
-
-抽出・要約・アラートは候補です。原文と取得範囲を確認して人が判断します。
-投稿から抽出した「完了」と、人がタスク操作で確認した完了も区別します。
-
-</details>
-
-<details>
-<summary><strong>添付画像やPDFも解析する？</strong></summary>
-
-添付は保存・通知とメタ情報の管理までで、内容の意味解析は行いません。
-長文の要約も全件完了を保証せず、入力上限を超える記録は要確認として扱います。
-[解析の限界](SECURITY.md)
-
-</details>
-
-<details>
-<summary><strong>バックアップがあれば端末故障にも対応できる？</strong></summary>
-
-日次SQLiteバックアップは同じMac上の保存です。端末喪失時の復旧保証にはなりません。
-暗号化backup・escrow-key drill・新規配置restoreはローカル支援であり、原本上書きや通知再開の許可ではありません。別媒体・鍵・独立SHA receipt・保持の承認と復元訓練は運用側で行います。[鍵・同意待ちの条件](docs/guides/BACKUP.md)と[復旧の限界](docs/specs/lifecycle-spec.md)を確認してください。
-
-</details>
+詳細な安全境界は[SECURITY.md](SECURITY.md)、法令・ガイドライン対応は[COMPLIANCE](docs/guides/COMPLIANCE.md)を確認してください。
 
 <a name="release"></a>
 
@@ -483,36 +202,25 @@ MCSの投稿・返信・添付情報をこのMacへ保存します。新着と�
 
 <!-- BEGIN GENERATED:release -->
 
-対象版 **v1.4.2**。[変更履歴と版ごとの更新時の注意](CHANGELOG.md) · [GitHub Releases](https://github.com/yusuketakuma/hermes-mcs/releases)
+対象版 **v1.4.3**。[変更履歴と版ごとの更新時の注意](CHANGELOG.md) · [GitHub Releases](https://github.com/yusuketakuma/hermes-mcs/releases)
 
 <!-- END GENERATED:release -->
-
-単独接続を更新する際は、`config.json` に重複した設定項目があれば一つにまとめ、NaNや無限大になる数値は有限の値に直してください。意味解析候補を承認済みの施設では、更新後の候補を再評価・再承認してください。
 
 <a name="docs"></a>
 
 ## ドキュメント
 
-目的別の全体索引は[文書を探す](docs/README.md)を参照してください。現在の操作はガイド、開発手順は開発リファレンス、版ごとの受入はリリース記録で確認できます。
-
 | 読む目的 | 文書 |
 |---|---|
 | 使い方・画面・データの読み方 | [利用者ガイド](docs/guides/USER_GUIDE.md) |
-| Mac内の患者別チャット閲覧 | [MCS 訪問薬剤管理](docs/guides/LOCAL_CHAT.md)（現時点では非推奨） |
-| 導入・接続・設定・トラブル対応 | [導入ガイド](docs/guides/INSTALLATION.md) · [LINE WORKS接続](docs/guides/LINEWORKS.md) · [スタンドアローン](docs/guides/STANDALONE.md) · [エージェント向け手順](docs/guides/SETUP_AGENT.md) |
-| データ取扱い・安全境界・AI・復旧の限界 | [SECURITY](SECURITY.md) |
-| 更新・バックアップ・復旧 | [更新ガイド](docs/guides/UPGRADE_AGENT.md) · [ライフサイクル仕様](docs/specs/lifecycle-spec.md) · [鍵escrow・端末喪失ガイド](docs/guides/BACKUP.md) · [配備資産](deployment/README.md) · [収集の診断](docs/guides/COLLECTION_DIAGNOSTICS.md) · [保存済み添付の点検](docs/guides/ATTACHMENT_RECOVERY.md) |
-| 開発・コマンド・統計・アラート定義 | [開発リファレンス](docs/development/DEVELOPMENT.md) · [Hermesプラグイン](hermes_plugin/README.md) |
-| エクスポート・意味解析の評価 | [外部出力契約](docs/specs/external-export-contract.md) · [意味解析の評価](docs/specs/semantic-evaluation.md) · [rollout](docs/specs/semantic-facts-v2-rollout.md) |
-| 今後の計画 | [ロードマップ](docs/ROADMAP.md) |
-| 候補の封印評価・昇格条件 | [候補評価仕様](docs/specs/SEALED_CANDIDATE_EVALUATION.md)。合成評価と実データの人手評価を分離し、候補指紋と独立承認receiptを照合します。 |
-| リリースとREADMEの更新ルール | [リリースノート規則](docs/development/RELEASE_NOTES.md) · [README運用](docs/development/README_MAINTENANCE.md) |
+| 導入・接続・設定 | [初めての導入](docs/guides/EASY_SETUP.md) · [導入ガイド](docs/guides/INSTALLATION.md) · [スタンドアローン](docs/guides/STANDALONE.md) · [LINE WORKS](docs/guides/LINEWORKS.md) |
+| AIエージェントによる導入・更新 | [AGENT_START](docs/guides/AGENT_START.md) · [SETUP_AGENT](docs/guides/SETUP_AGENT.md) · [UPGRADE_AGENT](docs/guides/UPGRADE_AGENT.md) |
+| 安全・外部送信・法令対応 | [SECURITY](SECURITY.md) · [COMPLIANCE](docs/guides/COMPLIANCE.md) · [クラウドLLM](docs/guides/CLOUD_LLM.md) |
+| 更新・バックアップ・復旧 | [ライフサイクル仕様](docs/specs/lifecycle-spec.md) · [鍵の保管と復元](docs/guides/BACKUP.md) |
+| 開発・リリース | [開発リファレンス](docs/development/DEVELOPMENT.md) · [リリースノート規則](docs/development/RELEASE_NOTES.md) · [README運用](docs/development/README_MAINTENANCE.md) |
 
-[版ごとの計画・受入記録](docs/releases/README.md)と[開発記録](docs/dev-records/README.md)は当時の証跡です。現在の仕様・運用手順は上のガイドを参照してください。
+目的別の全体索引は[文書を探す](docs/README.md)を参照してください。
 
 ## ライセンス
 
-Proprietary — All Rights Reserved。
-外部利用は、リポジトリ管理者と個別契約した顧客を対象とします。利用者・導入先・用途・改変や再配布の可否は書面の個別契約に従います。このREADME自体は利用許諾ではありません（[LICENSE](LICENSE)）。
-
-開発者向け: [責務別のコード配置・依存・移植範囲](docs/development/REPOSITORY_STRUCTURE.md)。
+Proprietary — All Rights Reserved。利用者・導入先・用途・改変や再配布の可否は書面の個別契約に従います（[LICENSE](LICENSE)）。

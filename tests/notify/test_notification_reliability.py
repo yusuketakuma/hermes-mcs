@@ -79,6 +79,29 @@ def test_direct_transport_and_reservation_refuse_low_budget(text_world, argv):
     assert _row(w.led, eid)["progress"] is None
 
 
+def test_legacy_json_retry_budget_defers_without_attempt(text_world, monkeypatch):
+    """A budget stop in the old-Hermes retry is a deferral, never a consumed failure."""
+    w = text_world
+    monkeypatch.setattr(notify_sender, "send_argv",
+                        lambda *args, kind=None: ["hermes", "send", "--json"])
+    monkeypatch.setattr(notify_sender.time, "monotonic", lambda: w.clock[0])
+    eid = w.led.outbox_add("run_failed", None, {})
+
+    def child(argv, **kwargs):
+        w.calls.append((argv, kwargs))
+        w.clock[0] = 100.2
+        return SimpleNamespace(returncode=2, stdout="",
+                               stderr="usage: x\nerror: unrecognized arguments: --json")
+
+    monkeypatch.setattr(notify_sender.subprocess, "run", child)
+    result = notify_flush.flush(w.led, deadline=130)
+    row = _row(w.led, eid)
+    assert len(w.calls) == 1
+    assert result["send_budget_insufficient"] == 1
+    assert row["attempts"] == 0 and row["state"] == "pending"
+    assert json.loads(row["progress"])["sending"] is None
+
+
 def test_budget_expiring_after_reservation_is_proven_not_sent(text_world, monkeypatch):
     w = text_world
     eid = w.led.outbox_add("run_failed", None, {})
@@ -168,6 +191,23 @@ def test_crash_windows_never_blind_resend_after_reopen(text_world, monkeypatch, 
     finally:
         reopened.close()
     assert len(w.calls) == (0 if point == "reserved" else 1)
+
+
+def test_uncertain_hermes_json_hold_records_a_safe_detail_code(text_world, monkeypatch):
+    w = text_world
+    eid = w.led.outbox_add("run_failed", None, {})
+
+    def child(argv, **kwargs):
+        return SimpleNamespace(returncode=1, stdout=json.dumps(
+            {"error": "Slack API error: channel_not_found"}), stderr="")
+
+    monkeypatch.setattr(notify_sender.subprocess, "run", child)
+    result = notify_flush.flush(w.led)
+    progress = json.loads(_row(w.led, eid)["progress"])
+    assert result["uncertain"] == 1
+    assert progress["hold_reason"] == "send_outcome_unknown"
+    assert progress["hold_detail"] == "slack_api_channel_not_found"
+    assert "channel" in progress["hold_detail"] and "synthetic" not in json.dumps(progress)
 
 
 @pytest.mark.parametrize("phase", ["restored", "awaiting_consent", "corrupt"])

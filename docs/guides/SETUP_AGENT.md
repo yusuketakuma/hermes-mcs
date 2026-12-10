@@ -4,7 +4,7 @@
 
 このガイドは現行のinstall/update/setup/doctorと、下記のinstall.sh・init・bootstrap・plan/apply・doctorの手順を説明する。
 統一入口は `sh scripts/mcs install`、導入後は `mcs setup`・`mcs update`・`mcs doctor`。
-URLだけを渡されても、新規か導入途中か既存更新かを確認し、README冒頭の表から分岐する。新規のstandalone指定はPhase 1で`--mode standalone`付きの事前確認を行い、Phase 6へ進む。既存のcheckoutがあれば新しくcloneしない。ソフトの準備後に設定が未完なら同じ場所の`~/.local/bin/mcs setup`から再開し、更新・復旧は[UPGRADE_AGENT.md](UPGRADE_AGENT.md)を使う。ローカル操作の権限がなければ、利用者のMacで実行するコマンドを案内し、導入済みとは報告しない。
+URLだけを渡されても、新規か導入途中か既存更新かを確認し、[AGENT_START.md](AGENT_START.md)の表から分岐する。新規のstandalone指定はPhase 1で`--mode standalone`付きの事前確認を行い、Phase 6へ進む。既存のcheckoutがあれば新しくcloneしない。ソフトの準備後に設定が未完なら同じ場所の`~/.local/bin/mcs setup`から再開し、更新・復旧は[UPGRADE_AGENT.md](UPGRADE_AGENT.md)を使う。ローカル操作の権限がなければ、利用者のMacで実行するコマンドを案内し、導入済みとは報告しない。
 導入する公開タグの仕様はCHANGELOGと[更新ガイド](UPGRADE_AGENT.md)で確認する。合成検証と実機受入は区別し、実接続・鍵・通知先の受入は各環境で確認する。
 
 > **この文書は AI エージェント（Devin / Claude Code / Codex 等）が
