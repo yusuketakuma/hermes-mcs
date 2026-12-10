@@ -61,7 +61,8 @@ def test_cli_failure_is_nonzero_and_private_status_is_sanitized(tmp_path, monkey
     import json
     monkeypatch.setattr(mcs_ocr, "DATA", str(tmp_path))
     monkeypatch.setattr(mcs_ocr, "load_config", lambda: {})
-    monkeypatch.setattr(mcs_ocr, "run", lambda cfg: {"complete": 0, "failed": 1})
+    monkeypatch.setattr(mcs_ocr, "run", lambda cfg: {"complete": 0, "failed": 1,
+                                                     "stage_error_types": {"ocr": "OSError"}})
     monkeypatch.setattr(mcs_ocr.sys, "argv", ["mcs_ocr", "--run"])
     assert mcs_ocr.main() == 1
     status = tmp_path / "attachment_ocr_status.json"

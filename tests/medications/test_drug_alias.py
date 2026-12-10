@@ -174,7 +174,7 @@ def test_failed_receipt_preserves_uncooperative_edit_for_explicit_recovery(corpu
     store.db.create_function('synthetic_config_edit', 0, edit_other_setting)
     store.db.execute('CREATE TRIGGER reject_after_edit BEFORE INSERT ON command_receipts '
                      "BEGIN SELECT synthetic_config_edit(); SELECT RAISE(ABORT,'synthetic failure'); END")
-    with pytest.raises(RuntimeError, match='alias_recovery_required'):
+    with pytest.raises(mcs_requests.AliasRecoveryRequired, match='alias_recovery_required'):
         mcs_requests.apply_command(store, req)
     assert json.loads(config.read_text())['unrelated'] == 'newer'
     journal = config.parent / 'data/drug-map/alias-switch.pending.json'
@@ -387,8 +387,13 @@ def test_config_and_compensation_directory_sync_failure_preserves_recovery(corpu
                 patch.setattr(safe_io, 'fsync_dir', fail_sync)
             return original_write(*args, **kwargs)
     monkeypatch.setattr(drug_alias, 'atomic_write', write_with_failed_sync)
-    receipt = mcs_requests.apply_command(store, req)
-    assert receipt['outcome'] == 'rejected' and receipt['error'] == 'alias_switch_failed'
+    if fail_compensation:
+        # the compensation write is uncertain too: the operator must run recovery
+        with pytest.raises(mcs_requests.AliasRecoveryRequired, match='alias_recovery_required'):
+            mcs_requests.apply_command(store, req)
+    else:
+        receipt = mcs_requests.apply_command(store, req)
+        assert receipt['outcome'] == 'rejected' and receipt['error'] == 'alias_switch_failed'
     assert json.loads(config.read_text()) == cfg
     journal = config.parent / 'data/drug-map/alias-switch.pending.json'
     assert journal.exists() is fail_compensation

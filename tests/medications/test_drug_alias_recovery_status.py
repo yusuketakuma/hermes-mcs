@@ -281,3 +281,20 @@ def test_duplicate_or_invalid_retirement_evidence_blocks_apply(corpus, damage):
     with pytest.raises(RuntimeError, match='alias_retirement_unavailable'):
         mcs_requests.apply_command(store, request(proposed))
     assert config.read_bytes() == before
+
+
+def test_drain_reports_alias_recovery_required(corpus, tmp_path, monkeypatch):
+    store, cfg, _ = corpus
+    req = request(drug_alias.proposal(store.db, cfg, 'キラナン', 'fiction-i1'))
+    inbox = tmp_path / 'data' / 'cmd'
+    inbox.mkdir()
+    mcs_requests.enqueue(req, inbox)
+
+    def broken(*args, **kwargs):
+        raise mcs_requests.AliasRecoveryRequired('alias_recovery_required')
+
+    monkeypatch.setattr(mcs_requests, 'apply_command', broken)
+    result = {'errors': []}
+    command_drain.drain_commands(store, result, str(inbox))
+    assert result['errors'] == ['drug_alias_recovery_required']
+    assert list(inbox.glob('*.json'))

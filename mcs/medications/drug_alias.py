@@ -16,6 +16,7 @@ import config_edit
 import drug_map
 import safe_io
 from mcs_requests import (ALIAS_RETIRED_KIND, ALIAS_RETIRED_LIMIT, AliasCommitUnknown,
+                        AliasRecoveryRequired,
                           alias_retired_commands)
 from mcs_util import canonical, payload_hash, valid_hash, valid_uuid
 from safe_io import atomic_write, fsync_dir
@@ -184,7 +185,7 @@ def _switch(config_path, cfg, raw, base, before, after, journal, record, *, reco
                 switched = True
             atomic_write(str(config_path), write_checked, 0o600)
             if _config_snapshot(config_path)[0] != desired:
-                raise RuntimeError("alias_recovery_required")
+                raise AliasRecoveryRequired("alias_recovery_required")
             yield
         except AliasCommitUnknown:
             # COMMIT may have succeeded; keep both config and the journal for inspection.
@@ -193,8 +194,11 @@ def _switch(config_path, cfg, raw, base, before, after, journal, record, *, reco
             if switched:
                 current, _ = private_json(config_path)
                 if current not in (cfg, {**cfg, "drug_map": after}):
-                    raise RuntimeError("alias_recovery_required") from None
-                atomic_write(str(config_path), lambda f: f.write(raw.decode()), 0o600)
+                    raise AliasRecoveryRequired("alias_recovery_required") from None
+                try:
+                    atomic_write(str(config_path), lambda f: f.write(raw.decode()), 0o600)
+                except OSError as restore_error:
+                    raise AliasRecoveryRequired("alias_recovery_required") from restore_error
             if not recovery:
                 journal.unlink()
                 fsync_dir(journal.parent)

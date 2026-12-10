@@ -364,6 +364,7 @@ _WAIT_JA = {
 _INTERRUPT_JA = {
     "watchdog_exit": "制限時間超過で打ち切り",
     "update_preempted": "更新処理による中断",
+    "run_lock_lost": "実行排他の喪失による中断",
     "host_restart": "端末の再起動",
     "unknown": "原因を特定できません",
 }
