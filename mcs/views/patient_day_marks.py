@@ -148,10 +148,12 @@ def sync(db, *, now=None):
     floor_day = (datetime.fromtimestamp(now, JST).date() - timedelta(days=KEEP_DAYS - 1)).isoformat()
     floor_wall = now - KEEP_DAYS * 86400
     state = _state(db)
-    days, state = _touched_days(db, state, floor_wall)
+    days, advanced = _touched_days(db, state, floor_wall)
     written = 0
     for day in sorted(day for day in days if day >= floor_day):
         written += _rebuild_day(db, day, now=now)
-    _write_state(db, state)
+    changed = {key: value for key, value in advanced.items() if value != state[key]}
+    if changed:
+        _write_state(db, changed)
     db.execute("DELETE FROM patient_day_marks WHERE day<?", (floor_day,))
     return {"days": len(days), "rows": written}
