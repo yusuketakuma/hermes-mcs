@@ -20,6 +20,7 @@ _TRANSIENT_SEND_CODES = frozenset({
     "transport_unknown", "rate_limited", "sender_busy",
     "delivery_not_accepted", "http_429", "slack_identity_unreachable",
     "discord_unreachable", "lineworks_token_unavailable",
+    "slack_transport_not_sent",
     "slack_configuration_changed_restart_required", "channel_external_shared"})
 
 

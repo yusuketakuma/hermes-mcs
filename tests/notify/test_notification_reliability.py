@@ -170,6 +170,23 @@ def test_crash_windows_never_blind_resend_after_reopen(text_world, monkeypatch, 
     assert len(w.calls) == (0 if point == "reserved" else 1)
 
 
+def test_uncertain_hermes_json_hold_records_a_safe_detail_code(text_world, monkeypatch):
+    w = text_world
+    eid = w.led.outbox_add("run_failed", None, {})
+
+    def child(argv, **kwargs):
+        return SimpleNamespace(returncode=1, stdout=json.dumps(
+            {"error": "Slack API error: channel_not_found"}), stderr="")
+
+    monkeypatch.setattr(notify_sender.subprocess, "run", child)
+    result = notify_flush.flush(w.led)
+    progress = json.loads(_row(w.led, eid)["progress"])
+    assert result["uncertain"] == 1
+    assert progress["hold_reason"] == "send_outcome_unknown"
+    assert progress["hold_detail"] == "slack_api_channel_not_found"
+    assert "channel" in progress["hold_detail"] and "synthetic" not in json.dumps(progress)
+
+
 @pytest.mark.parametrize("phase", ["restored", "awaiting_consent", "corrupt"])
 def test_restore_marker_holds_content_but_allows_existing_alerts(text_world, monkeypatch, phase):
     w = text_world

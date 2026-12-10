@@ -51,3 +51,39 @@ def test_sender_exit_classification_preserves_negative_proof(monkeypatch, direct
         notify_sender.send(argv, 'synthetic')
     assert len(seen) == 1 and seen[0][0] == argv
     assert seen[0][1]['timeout'] == 180
+
+
+@pytest.mark.parametrize("payload,code", [
+    ({"error": "Platform 'slack' is not configured. Looked in: synthetic"}, "hermes_platform_not_configured"),
+    ({"error": "Could not resolve 'synthetic' on slack. Run `hermes send --list` to see available targets."},
+     "hermes_target_unresolved"),
+    ({"error": "Slack send failed: SLACK_BOT_TOKEN not configured", "retryable": True},
+     "slack_bot_token_not_configured"),
+    ({"error": "Slack send failed: synthetic transport", "retryable": True}, "slack_transport_not_sent"),
+    ({"error": "Send failed: name '_run_async' is not defined"}, "hermes_async_runner_missing"),
+])
+def test_hermes_json_pre_delivery_errors_are_safe_to_retry(monkeypatch, payload, code):
+    import json
+    monkeypatch.setattr(notify_sender.subprocess, 'run', lambda *args, **kwargs:
+                        SimpleNamespace(returncode=1, stdout=json.dumps(payload), stderr=''))
+    with pytest.raises(notify_sender.SendFailed) as caught:
+        notify_sender.send(['hermes', 'send'], 'synthetic')
+    assert caught.value.code == code
+
+
+@pytest.mark.parametrize("payload,code", [
+    ({"error": "Slack API error: channel_not_found"}, "slack_api_channel_not_found"),
+    ({"error": "Slack send failed: synthetic transport"}, "slack_send_failed"),
+    ({"error": "Adapter send failed: synthetic"}, "adapter_send_failed"),
+    ({"error": "Plugin standalone send failed: synthetic"}, "plugin_standalone_send_failed"),
+    ({"error": "synthetic unknown shape"}, "hermes_send_error"),
+    (None, "hermes_exit_1"),
+])
+def test_hermes_json_delivery_errors_remain_uncertain_but_coded(monkeypatch, payload, code):
+    import json
+    stdout = 'not-json' if payload is None else json.dumps(payload)
+    monkeypatch.setattr(notify_sender.subprocess, 'run', lambda *args, **kwargs:
+                        SimpleNamespace(returncode=1, stdout=stdout, stderr=''))
+    with pytest.raises(notify_sender.SendUncertain) as caught:
+        notify_sender.send(['hermes', 'send'], 'synthetic')
+    assert caught.value.code == code
