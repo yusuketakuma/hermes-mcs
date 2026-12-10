@@ -280,3 +280,83 @@ def test_signal_binding_distinguishes_wait_from_unchanged_route(led):
         late, changed, wait = notify_cards._bind_signal_thread(led.db, card, CFG, LATE)
         assert late == original and not changed and not wait
     assert card == original
+
+
+def _unfinished_landed(store, cfg):
+    """A delivered card whose only body part is still unsettled."""
+    created = _fallback(store, cfg)
+    _land(store, created, cfg, finish=False)
+    return created
+
+
+def _body_part_id(render):
+    spec = json.loads(render["spec_json"])
+    return next(p["part_id"] for p in spec["parts"]["manifest"] if p["kind"] == "body_part")
+
+
+def _settle(store, render, cfg, **kwargs):
+    """Settle every still-open body part of the render, so the card leaves in-flight."""
+    spec = json.loads(render["spec_json"])
+    result = None
+    for part in spec["parts"]["manifest"]:
+        if part["kind"] != "body_part":
+            continue
+        pid = part["part_id"]
+        result = notify_part_receipts.apply_part_receipt(store, {
+            **_identity(render, cfg), "op": "part_receipt", "command_id": _uuid(next(SERIAL)),
+            "attempt_id": "p:" + render["delivery_id"].replace("-", "") + ":" + pid,
+            "part_id": pid, "result": "delivered", "remote_id": f"synthetic-body-{pid}"},
+            cfg, now=LATE, **kwargs)
+        assert result["applied"], result
+    return result
+
+
+def _spy_renders(monkeypatch):
+    import notify_card_renders
+    calls = []
+    real = notify_card_renders.issue_render
+
+    def spy(db, card_id, cfg, now, specs, **kw):
+        calls.append(card_id)
+        return real(db, card_id, cfg, now, specs, **kw)
+
+    monkeypatch.setattr(notify_card_renders, "issue_render", spy)
+    return calls
+
+
+def test_part_receipt_renders_successor_on_first_transition_only(led, monkeypatch):
+    """The last part's first settlement renders; the same receipt resent does not."""
+    calls = _spy_renders(monkeypatch)
+    created = _unfinished_landed(led, CFG)
+    calls.clear()                      # setup receipts may plan on their own paths
+    receipt_kwargs = {}
+    result = _settle(led, created, CFG, **receipt_kwargs)
+    assert result["applied"], result
+    first = len(calls)
+    assert first == 1
+    result = _settle(led, created, CFG)   # idempotent resend: applied, no new render
+    assert result["applied"], result
+    assert len(calls) == first
+
+
+def test_part_receipt_successor_suppressed_by_caller(led, monkeypatch):
+    """Restore reconcile's path never renders from a receipt."""
+    calls = _spy_renders(monkeypatch)
+    created = _unfinished_landed(led, CFG)
+    calls.clear()
+    result = _settle(led, created, CFG, issue_successor=False)
+    assert result["applied"], result
+    assert calls == []
+
+
+def test_part_receipt_never_renders_over_a_held_part(led, monkeypatch):
+    """A held part is not in flight, but it must never be replanned from a receipt."""
+    calls = _spy_renders(monkeypatch)
+    created = _unfinished_landed(led, CFG)
+    led.db.execute("UPDATE notification_render_parts SET state='held' "
+                   "WHERE delivery_id=? AND kind='thread'", (created["delivery_id"],))
+    led.db.commit()
+    calls.clear()
+    result = _settle(led, created, CFG)
+    assert result["applied"], result
+    assert calls == []

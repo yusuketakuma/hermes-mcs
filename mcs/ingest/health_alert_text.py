@@ -116,6 +116,8 @@ _REASON_JA = {
                                        "次回の収集で再確認します。続く場合は収集ログを確認"),
     "notification_pending_unavailable": ("通知の送信待ち件数を確認できません",
                                          "次回の収集で再確認します。続く場合は収集ログを確認"),
+    "notification_journal_incomplete": ("通知の配送記録を読み取れません",
+                                        "配送の証拠が欠けている間は新規送信が止まります。復旧手順は通知の復旧ガイドに従ってください"),
     "disk_low": ("ディスクの空き容量が不足しています", "不要なファイルを削除するか保存先を広げる"),
     "card_delivery_stalled": ("カードの配送が30分以上止まっています",
                               "slack_profile / profile と worker_started の記録を確認。設定が正しくworkerが停止している場合は hermes gateway restart"),

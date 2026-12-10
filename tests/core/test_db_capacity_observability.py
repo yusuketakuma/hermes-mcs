@@ -146,3 +146,28 @@ def test_early_warnings_report_capacity_without_paths(tmp_path, backups, monkeyp
     write_state(tmp_path, "{broken")
     assert "db_maintenance_unknown" in health_report.early_warnings(db, {}, None)["warnings"]
     db.close()
+
+
+def test_preupdate_backups_large_boundary(tmp_path, monkeypatch):
+    """The fixed warning fires only above the 512MiB threshold."""
+    import sqlite3
+    import local_backup
+    monkeypatch.setattr(health_report, "HOME", str(tmp_path))
+    monkeypatch.setattr(health_report, "disk_floor_mb", lambda: 0)
+    monkeypatch.setattr(health_report, "prev_health", lambda: {})
+    classes = {key: 0 for key in ("daily", "daily_ok", "preupdate", "patient_context_reset",
+                                  "operation", "homecare_daily", "homecare_daily_ok",
+                                  "homecare_preupdate", "staging", "manual")}
+
+    def totals(preupdate_bytes):
+        return {**classes, "preupdate": preupdate_bytes}
+
+    db = sqlite3.connect(tmp_path / "synthetic.db")
+    db.execute("CREATE TABLE t (v)")
+    monkeypatch.setattr(local_backup, "backup_bytes_by_class",
+                        lambda: totals(health_report.PREUPDATE_BACKUP_WARN_BYTES))
+    assert "preupdate_backups_large" not in health_report.early_warnings(db, {}, None)["warnings"]
+    monkeypatch.setattr(local_backup, "backup_bytes_by_class",
+                        lambda: totals(health_report.PREUPDATE_BACKUP_WARN_BYTES + 1))
+    assert "preupdate_backups_large" in health_report.early_warnings(db, {}, None)["warnings"]
+    db.close()

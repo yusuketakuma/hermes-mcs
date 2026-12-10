@@ -824,13 +824,18 @@ def _notification_section(db, result: dict, cfg, now: float, remaining) -> dict:
     if parts_incomplete or parts_unmeasured or cards_unknown:
         notify_state = "incomplete"
     # the worker's crash-safety witness: an unclean journal stops new sends
-    # silently, so its state is observed here even though health never gates them
+    # silently, so its state is observed here even though health never gates them.
+    # read_limited is reported but never a fault: the explicit byte/row budget is
+    # generous, so hitting it means this tick was busy, not that the journal is damaged
     import notify_journal
     import notify_spool
+    import notify_auto_verify
     journal_state, _attempts = notify_journal.scan_state(
-        notify_spool.notify_dirs(os.path.join(HOME, "data")), missing_ok=True,
-        deadline=time.monotonic() + min(5.0, remaining()))
-    journal_unhealthy = journal_state in ("incomplete", "unreadable", "read_limited")
+        notify_spool.notify_dirs(notify_spool.data_root(db)), missing_ok=True,
+        deadline=time.monotonic() + min(5.0, remaining()),
+        max_bytes=notify_auto_verify.JOURNAL_MAX_BYTES,
+        max_rows=notify_auto_verify.JOURNAL_MAX_ROWS)
+    journal_unhealthy = journal_state in ("incomplete", "unreadable")
     if journal_unhealthy:
         notify_state = "incomplete"
     return {"result": notify_res, "state": notify_state, "journal_state": journal_state,
@@ -1283,6 +1288,7 @@ def build_health(db, result: dict, status: str,
         "disk_free_mb": round(free_mb) if free_mb is not None else None,
         "disk_low": disk_low,
         "notify": {"state": notify["state"],
+                   "journal_state": notify["journal_state"],
                    **notify["outbox"],
                    "held": notify["held"],
                    "held_reasons": notify["held_reasons"],

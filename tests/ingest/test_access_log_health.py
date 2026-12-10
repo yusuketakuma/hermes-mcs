@@ -59,3 +59,33 @@ def test_the_alert_says_answers_are_withheld_since_when_and_what_to_check(ledger
     assert meaning + "（" + health_alert_text._jst(1_790_000_000) + " から）" in text
     assert "閲覧・操作記録に遅れや不具合があります" in text and "原因未分類" not in text
     assert "MCS-HLT-ACCESS-LOG-UNWRITABLE" in text and "slack:T1:U1" not in text
+
+
+def _journal_states(root):
+    for transport in ("discord", "slack", "lineworks"):
+        (root / f"{transport}_state").mkdir(exist_ok=True)
+
+
+def test_journal_states_surface_in_health(ledger, monkeypatch):
+    import notify_auto_verify
+    stored, root = ledger
+    report = health_report.build_health(stored.db, {"errors": []}, "ok", cfg=CFG)
+    assert report["notify"]["journal_state"] == "absent"
+    assert "notification_journal_incomplete" not in report["state_reasons"]
+
+    _journal_states(root)
+    report = health_report.build_health(stored.db, {"errors": []}, "ok", cfg=CFG)
+    assert report["notify"]["journal_state"] == "clean"
+    assert "notification_journal_incomplete" not in report["state_reasons"]
+
+    (root / "discord_state" / "journal-w.jsonl").write_bytes(b'{"attempt_id":"a","phase":"star')
+    report = health_report.build_health(stored.db, {"errors": []}, "ok", cfg=CFG)
+    assert report["notify"]["journal_state"] == "incomplete"
+    assert "notification_journal_incomplete" in report["state_reasons"]
+
+    # a tight read budget is this tick being busy, never journal damage:
+    # the state is reported but no reason fires
+    monkeypatch.setattr(notify_auto_verify, "JOURNAL_MAX_BYTES", 1)
+    report = health_report.build_health(stored.db, {"errors": []}, "ok", cfg=CFG)
+    assert report["notify"]["journal_state"] == "read_limited"
+    assert "notification_journal_incomplete" not in report["state_reasons"]

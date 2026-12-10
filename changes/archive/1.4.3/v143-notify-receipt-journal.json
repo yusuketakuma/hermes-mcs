@@ -18,6 +18,9 @@
     "mcs/notify/notify_part_receipts.py",
     "mcs/notify/notify_journal.py",
     "mcs/notify/notify_recovery.py",
-    "mcs/ingest/health_report.py"
+    "mcs/ingest/health_report.py",
+    "mcs/notify/notify_auto_verify.py",
+    "mcs/ingest/health_alert_text.py",
+    "mcs/ingest/health_watch.py"
   ]
 }
