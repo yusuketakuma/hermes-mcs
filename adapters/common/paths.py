@@ -13,12 +13,12 @@ import tempfile
 from contextlib import nullcontext, suppress
 from pathlib import Path
 
-# transport -> its render/state dirs under the MCS data root
-TRANSPORT_SUBDIRS = {"discord": ("discord_render", "discord_state"),
-                     "slack": ("slack_render", "slack_state"),
-                     "lineworks": ("lineworks_render", "lineworks_state")}
-SHARED_SUBDIRS = {"flags": "flags", "cmd_int": "cmd_int",
-                  "cmd_results": "cmd_results"}
+from . import mcs_api
+mcs_api.bootstrap()
+import notify_spool_layout as _spool_layout  # noqa: E402
+
+TRANSPORT_SUBDIRS = _spool_layout.TRANSPORT_SUBDIRS
+SHARED_SUBDIRS = _spool_layout.SHARED_SUBDIRS
 
 # short key -> on-disk dir under the MCS data root
 SUBDIRS = {"render": TRANSPORT_SUBDIRS["discord"][0],
@@ -34,10 +34,7 @@ def data_root(settings: dict) -> str:
 
 
 def transport_notify_dirs(root: str, transport: str) -> dict[str, str]:
-    render, state = TRANSPORT_SUBDIRS[transport]
-    return {"render": os.path.join(root, render),
-            "state": os.path.join(root, state),
-            **{key: os.path.join(root, name) for key, name in SHARED_SUBDIRS.items()}}
+    return _spool_layout.transport_notify_dirs(root, transport)
 
 
 def notify_dirs(root: str) -> dict[str, str]:
@@ -45,15 +42,7 @@ def notify_dirs(root: str) -> dict[str, str]:
 
 
 def runner_notify_dirs(root: str) -> dict[str, str]:
-    """Every runner-owned notification spool dir in the runner's canonical key order."""
-    out = {}
-    for transport in ("discord", "slack", "lineworks"):
-        render, state = TRANSPORT_SUBDIRS[transport]
-        out[render] = os.path.join(root, render)
-        out[state] = os.path.join(root, state)
-    for name in (*SHARED_SUBDIRS.values(), "restore_specs"):
-        out[name] = os.path.join(root, name)
-    return out
+    return _spool_layout.runner_notify_dirs(root)
 
 
 def ensure_dirs(root: str, dirs: dict[str, str] | None = None
