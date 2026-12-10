@@ -44,7 +44,7 @@
 <text x="258" y="673.0" font-size="18" fill="#202124">🙏 感謝</text>
 <text x="258" y="712.0" font-size="18" fill="#202124">👍 いいね</text>
 <text x="258" y="751.0" font-size="18" fill="#202124">✅ 完了</text>
-<polygon points="350,633.0 372,645.0 350,657.0" fill="#087f5b"/>
+<polygon points="582,633.0 614,645.0 582,657.0" fill="#087f5b"/>
 <rect x="632" y="561.0" width="378" height="213" rx="8" fill="#f8fcfb" stroke="#9fd7c7"/>
 <text x="650" y="595.0" font-size="15" fill="#66716f" font-weight="bold">送信後の表示（説明図）</text>
 <text x="650" y="634.0" font-size="17" fill="#202124">👀2 田中・佐藤</text>
