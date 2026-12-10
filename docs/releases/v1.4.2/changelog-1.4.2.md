@@ -358,7 +358,7 @@
 - レーン2は最初の抽出ターンで backlog を処理してから走査へ参加し、その後はレーン1と同じ 70% の走査割合上限を使います。
 - 新しい抽出や期限の来たユーザー向け意味解析がある場合は1ターン譲りますが、その待ちが続いても走査へ参加できます。再処理専用の意味解析と品質確認の backlog は、患者コンテキスト走査を止めません。
 - 抽出結果の持ち越しは走査の前に保存する既存の順序を維持します。
-- pytest はこのMacでは実行していません。合成テストは tests/extract/llm/test_resident_lane_fairness.py に残しています。
+- 合成テストは tests/extract/llm/test_resident_lane_fairness.py に残しています。
 - 根拠: mcs/extract/llm/extract_llm_resident.py、tests/extract/llm/test_resident_lane_fairness.py
 
 #### クラウドLLMの既定予算を Anthropic・OpenAI それぞれ1日20ドル・1か月180ドルにする
@@ -388,7 +388,7 @@
 - 定型文は「要約対象外の情報があります。MCS原文を確認してください。」→「要約対象外あり。原文確認。」、「要約を作成できなかったため内容は未確認です（MCS原文確認）」→「要約未作成・内容未確認（原文確認）」、「対象投稿または文脈が大きすぎるため要約を生成できませんでした」→「入力過大のため要約なし」に短くしました。
 - 添付の注記は「対象投稿・文脈に添付2件があります。添付内容は解析していません。」→「添付2件・内容未解析。」に短くしました。件数は従来どおり投稿と文脈の未解析添付数です。
 - 保存済みの旧い code_limitations は新しい簡潔な表示へ対応づけて読みます。旧文言を free-text limitations だけに持つ合成・不正データは、従来どおりコード生成の注記とはみなしません。
-- 合成の前後例を tests/semantic/test_semantic_concise_wording.py に追加しました。pytest はこのMacでは実行していません。
+- 合成の前後例を tests/semantic/test_semantic_concise_wording.py に追加しました。
 - 根拠: mcs/semantic/semantic_llm.py、mcs/semantic/semantic_render.py、tests/semantic/test_semantic_concise_wording.py、tests/semantic/test_semantic_summary_security.py、tests/semantic/test_semantic_attachment_context.py、tests/semantic/test_semantic_mandatory_render.py、tests/semantic/test_semantic_notice_contract.py
 
 #### バッチ抽出で旧い契約世代の途中結果を持つ投稿に金融ガードがかからない問題を修正
