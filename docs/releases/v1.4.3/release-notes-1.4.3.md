@@ -1,23 +1,63 @@
-**朝の配信の作り直しと要約・抽出処理の効率化**
+**在宅ケアと保存・復旧、朝の配信を強化**
 
-朝の配信を1通のブリーフへ統合し、要約の出力と局所抽出の処理を効率化します。更新通知の送信に失敗した場合は原因コードを記録します。
+在宅ケアの記録と画面、対応待ちの追跡、暗号化外部バックアップの世代復元とクラウド保存を強化します。朝の配信を1通のブリーフへ統合し、Mac停止の外部死活監視とbackupのSHA控え通知を追加します。あわせて、要約・抽出処理、更新中止、常駐処理の読込み直し、更新通知の送信に関する不具合を修正します。
 
 | 以前 | v1.4.3 | 利用者のメリット |
 | --- | --- | --- |
+| 暗号化外部バックアップはDB中心で、添付・世代・保存先の確認を個別に追う必要があった | 検証済み添付を含むformat v3、世代復元、外付けSSD間引き、施設所有のS3互換保存へ対応 | 災害時に何を復元できるかを世代と証跡で確認できます |
+| 対応待ちは通知や画面の各所で個別に確認し、MCSの外で済んだ対応と未対応を区別しにくかった | 受信箱で種類ごとに追跡し、電話・FAX・対面などの対応を理由つきで記録 | 残っている対応と人が済ませた対応を混ぜずに確認できます |
 | 日次サマリーと定期まとめが分かれ、静かな朝にも日次サマリーが届いた | まとめ配信が有効な環境では要対応と本日訪問の注意を朝の1通に合流し、完全に静かな朝は送信を省略 | 朝に見る場所を1つに絞り、必要な朝だけ通知を確認できます |
-| 要約と抽出の処理が局所モデルの時間を長く使うことがあった | 要約の出力上限を抑え、lane2では抽出時間の下限を確保 | 残件が溜まりにくく、処理の偏りを抑えます |
-| 更新通知の送信失敗が結果不明のまま残ることがあった | 配送前に確かめられる失敗へ固定の原因コードを記録 | 本文や宛先を残さず原因を追いやすくなります |
 
 ![v1.4.3の朝ブリーフ：日次サマリーと定期まとめに分かれていた朝の情報を1通へ合流し、静かな朝は送信しない流れ](https://github.com/yusuketakuma/hermes-mcs/releases/download/v1.4.3/morning-brief-v143.png)
 
 図は合成の説明図で、実画面や測定結果ではありません。
 
+> 更新前の確認：利用する場合は、施設が決めた監視サービスで ping 用 URL と警報の受取人・手段を設定し、config.json の health.heartbeat_url を権限を保ったまま直接編集してください。URL には患者名・施設名・件数・hostname を入れず、秘密として扱います。mcs settings では値を設定できません。未設定または null の環境では追加操作と外部送信はありません。この変更では mcs/core/bounded_http.py と mcs/core/mcs_config.py も変わるため、意味解析の候補指紋が変わります。fact_source=shadow/canonical の環境では、承認を更新するまで意味解析が止まり、再承認・再確認が要ります。
+
+### 新機能
+
+- **暗号化backupのSHA控えを運用通知へ送る**
+  offsite backupの成功記録から、運用の通知先へbundle名・SHA-256・作成日時・policy_idだけを通知します。患者情報・件数・ローカルパスは含みません。同じSHAの重複だけを日次まとめに乗せ、SHAが違う保存は同日でも個別に送ります。
+
+- **暗号化バックアップをクラウド保存と添付本体つき世代復元に対応**
+  policyで明示した施設所有のS3互換保存先へ、Mac上で暗号化したバックアップだけを送れるようになりました。新規バックアップは検証済みの添付本体を含むformat v3で作成し、方式別の世代状態、クラウド復元訓練、承認前プレビューつき旧世代復元、検証付きの外付けSSD間引きに対応します。
+
+- **対応待ち受信箱とMCS外対応の記録を追加する**
+  今日の対応の受信箱は、種類ごとの件数を表示し、採用を確認するLoop候補も期限切れ・宛先・シグナルなどと同じ追跡対象に含めるようになりました。患者一覧は対応待ち・自分の担当・台帳未連携・まとめの有無や古さ・ステーションで絞り込めます。シグナル・Loop候補・期限のある作業について、電話・FAX・対面などMCSの外で済んだ対応を、却下ではなく人の対応記録として残せます。対象の状態が操作前に変わった場合は記録せず、操作には理由と受領記録が必要です。
+
+- **homecare台帳を暗号化外部バックアップに含める**
+  homecare台帳を使っている環境では、同じ日付のローカル日次backup同士を1つの暗号化bundleに入れ、verify・drill・restoreでledgerとhomecareの両方を検証できるようになりました。同じ世代のhomecare backupがない、または日付が合わない場合は、ledgerだけの新しい外部backupを作らず失敗します。
+
+- **暗号化外部バックアップのpolicyをsetupで対話作成**
+  外付けSSDなどのローカル媒体を使う暗号化外部バックアップについて、mcs setup backupからpolicy JSONとconfig.json.backupを対話で作成できます。保存先の権限・symlink・device/inode pinは従来の検査で確認し、保持数・削除方針・時刻・鮮度は所有者が明示入力します。
+
+- **端末のFileVaultと電源設定を診断で要確認にする**
+  mcs setup checkとmcs doctorが、macOSのFileVault状態とpmset -gのスリープ防止・停電後自動再起動を読み取り、オフまたは不明なら注意として表示します。FileVaultと自動ログインが両立しないことも案内します。
+
 ### 改善
+
+- **使われていないクラウド契約の内部関数を削除**
+  クラウド推論の設定から用途別契約を一覧する、呼出元のない内部関数を削除しました。実行時の送信先・モデル・予算・停止条件の判定は変わりません。
+
+- **在宅台帳の画面の語を「ユニット」「服用開始日」に統一する**
+  在宅台帳の施設まわりの画面で使う語を「単位」から「ユニット」に統一し、処方の薬剤行では「配薬開始」「配薬終了」を「服用開始日」「服用終了日」と表示します。表と列の名前、保存済みの値、API の名前は変わりません。見込み日を数える設計は服用開始日を基準にします。
+
+- **ローカル画面の対応待ち・範囲・世代確認を使いやすくする**
+  ローカル画面の「今日」の対応待ちは共通の行と右側の詳細で確認でき、根拠の投稿・依頼・不足している記録を示します。範囲バーで全体・担当・施設・単位・個人宅に絞り込めます。スナップショットは世代だけを確認し、入力を消さずに新しい内容へ追従します。MCS未参加の患者一覧と、対応付け済みの場所表示も追加します。
+
+- **投稿集中を患者ごとの平常と比べ、いつもの投稿の途絶えを知らせる**
+  投稿集中のシグナルは、固定件数だけでなく、その患者の直前28日間の投稿頻度との比でも判定するようになりました。普段投稿が多い患者では固定件数を超えただけでは通知せず、平常の3倍を超える場合に絞ります。また、取得が完了している患者で、いつもの投稿間隔の2倍以上、投稿の記録がない場合に「沈黙」のシグナルを出します。未取得・一部未取得・取得失敗・閲覧権限なしの患者は沈黙として扱いません。
 
 - **朝の配信を1通のブリーフへ統合**
   日次サマリーを2段構成の朝ブリーフへ刷新し、まとめ配信が有効な環境では朝の1通に要対応と本日訪問の注意を同梱します。重複整理・単独日次サマリーの抑止・静かな朝の省略は既定で有効です。設定画面と診断で配信形態と無効化方法を示します。
 
 ### 不具合修正
+
+- **常駐画面の行と絞り込みの背景色を正しく表示する**
+  常駐画面で未定義の色変数を使っていたため、対応待ちの行と患者絞り込みの背景色指定が効いていませんでした。画面に定義済みの背景色を使うように修正し、行と入力欄が意図した配色で表示されます。
+
+- **セキュリティ：Mac停止を外部死活監視で検知できるようにする**
+  health.heartbeat_url を設定した場合だけ、未読収集の snapshot を取れた tick から監視サービスへ本文なし GET を1回送り、合図が途絶えた停止を外部で検知できるようになります。MCS は患者情報・患者件数・hostname を足さず、URL にもそれらを入れない運用です。既定では送信しません。
 
 - **Hermes送信に失敗した通知へ原因コードを残すように修正**
   Hermes送信のJSON応答を読み、配送へ進む前に失敗したことが確かな場合だけ安全に再試行します。途中まで配送された可能性がある失敗は従来どおり自動再送せず、保持した通知の進捗へ経路・宛先・自由文を含まない固定の原因コードを残します。今回の観測では、配送前にHermes内部の非同期実行橋渡しが見つからない失敗（hermes_async_runner_missing）へ到達することを、実送信を行わない合成probeで確認しました。
@@ -28,16 +68,48 @@
 - **lane2の抽出がsemanticに埋もれる停滞を修正**
   日中に抽出の残件が減りやすくなります。患者コンテキストの作成は変わりません。lane2だけ、移動1時間窓で抽出がlane時間の半分に届くまではsemantic passの開始を遅らせます。実行中の処理は中断しません。
 
+- **常駐処理の読込み直し判定がシンボリックリンクをたどらないように修正**
+  他の端末から使う常駐処理では、ソースの変更を調べるときにシンボリックリンクの先を読まなくなりました。リンク先のファイルが変わっても読込み直しの理由にせず、通常ファイルだけを上限付きで確認します。
+
 - **意味要約の出力過長と形式修復の浪費を抑えるように修正**
   ローカル意味要約の出力上限を2048 tokenに絞り、上限に達した要約は8192 tokenへ増やして再実行せず、原文確認が必要な output_overlong として終了します。あわせて要約JSONの骨格をllama-serverのJSON schemaで強制し、形式修復には失敗理由ごとの固定指示だけを追加します。
 
+- **更新中止の後処理が二重に走らないように修正**
+  更新を中止するときの後処理で、状態保存などに失敗しても常駐処理の再起動を1回だけに抑えます。二重の再起動で常駐処理が長く止まることを防ぎます。
+
 ### 更新時の注意
+
+- 追加操作は不要です。通知は控えの写しで、正式な独立保管先と認めるかは従来どおりオーナーが決めます。認めない運用では別の承認済み保管先にもreceiptを退避してください。
+
+- クラウド保存を使う場合は、施設の契約で決めたendpoint、bucket、国内region、Object LockのCOMPLIANCE保持期限、write専用とread専用に分けた認証情報変数名をbackup policyへ明示し、各値を0600の.envへ登録してください。世代数とSSD間引きはpolicyへ明示した場合だけ有効です。既存v1バックアップは検証・復元できますが、このPR内の中間v2は読みません。
+
+- fact_source=legacyでは追加の操作は不要です。fact_source=shadowまたはcanonicalの環境では候補指紋が変わります。canonicalでは承認を更新するまで意味解析が止まります。shadowでは保存済みの結果と品質確認の合格記録が現行として再利用されないため、新しい候補で再確認してください。
+
+- 既存の受信箱と通知は自動で移行されます。MCSの外で対応済みの記録を使うには、この版を適用した常駐画面または通知カードから操作してください。
+
+- homecareを使っていない環境では追加操作は不要です。homecare台帳がある環境では、次回のoffsiteから同じ日付のhomecare-YYYYMMDD.dbも必要になります。日付名を持たない固定snapshotでは世代を証明できないため、homecare利用中はsnapshot_dirの日次backup形へ移行してください。ledgerとhomecareの平文サイズ合計が既存のmax_snapshot_bytesを超える場合は、所有者が上限を再承認して増やす必要があります。既存のv1 bundleはそのまま検証・復元できますが、homecareは含まれません。添付本体の扱いとクラウド保存は、同じ版の「暗号化バックアップをクラウド保存と添付本体つき世代復元に対応」の記録に従います。
+
+- 画面を開き直せば新しい語で表示されます。既存データの自動移行は要りませんが、「配薬開始」「配薬終了」の意味で入力済みの日付は、そのまま「服用開始日」「服用終了日」として表示されます。意味が違う値は画面で見直してください。
+
+- 利用する場合は、保存方針を決めた本人が非共有の対話端末で ~/.local/bin/mcs setup backup を実行し、その後 mcs setup services で定期実行へ反映してください。既存ディレクトリの権限は自動変更されません。対話setupが作るのはローカル媒体のpolicyです。クラウド保存を使う場合は、施設の契約と承認を確認した本人がendpoint・bucket・認証情報変数名などのcloud項目をpolicy JSONへ明示してください。
+
+- 追加操作は不要です。常駐画面を再読み込みすると反映されます。
+
+- 画面を開き直せばそのまま使えます。既存の対応待ちや確認操作の記録は変わりません。
+
+- 利用する場合は、施設が決めた監視サービスで ping 用 URL と警報の受取人・手段を設定し、config.json の health.heartbeat_url を権限を保ったまま直接編集してください。URL には患者名・施設名・件数・hostname を入れず、秘密として扱います。mcs settings では値を設定できません。未設定または null の環境では追加操作と外部送信はありません。この変更では mcs/core/bounded_http.py と mcs/core/mcs_config.py も変わるため、意味解析の候補指紋が変わります。fact_source=shadow/canonical の環境では、承認を更新するまで意味解析が止まり、再承認・再確認が要ります。
+
+- 追加操作は不要です。診断は読み取り専用で、端末設定は変更しません。注意が表示された場合はシステム設定と運用担当者の方針を確認してください。Linuxでは対象外と表示します。
+
+- シグナル評価の次回実行から自動で適用されます。既存のシグナルは通常の再評価で開閉が見直されます。運用中の閾値承認に新しいキーがなくても既定値で動きます。
 
 - 追加操作は不要です。すでに配送結果不明として保持されている通知の内容は、この変更では遡って分類されません。
 
 - 追加操作は不要です。延期された通知は次回以降の定期処理で送信されます。
 
 - fact_source=legacyでは追加の操作は不要です。fact_source=shadowまたはcanonicalの環境では候補指紋が変わります。canonicalでは承認を更新するまで意味解析が止まります。shadowでは保存済みの結果と品質確認の合格記録が現行として再利用されないため、新しい候補で再確認してください。lane2のログでは extraction_share、extraction_floor、semantic_extraction_floor を確認できます。
+
+- 追加操作は不要です。
 
 - 既定のfact_source=legacyでは追加操作は不要です。既存の要約は再生成されません。fact_source=shadowまたはcanonicalの環境では候補指紋が変わります。canonicalでは承認を更新するまで意味解析が止まります。shadowでは保存済みの結果と品質確認の合格記録が現行として再利用されないため、新しい候補で再確認してください。出力過長になった対象は従来どおり監査で要確認になり、自動公開されません。
 
@@ -47,6 +119,108 @@
 
 <details>
 <summary>技術詳細・根拠を表示</summary>
+
+#### 暗号化backupのSHA控えを運用通知へ送る
+
+- backup CLIは通知先へ直接送信せず、保存ごとの控えだけをfsync済みのbackup_receipt_noticesへ残します。この控えを残せない場合はbackupを成功として記録しません。通知処理が既存のoutboxへ冪等に登録し、既存の再試行と復元後の配送制御に従います。
+- verify --sha256には通知本文のSHA-256を写して使えますが、通知先を正式な独立保管先として承認したかどうかは別途確認します。
+- 同じSHAのbackup receipt通知が同日に重複したときは確認だけでよい運用通知として日次まとめの対象です。重複分は送信を省略し、outboxにsuppressed行として残ります。SHAが違う保存は別の復旧証拠なので同日でも個別に送ります。
+- backup receiptの同日判定は通知outboxへの登録日ではなくreceiptの作成日時で行い、復元後の配送保留が残る間は復元DBに残った控えを承認なしに再送しません。
+- 壊れた控えファイルは送信せずその場に残しますが、1回の通知処理で読む有効な控えの上限を消費しません。
+- 根拠: #811、mcs/notify/backup_receipt_notice.py、mcs/ops/mcs_backup.py、mcs/notify/notify_flush.py、mcs/notify/notify_ops_aggregation.py、mcs/notify/notify_system_text.py、tests/notify/test_backup_receipt_notice.py、docs/guides/BACKUP.md、mcs/notify/notify_sender.py、tests/ops/test_backup_evidence_ownership.py
+
+#### 暗号化バックアップをクラウド保存と添付本体つき世代復元に対応
+
+- 送信対象は暗号化済みの.mcsbだけで、平文DB、平文添付、患者情報を含む未暗号化メタデータ、復号鍵は送りません。format v3の平文outer headerには患者件数、最終時刻、添付識別子・hash・パス、member manifestを置かず、それらは暗号化されたinner manifestに入ります。
+- アップロードはoffsiteで確定したreceipt SHAに束縛し、送信後にsize、SHA-256 checksum、Object Lock保持期限とCOMPLIANCE modeをHEADで確認します。GOVERNANCEやmode不明は書き換え不可世代として数えず、失敗はローカル保存成功とは独立に記録します。
+- format v3はstateがdownloadedで現行のdata/attachments配下にあり、bytesとSHA-256が一致する添付本体を含めます。上限超過、形やhashの不一致、コピー中の変化ではバックアップを失敗させます。data/homecare_filesは現行コードに実装がないため未対応としてmanifestに記録します。
+- statusと健康監視は同一Mac、外付けSSD、クラウドごとの最新日時、世代数、書き換え不可世代数を返します。generation_retentionを明示しない限り世代不足を判定しません。proofの無い外付けSSDファイルは世代に数えず、証拠不明やscan失敗は正常扱いしません。
+- 定期復元訓練はsourceをcloudと明示した場合、read専用資格情報で取得したbundleが独立receiptと一致するときだけ復号・検査・隔離配置します。independent escrow drillの期限超過は鍵の値を含めず健康監視の理由に出ます。
+- max_rpo_secondsを超えた世代の復元は、対象bundleと独立receiptを指定し、失われる範囲の構造化プレビューを確認して--confirm-humanと理由を付けた場合だけ許可されます。プレビューだけではdestinationを作らず、理由本文ではなくSHA-256を記録します。
+- 復元採用のplan、approve、初回resumeはledgerだけでなく、grouped bundleのhomecareのhash・inventoryと添付全件のhash・sizeをbundle_members.jsonへ束縛します。認証memberに無いhomecareや添付、attachments中間symlink、配置後の改ざんや欠落はfail closedです。採用後の正当なlive DB書込みと添付のprune欠落は許し、存在する添付はhash・sizeを照合します。homecareはinode/deviceで束縛して削除・置換を拒否します。
+- backup_state.jsonとdrillの運用記録は読取り上限内に保つため、添付を含むmember一覧やmemberごとのSHAを複写しません。世代・クラウドHEADの証拠は1件ずつ generation_receipts/ と cloud_objects/ の小さなJSONに分けて保存し、member証拠は暗号化bundleと復元・訓練先のbundle_members.jsonが持ちます。期限切れ世代の復元記録は厳密な境界形状だけを採用計画へ通し、member証拠導入前に承認されたv1復元先はmembers_sha256が無い旧形状としてだけ互換判定します。
+- generation_receipts/ や cloud_objects/ の過去の証拠1件が壊れていても、新しい保存やクラウド送信の成功記録は停止しません。壊れた証拠は隠さず、generation_retention の有無にかかわらず健康監視で backup_generation_evidence_invalid を返し、世代数・間引きは証拠を読めない状態として fail closed になります。証拠件数だけを理由に世代集計を失敗させる固定件数上限は設けません。
+- 外付けSSDの自動間引きは既定で無効です。有効化した場合も世代順は書き換え可能なmtimeではなく検証済みreceiptのcreated_atで決め、最新receiptを残し、全対象世代の検証記録と現在hashが揃わなければ削除しません。クラウド側はMCSから削除せず、Object Lockと事業者側ライフサイクルに任せます。
+- 根拠: #809、#810、#812、#816、#805、mcs/ops/mcs_backup.py、mcs/ops/mcs_restore.py、mcs/ops/backup/cloud_s3.py、mcs/ops/backup/attachment_payloads.py、mcs/ops/backup/retention_prune.py、mcs/ingest/health_report.py、docs/guides/BACKUP.md、docs/guides/BCP.md、SECURITY.md
+
+#### 使われていないクラウド契約の内部関数を削除
+
+- 削除前にリポジトリ全体の参照を確認し、定義以外の呼出しがないことを確かめました。
+- 実際の送信契約は、実行単位が固定する既存のroute_contractとresolve_contractを使い続けます。
+- 利用者向けの設定や保存形式は変更していません。
+- 根拠: mcs/llm/cloud_profile_contract.py、tests/semantic/test_semantic_cloud.py
+
+#### 対応待ち受信箱とMCS外対応の記録を追加する
+
+- 受信箱の並びは、緊急、自分や事業所宛、期限切れ、本日期限、即時シグナル、通常シグナル、処方期間、Loop候補の順です。種類ごとの件数は絞り込みに関係なく、現在の範囲の未完了件数を返します。
+- MCSの外で対応済みの記録は external_handling_v1 として保存し、シグナルを却下したことにはしません。シグナルは表示した版、タスクは表示した revision を確かめてから記録し、変わっていた場合は拒否します。
+- 記録された対象だけが受信箱から外れ、シグナルの検出評価や不要だった件数の集計には混入しません。対象が新しい版へ変わった場合は、改めて対応待ちとして表示されます。
+- 患者一覧の自分の担当は職員セッションがある利用者だけに表示し、URLに担当者IDを書いても本人のセッションなしでは使えません。絞り込みと並び順はページめくりのカーソルに結び付き、同じ条件の続きだけを読みます。
+- 常駐画面の操作は、一覧に表示したシグナル版・依頼revision・Loop候補を操作対象として送ります。表示後に対象が更新・再開・無効化されていた場合はプレビューまたは確定を拒否し、再読み込みして確認を求めます。対応できない種類の行にはMCS外対応の操作を表示しません。
+- 再オープンした対応待ち項目では、前の世代に付けた確認・担当・まとめの操作済み表示を引きずりません。職員は新しい内容を確かめて、同じ操作をもう一度記録できます。
+- 日次サマリーに出る採用確認のLoop候補も同じ対応記録で外れます。受信箱と日次サマリーで件数がずれないよう、どちらも同じ外部対応の記録を読みます。
+- 根拠: #524、#526、mcs/views/followup_items.py、mcs/views/local_chat_view.py、mcs/notify/notify_digest.py、mcs/notify/notify_action_tokens.py、mcs/notify/notify_card_renders.py、mcs/notify/notify_actions.py、mcs/ops/commands/operation_contract.py、mcs/ops/commands/mcs_operations.py、tests/views/test_local_chat.py、adapters/common/forms.py、adapters/common/envelopes.py、adapters/common/text.py、adapters/common/human_commands.py、mcs/core/ledger_table_ddl.py、mcs/core/ledger_migrations.py、mcs/ops/local_chat/local_chat_requests.py、mcs/ops/commands/request_loops.py、mcs/views/followup_queue.py、tests/ops/test_mcs_operations.py
+
+#### homecare台帳を暗号化外部バックアップに含める
+
+- 新しいformat v2は、ledger.dbとhomecare.dbを認証済みmanifestの順に連結したgroup payloadです。generationは同じ日付のローカル日次backupを組にしたことを示す運用上の情報で、2つのDBをまたぐ単一のSQLite取引ではありません。
+- verify・drill・restoreでは、各memberのSHA-256とサイズに加え、ledgerの既存inventory、homecareのintegrity_check・foreign_key_check・適用済みmigrationの連番とhash・固定対象テーブル件数を照合します。
+- 復元ではrestore.jsonと同意待ちマーカーをDB配置より先に残す従来の境界を保ち、v2ではhomecare.dbとmember証拠のbundle_members.jsonも新規ディレクトリに配置します。restore.json自体の既存形式は変えません。
+- homecare利用の証拠があるのに同じ日付のpairがない場合や、明示したhomecare backupの日付がledgerと違う場合はbackup_homecare_pair_requiredまたはbackup_homecare_generation_mismatchで失敗します。定期実行のstate/dataディレクトリにlive homecare.dbがある場合も利用の証拠として扱い、日付名を持たない固定snapshotではledgerだけのbackupを作りません。
+- 暗号化外部backupには認証情報、config、data/homecare_files/を含めません。添付本体はformat v3で検証できるものだけを含め、クラウド送信はpolicyで明示した場合だけ行います。
+- 根拠: #454、mcs/ops/mcs_backup.py、mcs/ops/backup/backup_evidence.py、mcs/ops/backup/held_restore.py、docs/guides/BACKUP.md、tests/ops/test_mcs_backup_homecare.py
+
+#### 在宅台帳の画面の語を「ユニット」「服用開始日」に統一する
+
+- 施設・入居・巡回の画面文言と画面テストを「ユニット」に統一します。facility_units や unit_id などの物理名は変更しません。
+- 処方入力の薬剤行の表示を「服用開始日」「服用終了日」に変え、処方の表の結合列も「服用期間」にそろえます。started_on・ended_on の列名は変更しません。
+- 在宅台帳の設計文書と完全合成の fixture を、服用開始日から数える所有者決定に合わせます。実処方・実施設の例は使いません。
+- 根拠: #558、#560、#621、mcs/views/local_chat/homecare.js、mcs/views/local_chat/pharmacy.js、tests/views/local_chat_dom_checks.js、tests/fixtures/v150_homecare/v150_homecare_generator.py、tests/homecare/test_v150_synthetic_fixtures.py
+
+#### 暗号化外部バックアップのpolicyをsetupで対話作成
+
+- policyは新しい0600の私有JSONとして保存し、scheduled:trueを明示します。
+- config.json.backupには従来の契約どおりsnapshotまたはsnapshot_dir、schedule、verify_interval_s、drill_interval_sを保存します。homecare台帳がある環境で固定snapshotを選んだ場合は、同日ペアを証明できない定期実行がfail-closedになります。
+- 鍵生成を選んだ場合だけ既存のkeygenが対話端末へ鍵を表示し、紙への控えとescrow訓練を案内します。
+- 根拠: mcs/ops/setup/backup_setup.py、mcs/ops/mcs_setup.py、docs/guides/BACKUP.md
+
+#### 常駐画面の行と絞り込みの背景色を正しく表示する
+
+- 見た目の配色だけの修正で、操作・保存・通知の条件は変わりません。
+- 根拠: #798、mcs/views/local_chat/style.css、tests/views/test_local_chat.py
+
+#### ローカル画面の対応待ち・範囲・世代確認を使いやすくする
+
+- 世代の確認 api/generation は generation_id と generated_at だけを返し、患者情報を含みません。ETag に対応し、世代が同じときは 304 を返します。
+- 範囲の切り替えは画面の移動に合わせてアドレスのハッシュへ残し、ブラウザの保存領域には書きません。範囲外の項目は件数に含めない旨を画面に表示します。
+- 対応待ちの行を押すと api/item?id=項目ID を読み、根拠の投稿・依頼の題名/担当/期限と、見つかっていない記録を右の詳細に出します。読めないときは行にある情報だけの詳細に戻ります。
+- 対応待ちの行は api/hc/mcs-context から、確定したMCS対応付けに基づく施設・ユニット・居室をその場で読んで表示します。この読取りは表示用で、MCS側へ台帳情報を保存しません。場所がない患者は個人宅として扱い、施設側の場所が未登録ならその旨を表示します。
+- MCS に参加していない患者は api/hc/patients?link=unlinked で読めます。患者台帳の開始画面には最大20件を表示し、行から患者を開けます。
+- 世代の確認は画面が見えている間だけ行います。入力途中の項目がある間は自動で読み直さず、入力が終わったあとの確認で読み直します。
+- 対応待ちの行と詳細は共通部品化し、操作は一覧と同じ許可された操作だけを出します。根拠本文や投稿が未取得・未特定のときは、その旨を表示します。
+- 根拠: #586、#587、#598、mcs/ops/mcs_local_chat.py、mcs/views/local_chat/app.js、mcs/views/local_chat/homecare.js、mcs/views/local_chat/ui_kit.js、tests/views/test_local_chat.py、tests/views/local_chat_dom_checks.js、#529、mcs/homecare/core/homecare_api.py、tests/homecare/test_homecare.py、mcs/views/followup_items.py、tests/views/test_followup_items.py、mcs/homecare/core/homecare_mcs_context.py、tests/homecare/test_homecare_links.py
+
+#### Mac停止を外部死活監視で検知できるようにする
+
+- 送信は設定した1 URLへの本文なし GET で、no-proxy・no-redirect・短い timeout の既存 bounded HTTP 経路を使います。
+- 送信失敗は収集を止めず、URL を含めない固定理由として health.json の heartbeat_failed に残ります。
+- URL 検証では通常の外部送信を https に限定し、http は loopback のみ許可します。
+- URL は秘密として扱い、設定変更 receipt に残る mcs settings では値を設定できないようにしました。
+- 中央監視の正式受入後に寄せられるよう、送信先の解釈を health_heartbeat へ集約し、SDC 診断でも固定分類だけを使えるようにしました。
+- 根拠: #813、mcs/core/runtime/health_heartbeat.py、mcs/ingest/run_check.py、docs/guides/BCP.md、docs/specs/lifecycle-spec.md
+
+#### 端末のFileVaultと電源設定を診断で要確認にする
+
+- 確認できないコマンド出力を正常扱いしません。
+- 診断結果はFileVaultやpmsetの生出力・設定値を共有用診断へ転記しません。
+- 根拠: mcs/ops/diagnostics/environment_diagnostics.py、mcs/ops/setup/setup_doctor.py、docs/guides/EASY_SETUP.md
+
+#### 投稿集中を患者ごとの平常と比べ、いつもの投稿の途絶えを知らせる
+
+- 投稿集中は固定の下限を残しつつ、直前28日間の同時間換算の頻度の3倍と比較します。平常の投稿が少ない患者では従来の固定下限が効き、多い患者では患者ごとの基準が効きます。
+- 沈黙は直前28日間に一定以上の投稿がある患者だけを対象にし、少なくとも2日間かつ平常の平均間隔の2倍以上、投稿がない場合に出します。
+- 沈黙の文脈には fetch_state=complete と observed_zero=true を持たせ、取得できていない状態と観測済みの0件を区別します。
+- 根拠: #527、#528、mcs/signals/signal_detectors.py、mcs/signals/signal_policy.py、mcs/signals/mcs_signals.py、mcs/signals/signal_store.py、tests/signals/test_mcs_signals.py
 
 #### Hermes送信に失敗した通知へ原因コードを残すように修正
 
@@ -71,6 +245,13 @@
 - 状態はプロセス内のmonotonicな移動窓だけに保持し、DBや共有ファイルへは書き込みません。観測用にlane2のpass logへ3項目を追加しました。
 - 根拠: mcs/extract/llm/extract_llm_resident.py、tests/extract/llm/test_resident_lane_fairness.py、tests/extract/llm/test_lane_slot_and_lock.py
 
+#### 常駐処理の読込み直し判定がシンボリックリンクをたどらないように修正
+
+- ソースの指紋を計算する読込みを、シンボリックリンクをたどらず通常ファイルだけを読む共通経路へ移しました。
+- 読めないファイルや通常ファイルではないものは、読めない入力と同じ扱いにします。
+- 合成テストはtests/ops/test_remote_access_setup.pyに残しています。
+- 根拠: mcs/ops/services/service_management.py、tests/ops/test_remote_access_setup.py
+
 #### 意味要約の出力過長と形式修復の浪費を抑えるように修正
 
 - 成功した要約の本番の集計では predicted_n の中央値147.5・p95 1000で、2048を超えた成功例は2/56件（約3.6%）でした。この尾部を部分要約として採用せず、安全側の output_overlong に倒します。
@@ -78,6 +259,13 @@
 - schema非対応または拒否のserverでは既存のjson object/plainへの降格を使い、意味検証自体は従来どおり残します。schemaは品質保証ではなく形の強制です。
 - 形式修復では、元の入力本文とスレッド文脈を再送信し、失敗理由に対応する固定指示を追加します。前回のモデル出力は再送信しません。合成テストはtests/semantic/test_summary_output_contract.pyと関連既存テストに残しています。
 - 根拠: mcs/semantic/semantic_transport.py、mcs/semantic/semantic_llm.py、mcs/semantic/semantic_job_summary.py、mcs/semantic/semantic_job_processor.py、mcs/semantic/semantic_candidate.py、tests/semantic/test_summary_output_contract.py、tests/semantic/test_semantic_cloud_supersede.py
+
+#### 更新中止の後処理が二重に走らないように修正
+
+- 中止処理が例外で終わった場合はその例外を保持し、外側の例外処理が理由を変えて同じ中止処理を再実行しないようにしました。
+- 最初の状態保存に失敗した場合でも従来どおり常駐処理の再起動を試行し、ディスク上の状態を壊さない契約は変更しません。
+- 合成テストはtests/ops/test_mcs_update_restore.pyに残しています。
+- 根拠: mcs/ops/update/update_apply.py、tests/ops/test_mcs_update_restore.py
 
 #### 朝の配信を1通のブリーフへ統合
 
