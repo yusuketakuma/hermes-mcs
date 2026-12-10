@@ -12,7 +12,7 @@ from . import forms
 
 # kept verbatim: runner footer mentions (pings stay off via
 # allowed_mentions) and URLs (a substitution would break the link)
-_MD_KEEP = re.compile(r"(<@[!&]?\w+>|https?://[^\s<>\[\]|`\\]+)")
+_MD_KEEP = re.compile(r"(<@[!&]?\w+>|https?://[^\s<>|`\\]+)")
 # same-length look-alikes, so escaping never moves a text budget
 _MD_INLINE = str.maketrans("*_~|`[]<\\", "＊＿～｜｀［］＜＼")
 _MD_LINE = re.compile(r"^([ \t]*)(?:(\d+)\.|([#>+-]))", re.M)
@@ -25,7 +25,8 @@ def escape_md(text: str) -> str:
     and the block markers at a line start (``#``/``-#`` headings, ``>``
     quote, ``-``/``+``/``1.`` lists) become fullwidth look-alikes.
     Mentions and URLs are kept verbatim (``_MD_KEEP``): pings stay off
-    via allowed_mentions and a substitution would break the link."""
+    via allowed_mentions, square brackets inside the URL stay part of
+    the link, and a substitution would break the link."""
     text = "".join(part if i % 2 else part.translate(_MD_INLINE)
                    for i, part in enumerate(_MD_KEEP.split(text)))
     return _MD_LINE.sub(

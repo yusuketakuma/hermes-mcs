@@ -302,13 +302,21 @@ def test_discord_escape_is_literal_and_length_preserving():
     assert "＜t:1:R>" in out
 
 
-@pytest.mark.parametrize("raw,expected", [
-    ("https://e.invalid/a[x]", "https://e.invalid/a［x］"),
-    ("https://e.invalid/a|x", "https://e.invalid/a｜x"),
+@pytest.mark.parametrize("raw", [
+    "https://e.invalid/a[x]",
+    "http://[2001:db8::1]:8080/a",
+    "https://e.invalid/search?x[]=1&y[0]=2",
 ])
-def test_discord_escape_stops_url_before_markup_delimiter(raw, expected):
+def test_discord_escape_keeps_brackets_inside_a_url(raw):
     out = discord_cards.escape_md(raw)
-    assert out == expected
+    assert out == raw
+    assert len(out) == len(raw)
+
+
+def test_discord_escape_stops_url_before_markup_delimiter():
+    raw = "https://e.invalid/a|x"
+    out = discord_cards.escape_md(raw)
+    assert out == "https://e.invalid/a｜x"
     assert len(out) == len(raw)
 
 

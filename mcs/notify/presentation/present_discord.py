@@ -5,22 +5,11 @@ adapters/discord/cards.py. Shared safety stays in notify_cards/adapters.
 """
 from __future__ import annotations
 
-import re
-
-# Twin of adapters.common.text.escape_md for this renderer (tests pin the
-# two equal): same-length look-alikes for Discord markup.
-_MD_KEEP = re.compile(r"(<@[!&]?\w+>|https?://[^\s<>\[\]|`\\]+)")
-_MD_INLINE = str.maketrans("*_~|`[]<\\", "＊＿～｜｀［］＜＼")
-_MD_LINE = re.compile(r"^([ \t]*)(?:(\d+)\.|([#>+-]))", re.M)
-_MD_LEAD = str.maketrans("#>+-", "＃＞＋－")
+from adapters.common.text import escape_md
 
 
 def literal(text: str) -> str:
-    text = "".join(part if i % 2 else part.translate(_MD_INLINE)
-                   for i, part in enumerate(_MD_KEEP.split(text)))
-    return _MD_LINE.sub(
-        lambda m: m.group(1) + (f"{m.group(2)}．" if m.group(2)
-                                else m.group(3).translate(_MD_LEAD)), text)
+    return escape_md(text)
 
 
 def parts_text(parts: dict) -> str:
