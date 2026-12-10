@@ -1,5 +1,5 @@
 {
-  "category": "ops",
+  "category": "added",
   "title": "復旧ツールの「適用済み」へ翌朝の事後検証を足す（#844 項目21）",
   "summary": "独立の復旧ツールが適用済みを記録した更新は、日次の保守の次回実行で更新と同じ事後検証を1回だけ受けるようになりました。検証に失敗すると health の理由 recovery_postcheck_failed として警報に出ます。",
   "upgrade": "gateway の再起動で反映されます。追加の操作は不要です。",
