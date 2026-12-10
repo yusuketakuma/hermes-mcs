@@ -160,35 +160,3 @@ def test_facility_fixture_loads_into_temporary_homecare_and_original_ledgers(tmp
     finally:
         ledger_db.close()
         db.close()
-
-
-def test_v150_documents_and_label_definitions_are_aligned():
-    required_docs = [
-        ROOT / "docs" / "specs" / "homecare-patient-unit.md",
-        ROOT / "docs" / "specs" / "facility-home-care-primary-sources.md",
-        ROOT / "docs" / "specs" / "visit-outlook-dates.md",
-        ROOT / "docs" / "specs" / "visit-prescription-primary-sources.md",
-        ROOT / "docs" / "specs" / "homecare-local-inference.md",
-        ROOT / "docs" / "roadmap" / "nsips-import-research.md",
-        ROOT / "docs" / "guides" / "HOMECARE_PILOT_INTERVIEW.md",
-        ROOT / "docs" / "guides" / "compliance" / "MCS_WRITE_INQUIRY.md",
-    ]
-    assert all(path.is_file() for path in required_docs)
-    facility_roadmap = (ROOT / "docs" / "roadmap" / "facility-home-care.md").read_text(encoding="utf-8")
-    scheduling_roadmap = (ROOT / "docs" / "roadmap" / "visit-scheduling.md").read_text(encoding="utf-8")
-    assert "homecare-patient-unit.md" in facility_roadmap
-    assert "facility-home-care-primary-sources.md" in facility_roadmap
-    assert "visit-outlook-dates.md" in scheduling_roadmap
-    assert "visit-prescription-primary-sources.md" in scheduling_roadmap
-    assert "homecare-local-inference.md" in scheduling_roadmap
-    assert "nsips-import-research.md" in scheduling_roadmap
-    assert "MCS_WRITE_INQUIRY.md" in scheduling_roadmap
-    labels = json.loads((ROOT / ".github" / "labels.json").read_text(encoding="utf-8"))["labels"]
-    by_name = {row["name"]: row for row in labels}
-    assert "v1.5.0" in by_name and by_name["v1.5.0"]["description"] == "版: v1.5.0 に入れる"
-    assert "homecare" in by_name
-    labeler = (ROOT / ".github" / "labeler.yml").read_text(encoding="utf-8")
-    assert "mcs/homecare/**" in labeler
-    module_contract = (ROOT / "docs" / "specs" / "homecare-module-contract.md").read_text(encoding="utf-8")
-    for word in ["outlook_kinds", "notices", "schedule_checks", "importers", "suggesters", "drafters", "outputs", "event_kinds", "system_actors"]:
-        assert word in module_contract

@@ -2,13 +2,13 @@
   "category": "added",
   "title": "homecare台帳を暗号化外部バックアップに含める",
   "summary": "homecare台帳を使っている環境では、同じ日付のローカル日次backup同士を1つの暗号化bundleに入れ、verify・drill・restoreでledgerとhomecareの両方を検証できるようになりました。同じ世代のhomecare backupがない、または日付が合わない場合は、ledgerだけの新しい外部backupを作らず失敗します。",
-  "upgrade": "homecareを使っていない環境では追加操作は不要です。homecare台帳がある環境では、次回のoffsiteから同じ日付のhomecare-YYYYMMDD.dbも必要になります。日付名を持たない固定snapshotでは世代を証明できないため、homecare利用中はsnapshot_dirの日次backup形へ移行してください。ledgerとhomecareの平文サイズ合計が既存のmax_snapshot_bytesを超える場合は、所有者が上限を再承認して増やす必要があります。既存のv1 bundleはそのまま検証・復元できますが、homecareは含まれません。添付ファイル本体とdata/homecare_files/は引き続きbundleに含まれません。",
+  "upgrade": "homecareを使っていない環境では追加操作は不要です。homecare台帳がある環境では、次回のoffsiteから同じ日付のhomecare-YYYYMMDD.dbも必要になります。日付名を持たない固定snapshotでは世代を証明できないため、homecare利用中はsnapshot_dirの日次backup形へ移行してください。ledgerとhomecareの平文サイズ合計が既存のmax_snapshot_bytesを超える場合は、所有者が上限を再承認して増やす必要があります。既存のv1 bundleはそのまま検証・復元できますが、homecareは含まれません。添付本体の扱いとクラウド保存は、同じ版の「暗号化バックアップをクラウド保存と添付本体つき世代復元に対応」の記録に従います。",
   "details": [
     "新しいformat v2は、ledger.dbとhomecare.dbを認証済みmanifestの順に連結したgroup payloadです。generationは同じ日付のローカル日次backupを組にしたことを示す運用上の情報で、2つのDBをまたぐ単一のSQLite取引ではありません。",
     "verify・drill・restoreでは、各memberのSHA-256とサイズに加え、ledgerの既存inventory、homecareのintegrity_check・foreign_key_check・適用済みmigrationの連番とhash・固定対象テーブル件数を照合します。",
     "復元ではrestore.jsonと同意待ちマーカーをDB配置より先に残す従来の境界を保ち、v2ではhomecare.dbとmember証拠のbundle_members.jsonも新規ディレクトリに配置します。restore.json自体の既存形式は変えません。",
     "homecare利用の証拠があるのに同じ日付のpairがない場合や、明示したhomecare backupの日付がledgerと違う場合はbackup_homecare_pair_requiredまたはbackup_homecare_generation_mismatchで失敗します。定期実行のstate/dataディレクトリにlive homecare.dbがある場合も利用の証拠として扱い、日付名を持たない固定snapshotではledgerだけのbackupを作りません。",
-    "暗号化外部backupには認証情報、config、添付ファイル本体、data/homecare_files/を含めません。クラウド送信や自動削除も行いません。"
+    "暗号化外部backupには認証情報、config、data/homecare_files/を含めません。添付本体はformat v3で検証できるものだけを含め、クラウド送信はpolicyで明示した場合だけ行います。"
   ],
   "refs": [
     "#454",
