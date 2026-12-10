@@ -359,6 +359,36 @@ def test_abort_save_failure_still_restarts_quiesced_agents_once(updater, monkeyp
     assert after['stages'] == stages
 
 
+def test_abort_terminal_save_failure_does_not_restart_quiesced_agents_twice(updater, monkeypatch):
+    """A failure after the restart must not let the outer exception path run bail again."""
+    state = updater.journal_store.default_state()
+    state['applying'] = {'tag': 'v-synthetic', 'sha': 'b' * 40, 'prev_sha': 'a' * 40}
+    state['stages'] = [{'stage': 'quiesce', 'at': time.time()}]
+    updater.journal_store.save_state(updater.STATE_PATH, state)
+
+    real_save = update_apply.journal_store.save_state
+    saves = []
+
+    def fail_terminal_save(*args):
+        saves.append(1)
+        if len(saves) == 2:
+            raise OSError('synthetic terminal journal write failure')
+        return real_save(*args)
+
+    monkeypatch.setattr(update_apply.journal_store, 'save_state', fail_terminal_save)
+    restarts = []
+    monkeypatch.setattr(update_apply, 'restart_agents', lambda: restarts.append(1) or [])
+    run = update_apply._ApplyRun('v-synthetic', 'b' * 40, None, 'a' * 40, False, [],
+                                 candidate_sha=None, confirm_human=True, reason='synthetic')
+    run.state = state
+    run.quiesced = True
+    with pytest.raises(OSError, match='synthetic terminal journal write failure'):
+        run.bail('synthetic abort')
+    with pytest.raises(OSError, match='synthetic terminal journal write failure'):
+        run.bail('unexpected:OSError')
+    assert restarts == [1]
+
+
 def test_rollback_restarts_agents_on_unexpected_error(
         updater, tmp_path, monkeypatch):
     """_rollback_tree raising ANY exception (not just UpdateError) must
