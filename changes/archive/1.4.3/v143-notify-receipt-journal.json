@@ -8,7 +8,8 @@
     "Slack の編集対象を検証できなかった結果には固定語彙の preflight_reason がジャーナルの結果行に残り、復旧チェック（card_part_check）が読めます。語彙外の値は無効として null になります。",
     "パート受領が初回の状態遷移でカードの全パートが終着したとき、その場で後続のカード描画を発行します（従来は次の sweep 待ち）。冪等な再受領では描画しません。復元 reconcile 経路は従来どおり描画しません。",
     "ジャーナルの状態（clean/incomplete/unreadable/read_limited/absent）を共有ヘルパーで読み、health の notify 節に journal_state として出します。incomplete・unreadable では状態理由に notification_journal_incomplete が加わります。read_limited はその tick の観測が予算内に終わらなかった読み切れであり、notification_journal_unavailable として理由に載せます。単発の混雑では鳴らないよう警報は3回連続に限ります。送信停止ゲートの動作は変わりません。",
-    "更新前バックアップの合計が閾値（512MiB）を超えると固定警告コード preupdate_backups_large が出ます。削除や通知文の追加はありません。"
+    "更新前バックアップの合計が閾値（512MiB）を超えると固定警告コード preupdate_backups_large が出ます。削除や通知文の追加はありません。",
+    "Slack の外部共有で保留になった送信は、再試行で届いたあとは毎回の読み直しが止まります。送信の判断は変わりません。gateway の再起動で反映されます。"
   ],
   "refs": [
     "adapters/common/journal.py",
