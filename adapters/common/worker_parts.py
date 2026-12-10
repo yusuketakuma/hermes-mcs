@@ -270,8 +270,11 @@ class PartsMixin:
 
         def journaled(part):
             rows = result_rows(part)
-            if not thread_failed and any(r.get("phase") == "result" and self._part_result_deferred(r)
-                                         for r in rows):
+            # Only the latest result row defers finality: once a retried hold
+            # is delivered, its stale deferred row must not rescan the group
+            # every tick forever.
+            latest = _latest_result(rows)
+            if not thread_failed and latest is not None and self._part_result_deferred(latest):
                 return False
             return bool({r.get("phase") for r in rows} & final)
 
