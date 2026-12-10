@@ -230,7 +230,8 @@ function coopEventList(caseId, holder) {
 function coopCaseEditor(patientId, row, reload) {
   const wrap = el("div");
   const tools = el("div", null, "hc-inline");
-  tools.append(coopTemplateButton("返信文を写す", {kind: "availability", patient: patientId, case: row.case_id}),
+  tools.append(coopTemplateButton("依頼文を写す", {kind: "request", patient: patientId, case: row.case_id}),
+               coopTemplateButton("返信文を写す", {kind: "availability", patient: patientId, case: row.case_id}),
                coopTemplateButton("報告文を写す", {kind: "report", patient: patientId, case: row.case_id}));
   const events = el("div"); coopEventList(row.case_id, events);
   wrap.append(tools, events, coopCaseForm(patientId, row, reload));
