@@ -87,10 +87,11 @@ class Screen:
     def line(self, x1, y1, x2, y2, color="#e3e7e4"):
         self.parts.append(f'<path d="M{x1} {y1} L{x2} {y2}" stroke="{color}" fill="none"/>')
 
-    def text(self, x, y, value, size=19, color=INK, bold=False, end=False):
+    def text(self, x, y, value, size=19, color=INK, bold=False, end=False, middle=False):
+        anchor = "middle" if middle else "end" if end else None
         self.parts.append(f'<text x="{x}" y="{y}" font-size="{size}" fill="{color}"'
                           + (' font-weight="bold"' if bold else "")
-                          + (' text-anchor="end"' if end else "")
+                          + (f' text-anchor="{anchor}"' if anchor else "")
                           + f'>{escape(value)}</text>')
 
     def paragraph(self, x, y, value, width=770, size=19, color=INK, bold=False):
@@ -465,18 +466,18 @@ def _panel_lines(s, x, y, width, title, rows, fill="#fff", stroke="#dce2dd", ste
 
 
 def morning_brief():
-    s = Screen(10, "朝の1通で、要対応と新着を一緒に確認。", "日次サマリーと定期まとめを朝ブリーフへ集約。静かな朝は送りません。", 900)
-    s.text(192, 225, "これまで", 17, MUTED, True)
-    _panel_lines(s, 192, 255, 250, "日次サマリー", [("📊", "件数中心", "新着や未確認の数")], "#fff")
-    _panel_lines(s, 192, 385, 250, "定期まとめ", [("🗒", "臨床区分", "処方変更・服薬状況などのまとめ")], "#fff")
-    s.parts.append('<polygon points="455,405 482,420 455,435" fill="#66716f"/>')
-    s.text(588, 225, "v1.4.3の朝ブリーフ", 17, GREEN, True)
+    s = Screen(10, "朝の1通で、要対応と新着を一緒に確認。", "日次サマリーと定期まとめを朝ブリーフへ集約。静かな朝は送りません。", 800)
+    s.text(192, 235, "これまで", 17, MUTED, True)
+    _panel_lines(s, 192, 265, 250, "日次サマリー", [("📊", "件数中心", "新着や未確認の数")], "#fff")
+    _panel_lines(s, 192, 395, 250, "定期まとめ", [("🗒", "臨床区分", "服薬状況・薬局などのまとめ")], "#fff")
+    s.parts.append('<polygon points="455,415 482,430 455,445" fill="#66716f"/>')
+    s.text(588, 235, "v1.4.3の朝ブリーフ", 17, GREEN, True)
     rows = [("⚠", "要対応 3件", "期限切れ1・本日期限1・自分宛1"),
             ("📅", "山田 花子 10:00訪問", "本日期限タスク・直近新着"),
             ("⚠", "サンプル 太郎 要対応", "期限切れタスク・自分宛返信記録なし"),
             ("🗒", "新着 5件", "📋 服薬状況2　💊 薬局2　その他1"),
             ("・", "静かな朝", "要対応も新着もない朝は送信しません")]
-    _panel_lines(s, 500, 255, 510, "🗒 MCS 朝のまとめ　12/10（木）08:00", rows, "#f8fcfb", "#9fd7c7", 50)
+    _panel_lines(s, 500, 265, 510, "🗒 MCS 朝のまとめ　12/10（木）08:00", rows, "#f8fcfb", "#9fd7c7", 54)
     s.text(192, 620, "朝に見る場所を1つに絞り、確認が必要な日だけ通知します。", 18, INK, True)
     s.paragraph(192, 656, "件数だけを保存し、患者名や本文は通知を描く時点で既存の表示権限に従います。", 760, 16, MUTED)
     return s.finish()
@@ -497,7 +498,7 @@ def periodic_summary():
 
 
 def patient_context_detail():
-    s = Screen(12, "患者の背景と進捗を、原資料へ戻りながら確認。", "本人向け表示で、取得範囲と変更の根拠を追えます。", 850)
+    s = Screen(12, "患者の背景と進捗を、原資料へ戻りながら確認。", "本人向け表示で、取得範囲と変更の根拠を追えます。", 760)
     _panel_lines(s, 192, 225, 420, "患者の記録まとめ", [
         ("👤", "背景", "病名・ADL・生活環境"),
         ("📈", "前回からの変化", "新しい記録と変更箇所"),
@@ -508,9 +509,12 @@ def patient_context_detail():
         ("🧾", "既存の要約", "🧾から詳細へ進む")])
     labels = ("患者さんの全体像", "前回から変わったこと", "訪問前の確認ノート", "連絡・返答の確認", "記録の食い違い")
     for i, label in enumerate(labels):
-        s.rect(192 + i * 158, 485, 142, 42, "#fff", 8, "#9fd7c7" if i == 0 else "#dce2dd")
-        s.text(263 + i * 158, 512, label, 11, GREEN if i == 0 else INK, end=True)
-    s.paragraph(192, 580, "表示は本人向けです。進捗は処理の完了ではなく、未取得・未確認は行を残します。", 780, 16, MUTED)
+        row, col = divmod(i, 3)
+        x = 192 + col * 250
+        y = 470 + row * 58
+        s.rect(x, y, 230, 42, "#fff", 8, "#9fd7c7" if i == 0 else "#dce2dd")
+        s.text(x + 115, y + 27, label, 15, GREEN if i == 0 else INK, middle=True)
+    s.paragraph(192, 615, "表示は本人向けです。進捗は処理の完了ではなく、未取得・未確認は行を残します。", 780, 16, MUTED)
     return s.finish()
 
 
