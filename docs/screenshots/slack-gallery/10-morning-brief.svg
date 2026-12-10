@@ -29,16 +29,18 @@
 <text x="238" y="456" font-size="15" fill="#66716f">看護・薬局などのまとめ</text>
 <polygon points="455,370 482,385 455,400" fill="#66716f"/>
 <text x="588" y="205" font-size="17" fill="#087f5b" font-weight="bold">v1.4.3の朝ブリーフ</text>
-<rect x="500" y="235" width="510" height="222" rx="12" fill="#f8fcfb" stroke="#9fd7c7"/>
+<rect x="500" y="235" width="510" height="264" rx="12" fill="#f8fcfb" stroke="#9fd7c7"/>
 <text x="518" y="269" font-size="19" fill="#202124" font-weight="bold">🗒 MCS 朝のまとめ　12/10（木）08:00</text>
 <text x="518" y="303" font-size="17" fill="#202124" font-weight="bold">⚠ 要対応 3件</text>
 <text x="546" y="326" font-size="15" fill="#66716f">期限切れ1・本日期限1・自分宛1</text>
-<text x="518" y="345" font-size="17" fill="#202124" font-weight="bold">📅 本日訪問 2件</text>
-<text x="546" y="368" font-size="15" fill="#66716f">10:00 訪問看護 / 14:00 薬局</text>
-<text x="518" y="387" font-size="17" fill="#202124" font-weight="bold">🗒 新着 5件</text>
-<text x="546" y="410" font-size="15" fill="#66716f">看護2　薬局2　その他1</text>
-<text x="518" y="429" font-size="17" fill="#202124" font-weight="bold">・ 静かな朝</text>
-<text x="546" y="452" font-size="15" fill="#66716f">要対応も新着もない朝は送信しません</text>
+<text x="518" y="345" font-size="17" fill="#202124" font-weight="bold">📅 山田 花子 10:00訪問</text>
+<text x="546" y="368" font-size="15" fill="#66716f">本日期限タスク・直近新着</text>
+<text x="518" y="387" font-size="17" fill="#202124" font-weight="bold">⚠ サンプル 太郎 要対応</text>
+<text x="546" y="410" font-size="15" fill="#66716f">期限切れタスク・自分宛返信記録なし</text>
+<text x="518" y="429" font-size="17" fill="#202124" font-weight="bold">🗒 新着 5件</text>
+<text x="546" y="452" font-size="15" fill="#66716f">📋 服薬状況2　💊 薬局2　その他1</text>
+<text x="518" y="471" font-size="17" fill="#202124" font-weight="bold">・ 静かな朝</text>
+<text x="546" y="494" font-size="15" fill="#66716f">要対応も新着もない朝は送信しません</text>
 <text x="192" y="590" font-size="18" fill="#202124" font-weight="bold">朝に見る場所を1つに絞り、確認が必要な日だけ通知します。</text>
 <text x="192" y="628" font-size="16" fill="#66716f">件数だけを保存し、患者名や本文は通知を描く時点で既存の表示権限に従います。</text>
 </svg>

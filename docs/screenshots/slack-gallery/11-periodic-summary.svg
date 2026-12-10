@@ -20,12 +20,12 @@
 <text x="28" y="880" font-size="15" fill="#087f5b">実データ不使用 / 画像内の操作はできません</text>
 <rect x="192" y="225" width="620" height="222" rx="12" fill="#fff" stroke="#dce2dd"/>
 <text x="210" y="259" font-size="19" fill="#202124" font-weight="bold">🗒 MCS まとめ配信　12/10（木）12:15</text>
-<text x="210" y="293" font-size="17" fill="#202124" font-weight="bold">🧑‍⚕️ 看護 2</text>
-<text x="238" y="316" font-size="15" fill="#66716f">残薬確認の依頼 / 訪問記録の共有</text>
-<text x="210" y="335" font-size="17" fill="#202124" font-weight="bold">💊 薬局 2</text>
+<text x="210" y="293" font-size="17" fill="#202124" font-weight="bold">🔄 処方変更 1</text>
+<text x="238" y="316" font-size="15" fill="#66716f">残薬確認の依頼</text>
+<text x="210" y="335" font-size="17" fill="#202124" font-weight="bold">📋 服薬状況 2</text>
 <text x="238" y="358" font-size="15" fill="#66716f">服薬カレンダー確認 / 残薬の連絡</text>
-<text x="210" y="377" font-size="17" fill="#202124" font-weight="bold">🏥 受診・入院 1</text>
-<text x="238" y="400" font-size="15" fill="#66716f">受診予定の共有</text>
+<text x="210" y="377" font-size="17" fill="#202124" font-weight="bold">🏥 入院 1</text>
+<text x="238" y="400" font-size="15" fill="#66716f">入院予定の共有</text>
 <text x="210" y="419" font-size="17" fill="#202124" font-weight="bold">・ 添付のみ 1件</text>
 <text x="238" y="442" font-size="15" fill="#66716f">中身は未読。ないとは断定しません</text>
 <rect x="192" y="525" width="230" height="52" rx="8" fill="#f3f6f4" stroke="#dce2dd"/>

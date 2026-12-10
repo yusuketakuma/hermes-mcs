@@ -24,12 +24,12 @@
 <rect x="66" y="286" width="422" height="307.9999999999999" rx="9" fill="#fff" stroke="#d5e1e5"/>
 <text x="82" y="316" font-size="19" fill="#202124" font-weight="bold">🗒 MCS 朝のまとめ　12/10（木）08:00</text>
 <text x="82" y="346.4" font-size="14" fill="#66716f">要対応 5件　｜　新着 5件</text>
-<text x="82" y="368.79999999999995" font-size="14" fill="#66716f">🧑‍⚕️ 看護 2　💊 薬局 2</text>
+<text x="82" y="368.79999999999995" font-size="14" fill="#66716f">📋 服薬状況 2　💊 薬局 2</text>
 <text x="82" y="391.19999999999993" font-size="15" fill="#202124" font-weight="bold">📅 山田 花子 10:00訪問</text>
 <text x="82" y="415.19999999999993" font-size="15" fill="#202124">本日期限タスク・直近新着</text>
 <text x="82" y="439.19999999999993" font-size="15" fill="#202124" font-weight="bold">⚠ サンプル 太郎 要対応</text>
 <text x="82" y="463.19999999999993" font-size="15" fill="#202124">期限切れタスク・自分宛返信記録なし</text>
-<text x="82" y="487.19999999999993" font-size="15" fill="#202124" font-weight="bold">🧑‍⚕️ 山田 花子 07:52</text>
+<text x="82" y="487.19999999999993" font-size="15" fill="#202124" font-weight="bold">📋 山田 花子 07:52</text>
 <text x="82" y="511.19999999999993" font-size="15" fill="#202124">残薬確認の依頼</text>
 <text x="82" y="535.1999999999999" font-size="15" fill="#202124" font-weight="bold">💊 テスト さくら 07:41</text>
 <text x="82" y="559.1999999999999" font-size="15" fill="#202124">服薬カレンダー確認</text>
@@ -43,7 +43,7 @@
 <text x="640" y="360" font-size="15" fill="#66716f">訪問・期限切れ・緊急・自分宛</text>
 <rect x="588" y="422" width="444" height="112" rx="9" fill="#fff" stroke="#d5e1e5"/>
 <text x="606" y="458" font-size="18" fill="#202124" font-weight="bold">🗒 新着は区分ごと</text>
-<text x="640" y="490" font-size="15" fill="#66716f">看護・薬局・受診など</text>
+<text x="640" y="490" font-size="15" fill="#66716f">服薬状況・薬局・入院など</text>
 <rect x="588" y="552" width="444" height="112" rx="9" fill="#fff" stroke="#d5e1e5"/>
 <text x="606" y="588" font-size="18" fill="#202124" font-weight="bold">※ 読めないものは残す</text>
 <text x="640" y="620" font-size="15" fill="#66716f">添付のみ・本文未取得を件数で表示</text>
