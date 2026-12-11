@@ -1,0 +1,12 @@
+{
+  "category": "added",
+  "title": "届いた処方から、次の訪問・配達の予定の候補を規則で出す",
+  "summary": "処方が届いた時点で、服用が始まる日までに担当の薬剤師の空きがある日を候補として出す読取りを用意しました。決まった規則だけで作り、推論は使いません。採用は人が確かめてから行います。患者が入院などで不在のときはその旨が出ます。",
+  "upgrade": "操作は必要ありません。候補からそのまま予定を作る操作と画面はこの続きの作業です。",
+  "details": [],
+  "refs": [
+    "#690",
+    "mcs/homecare/pharmacy/pharmacy_visit_candidates.py",
+    "tests/homecare/test_pharmacy_visit_candidates.py"
+  ]
+}
