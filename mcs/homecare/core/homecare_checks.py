@@ -103,7 +103,6 @@ def run(db, registry, start, end):
             key = f"event:{row['visit_id']}"
             _finding("staff_event_overlap", key, [row],
                      {"visit_id": row["visit_id"], "events": [c["event_id"] for c in conflicts]}, dismissed, findings)
-        import homecare_preferences
         for warning in availability.warnings_for_visit(db, row) + preferences_warnings(db, row):
             key = f"availability:{row['visit_id']}:{warning['code']}"
             _finding(f"availability_{warning['code']}", key, [row],

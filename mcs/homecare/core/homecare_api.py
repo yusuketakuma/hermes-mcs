@@ -77,6 +77,14 @@ def _read(db, route, params, *, registry, mcs_patients, identity_candidates, fol
             raise ValueError("bad_request")
         return {"schedule": homecare_recipient_schedules.rows(db, registry, recipient_type,
                                                               _id(params.get("recipient_id")), month)}
+    if route == "patient-preferences":
+        import homecare_preferences
+        return {"preferences": homecare_preferences.of_patient(db, _id(params.get("patient")))}
+    if route == "urgent-staffing":
+        import datetime
+        import homecare_urgent
+        return homecare_urgent.staffing(db, registry, params.get("day") or datetime.date.today().isoformat(),
+                                        minutes=int(params.get("minutes") or 60))
     if route == "organizations":
         import homecare_organizations
         return {"items": homecare_organizations.list_all(db)}
@@ -346,6 +354,12 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
     if not isinstance(body, dict):
         raise ValueError("bad_request")
     actor = body.get("actor")
+    if op == "patient-preferences.update":
+        import homecare_preferences
+        with transaction(db):
+            homecare_preferences.set_tx(db, _id(body.get("patient")), body.get("values"),
+                                        expected_version=body.get("expected_version"), actor=actor)
+        return {"done": True}
     if op == "organization.create":
         import homecare_organizations
         return {"record": homecare_organizations.create(db, body.get("values"), actor=actor)}
