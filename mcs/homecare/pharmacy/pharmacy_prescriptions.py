@@ -139,12 +139,21 @@ def create_tx(db, values, *, actor):
     if not isinstance(values, dict):
         raise InvalidFields(["values"])
     require_actor(db, actor)
-    row, lines = _clean(db, values)
+    copied_from = values.get("copied_from")
+    row, lines = _clean(db, {key: value for key, value in values.items() if key != "copied_from"})
+    if copied_from is not None:
+        if type(copied_from) is not int:
+            raise InvalidFields(["copied_from"])
+        origin = prescription(db, copied_from)
+        if origin["patient_id"] != row["patient_id"]:
+            # Across patients only a wrong-patient void's re-entry, never a quiet move.
+            if origin["voided_at"] is None or origin["void_kind"] != "wrong_patient":
+                raise ValueError("copy_not_allowed")
     now = time.time()
     source_id = sources.link_or_create_tx(db, row["institution"], row["department"])
     prescription_id = db.execute(
-        f"INSERT INTO pharmacy_prescriptions({','.join(row)},source_id,created_at,updated_at) VALUES"
-        f"({','.join('?' * len(row))},?,?,?)", (*row.values(), source_id, now, now)).lastrowid
+        f"INSERT INTO pharmacy_prescriptions({','.join(row)},source_id,copied_from,created_at,updated_at) VALUES"
+        f"({','.join('?' * len(row))},?,?,?,?)", (*row.values(), source_id, copied_from, now, now)).lastrowid
     _write_lines(db, prescription_id, lines)
     created = prescription(db, prescription_id)
     audit(db, actor, "pharmacy.prescription.create", prescription_id, None, created)
@@ -161,7 +170,7 @@ def update_tx(db, prescription_id, values, *, expected_version, actor):
     if not db.in_transaction:
         raise RuntimeError("prescription write outside transaction")
     # A prescription stays with the patient it was recorded for.
-    if not isinstance(values, dict) or type(expected_version) is not int or "patient_id" in values:
+    if not isinstance(values, dict) or type(expected_version) is not int or "patient_id" in values or "copied_from" in values:
         raise InvalidFields(["values"])
     require_actor(db, actor)
     before = prescription(db, prescription_id)

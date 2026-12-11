@@ -120,6 +120,17 @@ def _csv(rows, columns, fieldset, encoding):
         raise ValueError("output_unencodable") from exc
 
 
+def record_output(db, actor, report, scope, fmt, fieldset, row_count):
+    """One append-only output event inside a caller's transaction; modules use this for their own outputs."""
+    if not db.in_transaction:
+        raise RuntimeError("output record outside transaction")
+    records.require_actor(db, actor)
+    db.execute("INSERT INTO output_events(at,actor_staff_id,report,scope_json,format,fieldset,row_count) "
+               "VALUES(?,?,?,?,?,?,?)",
+               (time.time(), actor, report, json.dumps(scope, ensure_ascii=False, separators=(",", ":")),
+                fmt, fieldset, row_count))
+
+
 def output(db, registry, body, *, actor):
     """One registered report after writing its output record: CSV bytes, or the rows the screen prints."""
     report, fmt, fieldset, scope, encoding = _clean(body)

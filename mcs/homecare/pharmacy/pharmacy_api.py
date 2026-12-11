@@ -5,6 +5,7 @@ from homecare_records import page, record_id as _id
 import pharmacy_prescriptions as prescriptions
 import pharmacy_sources as sources
 import pharmacy_usage as usage_rules
+import pharmacy_copy as copying
 
 
 def _maybe_int(value):
@@ -59,6 +60,10 @@ def write(db, op, body, *, actor, registry=None):
         return {"record": prescriptions.void(db, _id(body.get("id")), body.get("kind"), body.get("note", ""),
                                              superseded_by=None if target in (None, "") else _id(target),
                                              expected_version=body.get("expected_version"), actor=actor)}
+    if op == "prescription.copy-text":
+        position = body.get("position")
+        return {"record": copying.copy_text(db, _id(body.get("id")), body.get("format"),
+                                            position=None if position in (None, "") else _id(position), actor=actor)}
     if op == "prescription.confirm-periods":
         return {"record": prescriptions.confirm_periods(db, _id(body.get("id")), actor=actor, registry=registry)}
     if op == "source.merge":

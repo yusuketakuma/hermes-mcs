@@ -135,8 +135,12 @@ function rxLines(form) {
     return line;
   });
 }
-function rxForm(patientId, record, onSaved) {
+function rxForm(patientId, record, onSaved, copiedFrom = null) {
   const form = el("form", null, "hc-form"), message = el("p", null, "state-note"), lines = el("div");
+  if (copiedFrom) {
+    const notice = el("p", "処方の内容を写した下書きです。交付日は空いています。保存を押すまで台帳には何も書かれません。", "state-note");
+    form.append(notice);
+  }
   // The prescription input carries the patient's allergy causes where the entry happens.
   const notice = el("p", null, "hc-caution"); notice.hidden = true; form.append(notice);
   api("hc/patient", {patient: patientId}).then(data => {
@@ -165,7 +169,7 @@ function rxForm(patientId, record, onSaved) {
   }
   for (const line of record?.lines || [{}]) lines.append(rxLineRow(line));
   const more = el("button", "薬剤を追加", "text-button"); more.type = "button"; more.onclick = () => lines.append(rxLineRow());
-  const save = el("button", record ? "保存" : "登録", "button button-primary");
+  const save = el("button", record && !copiedFrom ? "保存" : "登録", "button button-primary");
   // One dosing start date for the sheet, copied into empty line rows; each line can differ afterwards.
   const masterWrap = el("div", null, "hc-field"), master = el("input");
   master.type = "date"; master.setAttribute("aria-label", "服用開始日（まとめて）");
@@ -178,7 +182,7 @@ function rxForm(patientId, record, onSaved) {
   });
   form.append(el("h4", "薬剤"), masterWrap, lines, more, save, message);
   // The pharmacist confirms the dosing periods; editing dates or days afterwards drops the confirmation.
-  if (record) {
+  if (record && !copiedFrom) {
     const state = el("div", null, "hc-inline");
     const label = el("span", record.period_confirmed_at ? "服用期間は確定済みです" : "服用期間は確定待ちです",
                      record.period_confirmed_at ? "hc-quiet" : "hc-caution");
@@ -196,7 +200,7 @@ function rxForm(patientId, record, onSaved) {
     }
     form.append(state);
   }
-  let current = record;
+  let current = record && !copiedFrom ? record : null;
   form.onsubmit = async event => {
     event.preventDefault(); save.disabled = true; message.textContent = "";
     for (const node of form.querySelectorAll(".invalid")) node.classList.remove("invalid");
@@ -206,7 +210,7 @@ function rxForm(patientId, record, onSaved) {
     let data;
     try {
       data = current ? await hcPost("pharmacy/prescription.update", {id: current.prescription_id, values, expected_version: current.version})
-                     : await hcPost("pharmacy/prescription.create", {values: {...values, patient_id: patientId}});
+                     : await hcPost("pharmacy/prescription.create", {values: {...values, patient_id: patientId, ...(copiedFrom ? {copied_from: copiedFrom} : {})}});
     } catch (error) {
       saveFailed(error, save, message, !current);
       for (const name of error.fields || []) {
@@ -292,6 +296,57 @@ function rxRestore(rx, refresh) {
   box.append(note, go);
   return box;
 }
+async function rxCopy(rx, format, position) {
+  // The server writes the output record first; without the record no text comes back.
+  const data = await hcPost("pharmacy/prescription.copy-text", {id: rx.prescription_id, format, position});
+  const text = data.record.text;
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return text;  // browsers that refuse the clipboard get a selectable box instead
+  }
+}
+function rxCopyButtons(rx, refresh) {
+  const box = el("div", null, "hc-inline");
+  const copy = async (format, position, button) => {
+    button.disabled = true;
+    try {
+      const copied = await rxCopy(rx, format, position);
+      if (copied === true) { button.textContent = "写しました"; setTimeout(() => { button.textContent = button.dataset.label; button.disabled = false; }, 1500); }
+      else {
+        const area = el("textarea", null, "hc-copybox"); area.value = copied; area.rows = 6; area.readOnly = true;
+        box.append(el("p", "クリップボードに入れられませんでした。枠の文字を選んで写してください。", "state-note"), area);
+        area.focus(); area.select();
+        button.disabled = false;
+      }
+    } catch (error) { fail(error); button.disabled = false; }
+  };
+  for (const [format, label] of [["full", "全体を写す"], ["diff", "前回との違いを写す"]]) {
+    const button = el("button", label, "text-button"); button.type = "button"; button.dataset.label = label;
+    button.onclick = () => copy(format, null, button);
+    box.append(button);
+  }
+  (rx.lines || []).forEach((line, index) => {
+    const button = el("button", `「${line.drug_name}」だけ写す`, "text-button"); button.type = "button"; button.dataset.label = `「${line.drug_name}」だけ写す`;
+    button.onclick = () => copy("line", index + 1, button);
+    box.append(button);
+  });
+  return box;
+}
+function rxDraftFrom(rx, patientId, refresh) {
+  // Any row of the history opens as a draft with an empty issue date; nothing is saved until the person saves it.
+  const box = el("div", null, "hc-inline");
+  const go = el("button", "この処方から作る", "text-button"); go.type = "button";
+  go.onclick = () => {
+    const area = el("div");
+    const draft = {...rx, issued_on: "", prescription_id: undefined, version: undefined, voided_at: null, copied_from: rx.prescription_id};
+    area.append(rxForm(patientId, {...draft, lines: rx.lines.map(line => ({...line}))}, refresh, rx.prescription_id));
+    box.replaceChildren(area);
+  };
+  box.append(go);
+  return box;
+}
 hc.modules.pharmacy = {
   // The register section: prescriptions as rows that open to their edit form, newest first.
   patient(patientId, current) {
@@ -306,13 +361,32 @@ hc.modules.pharmacy = {
           cells[0] = `${dayLabel(rx.issued_on)}（取消し：${RX_VOID_KINDS[rx.void_kind] || rx.void_kind}）`;
           return expandRow(cells, () => {
             const box = el("div");
-            box.append(el("p", `取消し：${RX_VOID_KINDS[rx.void_kind] || rx.void_kind}${rx.void_note ? ` — ${rx.void_note}` : ""}`, "hc-caution"), rxSummary(rx), rxRestore(rx, reload));
+            box.append(el("p", `取消し：${RX_VOID_KINDS[rx.void_kind] || rx.void_kind}${rx.void_note ? ` — ${rx.void_note}` : ""}`, "hc-caution"), rxSummary(rx), rxCopyButtons(rx, reload), rxRestore(rx, reload));
+            if (rx.void_kind === "wrong_patient") {
+              // Re-entry to the right patient: both names are confirmed side by side before the draft opens.
+              const row = el("div", null, "hc-inline"), picker = el("select");
+              picker.append(el("option", "正しい患者を選ぶ", null, {value: ""}));
+              for (const entry of hc.patients || []) if (entry.patient_id !== patientId)
+                picker.append(el("option", entry.name, null, {value: entry.patient_id}));
+              const open = el("button", "この患者へ下書きを作る", "text-button"); open.type = "button";
+              open.onclick = () => {
+                const target = (hc.patients || []).find(entry => entry.patient_id === Number(picker.value));
+                if (!target) return;
+                const source = (hc.patients || []).find(entry => entry.patient_id === patientId);
+                if (!confirm(`元の患者: ${source?.name || patientId}（ID ${patientId}）\n写す先の患者: ${target.name}（ID ${target.patient_id}）\nこの2人で合っていますか？`)) return;
+                box.append(rxForm(target.patient_id, {...rx, issued_on: ""}, reload, rx.prescription_id));
+                open.disabled = true;
+              };
+              row.append(picker, open);
+              box.append(el("h4", "患者の取り違え: 正しい患者へ写し直す"), row);
+            }
             return box;
           }, 4);
         }
         return expandRow(cells, () => {
           const box = el("div");
-          box.append(rxForm(patientId, rx, reload), el("h4", "この処方を取り消す"), rxVoidForm(rx, reload));
+          box.append(rxForm(patientId, rx, reload), el("h4", "写す・下書きに使う"), rxCopyButtons(rx, reload), rxDraftFrom(rx, patientId, reload),
+                     el("h4", "この処方を取り消す"), rxVoidForm(rx, reload));
           return box;
         }, 4);
       };
