@@ -108,6 +108,12 @@ def changed_after_handover(db, registry, month):
                 (recipient_id, end, end)).fetchone()
             if in_absence:
                 continue
+        if recipient_type == "organization":
+            active_link = db.execute(
+                "SELECT 1 FROM patient_organizations WHERE organization_id=? AND ended_on IS NULL LIMIT 1",
+                (recipient_id,)).fetchone()
+            if not active_link:
+                continue
         rows = recipient_schedules.rows(db, registry, recipient_type, recipient_id, month)
         current = recipient_schedules._hash(rows)
         if current == handover["hash"]:

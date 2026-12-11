@@ -73,7 +73,7 @@ def _read(db, route, params, *, registry, mcs_patients, identity_candidates, fol
         import homecare_recipient_schedules
         recipient_type = params.get("recipient_type") or ""
         month = params.get("month") or ""
-        if recipient_type not in ("patient", "facility") or len(month) != 7:
+        if recipient_type not in ("patient", "facility", "organization") or len(month) != 7:
             raise ValueError("bad_request")
         return {"schedule": homecare_recipient_schedules.rows(db, registry, recipient_type,
                                                               _id(params.get("recipient_id")), month)}
@@ -384,7 +384,7 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
         import homecare_recipient_schedules
         recipient_type = body.get("recipient_type") or ""
         month = body.get("month") or ""
-        if recipient_type not in ("patient", "facility") or len(month) != 7:
+        if recipient_type not in ("patient", "facility", "organization") or len(month) != 7:
             raise ValueError("bad_request")
         return {"issued": homecare_recipient_schedules.issue(
             db, registry, recipient_type, _id(body.get("recipient_id")), month, actor=actor)}

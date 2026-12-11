@@ -70,3 +70,24 @@ def test_facility_schedule_excludes_other_residents(world):
                                           "visit_date": day, "start_time": "11:00", "status": "planned"}, actor=actor)
     rows = recipient_schedules.rows(db, REGISTRY, "facility", fid, month)
     assert len(rows) == 1 and rows[0]["resident"] == "合成 患者"
+
+
+def test_organization_schedule_excludes_ended(world):
+    db, actor, pid = world
+    month = _month()
+    day = datetime.date.today().isoformat()
+    import homecare_organizations as organizations
+    import homecare_store
+    org = organizations.create(db, {"name": "合成 医院", "kind": "medical"}, actor=actor)
+    with homecare_store.transaction(db):
+        organizations.link_tx(db, {"patient_id": pid, "organization_id": org["organization_id"],
+                                   "relation": "physician", "started_on": "2020-01-01"}, actor=actor)
+    homecare_visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                          "visit_date": day, "start_time": "10:00", "status": "planned"}, actor=actor)
+    rows = recipient_schedules.rows(db, REGISTRY, "organization", org["organization_id"], month)
+    assert len(rows) == 1
+    # 関係が終わると載らない
+    link = db.execute("SELECT link_id,version FROM patient_organizations WHERE patient_id=?", (pid,)).fetchone()
+    with homecare_store.transaction(db):
+        organizations.end_link_tx(db, link["link_id"], "2020-06-01", expected_version=link["version"], actor=actor)
+    assert recipient_schedules.rows(db, REGISTRY, "organization", org["organization_id"], month) == []

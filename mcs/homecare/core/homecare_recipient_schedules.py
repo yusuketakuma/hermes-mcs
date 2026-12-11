@@ -15,6 +15,7 @@ FIELDS = {
     "patient": ("date", "time_band", "kind", "staff"),
     # 施設向け: 入居者・日・時間帯・種類。訪問の日にその施設に入居している入居者だけ。
     "facility": ("resident", "date", "time_band", "kind"),
+    "organization": ("resident", "date", "time_band", "kind"),
 }
 
 
@@ -77,12 +78,31 @@ def _hash(rows):
     return hashlib.sha256(";;".join(parts).encode()).hexdigest()[:24]
 
 
+def _rows_for_organization(db, registry, organization_id, year_month):
+    """The visits of patients with a current relation to the organization; ended relations are not listed."""
+    start, end = _month_bounds(year_month)
+    rows = []
+    for row in db.execute(
+            "SELECT v.visit_id,v.visit_date,v.start_time,v.kind,v.status,p.name AS patient_name "
+            "FROM visits v JOIN patients p USING(patient_id) "
+            "JOIN patient_organizations l ON l.patient_id=v.patient_id AND l.organization_id=? AND l.ended_on IS NULL "
+            "WHERE v.visit_date>=? AND v.visit_date<=? "
+            "ORDER BY p.name,v.visit_date,v.start_time IS NULL,v.start_time", (organization_id, start, end)):
+        rows.append({"visit_id": row["visit_id"], "resident": row["patient_name"], "date": row["visit_date"],
+                     "time_band": _band(row["start_time"]) if row["status"] != "cancelled" else "取消",
+                     "kind": registry.visit_kinds.get(row["kind"], row["kind"]),
+                     "cancelled": row["status"] == "cancelled", "start_time": row["start_time"] or ""})
+    return rows
+
+
 def rows(db, registry, recipient_type, recipient_id, year_month):
     if recipient_type == "patient":
         return _rows_for_patient(db, registry, recipient_id, year_month)
     if recipient_type == "facility":
         return _rows_for_facility(db, registry, recipient_id, year_month)
-    raise ValueError("bad_request")  # organization は #642 の結びつきのあと
+    if recipient_type == "organization":
+        return _rows_for_organization(db, registry, recipient_id, year_month)
+    raise ValueError("bad_request")
 
 
 def issue(db, registry, recipient_type, recipient_id, year_month, *, actor):
