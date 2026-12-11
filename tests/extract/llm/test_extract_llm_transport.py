@@ -629,8 +629,8 @@ def test_unconfirmed_probe_fails_with_transport_evidence(monkeypatch):
     extract_llm._CALL_NOTES.transport_at = None
     assert extract_llm._llm_call(
         "prompt", deadline=time.monotonic() + 200, need_s=75) is None
-    # one probe send, zero body sends — the GET is the /slots contention
-    # observation that follows a transport failure, not a body request
+    # one probe send, zero body sends — the GET is the probe-defer check's
+    # /slots snapshot before probing, not a body request
     assert down.methods.count("POST") == 1
     assert down.calls == len(down.methods)
     assert extract_llm_provider._FMT_MODE is None
@@ -706,8 +706,8 @@ def test_stale_cached_format_still_defers_on_unconfirmed_probe(monkeypatch):
     extract_llm._CALL_NOTES.transport_at = None
     assert extract_llm._llm_call(
         "prompt", deadline=time.monotonic() + 200, need_s=75) is None
-    # probe send only — zero body sends (the GET is the /slots contention
-    # observation after a transport failure, not a body request)
+    # probe send only — zero body sends (the GET is the probe-defer check's
+    # /slots snapshot before probing, not a body request)
     assert down.methods.count("POST") == 1
     assert extract_llm_provider._FMT_MODE == "object"   # stale, unconfirmed
     assert extract_llm._CALL_NOTES.transport == "transport"

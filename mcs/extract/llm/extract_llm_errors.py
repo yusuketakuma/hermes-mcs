@@ -166,7 +166,7 @@ def _fail_tx(ledger, r, attempts: int, auto_retry: int = 0, *, scoped_cleanup=Fa
     _verify_atomic_witness(ledger.db, r, [witness])
     if result_witness is not None:
         result_witness.append(witness)
-    if attempts + 1 >= 5:
+    if meta["attempts"] >= 5:
         prior = _prior_extract(ledger.db, r)
         if prior and (loads_dict(prior["meta"]).get("extract_version") != EXTRACT_VERSION
                       or not inference.is_current(loads_dict(prior["meta"]), target=_INFERENCE_VERSION)):
@@ -296,8 +296,9 @@ def _fail(ledger, r, attempts: int, *, lease=None, congestion_exempt: bool = Fal
         # body's free congestion retries are spent the failure charges the
         # ceiling like any other, so a permanently slow server walks the
         # row to the same permanent stop as before
-        exempted = (_error_congestion_exemptions(ledger, r["message_id"], r["content_hash"])
-                    if congestion_exempt else 0)
+        # the spent count is read for every failure, congested or not: a
+        # quiet failure in the middle must not restart the free series
+        exempted = _error_congestion_exemptions(ledger, r["message_id"], r["content_hash"])
         exempt_now = congestion_exempt and exempted < CONGESTION_EXEMPT_CAP
         _clear_error_tx(ledger, r["message_id"], r["project_id"])
         if not _source_writable(ledger.db, r):
@@ -306,8 +307,7 @@ def _fail(ledger, r, attempts: int, *, lease=None, congestion_exempt: bool = Fal
         held = _fail_tx(ledger, r, max(attempts, prev), revived, scoped_cleanup=lease is not None,
                         result_witness=witness,
                         congestion_exempt=bool(exempt_now),
-                        congestion_count=(exempted + 1) if exempt_now
-                        else (exempted if congestion_exempt else 0))
+                        congestion_count=(exempted + 1) if exempt_now else exempted)
         if held and lease is not None:
             _delete_checkpoint_keys_tx(ledger.db, r, r.get("_context"), identities.keys())
         if not witness:

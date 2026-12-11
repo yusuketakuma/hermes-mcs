@@ -115,7 +115,7 @@ SLOT_WAIT_IDLE_SAMPLES = 2
 # at congested rates; the wire timeout must at least cover that floor or
 # every busy period kills healthy calls mid-decode. Coefficients are
 # production-measured — the basis lives in the 1.4.3 change record.
-WIRE_GEN_TOK_S = 8.0
+WIRE_GEN_TOK_S = 7.0
 WIRE_PROMPT_TOK_S = 50.0
 WIRE_CHARS_PER_TOKEN = 2.0
 WIRE_TIMEOUT_CAP = 900.0
@@ -1184,7 +1184,7 @@ NEXT_FORMAT = {"schema": "object", "object": "plain"}
 # anything under congestion. Defer unprobed while any slot is decoding —
 # but not forever: past the starvation horizon the probe goes out even
 # into a busy server rather than never learning the format again.
-PROBE_DEFER_STARVATION_S = 3600.0
+PROBE_DEFER_STARVATION_S = 300.0
 _probe_defer_since: dict = {}
 
 
@@ -1277,8 +1277,8 @@ def probe_format_cached(endpoint: str, model: str, schema: dict | None, *,
             now = (clock or time.monotonic)()
             slots = _slots_snapshot(endpoint, deadline, request_fn)
             key = (endpoint, model)
-            if slots is not None and any(isinstance(sl, dict)
-                                         and sl.get("is_processing") is True for sl in slots):
+            if slots is not None and len(slots) > 0 and all(isinstance(sl, dict)
+                                                            and sl.get("is_processing") is True for sl in slots):
                 since = _probe_defer_since.setdefault(key, now)
                 if now - since < PROBE_DEFER_STARVATION_S:
                     # unobserved by choice: the caller defers exactly as it

@@ -76,3 +76,43 @@ def test_exemption_cap_walks_back_to_normal_charging(tmp_path, monkeypatch):
     assert series[cap][0] == 1, series
     assert series[cap + 1][0] == 2, series
     db.close()
+
+
+def test_slots_observation_reaches_the_exemption_end_to_end(tmp_path, monkeypatch):
+    """the whole chain in one run: the body POST dies in transport while
+    /slots shows another slot processing, and the row is retried free of
+    the ceiling — no hand-written notes anywhere. The format verdict is
+    already cached so no probe defers on the busy slots."""
+    import extract_llm_provider
+    from extract_llm_testkit import _request_from_opener
+
+    class Opener:
+        def open(self, req, timeout=None):
+            if req.get_method() == "GET":
+                import io
+                body = json.dumps([{"id": 0, "is_processing": True},
+                                   {"id": 1, "is_processing": True}]).encode()
+                return io.BytesIO(body)
+            raise OSError("reset by peer")
+
+    req = _request_from_opener(Opener())
+    import local_llm
+    # the post-failure slot watch only runs for turn-coordinated calls
+    monkeypatch.setenv(local_llm.TURN_LOCK_ENV, str(tmp_path / "turn.lock"))
+    monkeypatch.setattr(local_llm, "SLOT_WAIT_POLL_S", 0.01)
+    monkeypatch.setattr(local_llm, "SLOT_WAIT_MAX_S", 0.05)
+    monkeypatch.setattr(extract_llm, "_FMT_MODE", "object")
+    monkeypatch.setattr(extract_llm_provider, "_FMT_MODE", "object")
+    monkeypatch.setattr(extract_llm, "_FMT_TS", time.monotonic())
+    monkeypatch.setattr(extract_llm_provider, "_FMT_TS", time.monotonic())
+    monkeypatch.setattr(extract_llm, "_opener_request", req)
+    monkeypatch.setattr(extract_llm_errors, "_opener_request", req)
+    monkeypatch.setattr(extract_llm_provider, "_opener_request", req)
+    monkeypatch.setattr(extract_llm_runner, "_llm_up", lambda **kw: True)
+    db = _ledger(tmp_path)
+    db.save_messages([_message(mid=1, body="通しの混雑本文")])
+    extract_llm.run_pending(db, limit=5, budget_s=200, workers=1)
+    meta = _error_meta(db, 1)
+    assert meta["attempts"] == 0
+    assert meta["congestion_exemptions"] == 1
+    db.close()
