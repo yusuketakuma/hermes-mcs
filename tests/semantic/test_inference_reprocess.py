@@ -462,8 +462,9 @@ def test_legacy_pending_arrival_keeps_real_intent_and_priority_before_full_walk(
         store.db.execute('UPDATE fetch_jobs SET payload=? WHERE job_id=?', (json.dumps(payload), old['job_id']))
     token = runtime.JobToken.from_row(_job(store, 999))
     if path == 'priority':
-        _replay(store, limit=1)
-        assert drain._sched_state(store)['inference_reprocess']['cursor'] == 1
+        report = _replay(store, limit=1)
+        assert report['priority_processed'] == 1
+        assert drain._sched_state(store)['inference_reprocess']['cursor'] == 0
         selected = drain._select_due(store, 'realtime', ('semantic',), False, 1)[0]
         assert selected and selected[0]['message_id'] == 999
         adopted = drain._adopt_pending_arrival(store, selected[0])
@@ -2192,6 +2193,71 @@ def test_reprocess_daily_cap_pauses_without_losing_the_keyset_cursor(store):
     waiting = _replay(store, cfg, limit=10)
     assert waiting['status'] == 'cap_waiting' and waiting['processed'] == 0
     assert waiting['cursor'] == 2 and _job(store, 3) is None
+
+
+def _stale_done_repair(store, mid, pid=1):
+    """A current-schema job whose stale execution finished without publishable artifacts."""
+    _stale_contract(store, mid, pid)
+    row = _job(store, mid, pid)
+    with store.db:
+        store.db.execute("UPDATE fetch_jobs SET state='done' WHERE job_id=?", (row['job_id'],))
+
+
+def test_priority_reprocess_seeds_active_repair_before_bulk_cursor(store):
+    for mid in range(1, 41):
+        _save(store, mid)
+    uncapped = _cfg(loop_mode='off', reprocess_daily_job_limit=0, reprocess_patient_daily_limit=0)
+    assert _replay(store, uncapped, limit=128)['phase'] == 'verify'
+    with store.db:
+        store.db.execute("UPDATE fetch_jobs SET state='done' WHERE kind='semantic'")
+    _stale_done_repair(store, 40)
+    report = _replay(store, uncapped, limit=4)
+    assert report['priority_processed'] == 1 and report['cursor'] == 0
+    row = _job(store, 40)
+    payload = json.loads(row['payload'])
+    assert row['state'] == 'pending' and row['attempts'] == 0
+    assert payload['reprocess_reasons'] == ['stale_execution_generation']
+
+
+def test_priority_reprocess_shares_daily_and_patient_caps(store):
+    _patient(store, 2)
+    for mid in range(1, 7):
+        _save(store, mid, pid=1)
+    for mid in range(7, 13):
+        _save(store, mid, pid=2)
+    assert _replay(store, limit=128)['phase'] == 'verify'
+    with drain._sched_update(store) as sched:
+        sched['inference_reprocess'].update(
+            cap_total=0, cap_patients={}, cap_deferred_ids=[], cap_wait_until=None)
+    for mid, pid in ((5, 1), (6, 1), (11, 2), (12, 2)):
+        _stale_done_repair(store, mid, pid)
+    cfg = _cfg(loop_mode='off', reprocess_daily_job_limit=2, reprocess_patient_daily_limit=1)
+    report = _replay(store, cfg, limit=4)
+    assert report['priority_processed'] == 2 and report['cap_total'] == 2
+    assert max(report['cap_patients'].values()) <= 1
+    pending = {(mid, pid) for mid, pid in ((5, 1), (6, 1), (11, 2), (12, 2))
+               if _job(store, mid, pid)['state'] == 'pending'}
+    assert len(pending) == 2
+    assert {pid for _mid, pid in pending} == {1, 2}
+
+
+def test_priority_reprocess_leaves_archived_rows_to_the_bulk_cursor(store):
+    _patient(store, 2)
+    _save(store, 1, pid=1)
+    _save(store, 2, pid=2)
+    with store.db:
+        store.db.execute('UPDATE patients SET is_archived=1 WHERE project_id=2')
+    assert _replay(store, limit=2)['phase'] == 'verify'
+    _stale_done_repair(store, 1, 1)
+    _stale_done_repair(store, 2, 2)
+    first = _replay(store, limit=1)
+    assert first['priority_processed'] == 1
+    assert _job(store, 1, 1)['state'] == 'pending'
+    assert _job(store, 2, 2)['state'] == 'done'
+    assert 'priority_processed' not in _replay(store, limit=1)
+    assert _job(store, 2, 2)['state'] == 'done'
+    _replay(store, limit=1)
+    assert _job(store, 2, 2)['state'] == 'pending'
 
 
 def test_reprocess_patient_cap_defers_later_roots_until_the_next_window(store):
