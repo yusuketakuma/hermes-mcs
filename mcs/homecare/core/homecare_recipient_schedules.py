@@ -8,7 +8,6 @@ import datetime
 import hashlib
 
 import homecare_settings
-import homecare_store as store
 from homecare_store import transaction
 
 FIELDS = {
