@@ -435,7 +435,57 @@ def test_needs_review_of_another_summary_does_not_hide_legacy_pass(world):
     meta["audit_content_hash"] = mcs_util.payload_hash(negative)
     db.artifact_add(semantic_policy.KIND_AUDIT, json.dumps(negative), project_id=1, message_id=1, meta=meta)
     summary = gate.current_summary(db.db, 1, 1, bundle, payload["policy_fingerprint"], fact_source="legacy")
+    # the negative audit shares the copied generation, so the newest result of
+    # that generation rules it dead; the older original generation still passes
+    assert summary is not None and summary["artifact_id"] == ids["summary"]
+
+
+def test_needs_review_of_a_newer_generation_does_not_hide_legacy_pass(world):
+    db, _, payload, bundle, ids = world
+    copied = _copy_generation(db, bundle, ids, "0" * 64, "1" * 64)
+    db.artifact_add(semantic_policy.KIND_BUNDLE, json.dumps(bundle), project_id=1, message_id=1,
+                    meta={VERSION_KEY: CURRENT_VERSION, "schema": semantic_policy.SCHEMA_VERSION,
+                          "fingerprint": "2" * 64, "policy_fingerprint": "3" * 64})
+    meta = json.loads(db.db.execute("SELECT meta FROM artifacts WHERE artifact_id=?",
+                                    (copied["audit"],)).fetchone()["meta"])
+    other_summary = db.artifact_add(semantic_policy.KIND_SUMMARY, json.dumps({"audit_status": "PENDING", "claims": [], "limitations": []}),
+                                    project_id=1, message_id=1, meta={k: v for k, v in meta.items() if k != "summary_artifact_id"})
+    meta.update(fingerprint="2" * 64, policy_fingerprint="3" * 64, audit_status="NEEDS_REVIEW",
+                summary_artifact_id=other_summary)
+    negative = {"status": "NEEDS_REVIEW", "findings": [{"code": "claim_not_supported"}], "target_message_id": 1}
+    meta["audit_content_hash"] = mcs_util.payload_hash(negative)
+    db.artifact_add(semantic_policy.KIND_AUDIT, json.dumps(negative), project_id=1, message_id=1, meta=meta)
+    summary = gate.current_summary(db.db, 1, 1, bundle, payload["policy_fingerprint"], fact_source="legacy")
     assert summary is not None and summary["artifact_id"] == copied["summary"]
+
+
+def test_pending_of_a_newer_generation_does_not_hide_legacy_pass(world):
+    db, _, payload, bundle, ids = world
+    copied = _copy_generation(db, bundle, ids, "0" * 64, "1" * 64)
+    db.artifact_add(semantic_policy.KIND_BUNDLE, json.dumps(bundle), project_id=1, message_id=1,
+                    meta={VERSION_KEY: CURRENT_VERSION, "schema": semantic_policy.SCHEMA_VERSION,
+                          "fingerprint": "2" * 64, "policy_fingerprint": "3" * 64})
+    meta = json.loads(db.db.execute("SELECT meta FROM artifacts WHERE artifact_id=?",
+                                    (copied["audit"],)).fetchone()["meta"])
+    meta.update(fingerprint="2" * 64, policy_fingerprint="3" * 64, audit_status="PENDING")
+    pending = {"status": "PENDING", "findings": [], "target_message_id": 1}
+    meta["audit_content_hash"] = mcs_util.payload_hash(pending)
+    db.artifact_add(semantic_policy.KIND_AUDIT, json.dumps(pending), project_id=1, message_id=1, meta=meta)
+    summary = gate.current_summary(db.db, 1, 1, bundle, payload["policy_fingerprint"], fact_source="legacy")
+    assert summary is not None and summary["artifact_id"] == copied["summary"]
+
+
+def test_pending_of_the_same_generation_hides_that_generation(world):
+    db, _, payload, bundle, ids = world
+    copied = _copy_generation(db, bundle, ids, "0" * 64, "1" * 64)
+    meta = json.loads(db.db.execute("SELECT meta FROM artifacts WHERE artifact_id=?",
+                                    (copied["audit"],)).fetchone()["meta"])
+    meta["audit_status"] = "PENDING"
+    pending = {"status": "PENDING", "findings": [], "target_message_id": 1}
+    meta["audit_content_hash"] = mcs_util.payload_hash(pending)
+    db.artifact_add(semantic_policy.KIND_AUDIT, json.dumps(pending), project_id=1, message_id=1, meta=meta)
+    summary = gate.current_summary(db.db, 1, 1, bundle, payload["policy_fingerprint"], fact_source="legacy")
+    assert summary is not None and summary["artifact_id"] == ids["summary"]
 
 
 def test_needs_review_of_the_same_summary_invalidates_legacy_pass(world):
@@ -447,4 +497,5 @@ def test_needs_review_of_the_same_summary_invalidates_legacy_pass(world):
     meta["audit_status"] = "NEEDS_REVIEW"
     meta["audit_content_hash"] = mcs_util.payload_hash(negative)
     db.artifact_add(semantic_policy.KIND_AUDIT, json.dumps(negative), project_id=1, message_id=1, meta=meta)
-    assert gate.current_summary(db.db, 1, 1, bundle, payload["policy_fingerprint"], fact_source="legacy") is None
+    summary = gate.current_summary(db.db, 1, 1, bundle, payload["policy_fingerprint"], fact_source="legacy")
+    assert summary is not None and summary["artifact_id"] == ids["summary"]

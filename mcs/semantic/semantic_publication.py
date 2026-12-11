@@ -741,6 +741,7 @@ def invalidate_projections(db, scfg: dict) -> int:
     # re-evaluate the JSON predicate for every remaining row on each page.
     upper = db.execute("SELECT MAX(artifact_id) FROM artifacts").fetchone()[0] or 0
     bundles = {}
+    generation_cache = {}
     expired, revived, expiring_rows, adopted_projects = [], [], [], set()
     cursor = 0
     while True:
@@ -761,12 +762,17 @@ def invalidate_projections(db, scfg: dict) -> int:
             input_matches = False
             if enabled and meta is not None and meta.get("policy_fingerprint") == policy:
                 if key not in bundles:
-                    bundles[key] = semantic_store.thread_bundle(db, *key)
-                bundle = bundles[key]
-                source_fingerprint = bundle["source_fingerprint"] if bundle else None
-                if bundle is not None:
-                    input_matches = semantic_store.fingerprint_input_matches(
-                        db, row["project_id"], bundle, meta.get("fingerprint"))
+                    bundle = semantic_store.thread_bundle(db, *key)
+                    bundles[key] = (bundle["source_fingerprint"],
+                                    semantic_store.semantic_input_generation_from_members(
+                                        bundle["members"])) if bundle else (None, None)
+                source_fingerprint, current_generation = bundles[key]
+                if source_fingerprint is not None:
+                    input_matches = (
+                        meta.get("fingerprint") == source_fingerprint
+                        or semantic_store.stored_input_generation_matches(
+                            db, row["project_id"], current_generation, meta.get("fingerprint"),
+                            root_id=key[1], cache=generation_cache))
                 if (source_fingerprint is not None and input_matches
                         and meta.get("invalidated")
                         and row["artifact_id"] in current_ids):

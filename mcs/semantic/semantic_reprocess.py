@@ -398,7 +398,8 @@ def reprocess_step(ledger, cfg, *, limit=32, deadline=None):
                     'scope_generation': scope_generation, **epochs,
                     'upper': live_upper,
                     'cursor': 0, 'seed_cursor': 0, 'phase': 'seed', 'counts': {}}
-    counters = {'current', 'current_skipped', 'pending', 'repair_required', 'held', 'failed', 'permission',
+    counters = {'current', 'current_skipped', 'legacy_passed', 'legacy_skipped', 'pending',
+                'repair_required', 'held', 'failed', 'permission',
                 'scope', 'paused', 'deleted', 'body_unavailable', 'empty_body', 'cap_deferred'}
     if (progress.get('phase') not in ('seed', 'verify', 'verify_patients', 'waiting', 'complete')
             or any(type(progress.get(key)) is not int or not 0 <= progress[key] < 2**63
@@ -562,7 +563,7 @@ def reprocess_step(ledger, cfg, *, limit=32, deadline=None):
                 messages = progress.get('coverage', {}).get('counts', {})
                 blocked_messages = {key: value for key, value in messages.items()
                     if value and key in ('pending', 'repair_required', 'held', 'failed', 'paused',
-                                         'body_unavailable', 'empty_body')}
+                                         'body_unavailable', 'empty_body', 'legacy_passed', 'legacy_skipped')}
                 blocked_patients = {key: value for key, value in counts.items() if value and key not in ('current', 'excluded')}
                 upper = ledger.db.execute('SELECT COALESCE(MAX(message_id),0) FROM messages').fetchone()[0]
                 tail = upper > progress['seed_cursor']

@@ -306,7 +306,7 @@ def _canonical_chain_current(db, project_id, message_id, fingerprint, policy, me
     from inference_dependency_loss import source_binding
 
     facts = _latest_receipt_for_generation(db, semantic_policy.KIND_FACTS_V2, project_id, message_id,
-                                           fingerprint, policy)
+                                           fingerprint)
     audit = _latest_receipt_for_generation(db, semantic_policy.KIND_FACT_AUDIT, project_id, message_id,
                                            fingerprint, policy)
     projection = _latest_receipt_for_generation(
@@ -385,9 +385,10 @@ def skipped_summary_current(db, project_id, message_id, fingerprint, policy, rev
 
 
 def _verified_pair(db, project_id, message_id, fingerprint, policy, revision, mode, status,
-                   bundle, fact_source, *, audit_row=None):
+                   bundle, fact_source, *, audit_row=None, input_cache=None):
     if (not isinstance(bundle, dict)
-            or not semantic_store.fingerprint_input_matches(db, project_id, bundle, fingerprint)):
+            or not semantic_store.fingerprint_input_matches(db, project_id, bundle, fingerprint,
+                                                            cache=input_cache)):
         return None
     members = bundle.get("members")
     if not isinstance(members, list):
@@ -419,27 +420,14 @@ def usable_summary_verification(db, project_id, message_id, revision, mode, *,
     if mode not in ("shadow", "assist", "enforce") or not isinstance(bundle, dict):
         return None
 
-    def verify(fp, candidate_policy, candidate_revision, candidate_mode, candidate_status, audit_row):
+    def verify(fp, candidate_policy, candidate_revision, candidate_mode, candidate_status, audit_row,
+               input_cache=None):
         return _verified_pair(db, project_id, message_id, fp, candidate_policy,
                               candidate_revision, candidate_mode, candidate_status,
-                              bundle, fact_source, audit_row=audit_row)
+                              bundle, fact_source, audit_row=audit_row, input_cache=input_cache)
 
     return semantic_store.usable_summary_pair(
         db, project_id, message_id, bundle, revision, mode, verify, status=status)
-
-
-def passed_summary_usable(db, project_id, message_id, revision, mode, *,
-                          bundle, fact_source=None):
-    return usable_summary_verification(
-        db, project_id, message_id, revision, mode,
-        bundle=bundle, fact_source=fact_source, status="PASS") is not None
-
-
-def verified_skipped_summary_usable(db, project_id, message_id, revision, mode, *,
-                                    bundle, fact_source=None):
-    return usable_summary_verification(
-        db, project_id, message_id, revision, mode,
-        bundle=bundle, fact_source=fact_source, status="SKIPPED") is not None
 
 
 def passed_summary_current(db, project_id, message_id, fingerprint, policy, revision, mode, *,

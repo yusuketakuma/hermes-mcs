@@ -127,13 +127,20 @@ def semantic_input_generation_from_members(members: list) -> str | None:
         return None
 
 
-def _stored_bundle_input_generation(db, project_id: int, fingerprint: str):
+def _stored_bundle_input_generation(db, project_id: int, fingerprint: str, root_id: int | None = None):
     """Input generation proven by the newest stored bundle of one processing fingerprint."""
     try:
-        row = db.execute(
-            "SELECT content FROM artifacts WHERE kind=? AND project_id=? "
-            "AND json_extract(meta,'$.fingerprint')=? ORDER BY artifact_id DESC LIMIT 1",
-            (KIND_BUNDLE, project_id, fingerprint)).fetchone()
+        row = None
+        if type(root_id) is int:
+            row = db.execute(
+                "SELECT content FROM artifacts WHERE kind=? AND project_id=? AND message_id=? "
+                "AND json_extract(meta,'$.fingerprint')=? ORDER BY artifact_id DESC LIMIT 1",
+                (KIND_BUNDLE, project_id, root_id, fingerprint)).fetchone()
+        if row is None:
+            row = db.execute(
+                "SELECT content FROM artifacts WHERE kind=? AND project_id=? "
+                "AND json_extract(meta,'$.fingerprint')=? ORDER BY artifact_id DESC LIMIT 1",
+                (KIND_BUNDLE, project_id, fingerprint)).fetchone()
     except sqlite3.Error:
         return None
     if row is None:
@@ -163,10 +170,26 @@ def fingerprint_input_matches(db, project_id: int, bundle: dict, fingerprint: st
     if cache is not None and key in cache:
         stored = cache[key]
     else:
-        stored = _stored_bundle_input_generation(db, project_id, fingerprint)
+        stored = _stored_bundle_input_generation(db, project_id, fingerprint,
+                                                 root_id=bundle.get("root_id"))
         if cache is not None:
             cache[key] = stored
     return stored == current
+
+
+def stored_input_generation_matches(db, project_id: int, current_generation: str,
+                                    fingerprint: str, root_id: int | None = None, cache=None) -> bool:
+    """Whether a stored bundle proves ``fingerprint`` shares ``current_generation``."""
+    if current_generation is None or not valid_fingerprint(fingerprint):
+        return False
+    key = (project_id, fingerprint)
+    if cache is not None and key in cache:
+        stored = cache[key]
+    else:
+        stored = _stored_bundle_input_generation(db, project_id, fingerprint, root_id=root_id)
+        if cache is not None:
+            cache[key] = stored
+    return stored == current_generation
 
 
 def valid_fingerprint(value) -> bool:
@@ -192,6 +215,7 @@ def usable_summary_pair(db, project_id: int, message_id: int, bundle: dict, revi
     except sqlite3.Error:
         return None
     rejected_summaries = set()
+    dead_generations = set()
     input_cache = {}
     first = True
     for row in rows:
@@ -202,6 +226,7 @@ def usable_summary_pair(db, project_id: int, message_id: int, bundle: dict, revi
                 return None
             continue
         fp = meta.get("fingerprint")
+        generation = (fp, meta.get("policy_fingerprint"))
         audit_status = meta.get("audit_status") or content.get("status")
         input_matches = fingerprint_input_matches(db, project_id, bundle, fp, cache=input_cache)
         if first and not input_matches and audit_status in ("PASS", "SKIPPED"):
@@ -209,15 +234,23 @@ def usable_summary_pair(db, project_id: int, message_id: int, bundle: dict, revi
         first = False
         if not input_matches:
             continue
+        # The newest result of one processing generation rules that generation:
+        # its NEEDS_REVIEW or PENDING retires the whole generation, but never
+        # hides a verified PASS/SKIPPED of an older different generation.
+        if generation in dead_generations:
+            continue
         summary_id = meta.get("summary_artifact_id")
-        if (audit_status == "NEEDS_REVIEW" and type(summary_id) is int
+        if (audit_status == "NEEDS_REVIEW"
                 and meta.get("target_revision") == revision
                 and meta.get("publication_mode") == mode):
-            rejected_summaries.add(summary_id)
+            dead_generations.add(generation)
+            if type(summary_id) is int:
+                rejected_summaries.add(summary_id)
             continue
         if (audit_status == "PENDING" and meta.get("target_revision") == revision
                 and meta.get("publication_mode") == mode):
-            return None
+            dead_generations.add(generation)
+            continue
         if status is not None and audit_status != status:
             continue
         if status is None and audit_status not in ("PASS", "SKIPPED"):
@@ -227,7 +260,7 @@ def usable_summary_pair(db, project_id: int, message_id: int, bundle: dict, revi
                 return None
             continue
         pair = verify_pair(fp, meta.get("policy_fingerprint"), revision, mode,
-                           audit_status, row)
+                           audit_status, row, input_cache=input_cache)
         if pair is not None:
             return pair
         # A newer input-current row that claims a terminal positive result but

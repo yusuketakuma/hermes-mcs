@@ -142,14 +142,6 @@ def test_root_wait_does_not_release_stale_or_unverified_member(runtime, damage):
         result = step(runtime, cfg=cfg)
         assert result['status'] == 'progressed'
         return
-    if damage == 'audit_failed':
-        # A NEEDS_REVIEW belonging to a newer, different summary artifact is
-        # not evidence against the older verified artifact (2026-12-11 owner rule).
-        assert _keys(runtime, cfg) == (1,)
-        assert readiness._inference_ready(led, 1, cfg, deadline=clock.mono + 600, source_keys=[1])
-        result = step(runtime, cfg=cfg)
-        assert result['status'] == 'progressed'
-        return
     assert not _keys(runtime, cfg)
     assert not readiness._inference_ready(led, 1, cfg, deadline=clock.mono + 600, source_keys=[1])
     result = step(runtime, cfg=cfg)
