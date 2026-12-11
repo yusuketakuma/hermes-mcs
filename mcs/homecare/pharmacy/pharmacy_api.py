@@ -25,7 +25,7 @@ def schedule_checks(db, registry, start, end):
     return pharmacy_checks.run(db, registry, start, end)
 
 
-def read(db, route, params):
+def read(db, route, params, *, registry=None):
     if route == "visit-counts":
         import pharmacy_module  # deferred: the module declaration imports this api
         return {"counts": counting.month_counts(db, pharmacy_module.MODULE, _id(params.get("patient")),

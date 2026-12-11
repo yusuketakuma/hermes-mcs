@@ -151,7 +151,7 @@ def _read(db, route, params, *, registry, mcs_patients, identity_candidates, fol
         return homecare_history.of_batch(db, _id(params.get("id")))
     module, _, sub_route = route.partition("/")
     if sub_route:
-        return registry.module(module).api.read(db, sub_route, params)
+        return registry.module(module).api.read(db, sub_route, params, registry=registry)
     if route == "visits":
         import homecare_memos
         if params.get("date"):
