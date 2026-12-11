@@ -497,6 +497,17 @@ def current_summary(db, project_id: int, message_id: int,
     a verified replacement exists. ``policy`` is retained in the signature for
     the send-gate callers that resolve it once."""
     if callable(bundle):
+        # Cheap metadata rejection stays ahead of the lazy source: without any
+        # audit row for the message no verified pair can exist, so the costly
+        # bundle resolution must never run.
+        try:
+            any_audit = db.execute(
+                "SELECT 1 FROM artifacts WHERE kind=? AND project_id=? AND message_id=? LIMIT 1",
+                (semantic_policy.KIND_AUDIT, project_id, message_id)).fetchone()
+        except sqlite3.Error:
+            return None
+        if any_audit is None:
+            return None
         try:
             bundle = bundle()
         except Exception:
