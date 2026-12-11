@@ -138,7 +138,8 @@ def test_missing_file_caption_target_is_not_recorded_as_a_successful_edit(led, t
         {**spec, "op": "update", "delivery": {**spec["delivery"], "thread_id": ROOT_TS}},
         {**part, "edit_only": True, "prior_remote_id": fid, "caption": "changed"},
         {"thread_id": ROOT_TS, "history": None, "consumed": set()}))
-    assert out == ({"result": "unknown", "error_code": "edit_target_unverified"} if scoped
+    assert out == ({"result": "unknown", "error_code": "edit_target_unverified",
+                    "preflight_reason": "edit_target_missing"} if scoped
                    else {"result": "delivered", "remote_id": fid})
     assert "attachment_origin" not in out
     assert len(world.client.upload_calls) == 1
