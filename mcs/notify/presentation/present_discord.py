@@ -5,7 +5,7 @@ adapters/discord/cards.py. Shared safety stays in notify_cards/adapters.
 """
 from __future__ import annotations
 
-from discord_escape import escape_md
+from adapters.common.text import escape_md
 
 
 def literal(text: str) -> str:
