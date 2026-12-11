@@ -3,23 +3,28 @@ import datetime
 import time
 
 import homecare_records as records
+import homecare_settings
 import homecare_visit_batches as batches
+import homecare_visits as visits
 from homecare_store import Conflict, audit, transaction
 
 RULES = {"weekly": "毎週", "biweekly": "隔週", "monthly": "月1"}
-MAX_HORIZON_DAYS = 180
 
 
-def expand(rule, weekday, start_date, end_date, *, horizon_days):
-    """The dates a series rule lands on within ``horizon_days`` from today (or start, whichever is later).
+def expand(rule, weekday, start_date, end_date, *, horizon_days, today=None):
+    """The dates a series rule lands on from its start up to ``horizon_days`` after today (or after the start,
+    whichever is later), never past ``end_date``.
 
     Shared shape for #639/#640/#643/#576: rules are weekly (same weekday), biweekly (same weekday
-    of alternating weeks, anchored at start_date) or monthly (same day-of-month, skipped when the
-    month is shorter — the day never slides into the next month).
+    of alternating weeks, anchored at start_date) or monthly (same day-of-month, moved back to the
+    month's last day when the month is shorter — the day never slides into the next month).
+    ``today`` is the site's date (Japan) unless given.
     """
     start = datetime.date.fromisoformat(start_date)
-    end = datetime.date.fromisoformat(end_date) if end_date else start + datetime.timedelta(days=horizon_days)
-    horizon_end = min(end, datetime.date.today() + datetime.timedelta(days=horizon_days))
+    today = datetime.date.fromisoformat(today or visits.site_today())
+    horizon_end = max(start, today) + datetime.timedelta(days=horizon_days)
+    if end_date:
+        horizon_end = min(horizon_end, datetime.date.fromisoformat(end_date))
     days = []
     if rule in ("weekly", "biweekly"):
         step = 7 if rule == "weekly" else 14
@@ -59,20 +64,35 @@ def _clean(values):
     start = values.get("start_date")
     if rule not in RULES or type(weekday) is not int or not 0 <= weekday <= 6:
         raise records.InvalidFields(["rule", "weekday"])
-    if not isinstance(start, str) or len(start) != 10:
+    if not records.calendar_date(start):
         raise records.InvalidFields(["start_date"])
     end = values.get("end_date", "") or ""
-    if end and (not isinstance(end, str) or len(end) != 10 or end < start):
+    if end and (not records.calendar_date(end) or end < start):
         raise records.InvalidFields(["end_date"])
     start_time = values.get("start_time", "") or ""
-    note = values.get("note", "") or ""
-    if len(note) > 200:
-        raise records.InvalidFields(["note"])
+    if start_time and not records.clock_time(start_time):
+        raise records.InvalidFields(["start_time"])
+    bad = []
+    note = records.text_field(values, bad, "note", 200)
+    if bad:
+        raise records.InvalidFields(bad)
     exceptions = values.get("exceptions") or []
-    if not isinstance(exceptions, list) or any(not isinstance(d, str) or len(d) != 10 for d in exceptions):
+    if not isinstance(exceptions, list) or not all(records.calendar_date(d) for d in exceptions):
         raise records.InvalidFields(["exceptions"])
     return {"rule": rule, "weekday": weekday, "start_date": start, "end_date": end,
             "start_time": start_time, "note": note, "exceptions": sorted(set(exceptions))}
+
+
+def _check_references(db, registry, patient_id, kind, staff_id):
+    """The patient, visit kind and (optional) staff member a series names must exist."""
+    if type(patient_id) is not int or not isinstance(kind, str) or kind not in registry.visit_kinds:
+        raise records.InvalidFields(["patient_id", "kind"])
+    if staff_id is not None and type(staff_id) is not int:
+        raise records.InvalidFields(["staff_id"])
+    if db.execute("SELECT 1 FROM patients WHERE patient_id=?", (patient_id,)).fetchone() is None:
+        raise ValueError("not_found")
+    if staff_id is not None and db.execute("SELECT 1 FROM staff WHERE staff_id=?", (staff_id,)).fetchone() is None:
+        raise ValueError("not_found")
 
 
 def of_patient(db, patient_id):
@@ -85,14 +105,10 @@ def of_patient(db, patient_id):
 
 
 def create_tx(db, registry, values, *, actor):
+    records.require_actor(db, actor)
     cleaned = _clean(values)
-    patient_id = values.get("patient_id")
-    kind = values.get("kind")
-    if type(patient_id) is not int or not isinstance(kind, str) or kind not in registry.visit_kinds:
-        raise records.InvalidFields(["patient_id", "kind"])
-    staff_id = values.get("staff_id")
-    if staff_id is not None and type(staff_id) is not int:
-        raise records.InvalidFields(["staff_id"])
+    patient_id, kind, staff_id = values.get("patient_id"), values.get("kind"), values.get("staff_id")
+    _check_references(db, registry, patient_id, kind, staff_id)
     cur = db.execute(
         "INSERT INTO visit_series(patient_id,kind,staff_id,rule,weekday,start_date,end_date,start_time,note,created_at) "
         "VALUES(?,?,?,?,?,?,?,?,?,?)",
@@ -109,6 +125,9 @@ def create_tx(db, registry, values, *, actor):
 def update_tx(db, registry, series_id, values, *, expected_version, actor):
     """Edit the rule; future planned visits the series wrote and nobody touched since move with it. Past, done,
     cancelled or hand-edited visits never change (#441 acceptance: 過去実績保護)."""
+    records.require_actor(db, actor)
+    if not isinstance(values, dict):
+        raise records.InvalidFields(["values"])
     row = db.execute("SELECT * FROM visit_series WHERE series_id=?", (series_id,)).fetchone()
     if row is None:
         raise ValueError("not_found")
@@ -119,6 +138,8 @@ def update_tx(db, registry, series_id, values, *, expected_version, actor):
     cleaned = _clean({**merged, "exceptions": values.get("exceptions",
                       [r[0] for r in db.execute("SELECT exception_date FROM visit_series_exceptions WHERE series_id=?",
                                                 (series_id,))])})
+    _check_references(db, registry, row["patient_id"], values.get("kind", row["kind"]),
+                      values.get("staff_id", row["staff_id"]))
     before = {key: row[key] for key in ("rule", "weekday", "start_date", "end_date", "start_time", "note", "staff_id", "kind")}
     db.execute("UPDATE visit_series SET rule=?,weekday=?,start_date=?,end_date=?,start_time=?,note=?,staff_id=?,version=version+1 "
                "WHERE series_id=?", (cleaned["rule"], cleaned["weekday"], cleaned["start_date"], cleaned["end_date"],
@@ -131,7 +152,7 @@ def update_tx(db, registry, series_id, values, *, expected_version, actor):
     audit(db, actor, "series.update", series_id, before,
           {key: cleaned.get(key) for key in ("rule", "weekday", "start_date", "end_date", "start_time", "note")})
     # move the untouched future planned visits onto the new rule's shape
-    today = datetime.date.today().isoformat()
+    today = visits.site_today()
     untouched = db.execute(
         "SELECT visit_id,version FROM visits WHERE series_id=? AND status='planned' AND visit_date>=? AND version=1",
         (series_id, today)).fetchall()
@@ -151,6 +172,7 @@ def update_tx(db, registry, series_id, values, *, expected_version, actor):
 def stop_tx(db, registry, series_id, *, expected_version, actor, cancel_future=True):
     """Stop the series; the past stays exactly as it happened. Future planned visits are cancelled
     in one batch unless told otherwise, so stopping never silently leaves orphans."""
+    records.require_actor(db, actor)
     row = db.execute("SELECT * FROM visit_series WHERE series_id=?", (series_id,)).fetchone()
     if row is None:
         raise ValueError("not_found")
@@ -162,7 +184,7 @@ def stop_tx(db, registry, series_id, *, expected_version, actor, cancel_future=T
     audit(db, actor, "series.stop", series_id, {"stopped_at": None}, {"stopped_at": time.time()})
     cancelled = 0
     if cancel_future:
-        today = datetime.date.today().isoformat()
+        today = visits.site_today()
         future = db.execute(
             "SELECT visit_id,version FROM visits WHERE series_id=? AND status='planned' AND visit_date>=?",
             (series_id, today)).fetchall()
@@ -182,23 +204,17 @@ def generate_tx(db, registry, series_id, *, actor, horizon_days=None):
     feature's own cancel path is what closes them — a skipped generation would leave the absence
     invisible in the day board (owner decision recorded in #441).
     """
+    records.require_actor(db, actor)
     row = db.execute("SELECT * FROM visit_series WHERE series_id=?", (series_id,)).fetchone()
     if row is None or row["stopped_at"] is not None:
         raise ValueError("not_found")
     if horizon_days is None:
-        horizon_days = 28
-        try:
-            import json as jsonlib
-            setting = db.execute(
-                "SELECT value_json FROM homecare_settings WHERE key='core.schedule.generation_horizon_days'").fetchone()
-            if setting is not None:
-                horizon_days = max(7, min(MAX_HORIZON_DAYS, int(jsonlib.loads(setting[0]))))
-        except Exception:
-            pass
+        horizon_days = homecare_settings.value(db, registry, "core.schedule.generation_horizon_days")
     exceptions = {r[0] for r in db.execute(
         "SELECT exception_date FROM visit_series_exceptions WHERE series_id=?", (series_id,))}
-    today = datetime.date.today().isoformat()
-    days = [d for d in expand(row["rule"], row["weekday"], row["start_date"], row["end_date"], horizon_days=horizon_days)
+    today = visits.site_today()
+    days = [d for d in expand(row["rule"], row["weekday"], row["start_date"], row["end_date"],
+                              horizon_days=horizon_days, today=today)
             if d not in exceptions and d >= today]
     existing = {r[0] for r in db.execute(
         "SELECT visit_date FROM visits WHERE series_id=? AND visit_date>=?", (series_id, today))}

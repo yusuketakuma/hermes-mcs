@@ -108,8 +108,7 @@ def read(db, registry, *, module=None):
     if module:
         declared = {k: v for k, v in declared.items() if v["module"] == module}
     rows = {row["key"]: row for row in db.execute(
-        "SELECT key,value_json,version FROM homecare_settings WHERE key IN (%s)"
-        % ",".join("?" * len(declared)) or "SELECT key,value_json,version FROM homecare_settings WHERE 0",
+        "SELECT key,value_json,version FROM homecare_settings WHERE key IN (%s)" % ",".join("?" * len(declared)),
         tuple(declared)).fetchall()} if declared else {}
     values = {}
     for key, meta in declared.items():

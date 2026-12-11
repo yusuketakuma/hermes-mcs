@@ -100,3 +100,48 @@ def test_generation_uses_the_batch_and_audit_links(db, world):
     assert batch["kind"] == "core.series"
     count = db.execute("SELECT count(*) AS n FROM visit_batch_items WHERE batch_id=?", (out["batch_id"],)).fetchone()
     assert count["n"] == out["created"]
+
+
+def test_an_open_series_reaches_the_horizon_from_today_not_from_its_start():
+    days = series.expand("weekly", 0, "2026-04-06", "", horizon_days=14, today="2026-06-03")
+    assert days[-2:] == ["2026-06-08", "2026-06-15"] and days[0] == "2026-04-06"
+    # a series starting later counts the horizon from its own start
+    assert series.expand("weekly", 0, "2026-07-06", "", horizon_days=7, today="2026-06-03") == [
+        "2026-07-06", "2026-07-13"]
+    # the end date still stops it
+    assert series.expand("weekly", 0, "2026-04-06", "2026-04-20", horizon_days=60, today="2026-06-03")[-1] == "2026-04-20"
+
+
+def test_a_series_started_two_months_ago_still_generates_upcoming_visits(db, world):
+    actor, pid = world
+    today = datetime.date.fromisoformat(homecare_visits.site_today())
+    start = (today - datetime.timedelta(days=60)).isoformat()
+    out = series.create(db, REGISTRY, {"patient_id": pid, "kind": "pharmacy.home_visit", "staff_id": actor,
+                                       **_weekly(start)}, actor=actor)
+    assert out["created"] >= 3
+    assert db.execute("SELECT min(visit_date) FROM visits WHERE patient_id=?", (pid,)).fetchone()[0] >= today.isoformat()
+
+
+@pytest.mark.parametrize("values, fields", [
+    ({"start_date": "2026-02-30"}, ["start_date"]), ({"end_date": "20261231"}, ["end_date"]),
+    ({"start_time": "29:00"}, ["start_time"]), ({"exceptions": ["2026-13-01"]}, ["exceptions"]),
+    ({"note": 5}, ["note"])])
+def test_series_fields_are_checked(db, world, values, fields):
+    actor, pid = world
+    with pytest.raises(homecare_records.InvalidFields) as error:
+        series.create(db, REGISTRY, {"patient_id": pid, "kind": "pharmacy.home_visit", "staff_id": actor,
+                                     **_weekly("2026-06-01"), **values}, actor=actor)
+    assert error.value.fields == fields
+
+
+def test_series_writes_need_an_actor_and_existing_references(db, world):
+    actor, pid = world
+    values = {"patient_id": pid, "kind": "pharmacy.home_visit", "staff_id": actor, **_weekly("2026-06-01")}
+    with pytest.raises(ValueError, match="actor_required"):
+        series.create(db, REGISTRY, values, actor=None)
+    for missing in ({"patient_id": pid + 100}, {"staff_id": actor + 100}):
+        with pytest.raises(ValueError, match="not_found"):
+            series.create(db, REGISTRY, {**values, **missing}, actor=actor)
+    created = series.create(db, REGISTRY, values, actor=actor)
+    with pytest.raises(ValueError, match="actor_required"):
+        series.stop(db, REGISTRY, created["series_id"], expected_version=1, actor=None)
