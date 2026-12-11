@@ -168,13 +168,16 @@ def _receipt_by_id(db, kind, project_id, message_id, artifact_id):
     return _receipt_from_row(row)
 
 
-def _pair_meta_consistent(summary_meta, audit_meta, *, fingerprint=None, policy=None,
-                          revision=None, mode=None, status=None, registry=None):
+_ANY = object()
+
+
+def _pair_meta_consistent(summary_meta, audit_meta, *, fingerprint, policy,
+                          revision, mode, status, registry=None):
     """Input-independent metadata requirements of a verified summary/audit pair.
 
     One implementation backs both the full pair validation and the lazy
     pre-check, so the pre-check cannot drift stricter than the validation and
-    silently hide a usable summary.  ``None`` constraints stay existential:
+    silently hide a usable summary.  Only the lazy pre-check uses ``_ANY``:
     before the input bundle is resolved the pre-check knows neither the
     generation (fingerprint) nor the revision, so it only requires the two
     receipts to agree with each other.  The registry constraint mirrors the
@@ -191,14 +194,14 @@ def _pair_meta_consistent(summary_meta, audit_meta, *, fingerprint=None, policy=
               "publication_mode", "audit_status")
     if any(summary_meta.get(key) != audit_meta.get(key) for key in agreed):
         return False
-    if status is None:
+    if status is _ANY:
         if audit_meta.get("audit_status") not in ("PASS", "SKIPPED"):
             return False
     elif audit_meta.get("audit_status") != status:
         return False
     fixed = (("fingerprint", fingerprint), ("policy_fingerprint", policy),
              ("target_revision", revision), ("publication_mode", mode))
-    if any(want is not None and audit_meta.get(key) != want for key, want in fixed):
+    if any(want is not _ANY and audit_meta.get(key) != want for key, want in fixed):
         return False
     if registry is not None and audit_meta.get("registry", registry) != registry:
         return False
@@ -575,7 +578,8 @@ def _lazy_pair_possible(db, project_id: int, message_id: int, policy: str) -> bo
         # The generation and revision stay existential here: the same shared
         # predicate the full validation uses decides what metadata can pair,
         # so this scan can never be stricter than the validation itself.
-        if _pair_meta_consistent(smeta, meta, policy=policy, mode="enforce",
+        if _pair_meta_consistent(smeta, meta, fingerprint=_ANY, policy=policy,
+                                 revision=_ANY, mode="enforce", status=_ANY,
                                  registry=semantic_jev.REGISTRY_VERSION):
             return True
     return False
