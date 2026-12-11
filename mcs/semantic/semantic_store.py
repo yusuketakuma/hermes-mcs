@@ -206,7 +206,9 @@ def usable_summary_pair(db, project_id: int, message_id: int, bundle: dict, revi
     different summary does not hide an older passing summary.  ``verify_pair``
     performs the caller's cryptographic pair/content validation for one
     candidate audit row; this function owns input-generation and supersession
-    selection."""
+    selection. Positive rows are verified before the policy/registry adoption
+    boundary, so malformed newest evidence fails closed instead of being
+    skipped as merely inadmissible."""
     if not isinstance(bundle, dict):
         return None
     try:
@@ -243,18 +245,6 @@ def usable_summary_pair(db, project_id: int, message_id: int, bundle: dict, revi
         # hides a verified PASS/SKIPPED of an older different generation.
         if generation in dead_generations:
             continue
-        # Assessment rules are the adoption boundary: a generation written
-        # under different thresholds/calibration/judge (policy) or a different
-        # proposition registry was judged by rules the caller no longer
-        # applies, so it can never stand in as usable evidence.  Only the
-        # generation side of the fingerprint (prompts, scaffold, pipeline)
-        # may differ.  Audits recorded before the registry key existed predate
-        # any registry change (the constant is unchanged since 2026-09-20,
-        # verified in git), so a missing key reads as the current registry.
-        if policy is not None and meta.get("policy_fingerprint") != policy:
-            continue
-        if registry is not None and meta.get("registry", registry) != registry:
-            continue
         summary_id = meta.get("summary_artifact_id")
         if (audit_status == "NEEDS_REVIEW"
                 and meta.get("target_revision") == revision
@@ -275,15 +265,28 @@ def usable_summary_pair(db, project_id: int, message_id: int, bundle: dict, revi
             if audit_status in ("PASS", "SKIPPED"):
                 return None
             continue
-        pair = verify_pair(fp, meta.get("policy_fingerprint"), revision, mode,
+        candidate_policy = meta.get("policy_fingerprint")
+        pair = verify_pair(fp, candidate_policy, revision, mode,
                            audit_status, row, input_cache=input_cache)
-        if pair is not None:
-            return pair
-        # A newer input-current row that claims a terminal positive result but
-        # cannot be verified is unknown evidence. Fail closed instead of
-        # reviving an older row behind it. Only a well-formed NEEDS_REVIEW of
-        # a different summary is allowed to pass through above.
-        return None
+        if pair is None:
+            # A newer input-current row that claims a terminal positive result but
+            # cannot be verified is unknown evidence. Fail closed instead of
+            # reviving an older row behind it. Only a well-formed NEEDS_REVIEW of
+            # a different summary is allowed to pass through above.
+            return None
+        # Assessment rules are the adoption boundary: a generation written
+        # under different thresholds/calibration/judge (policy) or a different
+        # proposition registry was judged by rules the caller no longer
+        # applies, so it can never stand in as usable evidence.  Only the
+        # generation side of the fingerprint (prompts, scaffold, pipeline)
+        # may differ.  Audits recorded before the registry key existed predate
+        # any registry change (the constant is unchanged since 2026-09-20,
+        # verified in git), so a missing key reads as the current registry.
+        if policy is not None and candidate_policy != policy:
+            continue
+        if registry is not None and meta.get("registry", registry) != registry:
+            continue
+        return pair
     return None
 
 

@@ -718,7 +718,9 @@ def reprocess_step(ledger, cfg, *, limit=32, deadline=None):
         progress['tail_pending'] = progress['future_upper'] > progress['seed_cursor']
         progress['remaining_stages'] = ['patient_context', 'rollup', 'karte']
         sched['inference_reprocess'] = progress
-    report = {'status': progress['phase'], 'processed': len(planned) + len(priority_planned), **progress}
+    processed_keys = {(row['project_id'], row['message_id']) for row, _state, _replay in planned}
+    processed_keys.update((row['project_id'], row['message_id']) for row, _replay in priority_planned)
+    report = {'status': progress['phase'], 'processed': len(processed_keys), **progress}
     if priority_planned:
         report['priority_processed'] = len(priority_planned)
     return report

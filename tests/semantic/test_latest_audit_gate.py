@@ -407,14 +407,21 @@ def _copy_generation(db, bundle, ids, fingerprint, policy):
 
 def test_input_identical_legacy_generation_remains_publishable(world):
     db, _, payload, bundle, ids = world
-    copied = _copy_generation(db, bundle, ids, "0" * 64, "1" * 64)
+    copied = _copy_generation(db, bundle, ids, "0" * 64, payload["policy_fingerprint"])
     summary = gate.current_summary(db.db, 1, 1, bundle, payload["policy_fingerprint"], fact_source="legacy")
     assert summary is not None and summary["artifact_id"] == copied["summary"]
 
 
-def test_legacy_generation_does_not_survive_a_real_source_edit(world):
+def test_legacy_generation_under_another_policy_is_not_adopted(world):
     db, _, payload, bundle, ids = world
     _copy_generation(db, bundle, ids, "0" * 64, "1" * 64)
+    summary = gate.current_summary(db.db, 1, 1, bundle, payload["policy_fingerprint"], fact_source="legacy")
+    assert summary is not None and summary["artifact_id"] == ids["summary"]
+
+
+def test_legacy_generation_does_not_survive_a_real_source_edit(world):
+    db, _, payload, bundle, ids = world
+    _copy_generation(db, bundle, ids, "0" * 64, payload["policy_fingerprint"])
     with db.db:
         db.db.execute("UPDATE messages SET body_text=?,content_hash=? WHERE project_id=1 AND message_id=1",
                       ("編集済みの完全合成本文", "edited"))
@@ -424,7 +431,7 @@ def test_legacy_generation_does_not_survive_a_real_source_edit(world):
 
 def test_needs_review_of_another_summary_does_not_hide_legacy_pass(world):
     db, _, payload, bundle, ids = world
-    copied = _copy_generation(db, bundle, ids, "0" * 64, "1" * 64)
+    copied = _copy_generation(db, bundle, ids, "0" * 64, payload["policy_fingerprint"])
     meta = json.loads(db.db.execute("SELECT meta FROM artifacts WHERE artifact_id=?",
                                     (copied["audit"],)).fetchone()["meta"])
     other_summary = db.artifact_add(semantic_policy.KIND_SUMMARY, json.dumps({"audit_status": "PENDING", "claims": [], "limitations": []}),
@@ -442,15 +449,15 @@ def test_needs_review_of_another_summary_does_not_hide_legacy_pass(world):
 
 def test_needs_review_of_a_newer_generation_does_not_hide_legacy_pass(world):
     db, _, payload, bundle, ids = world
-    copied = _copy_generation(db, bundle, ids, "0" * 64, "1" * 64)
+    copied = _copy_generation(db, bundle, ids, "0" * 64, payload["policy_fingerprint"])
     db.artifact_add(semantic_policy.KIND_BUNDLE, json.dumps(bundle), project_id=1, message_id=1,
                     meta={VERSION_KEY: CURRENT_VERSION, "schema": semantic_policy.SCHEMA_VERSION,
-                          "fingerprint": "2" * 64, "policy_fingerprint": "3" * 64})
+                          "fingerprint": "2" * 64, "policy_fingerprint": payload["policy_fingerprint"]})
     meta = json.loads(db.db.execute("SELECT meta FROM artifacts WHERE artifact_id=?",
                                     (copied["audit"],)).fetchone()["meta"])
     other_summary = db.artifact_add(semantic_policy.KIND_SUMMARY, json.dumps({"audit_status": "PENDING", "claims": [], "limitations": []}),
                                     project_id=1, message_id=1, meta={k: v for k, v in meta.items() if k != "summary_artifact_id"})
-    meta.update(fingerprint="2" * 64, policy_fingerprint="3" * 64, audit_status="NEEDS_REVIEW",
+    meta.update(fingerprint="2" * 64, policy_fingerprint=payload["policy_fingerprint"], audit_status="NEEDS_REVIEW",
                 summary_artifact_id=other_summary)
     negative = {"status": "NEEDS_REVIEW", "findings": [{"code": "claim_not_supported"}], "target_message_id": 1}
     meta["audit_content_hash"] = mcs_util.payload_hash(negative)
@@ -461,13 +468,13 @@ def test_needs_review_of_a_newer_generation_does_not_hide_legacy_pass(world):
 
 def test_pending_of_a_newer_generation_does_not_hide_legacy_pass(world):
     db, _, payload, bundle, ids = world
-    copied = _copy_generation(db, bundle, ids, "0" * 64, "1" * 64)
+    copied = _copy_generation(db, bundle, ids, "0" * 64, payload["policy_fingerprint"])
     db.artifact_add(semantic_policy.KIND_BUNDLE, json.dumps(bundle), project_id=1, message_id=1,
                     meta={VERSION_KEY: CURRENT_VERSION, "schema": semantic_policy.SCHEMA_VERSION,
-                          "fingerprint": "2" * 64, "policy_fingerprint": "3" * 64})
+                          "fingerprint": "2" * 64, "policy_fingerprint": payload["policy_fingerprint"]})
     meta = json.loads(db.db.execute("SELECT meta FROM artifacts WHERE artifact_id=?",
                                     (copied["audit"],)).fetchone()["meta"])
-    meta.update(fingerprint="2" * 64, policy_fingerprint="3" * 64, audit_status="PENDING")
+    meta.update(fingerprint="2" * 64, policy_fingerprint=payload["policy_fingerprint"], audit_status="PENDING")
     pending = {"status": "PENDING", "findings": [], "target_message_id": 1}
     meta["audit_content_hash"] = mcs_util.payload_hash(pending)
     db.artifact_add(semantic_policy.KIND_AUDIT, json.dumps(pending), project_id=1, message_id=1, meta=meta)
@@ -477,7 +484,7 @@ def test_pending_of_a_newer_generation_does_not_hide_legacy_pass(world):
 
 def test_pending_of_the_same_generation_hides_that_generation(world):
     db, _, payload, bundle, ids = world
-    copied = _copy_generation(db, bundle, ids, "0" * 64, "1" * 64)
+    copied = _copy_generation(db, bundle, ids, "0" * 64, payload["policy_fingerprint"])
     meta = json.loads(db.db.execute("SELECT meta FROM artifacts WHERE artifact_id=?",
                                     (copied["audit"],)).fetchone()["meta"])
     meta["audit_status"] = "PENDING"
@@ -512,7 +519,7 @@ def test_canonical_policy_only_change_keeps_reused_fact_document(tmp_path):
 
 def test_needs_review_of_the_same_summary_invalidates_legacy_pass(world):
     db, _, payload, bundle, ids = world
-    copied = _copy_generation(db, bundle, ids, "0" * 64, "1" * 64)
+    copied = _copy_generation(db, bundle, ids, "0" * 64, payload["policy_fingerprint"])
     row = db.db.execute("SELECT meta FROM artifacts WHERE artifact_id=?", (copied["audit"],)).fetchone()
     meta = json.loads(row["meta"])
     negative = {"status": "NEEDS_REVIEW", "findings": [{"code": "claim_not_supported"}], "target_message_id": 1}

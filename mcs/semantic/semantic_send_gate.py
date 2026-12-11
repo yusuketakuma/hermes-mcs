@@ -5,7 +5,7 @@ import semantic_store
 import semantic_transport
 import json
 import sqlite3
-from mcs_util import payload_hash, positive, strict_json, valid_hash
+from mcs_util import loads_dict, payload_hash, positive, strict_json, valid_hash
 
 
 
@@ -488,25 +488,97 @@ def verified_skipped_summary_current(db, project_id, message_id, fingerprint, po
                           bundle, fact_source) is not None
 
 
+def _lazy_pair_possible(db, project_id: int, message_id: int, policy: str) -> bool:
+    """Whether artifact metadata leaves any enforce-mode verified pair possible."""
+    from inference_version import is_current
+    try:
+        rows = db.execute(
+            "SELECT artifact_id,content,meta FROM artifacts WHERE kind=? AND project_id=? AND message_id=? "
+            "ORDER BY artifact_id DESC LIMIT 100",
+            (semantic_policy.KIND_AUDIT, project_id, message_id)).fetchall()
+        latest_summary = db.execute(
+            "SELECT artifact_id FROM artifacts WHERE kind=? AND project_id=? AND message_id=? "
+            "ORDER BY artifact_id DESC LIMIT 1",
+            (semantic_policy.KIND_SUMMARY, project_id, message_id)).fetchone()
+    except sqlite3.Error:
+        return False
+    if not rows:
+        return False
+    if latest_summary is not None:
+        try:
+            audited = db.execute(
+                "SELECT 1 FROM artifacts WHERE kind=? AND project_id=? AND message_id=? "
+                "AND json_extract(meta,'$.summary_artifact_id')=? LIMIT 1",
+                (semantic_policy.KIND_AUDIT, project_id, message_id,
+                 latest_summary["artifact_id"])).fetchone()
+        except sqlite3.Error:
+            audited = None
+        if audited is None:
+            return False
+    registry = semantic_jev.REGISTRY_VERSION
+    first = True
+    for row in rows:
+        if loads_dict(row["meta"]) is None or loads_dict(row["content"]) is None:
+            if first:
+                return False
+            continue
+        first = False
+        try:
+            meta = strict_json(row["meta"])
+            content = strict_json(row["content"])
+        except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
+            continue
+        if not isinstance(meta, dict) or not isinstance(content, dict):
+            continue
+        status = meta.get("audit_status") or content.get("status")
+        if (status not in ("PASS", "SKIPPED") or meta.get("audit_status") != status
+                or meta.get("publication_mode") != "enforce"
+                or meta.get("policy_fingerprint") != policy
+                or meta.get("registry", registry) != registry
+                or meta.get("schema") != semantic_policy.SCHEMA_VERSION
+                or not is_current(meta) or not _receipt_not_invalidated(meta)):
+            continue
+        summary_id = meta.get("summary_artifact_id")
+        if type(summary_id) is not int:
+            continue
+        try:
+            summary = db.execute(
+                "SELECT meta FROM artifacts WHERE kind=? AND project_id=? AND message_id=? AND artifact_id=?",
+                (semantic_policy.KIND_SUMMARY, project_id, message_id, summary_id)).fetchone()
+        except sqlite3.Error:
+            return False
+        if summary is None:
+            continue
+        try:
+            smeta = strict_json(summary["meta"])
+        except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
+            continue
+        if (not isinstance(smeta, dict) or not is_current(smeta)
+                or not _receipt_not_invalidated(smeta)
+                or smeta.get("schema") != semantic_policy.SCHEMA_VERSION
+                or smeta.get("audit_status") != status
+                or any(smeta.get(key) != meta.get(key) for key in
+                       ("fingerprint", "policy_fingerprint", "target_revision", "publication_mode"))):
+            continue
+        return True
+    return False
+
+
 def current_summary(db, project_id: int, message_id: int,
                      bundle, policy: str, *, fact_source=None):
     """The newest publishable verified summary whose input is unchanged.
 
     Exact-current generations are preferred by artifact order through the
     shared stacking resolver; older processing generations remain usable until
-    a verified replacement exists. ``policy`` is retained in the signature for
-    the send-gate callers that resolve it once."""
+    a verified replacement exists. Legacy adoption is bounded to the caller's
+    policy fingerprint and the current registry; only the generation side of
+    the fingerprint may differ. A callable bundle stays lazy until artifact
+    metadata leaves an enforce-mode verified pair possible."""
     if callable(bundle):
-        # Cheap metadata rejection stays ahead of the lazy source: without any
-        # audit row for the message no verified pair can exist, so the costly
-        # bundle resolution must never run.
-        try:
-            any_audit = db.execute(
-                "SELECT 1 FROM artifacts WHERE kind=? AND project_id=? AND message_id=? LIMIT 1",
-                (semantic_policy.KIND_AUDIT, project_id, message_id)).fetchone()
-        except sqlite3.Error:
-            return None
-        if any_audit is None:
+        # Cheap metadata rejection stays ahead of the lazy source: when no
+        # input-independent verified pair can exist, the costly bundle
+        # resolution must never run.
+        if not _lazy_pair_possible(db, project_id, message_id, policy):
             return None
         try:
             bundle = bundle()
