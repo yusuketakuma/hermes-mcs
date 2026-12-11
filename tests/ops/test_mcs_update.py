@@ -89,6 +89,31 @@ def test_post_merge_provider_migration_precedes_services(updater, monkeypatch, n
         assert calls == (['migrate'] if native else []) + ['budget-migrate', 'run_log', 'services', 'restart']
 
 
+def test_ledger_prepare_missing_is_a_noop(updater, tmp_path, monkeypatch):
+    missing = tmp_path / "ledger.db"
+    monkeypatch.setattr(update_lifecycle_context, 'LEDGER', str(missing))
+    update_runtime_migration._ledger_prepare_write_open()
+    assert not missing.exists()
+
+
+def test_ledger_prepare_stat_error_is_still_a_failure(updater, tmp_path, monkeypatch):
+    def deny_stat(_path):
+        raise PermissionError("synthetic")
+
+    monkeypatch.setattr(update_lifecycle_context, 'LEDGER', str(tmp_path / "ledger.db"))
+    monkeypatch.setattr(update_runtime_migration.os, 'stat', deny_stat)
+    with pytest.raises(updater.UpdateError, match="ledger_prepare_failed: ledger_missing"):
+        update_runtime_migration._ledger_prepare_write_open()
+
+
+def test_ledger_prepare_zero_byte_is_still_invalid(updater, tmp_path, monkeypatch):
+    invalid = tmp_path / "ledger.db"
+    invalid.write_bytes(b"")
+    monkeypatch.setattr(update_lifecycle_context, 'LEDGER', str(invalid))
+    with pytest.raises(updater.UpdateError, match="ledger_prepare_failed: ledger_invalid"):
+        update_runtime_migration._ledger_prepare_write_open()
+
+
 def test_post_merge_leaves_an_omitted_cloud_mode_unwritten(updater, monkeypatch):
     """A config whose omitted mode resolves to on through its key keeps every byte through the update."""
     home = Path(updater.HOME)
