@@ -1901,11 +1901,32 @@ async function checkKeypersonContacts() {
   assert.deepEqual(values.keypersons.length, 1);
   assert.deepEqual([values.keypersons[0].name, values.keypersons[0].phone], ["合成 一夫", "111"]);
 }
+
+async function checkConditionAllergyDisplay() {
+  const run = code => vm.runInContext(code, sandbox);
+  // Active rows show their causes; a checked-and-none kind says so with its day; unregistered kinds say nothing.
+  const allergies = {items: [{kind: "allergy", cause: "合成ペニシリン", symptom: "発疹"}],
+                     none: {side_effect: {confirmed_on: "2026-01-15"}}};
+  sandbox.__a = allergies;
+  const lines = run("allergyLines(__a)");
+  assert.match(lines.join(" "), /合成ペニシリン/);
+  assert.match(lines.join(" "), /副作用：確認してなし/);
+  const empty = run("allergyLines({items: [], none: {}})");
+  assert.equal(empty.length, 0, "unregistered never claims なし");
+  // The visit card carries the primary condition and the allergy causes where staff look first.
+  const card = run(`visitCard({patient_id: 1, patient_name: "合成 花子", kind: "pharmacy.home_visit", status: "planned",
+    staff_name: "", start_time: "10:00", primary_condition: "合成型糖尿病",
+    allergies: {items: [{kind: "allergy", cause: "合成ペニシリン", symptom: ""}], none: {}}})`);
+  const flat = node => [node.textContent, ...node.children.map(flat)].join("\n");
+  const text = flat(card);
+  assert.match(text, /主な病名 合成型糖尿病/);
+  assert.match(text, /合成ペニシリン/);
+}
 async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkFacilityRounds();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkOpenMcsMissingKeepsTarget(); await checkSummaryScreen(); await checkTodayScreen();
   await checkGroupLinkScreens();
-  await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientBoard(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts();
+  await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientBoard(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkConditionAllergyDisplay();
   assert.deepEqual(storageUses, [], "browser storage used");
   console.log("local chat DOM contracts passed");}
 main().catch(error => {console.error(error); process.exitCode = 1;});

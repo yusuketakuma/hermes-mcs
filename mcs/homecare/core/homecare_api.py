@@ -19,6 +19,7 @@ import homecare_outputs
 import homecare_scope
 import homecare_identities
 import homecare_keypersons
+import homecare_conditions
 import homecare_visits as visits
 from homecare_records import record_id as _id
 from homecare_store import read_snapshot
@@ -29,7 +30,7 @@ ERRORS = frozenset({"version_conflict", "already_linked", "not_linked", "already
                     "project_not_allowed", "route_unavailable", "route_failed",
                     "too_many_stops", "bad_request", "bad_scope", "already_resident", "already_absent", "round_not_planned", "round_has_done_visits",
                     "round_already_planned", "round_has_no_visits", "unit_in_use", "facility_in_use",
-                    "output_unknown", "output_unencodable", "keyperson_required", "too_many_keypersons",
+                    "output_unknown", "output_unencodable", "keyperson_required", "too_many_keypersons", "allergy_rows_exist",
                     "batch_stale", "batch_already_reverted", "batch_revert_not_allowed",
                     "batch_nothing_to_revert", "identity_already_linked", "event_crosses_midnight"})
 
@@ -59,12 +60,19 @@ def _read(db, route, params, *, registry, mcs_patients, identity_candidates, fol
         if params.get("date"):
             items = visits.for_day(db, params["date"])
             residencies = homecare_facilities.residencies_on(db, [row["patient_id"] for row in items], params["date"])
-            return {"items": [{**row, "current_residency": residencies.get(row["patient_id"])} for row in items]}
+            conditions = homecare_conditions.primary_of(db, [row["patient_id"] for row in items])
+            allergies = homecare_conditions.allergies_of(db, [row["patient_id"] for row in items])
+            return {"items": [{**row, "current_residency": residencies.get(row["patient_id"]),
+                               "primary_condition": conditions.get(row["patient_id"]),
+                               "allergies": allergies.get(row["patient_id"])} for row in items]}
         patient_id = _id(params.get("patient"))
         today = visits.site_today()
         residencies = homecare_facilities.residencies_on(db, [patient_id], today)
+        conditions = homecare_conditions.primary_of(db, [patient_id])
+        allergies = homecare_conditions.allergies_of(db, [patient_id])
         return records.page(lambda limit, offset: [
-            {**row, "current_residency": residencies.get(patient_id)}
+            {**row, "current_residency": residencies.get(patient_id),
+             "primary_condition": conditions.get(patient_id), "allergies": allergies.get(patient_id)}
             for row in visits.for_patient(db, patient_id, limit=limit, offset=offset)
         ], params, size=50)
     if route == "days":
@@ -137,6 +145,8 @@ def _read(db, route, params, *, registry, mcs_patients, identity_candidates, fol
         project = link and link["project_id"]
         row = {**row, "current_residency": homecare_facilities.residencies_on(db, [patient_id], visits.site_today()).get(patient_id)}
         row["keypersons"] = homecare_keypersons.for_patient(db, patient_id)
+        row["conditions"] = homecare_conditions.for_patient(db, patient_id)
+        row["allergies"] = homecare_conditions.allergies_for_patient(db, patient_id)
         return {"patient": row,
                 "mcs": {"project_id": project, "patient_name": scope[project]["patient_name"] if project in scope else None,
                         **_link_shape(db, link)},
@@ -279,8 +289,37 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
     if op == "followup.mark":
         return {"mark": homecare_followups.mark(db, body.get("item"), body.get("action"), actor=actor,
                                                  known_items=followup_items, note=body.get("note", ""))}
+    if op == "condition.create":
+        values = dict(body.get("values") or {})
+        patient = body.get("patient") or values.pop("patient_id", None)
+        return {"record": homecare_conditions.create_condition(db, _id(patient), values, actor=actor)}
+    if op == "condition.update":
+        return {"record": homecare_conditions.update_condition(db, _id(body.get("id")), body.get("values"),
+                                                               expected_version=body.get("expected_version"), actor=actor)}
+    if op == "condition.end":
+        return {"record": homecare_conditions.end_condition(db, _id(body.get("id")), body.get("ended_on"),
+                                                            expected_version=body.get("expected_version"), actor=actor)}
+    if op == "condition.set-primary":
+        target = body.get("id")
+        return {"record": homecare_conditions.set_primary(db, _id(body.get("patient")),
+                                                          None if target in (None, "") else _id(target), actor=actor)}
+    if op == "allergy.create":
+        values = dict(body.get("values") or {})
+        patient = body.get("patient") or values.pop("patient_id", None)
+        return {"record": homecare_conditions.create_allergy(db, _id(patient), values, actor=actor)}
+    if op == "allergy.update":
+        return {"record": homecare_conditions.update_allergy(db, _id(body.get("id")), body.get("values"),
+                                                             expected_version=body.get("expected_version"), actor=actor)}
+    if op == "allergy.end":
+        return {"record": homecare_conditions.end_allergy(db, _id(body.get("id")),
+                                                          expected_version=body.get("expected_version"), actor=actor)}
+    if op == "allergy.none":
+        return {"record": homecare_conditions.record_none(db, _id(body.get("patient")), body.get("kind"),
+                                                          body.get("confirmed_on"), body.get("note", ""), actor=actor)}
     if op == "keyperson.create":
-        return {"record": homecare_keypersons.create(db, _id(body.get("patient")), body.get("values"), actor=actor)}
+        values = dict(body.get("values") or {})
+        patient = body.get("patient") or values.pop("patient_id", None)
+        return {"record": homecare_keypersons.create(db, _id(patient), values, actor=actor)}
     if op == "keyperson.update":
         return {"record": homecare_keypersons.update(db, _id(body.get("id")), body.get("values"),
                                                      expected_version=body.get("expected_version"), actor=actor)}
@@ -404,7 +443,9 @@ def sheet(db, patient_id, *, registry, mcs_patients, today=None):
     patient = records.get(db, "patient", patient_id)
     today = today or visits.site_today()
     patient = {**patient, "current_residency": homecare_facilities.residencies_on(db, [patient_id], today).get(patient_id),
-               "keypersons": homecare_keypersons.for_patient(db, patient_id)}
+               "keypersons": homecare_keypersons.for_patient(db, patient_id),
+               "conditions": homecare_conditions.for_patient(db, patient_id),
+               "allergies": homecare_conditions.allergies_for_patient(db, patient_id)}
     link = links.link_of(db, patient_id)
     project = link and link["project_id"]
     scope = {row["project_id"]: row for row in mcs_patients()}

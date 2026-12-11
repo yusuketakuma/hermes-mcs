@@ -1,5 +1,4 @@
 """Key persons: several per patient in contact order, with the preferred-contact invariant and the migration."""
-import json
 import shutil
 
 import pytest
@@ -153,7 +152,6 @@ def test_the_legacy_columns_become_the_first_row_and_stay_unread(tmp_path):
         shutil.copy(source, partial / source.name)
     path = tmp_path / "homecare.db"
     old = homecare_store.connect(path, [homecare_modules.Module("core", "共通", partial)])
-    now = 1
     old.execute("INSERT INTO staff(name,active,version,created_at,updated_at) VALUES('合成 職員',1,1,0,0)")
     old.execute("INSERT INTO patients(name,phone,keyperson_name,keyperson_relation,keyperson_phone,status,version,created_at,updated_at) "
                 "VALUES('合成 花子','000','合成 一夫','夫','111','active',1,0,0)")

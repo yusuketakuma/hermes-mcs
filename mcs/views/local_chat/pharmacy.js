@@ -52,6 +52,12 @@ function rxLines(form) {
 }
 function rxForm(patientId, record, onSaved) {
   const form = el("form", null, "hc-form"), message = el("p", null, "state-note"), lines = el("div");
+  // The prescription input carries the patient's allergy causes where the entry happens.
+  const notice = el("p", null, "hc-caution"); notice.hidden = true; form.append(notice);
+  api("hc/patient", {patient: patientId}).then(data => {
+    const lines = allergyLines(data.patient.allergies);
+    if (lines.length) { notice.textContent = lines.join("　／　"); notice.hidden = false; }
+  }).catch(() => {});
   for (const [key, label, type] of [["issued_on", "処方日（必須）", "date"], ["institution", "医療機関"], ["prescriber", "処方医"], ["note", "メモ", "textarea"]]) form.append(field([key, label, type], record?.[key], "rx"));
   for (const line of record?.lines || [{}]) lines.append(rxLineRow(line));
   const more = el("button", "薬剤を追加", "text-button"); more.type = "button"; more.onclick = () => lines.append(rxLineRow());
