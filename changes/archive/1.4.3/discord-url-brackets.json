@@ -10,7 +10,6 @@
   ],
   "refs": [
     "adapters/common/text.py",
-    "mcs/notify/presentation/discord_escape.py",
     "mcs/notify/presentation/present_discord.py",
     "tests/adapters/common/test_card_buttons_render.py",
     "tests/notify/test_present_transports.py"

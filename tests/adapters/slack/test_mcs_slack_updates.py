@@ -241,7 +241,9 @@ def test_slack_rewrite_never_touches_a_foreign_or_missing_reply(led, legacy):
         if legacy:
             assert out["result"] == "delivered" and out["remote_id"] != prior
         else:
-            assert out == {"result": "unknown", "error_code": "edit_target_unverified"}
+            assert out == {"result": "unknown", "error_code": "edit_target_unverified",
+                           "preflight_reason": ("edit_author_unverified" if prior == "1790000000.000099"
+                                                else "edit_reference_missing")}
     assert not _updates(w)
     assert len(w.client.thread_posts) == posted + (len(priors) if legacy else 0)
 
@@ -262,7 +264,8 @@ def test_slack_rejected_update_respects_post_ownership(led, error, legacy):
         assert len(w.client.thread_posts) == posted + 1
         assert w.client.thread_posts[-1]["text"] == "変更後の本文"
     else:
-        assert out == ({"result": "unknown", "error_code": "edit_target_unverified"}
+        assert out == ({"result": "unknown", "error_code": "edit_target_unverified",
+                        "preflight_reason": "edit_target_missing"}
                        if error == "message_not_found" else {"result": "not_sent", "error_code": error})
         assert len(w.client.thread_posts) == posted
 
@@ -305,7 +308,8 @@ def test_slack_one_reply_is_rewritten_for_only_one_chunk(led, legacy):
     if legacy:
         assert second["result"] == "delivered" and second["remote_id"] != our_ts
     else:
-        assert second == {"result": "unknown", "error_code": "edit_target_unverified"}
+        assert second == {"result": "unknown", "error_code": "edit_target_unverified",
+                          "preflight_reason": "edit_scope_unverified"}
     assert len(w.client.thread_posts) == posted + int(legacy)
 
 
