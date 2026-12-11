@@ -237,8 +237,12 @@ def _apply_job_status(ledger, token, limit: int, status: str,
             # job to its permanent stop
             free, count = congestion_exemption(_congestion_exemptions(ledger, token))
             if free:
-                _record_congestion_exemption(ledger, token, count)
-                runtime.transition(ledger, token, "defer", retry_in=CONGESTION_RETRY_S)
+                with ledger.db:
+                    # one transaction: a crash midway must neither lose the
+                    # count (a retry spent free twice) nor write it without
+                    # the defer it pays for
+                    _record_congestion_exemption(ledger, token, count)
+                    runtime.transition_tx(ledger, token, "defer", retry_in=CONGESTION_RETRY_S)
                 exempt = True
         if not exempt:
             runtime.transition(ledger, token, "retry", retry_in=300,

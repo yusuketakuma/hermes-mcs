@@ -42,6 +42,21 @@ DB = os.path.join(HOME, "data", "ledger.db")
 
 
 OBSERVE_BUDGET_S = 30.0
+# Each heavy section gets its own time cap so one slow scan degrades only
+# itself: the section is reported as not obtained — never as a partial
+# value — and the rest of the observation still returns. The overall 30s
+# deadline is unchanged; caps are sized so the healthy path never nears
+# them (extract count 17s worst measured, jev 8.8s, audit 5.7s).
+SECTION_CAP_EXTRACT_LEFT_S = 9.0
+SECTION_CAP_AUDIT_S = 6.0
+SECTION_CAP_JEV_S = 6.0
+SECTION_CAP_RECENT_S = 4.0
+SECTION_CAP_AUDIT_HISTORY_S = 7.0
+SECTION_CAP_EXTRACT_RECENT_S = 7.0
+# Seconds reserved for assembling the snapshot itself: a heavy section is
+# never started when its cap cannot fit before this reserve, so the global
+# deadline can only arrive inside a capped section — never mid-assembly.
+ASSEMBLY_RESERVE_S = 3.0
 OBSERVE_MAX_ITEMS = 500_000
 OBSERVE_MAX_TEXT = 128 * 1024 * 1024
 OBSERVE_MAX_CELL = 1024 * 1024
@@ -124,22 +139,34 @@ def observe(db_path: str = DB, cfg: dict | None = None, days: int = 14, *,
         c.execute("SELECT rootpage FROM sqlite_master LIMIT 1").fetchone()
         snapshot = _observe(c, cfg, days, now=started, checkpoint=budget.checkpoint,
                             payload_checkpoint=budget.payload, budget=budget)
-        budget.checkpoint()
-        # The heaviest scan runs last: exhausting the budget there leaves
-        # only this component unavailable, not the queues read before it.
-        quality = snapshot["current_quality"] = _bounded_quality(
-            c, cfg, budget.checkpoint, deadline)
-        if snapshot.get("pipeline_progress", {}).get("status") == "recorded":
-            snapshot["pipeline_progress"]["result_validity"] = {
-                "status": "recorded" if quality.get("available") else "unavailable",
-                "reason": quality.get("reason"),
-                "basis": "current_terminal_summary_audit_pair_not_clinical_accuracy",
-                **{key: quality.get(key) for key in
-                   ("denominator", "complete", "incomplete", "audit_statuses")},
-            }
-        extract_quality = _bounded_extract_quality(c, days, started, budget.checkpoint, deadline)
+        # The heaviest scans run last: exhausting the budget there leaves
+        # only those components unavailable, never the sections already read.
+        try:
+            budget.checkpoint()
+            quality = snapshot["current_quality"] = _bounded_quality(
+                c, cfg, budget.checkpoint, deadline)
+            if snapshot.get("pipeline_progress", {}).get("status") == "recorded":
+                snapshot["pipeline_progress"]["result_validity"] = {
+                    "status": "recorded" if quality.get("available") else "unavailable",
+                    "reason": quality.get("reason"),
+                    "basis": "current_terminal_summary_audit_pair_not_clinical_accuracy",
+                    **{key: quality.get(key) for key in
+                       ("denominator", "complete", "incomplete", "audit_statuses")},
+                }
+        except _ObservationLimit as exc:
+            quality = snapshot["current_quality"] = {"available": False, "reason": str(exc)}
+        except sqlite3.Error as exc:
+            quality = snapshot["current_quality"] = {
+                "available": False,
+                "reason": _limit_reason(exc, deadline) or "observation_database_unavailable"}
+        try:
+            extract_quality = _bounded_extract_quality(c, days, started, budget.checkpoint, deadline)
+        except sqlite3.Error as exc:
+            extract_quality = {
+                "status": "unavailable",
+                "reason": _limit_reason(exc, deadline) or "observation_database_unavailable"}
         snapshot["extract_quality_observation"] = extract_quality
-        unavailable = []
+        unavailable = list(snapshot.pop("_unavailable_sections", []) or [])
         if quality.get("reason") in _LIMIT_REASONS:
             unavailable.append("current_quality")
         if extract_quality.get("status") == "unavailable":
@@ -200,10 +227,48 @@ def _bounded_extract_quality(c, days, now, checkpoint, deadline):
                 "reason": _limit_reason(exc, deadline) or "observation_database_unavailable"}
 
 
+def _sectioned(c, deadline, cap_s, fn, checkpoint, restore_deadline=None):
+    """One heavy section under its own time cap. Returns (result, None) or
+    (None, reason): a section that cannot finish in time yields no value at
+    all — the no-partial-sums principle holds at section granularity — and
+    the connection stays usable for the remaining sections."""
+    section_deadline = min(deadline, time.monotonic() + cap_s)
+    sql_deadline.stop_at(c, section_deadline, steps=1000, clock=time.monotonic)
+
+    def section_checkpoint():
+        # the section's own cap binds Python-side work too: the connection's
+        # progress handler only interrupts long statements, so a stream of
+        # small rows is stopped here between rows
+        if time.monotonic() >= section_deadline:
+            raise _ObservationLimit("observation_deadline_exceeded")
+        checkpoint()
+
+    try:
+        result = fn(section_checkpoint)
+        section_checkpoint()
+        return result, None
+    except _ObservationLimit as exc:
+        return None, str(exc)
+    except sqlite3.Error as exc:
+        reason = _limit_reason(exc, section_deadline)
+        if reason is None and time.monotonic() >= section_deadline:
+            reason = "observation_deadline_exceeded"
+        if reason is None:
+            raise
+        return None, reason
+    finally:
+        # Between sections the full deadline governs again; the next section
+        # re-caps itself, and after the last one the quality scans in
+        # observe() must see the true deadline, not the assembly reserve.
+        sql_deadline.stop_at(c, restore_deadline or deadline, steps=1000,
+                             clock=time.monotonic)
+
+
 def _observe(c, cfg, days: int = 14, *, now: float | None = None,
              checkpoint=lambda: None, payload_checkpoint=lambda raw: None,
              budget=None) -> dict:
     now = time.time() if now is None else now
+    deadline = budget.deadline if budget is not None else time.monotonic() + OBSERVE_BUDGET_S
     from operational_status import interrupted_runs
     from operational_progress import collection_progress, pipeline_progress
     from semantic_metrics import audit_history
@@ -212,71 +277,171 @@ def _observe(c, cfg, days: int = 14, *, now: float | None = None,
     def q(sql, p=()):
         return c.execute(sql, p).fetchall()
 
-    jobs = dict(q(
-        "SELECT state, COUNT(*) FROM fetch_jobs WHERE kind=? "
-        "GROUP BY state", (JOB_KIND,)))
-    scfg, config_errors = runtime_config(cfg if isinstance(cfg, dict) else {})
-    results_consumed = (None if config_errors
-                        else primary_verdicts_consumed(scfg))
-    unread_semantic_pending = (jobs.get("pending", 0)
-                               if results_consumed is False else 0)
-    stream = budget.stream() if budget is not None else _nullcontext()
-    with stream:
-        history = audit_history(ledger, checkpoint=checkpoint)
-    eligible_pending = q(
-        "SELECT COUNT(*) FROM fetch_jobs WHERE kind=? "
-        "AND state='pending' AND CASE WHEN json_valid(payload) THEN "
-        "json_extract(payload,'$.eligible')=1 ELSE 0 END", (JOB_KIND,))[0][0]
-    # The pending predicate does not establish admission, lease or retry eligibility.
-    from extract_llm import EXTRACT_VERSION, pending_pred
-    extract_left, oldest_msg = q(
-        "SELECT COUNT(*), MIN(m.posted_at_ts) FROM messages m WHERE "
-        + pending_pred(c))[0]
-    from semantic_store import jev_usage_today
-    try:
-        usage = {"jev_requests_today": jev_usage_today(ledger)}
-    except ValueError:
-        usage = {"jev_requests_today": None, "jev_usage_error": "semantic_usage_invalid"}
-    # ---- T14: queue ages, cohort split, scheduler, recent rates ----
-    queue_ages, cohorts, scheduler = _queue_stats(c, oldest_msg, now=now)
-    recent = _recent_runs(c, days, now=now, checkpoint=checkpoint, budget=budget)
-    extract_recent = _extract_recent(c, checkpoint=checkpoint)
-    jev_effect = _jev_effect(c, days, now=now)
-    return {
-        "ts": int(now),
-        "jobs": jobs,
-        "eligible_pending": eligible_pending,
-        "semantic_results_consumed": results_consumed,
-        "unread_semantic_pending": unread_semantic_pending,
-        "runnable_semantic_pending": (jobs.get("pending", 0)
-                                      if results_consumed is True else 0),
-        "runnable_eligible_pending": (eligible_pending
-                                      if results_consumed is True else 0),
-        **history,
-        "audit_statuses_scope": "history",
-        "history": history,
-        "current_quality": None,      # observe() fills it under its own budget
-        **usage,
-        "jev_daily_budget": _daily_budget(cfg),
-        "extract_llm_left": extract_left,
-        "legacy_extraction": {"predicate_pending": extract_left,
-                              "extract_version": EXTRACT_VERSION,
-                              "scope": "stored_body_current_predicate",
-                              "runnable": None,
-                              "reason": "admission_lease_retry_not_evaluated"},
-        "queue_ages_s": queue_ages,
-        "cohorts": cohorts,
-        "scheduler": scheduler,
-        "recent_drain": recent,
-        "extract_recent": extract_recent,
-        "extract_quality_observation": None,  # observe() fills it under its own budget
-        "jev_effect": jev_effect,
-        "last_interrupt": interrupted_runs(c, now=now),
-        "pipeline_progress": pipeline_progress(c, cfg, now=now, checkpoint=checkpoint,
-                                               payload_checkpoint=payload_checkpoint),
-        "collection_progress": collection_progress(c, now=now, checkpoint=checkpoint),
-    }
+    # Incremental assembly: every completed stage writes its keys straight
+    # into the snapshot. Once the connection's deadline passes no statement
+    # can run at all, so a breach mid-observation jumps to the fill stage —
+    # pure Python, immune to the deadline — which marks whatever is missing
+    # as unavailable instead of losing the sections already read.
+    out = {"ts": int(now)}
+    unavailable_sections = []
 
+    def attempt(name, cap_s, fn):
+        """One heavy section, never started unless its cap still fits before
+        the assembly reserve: a section that cannot be complete in time is
+        not attempted at all — burning the budget first would only cost the
+        sections behind it."""
+        if time.monotonic() + cap_s > deadline - ASSEMBLY_RESERVE_S:
+            unavailable_sections.append(name)
+            return None, "observation_deadline_exceeded"
+        result, fail = _sectioned(c, deadline - ASSEMBLY_RESERVE_S, cap_s, fn, checkpoint,
+                                  restore_deadline=deadline)
+        if fail is not None:
+            unavailable_sections.append(name)
+        return result, fail
+
+    try:
+        # ---- light sections first: the operational skeleton ----
+        jobs = dict(q(
+            "SELECT state, COUNT(*) FROM fetch_jobs WHERE kind=? "
+            "GROUP BY state", (JOB_KIND,)))
+        scfg, config_errors = runtime_config(cfg if isinstance(cfg, dict) else {})
+        results_consumed = (None if config_errors
+                            else primary_verdicts_consumed(scfg))
+        out["jobs"] = jobs
+        out["eligible_pending"] = q(
+            "SELECT COUNT(*) FROM fetch_jobs WHERE kind=? "
+            "AND state='pending' AND CASE WHEN json_valid(payload) THEN "
+            "json_extract(payload,'$.eligible')=1 ELSE 0 END", (JOB_KIND,))[0][0]
+        out["semantic_results_consumed"] = results_consumed
+        out["unread_semantic_pending"] = (jobs.get("pending", 0)
+                                          if results_consumed is False else 0)
+        out["runnable_semantic_pending"] = (jobs.get("pending", 0)
+                                            if results_consumed is True else 0)
+        out["runnable_eligible_pending"] = (out["eligible_pending"]
+                                            if results_consumed is True else 0)
+        from semantic_store import jev_usage_today
+        try:
+            out["jev_requests_today"] = jev_usage_today(ledger)
+        except ValueError:
+            out["jev_requests_today"] = None
+            out["jev_usage_error"] = "semantic_usage_invalid"
+        out["jev_daily_budget"] = _daily_budget(cfg)
+        out["last_interrupt"] = interrupted_runs(c, now=now)
+        out["pipeline_progress"] = pipeline_progress(
+            c, cfg, now=now, checkpoint=checkpoint,
+            payload_checkpoint=payload_checkpoint)
+        out["collection_progress"] = collection_progress(c, now=now, checkpoint=checkpoint)
+
+        # ---- heavy sections, each under its own cap: cheapest first, so
+        # the sections that can still complete in a large ledger run before
+        # the full-corpus count, which the skip rule then keeps from burning
+        # budget it can never repay ----
+        from extract_llm import EXTRACT_VERSION, pending_pred
+
+        oldest_msg = None   # the count runs last; its byproduct is patched in after
+        queued, queue_fail = attempt(
+            "queue_stats", 3.0, lambda cp: _queue_stats(c, oldest_msg, now=now))
+        if queue_fail is not None:
+            queue_ages, cohorts, scheduler = (
+                {"status": "unavailable", "reason": queue_fail}, {}, {})
+        else:
+            queue_ages, cohorts, scheduler = queued
+        out["queue_ages_s"] = queue_ages
+        out["cohorts"] = cohorts
+        out["scheduler"] = scheduler
+
+        def _audit(cp):
+            stream = budget.stream() if budget is not None else _nullcontext()
+            with stream:
+                return audit_history(ledger, checkpoint=cp)
+
+        history, audit_fail = attempt("audit_history", SECTION_CAP_AUDIT_HISTORY_S, _audit)
+        if audit_fail is None:
+            out.update(history)
+            out["history"] = history
+        else:
+            out["history"] = {"status": "unavailable", "reason": audit_fail}
+
+        extract_recent, erecent_fail = attempt(
+            "extract_recent", SECTION_CAP_EXTRACT_RECENT_S,
+            lambda cp: _extract_recent(c, checkpoint=cp))
+        out["extract_recent"] = ({"status": "unavailable", "reason": erecent_fail}
+                                 if erecent_fail is not None else extract_recent)
+
+        recent, recent_fail = attempt(
+            "recent_drain", SECTION_CAP_RECENT_S,
+            lambda cp: _recent_runs(c, days, now=now, checkpoint=cp, budget=budget))
+        out["recent_drain"] = ({"status": "unavailable", "reason": recent_fail}
+                               if recent_fail is not None else recent)
+
+        jev_effect, jev_fail = attempt("jev_effect", SECTION_CAP_JEV_S,
+                                       lambda cp: _jev_effect(c, days, now=now))
+        out["jev_effect"] = ({"status": "unavailable", "reason": jev_fail}
+                             if jev_fail is not None else jev_effect)
+
+        def _extract_left(cp):
+            return q("SELECT COUNT(*), MIN(m.posted_at_ts) FROM messages m WHERE "
+                     + pending_pred(c))[0]
+
+        counted, extract_fail = attempt("extract_llm_left", SECTION_CAP_EXTRACT_LEFT_S,
+                                        _extract_left)
+        extract_backlog_present = None
+        if extract_fail is not None:
+            extract_left, oldest_msg = None, None
+            # cheap existence evidence in place of the count: the guarded probe
+            # stops at the first matching row — a boolean, never a partial count.
+            # Itself capped: in a fully settled corpus the probe scans everything.
+            def _probe(cp):
+                return q("SELECT 1 FROM messages m WHERE " + pending_pred(c) + " LIMIT 1")
+            probe, probe_fail = _sectioned(c, deadline - ASSEMBLY_RESERVE_S, 1.5,
+                                           _probe, checkpoint, restore_deadline=deadline)
+            extract_backlog_present = (bool(probe) if probe_fail is None else None)
+        else:
+            extract_left, oldest_msg = counted
+        out["extract_llm_left"] = ({"status": "unavailable", "reason": extract_fail,
+                                    "backlog_present": extract_backlog_present}
+                                   if extract_fail is not None else extract_left)
+        out["legacy_extraction"] = {
+            "predicate_pending": (None if extract_fail is not None else extract_left),
+            "extract_count_unavailable": extract_fail,
+            "extract_version": EXTRACT_VERSION,
+            "scope": "stored_body_current_predicate",
+            "runnable": None,
+            "reason": "admission_lease_retry_not_evaluated"}
+
+        if extract_fail is None and oldest_msg is not None \
+                and isinstance(out.get("queue_ages_s"), dict) \
+                and "status" not in out["queue_ages_s"]:
+            # the count finished after the queue section: its oldest-pending
+            # timestamp is exactly the field that section left unknown
+            out["queue_ages_s"]["extract_llm"] = max(0.0, now - oldest_msg) \
+                if oldest_msg else None
+
+        out["audit_statuses_scope"] = "history"
+    except _ObservationLimit:
+        unavailable_sections.append("truncated_by_deadline")
+    except sqlite3.Error as exc:
+        unavailable_sections.append(
+            "truncated_by_deadline" if time.monotonic() >= deadline
+            or getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT
+            else "truncated_by_database_error")
+
+    # ---- fill stage: pure Python only, no statement may start here ----
+    for key in ("jobs", "eligible_pending", "semantic_results_consumed",
+                "unread_semantic_pending", "runnable_semantic_pending",
+                "runnable_eligible_pending", "jev_requests_today",
+                "jev_daily_budget", "last_interrupt", "pipeline_progress",
+                "collection_progress", "extract_llm_left", "legacy_extraction",
+                "queue_ages_s", "cohorts", "scheduler", "recent_drain",
+                "extract_recent", "jev_effect", "history", "audit_statuses_scope"):
+        if key not in out:
+            out[key] = {"status": "unavailable", "reason": "observation_deadline_exceeded"}
+            if key not in unavailable_sections:
+                unavailable_sections.append(key)
+    out["current_quality"] = None      # observe() fills it under its own budget
+    out["extract_quality_observation"] = None  # observe() fills it under its own budget
+    out["_unavailable_sections"] = unavailable_sections
+    return out
 
 def _queue_stats(c, oldest_msg, *, now=None):
     """T14: queue ages, cohort split, scheduler — every field stays

@@ -64,12 +64,14 @@ def record_exemption(ledger, *, kind: str, project_id: int, message_id: int,
     """Fold-then-write the one live count row of this job input: every
     prior row of the job's kind is withdrawn first — an old generation's
     count is meaningless once the input re-seeds, so at most one row per
-    job ever lives and the ledger never accumulates them."""
+    job ever lives and the ledger never accumulates them. Never commits:
+    the caller owns the transaction so the count and the retry transition
+    it pays for land or roll back together."""
     import json as _json
     ledger.db.execute(
         "DELETE FROM artifacts WHERE kind=? AND project_id=? AND message_id=?",
         (kind, project_id, message_id))
-    ledger.artifact_add(
+    ledger.artifact_add_tx(
         kind, _json.dumps({"job_id": job_id}),
         project_id=project_id, message_id=message_id,
         model="", meta={"congestion_exemptions": count, "generation": generation})
