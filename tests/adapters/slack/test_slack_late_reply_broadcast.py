@@ -53,7 +53,8 @@ def test_missing_scoped_reply_is_not_reposted_or_marked_delivered(led):
     before = len(w.client.calls)
     for _ in range(2):
         out, posts = _post(w, spec, part)
-        assert out == {"result": "unknown", "error_code": "edit_target_unverified"}
+        assert out == {"result": "unknown", "error_code": "edit_target_unverified",
+                        "preflight_reason": "edit_reference_missing"}
         assert posts == []
     calls = w.client.calls[before:]
     assert any(kind == "replies" for kind, _ in calls)

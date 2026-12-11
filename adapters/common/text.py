@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from . import forms
 
-from discord_escape import escape_md as escape_md
+from mcs.notify.presentation.discord_escape import escape_md as escape_md
 
 
 ERR_JA = {
