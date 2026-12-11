@@ -19,10 +19,18 @@ def write(db, op, body, *, actor):
     if op == "prescription.update":
         return {"record": prescriptions.update(db, _id(body.get("id")), body.get("values"),
                                                expected_version=body.get("expected_version"), actor=actor)}
+    if op == "prescription.void":
+        target = body.get("superseded_by")
+        return {"record": prescriptions.void(db, _id(body.get("id")), body.get("kind"), body.get("note", ""),
+                                             superseded_by=None if target in (None, "") else _id(target),
+                                             expected_version=body.get("expected_version"), actor=actor)}
+    if op == "prescription.restore":
+        return {"record": prescriptions.restore(db, _id(body.get("id")), body.get("note", ""),
+                                                expected_version=body.get("expected_version"), actor=actor)}
     raise ValueError("bad_request")
 
 
 def sheet(db, patient_id):
     """The pharmacy part of the visit sheet: the latest prescriptions."""
-    return {"label": "最近の処方", "prescriptions": prescriptions.for_patient(db, patient_id, limit=3)}
+    return {"label": "最近の処方", "prescriptions": prescriptions.effective_for_patient(db, patient_id, limit=3)}
 

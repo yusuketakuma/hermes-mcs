@@ -106,6 +106,7 @@ function rxTable(lines) {
 function rxSummary(rx) {
   const box = el("div", null, "rx-summary"), head = el("div", null, "rx-head");
   head.append(el("b", dayLabel(rx.issued_on)), el("span", [rx.institution, rx.prescriber].filter(Boolean).join(" · ") || "医療機関・処方医は未登録", "hc-quiet"));
+  if (rx.voided_at) head.append(el("span", `取消し（${RX_VOID_KINDS[rx.void_kind] || rx.void_kind}）`, "hc-caution"));
   box.append(head, rxTable(rx.lines));
   if (rx.note) box.append(el("p", rx.note, "hc-note"));
   return box;
@@ -124,6 +125,38 @@ hcScreens.register("pharmacy.episode", {
   }
 });
 
+// A void keeps the row readable: the reason and the actor are part of the history, and undoing needs a note too.
+const RX_VOID_KINDS = {wrong_patient: "患者の取り違え", entry_error: "入力の誤り", reissued: "出し直しで不要", duplicate: "二重の登録", other: "その他"};
+function rxVoidForm(rx, refresh) {
+  const box = el("div", null, "hc-inline"), kind = el("select");
+  for (const [value, label] of Object.entries(RX_VOID_KINDS)) kind.append(el("option", label, null, {value}));
+  const note = el("input"); note.placeholder = "理由のメモ（「その他」では必須）"; note.setAttribute("aria-label", "理由のメモ");
+  const go = el("button", "取消しを確定", "button"); go.type = "button";
+  go.onclick = async () => {
+    if (!confirm(`${dayLabel(rx.issued_on)}の処方を取り消しますか？行は残り、見込み日やお知らせの計算から外れます。`)) return;
+    go.disabled = true;
+    try {
+      await hcPost("pharmacy/prescription.void", {id: rx.prescription_id, kind: kind.value, note: note.value.trim(), expected_version: rx.version});
+      await refresh();
+    } catch (error) { fail(error); go.disabled = false; }
+  };
+  box.append(kind, note, go);
+  return box;
+}
+function rxRestore(rx, refresh) {
+  const box = el("div", null, "hc-inline"), note = el("input");
+  note.placeholder = "戻す理由（必須）"; note.setAttribute("aria-label", "戻す理由");
+  const go = el("button", "取消しを戻す", "button"); go.type = "button";
+  go.onclick = async () => {
+    go.disabled = true;
+    try {
+      await hcPost("pharmacy/prescription.restore", {id: rx.prescription_id, note: note.value.trim(), expected_version: rx.version});
+      await refresh();
+    } catch (error) { fail(error); go.disabled = false; }
+  };
+  box.append(note, go);
+  return box;
+}
 hc.modules.pharmacy = {
   // The register section: prescriptions as rows that open to their edit form, newest first.
   patient(patientId, current) {
@@ -132,8 +165,22 @@ hc.modules.pharmacy = {
       if (!current()) return;
       if (!data) {box.replaceChildren(el("p", "処方の記録を読み込めませんでした。", "state-note")); return;}
       const {table, body} = rowTable(["処方日", "医療機関", "処方医", "薬剤"]);
-      const rxRow = rx => expandRow([dayLabel(rx.issued_on), rx.institution, rx.prescriber, el("span", rx.lines.map(line => line.drug_name).join("、"), "hc-clip")],
-        () => rxForm(patientId, rx, reload), 4);
+      const rxRow = rx => {
+        const cells = [dayLabel(rx.issued_on), rx.institution, rx.prescriber, el("span", rx.lines.map(line => line.drug_name).join("、"), "hc-clip")];
+        if (rx.voided_at) {
+          cells[0] = `${dayLabel(rx.issued_on)}（取消し：${RX_VOID_KINDS[rx.void_kind] || rx.void_kind}）`;
+          return expandRow(cells, () => {
+            const box = el("div");
+            box.append(el("p", `取消し：${RX_VOID_KINDS[rx.void_kind] || rx.void_kind}${rx.void_note ? ` — ${rx.void_note}` : ""}`, "hc-caution"), rxSummary(rx), rxRestore(rx, reload));
+            return box;
+          }, 4);
+        }
+        return expandRow(cells, () => {
+          const box = el("div");
+          box.append(rxForm(patientId, rx, reload), el("h4", "この処方を取り消す"), rxVoidForm(rx, reload));
+          return box;
+        }, 4);
+      };
       if (!data.items.length) body.append(emptyRow("処方の記録はまだありません。", 4));
       box.replaceChildren(table, historyPages(body, data, rxRow, offset => api("hc/pharmacy/prescriptions", {patient: patientId, offset}), "以前の処方を表示", current));
     }, {label: "＋ 処方を登録する", form: added => rxForm(patientId, null, added)});

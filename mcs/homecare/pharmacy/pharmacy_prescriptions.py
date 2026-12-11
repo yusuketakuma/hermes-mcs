@@ -8,6 +8,11 @@ from homecare_records import InvalidFields, calendar_date, get, require_actor, t
 from homecare_store import Conflict, audit, transaction
 
 FIELDS = ("patient_id", "issued_on", "institution", "prescriber", "note", "lines")
+# Why a prescription was voided; `other` always carries its reason in the note.
+VOID_KINDS = {"wrong_patient": "患者の取り違え", "entry_error": "入力の誤り", "reissued": "出し直しで不要",
+              "duplicate": "二重の登録", "other": "その他"}
+# Reads that feed calculations (expected dates, notices, differences, the visit sheet) filter with this one condition.
+EFFECTIVE = "voided_at IS NULL"
 LINE_FIELDS = ("drug_name", "code_system", "drug_code", "dose", "usage", "days", "started_on", "ended_on")
 MAX_LINES = 30
 _CODE = re.compile(r"^[0-9A-Za-z]{1,20}$")
@@ -113,6 +118,8 @@ def update_tx(db, prescription_id, values, *, expected_version, actor):
         raise InvalidFields(["values"])
     require_actor(db, actor)
     before = prescription(db, prescription_id)
+    if before["voided_at"] is not None:
+        raise ValueError("prescription_voided")  # restore it first; a voided prescription is not edited
     if before["version"] != expected_version:
         raise Conflict("version_conflict")
     row, lines = _clean(db, {field: before[field] for field in FIELDS} | values)
@@ -137,3 +144,84 @@ def for_patient(db, patient_id, *, limit=20, offset=0):
     return [prescription(db, row["prescription_id"]) for row in db.execute(
         "SELECT prescription_id FROM pharmacy_prescriptions WHERE patient_id=? "
         "ORDER BY issued_on DESC, prescription_id DESC LIMIT ? OFFSET ?", (patient_id, limit, offset))]
+
+
+def effective_for_patient(db, patient_id, *, limit=20, offset=0):
+    """A patient's prescriptions that count: the voided ones are left out everywhere calculations happen."""
+    get(db, "patient", patient_id)
+    return [prescription(db, row["prescription_id"]) for row in db.execute(
+        f"SELECT prescription_id FROM pharmacy_prescriptions WHERE patient_id=? AND {EFFECTIVE} "
+        "ORDER BY issued_on DESC, prescription_id DESC LIMIT ? OFFSET ?", (patient_id, limit, offset))]
+
+
+def void_tx(db, prescription_id, kind, note, *, superseded_by=None, expected_version, actor):
+    """The checked void inside a caller's transaction; the row and its history stay."""
+    if not db.in_transaction:
+        raise RuntimeError("prescription write outside transaction")
+    bad = []
+    if kind not in VOID_KINDS:
+        bad.append("kind")
+    note = text_field({"note": note}, bad, "note", 200)
+    if kind == "other" and not note:
+        bad.append("note")
+    if type(expected_version) is not int:
+        bad.append("expected_version")
+    if bad:
+        raise InvalidFields(bad)
+    require_actor(db, actor)
+    before = prescription(db, prescription_id)
+    if before["voided_at"] is not None:
+        raise ValueError("prescription_voided")
+    if before["version"] != expected_version:
+        raise Conflict("version_conflict")
+    if superseded_by is not None:
+        if type(superseded_by) is not int or superseded_by == prescription_id:
+            raise InvalidFields(["superseded_by"])
+        other = prescription(db, superseded_by)
+        if other["patient_id"] != before["patient_id"] or other["voided_at"] is not None:
+            raise InvalidFields(["superseded_by"])
+    db.execute("UPDATE pharmacy_prescriptions SET voided_at=?,voided_by=?,void_kind=?,void_note=?,superseded_by=?,"
+               "version=version+1,updated_at=? WHERE prescription_id=? AND version=?",
+               (time.time(), actor, kind, note, superseded_by, time.time(), prescription_id, expected_version))
+    after = prescription(db, prescription_id)
+    audit(db, actor, "pharmacy.prescription.void", prescription_id, before, after)
+    return after
+
+
+def void(db, prescription_id, kind, note, *, superseded_by=None, expected_version, actor):
+    """Void a mistaken or superseded prescription: it leaves every calculation but stays readable in the history."""
+    with transaction(db):
+        return void_tx(db, prescription_id, kind, note, superseded_by=superseded_by,
+                       expected_version=expected_version, actor=actor)
+
+
+def restore_tx(db, prescription_id, note, *, expected_version, actor):
+    """The checked undo of a void inside a caller's transaction; nothing is deleted either way."""
+    if not db.in_transaction:
+        raise RuntimeError("prescription write outside transaction")
+    bad = []
+    note = text_field({"note": note}, bad, "note", 200)
+    if not note:
+        bad.append("note")
+    if type(expected_version) is not int:
+        bad.append("expected_version")
+    if bad:
+        raise InvalidFields(bad)
+    require_actor(db, actor)
+    before = prescription(db, prescription_id)
+    if before["voided_at"] is None:
+        raise ValueError("not_found")
+    if before["version"] != expected_version:
+        raise Conflict("version_conflict")
+    db.execute("UPDATE pharmacy_prescriptions SET voided_at=NULL,voided_by=NULL,void_kind=NULL,void_note='',"
+               "superseded_by=NULL,version=version+1,updated_at=? WHERE prescription_id=? AND version=?",
+               (time.time(), prescription_id, expected_version))
+    after = prescription(db, prescription_id)
+    audit(db, actor, "pharmacy.prescription.restore", prescription_id, before, after)
+    return after
+
+
+def restore(db, prescription_id, note, *, expected_version, actor):
+    """Undo a void that was itself a mistake; the prescription counts again."""
+    with transaction(db):
+        return restore_tx(db, prescription_id, note, expected_version=expected_version, actor=actor)
