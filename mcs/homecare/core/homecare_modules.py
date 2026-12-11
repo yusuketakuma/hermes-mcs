@@ -41,6 +41,8 @@ class Module:
     qualifications: dict[str, str] = field(default_factory=dict)
     roles: dict[str, Role] = field(default_factory=dict)
     visit_kinds: dict[str, str] = field(default_factory=dict)
+    # Which visit kinds count toward the month/week tallies of the schedule checks (#646); labels for grouping only.
+    visit_counting: dict[str, tuple[str, ...]] = field(default_factory=dict)
     # A kind listed here is a clinical record once done: only staff with one of these qualifications record it.
     done_requires: dict[str, tuple[str, ...]] = field(default_factory=dict)
     # Forward-compatible declaration slots of the module contract. The core owns their common handling;

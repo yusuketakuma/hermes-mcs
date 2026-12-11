@@ -1164,7 +1164,9 @@ def test_only_pharmacists_record_a_home_visit_as_done_while_clerks_plan_deliver_
     rx = prescriptions.create(db, {"patient_id": row["patient_id"], "issued_on": "2026-11-20",
                                    "lines": [{"drug_name": "合成錠A"}]}, actor=clerk["staff_id"])
     assert rx["lines"][0]["drug_name"] == "合成錠A"
-    assert REGISTRY.describe()["done_requires"] == {"pharmacy.home_visit": ["pharmacy.pharmacist"]}
+    assert REGISTRY.describe()["done_requires"]["pharmacy.home_visit"] == ["pharmacy.pharmacist"]
+    assert "pharmacy.delivery" not in REGISTRY.describe()["done_requires"]
+    assert REGISTRY.describe()["visit_kinds"]["pharmacy.emergency_visit"] == "緊急の訪問"
 
 
 def test_staff_without_qualifications_can_be_registered_but_never_complete_or_hold_a_clinical_role(db):
@@ -1829,7 +1831,7 @@ def test_daily_visit_output_is_audited_csv_safe_and_print_returns_rows_for_the_p
                                                 "fieldset": "standard", "scope": {"date": "2026-06-15"}},
                                  registry=REGISTRY, allowed=None, mcs_patients=list)
     assert printed == {"title": "その日の訪問の一覧", "date": "2026-06-15", "columns": list(homecare_outputs.FIELDSETS["standard"]),
-                       "rows": [["10:00", "=合成 花子", "訪問薬剤管理", "予定", "合成 薬剤師", "合成施設 / 北棟 / 101"]], "count": 1}
+                       "rows": [["10:00", "=合成 花子", "定期の訪問", "予定", "合成 薬剤師", "合成施設 / 北棟 / 101"]], "count": 1}
     assert db.execute("SELECT count(*) FROM output_events").fetchone()[0] == 3
 
 

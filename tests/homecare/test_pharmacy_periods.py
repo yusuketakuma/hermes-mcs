@@ -69,7 +69,7 @@ def test_the_missing_start_and_period_end_reads(db):
     patient = _patient(db, actor)
     missing = prescriptions.create(db, {"patient_id": patient, "issued_on": "2026-11-20", "lines": [{"drug_name": "合成錠A"}]},
                                    actor=actor)
-    present = prescriptions.create(db, {"patient_id": patient, "issued_on": "2026-11-21",
+    prescriptions.create(db, {"patient_id": patient, "issued_on": "2026-11-21",
                                         "lines": [{"drug_name": "合成錠B", "started_on": "2026-11-21", "days": 14}]}, actor=actor)
     rows = pharmacy_api.read(db, "missing-starts", {})["items"]
     assert [row["prescription_id"] for row in rows] == [missing["prescription_id"]]

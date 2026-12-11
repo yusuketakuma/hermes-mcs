@@ -1,6 +1,11 @@
 "use strict";
 // Pharmacy module screens: prescription history in the patient register and on the visit sheet.
 // Uses the core's el, api, hcPost and hc from homecare.js; routes live under api/hc/pharmacy/.
+// Occupation-specific error wording lives here, not in the core screen.
+Object.assign(HC_ERRORS, {
+  pharmacist_required: "服用期間の確定は薬剤師が行います。薬剤師の資格のある職員でやり直してください。",
+  prescription_voided: "取り消し済みの処方は直せません。先に取消しを戻してください。",
+});
 const RX_LINE = [["drug_name", "薬剤名（必須）"], ["dose", "用量"], ["usage", "用法"], ["days", "日数", "number"], ["started_on", "服用開始日", "date"], ["ended_on", "服用終了日", "date"]];
 const RX_LINE_KINDS = {regular: "毎日使う薬", prn: "頓用", topical: "外用", injection: "注射", other: "その他"};
 const RX_TIMINGS = {morning: "朝", noon: "昼", evening: "夕", bedtime: "眠前", waking: "起床時"};

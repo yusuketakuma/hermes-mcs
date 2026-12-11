@@ -80,7 +80,7 @@ def test_an_event_saved_over_planned_visits_warns_with_the_same_overlap_rule(db)
     # end is exclusive (11:00 is free), an untimed visit may fall anywhere, cancelled and other staff's visits do not count.
     assert [row["visit_id"] for row in answer["warnings"]] == [at_start["visit_id"], untimed["visit_id"]]
     assert answer["warnings"][0] == {"code": "visit_overlap", "visit_id": at_start["visit_id"], "start_time": "10:00",
-                                     "label": "訪問薬剤管理", "title": "合成 花子"}
+                                     "label": "定期の訪問", "title": "合成 花子"}
     assert at_end["visit_id"] not in [row["visit_id"] for row in answer["warnings"]]
     # A kind that does not block the staff member never warns.
     assert _event(db, actor, kind="core.other")["warnings"] == []
