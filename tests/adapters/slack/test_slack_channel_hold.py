@@ -449,6 +449,9 @@ def test_external_shared_hold_resumes_attachment_file_group(led, tmp_path):
     row = led.db.execute("SELECT state,parts_state FROM notification_renders WHERE delivery_id=?",
                          (render["delivery_id"],)).fetchone()
     assert tuple(row) == ("delivered", "complete")
+    # Once the retried hold is delivered, its stale deferred row must not keep
+    # the group non-final: parts_done is recorded and the rescanning stops.
+    assert reg2.parts_done(render["delivery_id"])
 
 
 @pytest.mark.thread_bodies

@@ -1,0 +1,21 @@
+{
+  "category": "changed",
+  "title": "在宅台帳の画面の語を「ユニット」「服用開始日」に統一する",
+  "summary": "在宅台帳の施設まわりの画面で使う語を「単位」から「ユニット」に統一し、処方の薬剤行では「配薬開始」「配薬終了」を「服用開始日」「服用終了日」と表示します。表と列の名前、保存済みの値、API の名前は変わりません。見込み日を数える設計は服用開始日を基準にします。",
+  "upgrade": "画面を開き直せば新しい語で表示されます。既存データの自動移行は要りませんが、「配薬開始」「配薬終了」の意味で入力済みの日付は、そのまま「服用開始日」「服用終了日」として表示されます。意味が違う値は画面で見直してください。",
+  "details": [
+    "施設・入居・巡回の画面文言と画面テストを「ユニット」に統一します。facility_units や unit_id などの物理名は変更しません。",
+    "処方入力の薬剤行の表示を「服用開始日」「服用終了日」に変え、処方の表の結合列も「服用期間」にそろえます。started_on・ended_on の列名は変更しません。",
+    "在宅台帳の設計文書と完全合成の fixture を、服用開始日から数える所有者決定に合わせます。実処方・実施設の例は使いません。"
+  ],
+  "refs": [
+    "#558",
+    "#560",
+    "#621",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/pharmacy.js",
+    "tests/views/local_chat_dom_checks.js",
+    "tests/fixtures/v150_homecare/v150_homecare_generator.py",
+    "tests/homecare/test_v150_synthetic_fixtures.py"
+  ]
+}

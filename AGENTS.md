@@ -19,6 +19,7 @@
   例外は `fresh-install.yml` だけで、毎回作り直す GitHub の macOS ランナーのキーチェーンで合成の値を登録・読み取りしてよい（所有者 2026-11-23）。
 - 患者データ・秘密値を repo に入れない（`data/`・`.env`・`config.json` 等は ignore 済み）。ベンチ・few-shot・fixture は完全合成のみ（実投稿の匿名化も不可）。
 - 安全ゲートを壊さない。既読化は snapshot timestamp 必須、通信は no-redirect/no-proxy（例外は `SECURITY.md` の添付取得だけ）、人承認操作は `--confirm-human`+`reason`+receipt 経路だけ。
+- クラウドの費用上限の変更は、意図した設計として人の承認操作を要しません（SECURITY.md・docs/guides/CLOUD_LLM.md）。
 - 「記録が見つからない」≠「対応がなかった」。未対応・未返信の候補は断定しない文言で区別し、未取得・取得失敗は明示する。
   観測済みの0件（スタンプなし等）は行ごと省略してよい。チャット表示に責任回避の但し書きや「AI判定」等の出所ラベルを付けない（所有者 2026-10-08）。
 - `ledger.py`・`mcs_adapter.py`・`semantic_drain.py` を行数だけで機械分割しない。
@@ -112,6 +113,7 @@ python3 ci/mine_gates.py --check
 
 agmsg team `devflow-mcs` と devflow の運用は廃止済み（2026-10-02）。その座席・受信コマンド・フックを使わず、中央設定を推測で再作成しない。
 同じ Herdr タブの Codex・Claude 連携はユーザー全体設定の規約に従う。レビューの受入は技術的な受入で、merge・配備の許可ではない。
+修正済みの issue は必ず close する。手順は `docs/development/GITHUB_WORKFLOW.md`「修正済み issue の close」に従う。
 GitHub 上の AI 実装（Claude Code Action・Copilot・Dots/Codex）は `docs/development/AUTOMATION.md` に従う。所有者が Issue に付けた `担当:*` ラベルは、その Issue の範囲で `agent/`・`copilot/`・`codex/` ブランチへ push しPRを作る明示指示とみなす。PRは下書きにしない（所有者 2026-11-17）。merge・tag・Release・配備の許可は含まない。
 
 ドキュメントと既存のコードが食い違うときはコードの書き方に従い、見つけた食い違いを最後の返答ですべて挙げること
@@ -130,6 +132,6 @@ GitHub 上の AI 実装（Claude Code Action・Copilot・Dots/Codex）は `docs/
 
 MCS の医療・介護チャットを収集・解析するローカルシステム。詳細は `README.md`・`SECURITY.md`・
 `docs/development/REPOSITORY_STRUCTURE.md`。このMacへの導入・更新・復旧の依頼は開発作業ではない。
-`README.md` 冒頭「AIエージェントへ」から `docs/guides/SETUP_AGENT.md`（新規）か
+`docs/guides/AGENT_START.md` の分岐から `docs/guides/SETUP_AGENT.md`（新規）か
 `docs/guides/UPGRADE_AGENT.md`（導入済み・復旧）を選んで従う。
 

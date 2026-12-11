@@ -289,6 +289,8 @@ def test_coverage_rejects_unknown_nested_content():
     _message(),
     _record("signal", project_id=1, signal_type="rx_period_expiry",
             evidence={"message_ids": [1001]}),
+    _record("signal", project_id=1, signal_type="posting_silence",
+            evidence={"project_id": 1}),
     _record("signals_truncated", total=0),
 ])
 def test_remaining_recognized_records_use_the_existing_allowlist(record):

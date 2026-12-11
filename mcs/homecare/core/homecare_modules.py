@@ -41,6 +41,8 @@ class Module:
     qualifications: dict[str, str] = field(default_factory=dict)
     roles: dict[str, Role] = field(default_factory=dict)
     visit_kinds: dict[str, str] = field(default_factory=dict)
+    # Outlook date kinds the module may return from api.outlook; the core only carries their namespaced codes and labels.
+    outlook_kinds: dict[str, str] = field(default_factory=dict)
     # A kind listed here is a clinical record once done: only staff with one of these qualifications record it.
     done_requires: dict[str, tuple[str, ...]] = field(default_factory=dict)
     # Forward-compatible declaration slots of the module contract. The core owns their common handling;
@@ -60,7 +62,7 @@ class Module:
     def __post_init__(self):
         if not _NAME.match(self.name):
             raise ValueError(f"bad module name: {self.name}")
-        declared = (self.qualifications, self.roles, self.visit_kinds, self.done_requires,
+        declared = (self.qualifications, self.roles, self.visit_kinds, self.outlook_kinds, self.done_requires,
                     self.notices, self.schedule_checks, self.importers, self.suggesters,
                     self.drafters, self.outputs, self.event_kinds, self.system_actors)
         for codes in declared:
@@ -100,7 +102,7 @@ class Registry:
         # Occupation kinds first so a new visit defaults to one; the core's catch-all comes last.
         self.visit_kinds = {code: label for module in (*modules, CORE) for code, label in module.visit_kinds.items()}
         self.done_requires = {kind: codes for module in self.modules for kind, codes in module.done_requires.items()}
-        for slot in ("notices", "schedule_checks", "importers", "suggesters", "drafters", "outputs",
+        for slot in ("outlook_kinds", "notices", "schedule_checks", "importers", "suggesters", "drafters", "outputs",
                      "event_kinds", "system_actors"):
             setattr(self, slot, {code: value for module in self.modules for code, value in getattr(module, slot).items()})
         self.unavailable_events = {code for module in self.modules for code in module.unavailable_events}
@@ -116,6 +118,7 @@ class Registry:
                           for code, role in self.roles.items()},
                 "visit_kinds": self.visit_kinds,
                 "done_requires": {kind: list(codes) for kind, codes in self.done_requires.items()},
+                "outlook_kinds": self.outlook_kinds,
                 "notices": self.notices,
                 "schedule_checks": self.schedule_checks,
                 "importers": self.importers,

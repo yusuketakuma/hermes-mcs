@@ -30,7 +30,7 @@ LEDGER_WRITERS = {
     "cross_lists.py", "cloud_backlog.py", "locked_command.py", "mcs_ocr.py",
 }
 
-_LOCAL_MODULES = {p.stem for p in MCS.rglob("*.py")} | {"hermes_plugin", "adapters", "lineworks_adapter", "mcs_standalone"}
+_LOCAL_MODULES = {p.stem for p in MCS.rglob("*.py")} | {"hermes_plugin", "adapters", "lineworks_adapter", "mcs_standalone", "mcs"}
 
 # Only independent connectors own official SDK clients. Core and Hermes
 # adapters retain their original restrictions; SDK imports stay deferred.

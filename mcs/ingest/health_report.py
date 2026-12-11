@@ -24,12 +24,14 @@ import maintenance
 import backlog_health
 import ocr_health
 from health_observation import _observation_failure
+import health_heartbeat
 import semantic_intake_unstored   # top-level: keep first-import compile out of the deadline-bound tail
 
 HEALTH_FILE = os.path.join(HOME, HEALTH_REL)
 ATTACH_DISK_MARGIN_MB = 2048
 DISK_WARN_MARGIN_MB = 2 * ATTACH_DISK_MARGIN_MB   # warn before disk_low
 WAL_WARN_BYTES = 256 * 1024 * 1024
+PREUPDATE_BACKUP_WARN_BYTES = 512 * 1024 * 1024
 SNAPSHOT_VERIFY_WARN_RATIO = 0.6
 # the hourly forced republish plus two ticks of slack: an older published
 # copy means publishing is failing, not merely waiting out the interval
@@ -154,6 +156,8 @@ def early_warnings(db, result: dict, free_mb: float | None) -> dict:
         backups = None
     out["manual_backup_bytes"] = None if backups is None else backups["manual"]
     out["backup_bytes_by_class"] = backups
+    if backups is not None and backups.get("preupdate", 0) > PREUPDATE_BACKUP_WARN_BYTES:
+        out["warnings"].append("preupdate_backups_large")
     out.update(ledger_capacity(db))
     try:
         import extract_llm_local_rebuild
@@ -262,6 +266,34 @@ def backup_health(cfg: dict, now: float) -> dict:
         reasons.append("backup_schedule_disabled")
     if recorded["last_attempt_failed"]:
         reasons.append("backup_failed")
+    if recorded.get("last_cloud_upload_status") == "failed":
+        reasons.append("backup_cloud_failed")
+    methods = recorded.get("methods")
+    if isinstance(methods, dict):
+        generation_evidence_invalid = False
+        generation_short = False
+        generation_unknown = False
+        for method in ("offsite", "cloud"):
+            evidence = methods.get(method)
+            if not isinstance(evidence, dict):
+                continue
+            if evidence.get("evidence_error") is True:
+                generation_evidence_invalid = True
+                continue
+            if evidence.get("required_tier_counts") is None:
+                continue
+            if evidence.get("meets_required_generations") is False:
+                generation_short = True
+            elif evidence.get("meets_required_generations") is not True:
+                generation_unknown = True
+        if generation_evidence_invalid:
+            reasons.append("backup_generation_evidence_invalid")
+        if generation_short:
+            reasons.append("backup_generation_retention_short")
+        if generation_unknown:
+            reasons.append("backup_generation_retention_unknown")
+    if recorded.get("independent_escrow_overdue") is True:
+        reasons.append("backup_escrow_drill_overdue")
     source = recorded["source_last_successful_run"]
     if source is None:
         reasons.append("backup_source_unknown")
@@ -288,7 +320,12 @@ def backup_health(cfg: dict, now: float) -> dict:
             "failure_code": recorded["last_failure_code"],
             **{key: recorded[key] for key in (
                 "last_offsite_at", "last_verify_at", "last_drill_at",
-                "last_restore_at", "source_last_successful_run", "max_rpo_seconds")}}
+                "last_restore_at", "source_last_successful_run", "max_rpo_seconds")},
+            **({"methods": recorded["methods"]} if isinstance(recorded.get("methods"), dict) else {}),
+            **{key: recorded[key] for key in (
+                "last_cloud_upload_at", "last_cloud_upload_status", "last_cloud_error",
+                "independent_escrow_interval_seconds", "independent_escrow_overdue")
+               if key in recorded}}
 
 
 def carried_since(key: str, active: bool, now: float) -> float | None:
@@ -786,7 +823,27 @@ def _notification_section(db, result: dict, cfg, now: float, remaining) -> dict:
             held_pins = {"count": None, "bytes": None}
     if parts_incomplete or parts_unmeasured or cards_unknown:
         notify_state = "incomplete"
-    return {"result": notify_res, "state": notify_state, "cards": cards_health,
+    # the worker's crash-safety witness: an unclean journal stops new sends
+    # silently, so its state is observed here even though health never gates them.
+    # read_limited is not damage but an unmeasurable read: the byte/row budget is
+    # generous, yet a journal left over the cap by an unresolved fault keeps every
+    # scan from ever reaching the torn lines behind it — so it is reported the
+    # same way as the parts/cards measurements, as a transient unavailability
+    import notify_journal
+    import notify_spool
+    import notify_auto_verify
+    journal_state, _attempts = notify_journal.scan_state(
+        notify_spool.notify_dirs(notify_spool.data_root(db)), missing_ok=True,
+        deadline=time.monotonic() + min(5.0, remaining()),
+        max_bytes=notify_auto_verify.JOURNAL_MAX_BYTES,
+        max_rows=notify_auto_verify.JOURNAL_MAX_ROWS)
+    journal_unhealthy = journal_state in ("incomplete", "unreadable")
+    journal_unavailable = journal_state == "read_limited"
+    if journal_unhealthy or journal_unavailable:
+        notify_state = "incomplete"
+    return {"result": notify_res, "state": notify_state, "journal_state": journal_state,
+            "journal_unhealthy": journal_unhealthy, "journal_unavailable": journal_unavailable,
+            "cards": cards_health,
             "cards_unknown": cards_unknown, "incomplete_parts": incomplete_parts,
             "active_part_rows": active_part_rows, "parts_unmeasured": parts_unmeasured,
             "parts_incomplete": parts_incomplete, "part_holds": part_holds, "outbox": outbox,
@@ -1053,7 +1110,7 @@ def _last_ok_at(overall: str, now: float) -> float | None:
 def _state_reasons(status: str, errors: list, real_errors: list, coll: dict, notify: dict,
                    ocr: dict, stalls: list, *, run_overdue: bool, guard_violations: bool,
                    backup_bad: bool, ocr_bad: bool, disk_low: bool, backup_deferred: bool,
-                   backup_local_overdue: bool, access_bad: bool) -> list:
+                   backup_local_overdue: bool, access_bad: bool, heartbeat_bad: bool) -> list:
     """Fixed reason codes for every fault present, in their stable order, then the stall reasons."""
     notify_res = notify["result"]
     return [
@@ -1076,10 +1133,13 @@ def _state_reasons(status: str, errors: list, real_errors: list, coll: dict, not
             ("notification_parts_incomplete", notify["parts_incomplete"]),
             ("notification_parts_unavailable", notify["parts_unmeasured"]),
             ("notification_cards_unavailable", notify["cards_unknown"]),
+            ("notification_journal_incomplete", bool(notify.get("journal_unhealthy"))),
+            ("notification_journal_unavailable", bool(notify.get("journal_unavailable"))),
             ("disk_low", disk_low),
             ("backup_deferred_deadline", backup_deferred),
             ("backup_local_overdue", backup_local_overdue),
             ("access_log_unwritable", access_bad),
+            ("heartbeat_failed", heartbeat_bad),
         ) if present] + stalls
 
 
@@ -1098,6 +1158,18 @@ def _recovery_breakdown(db, incomplete_parts: dict, active_part_rows: list, cfg,
             db, incomplete_parts, active_part_rows, cfg, now, seconds=remaining())
         if breakdown is not None:
             incomplete_parts["recovery_breakdown"] = breakdown
+
+
+def _heartbeat_evidence(value) -> dict | None:
+    """Only the fixed URL-free heartbeat fields may cross into health.json."""
+    if type(value) is not dict or not finite_number(value.get("at")):
+        return None
+    if value.get("state") == "sent":
+        return {"state": "sent", "at": value["at"]}
+    if (value.get("state") == "failed"
+            and value.get("reason") in health_heartbeat.HEARTBEAT_FAILURE_REASONS):
+        return {"state": "failed", "reason": value["reason"], "at": value["at"]}
+    return None
 
 
 def build_health(db, result: dict, status: str,
@@ -1185,16 +1257,26 @@ def build_health(db, result: dict, status: str,
     local_age = backup["local"].get("newest_age_s")
     backup_local_overdue = (not backup_deferred and finite_number(local_age)
                             and local_age > local_backup.BACKUP_OVERDUE_S)
+    heartbeat = _heartbeat_evidence(result.get("heartbeat"))
+    heartbeat_bad = heartbeat is not None and heartbeat["state"] == "failed"
     overall = _overall(status, real_errors=real_errors, collection_ok=coll["collection"] == "ok",
                        notify_state=notify["state"], stalls=stalls,
                        degraded=bool(run_overdue or guard_violations or backup_bad or ocr_bad
-                                     or backup_deferred or backup_local_overdue or access_bad))
+                                     or backup_deferred or backup_local_overdue or access_bad
+                                     or heartbeat_bad))
     last_ok_at = _last_ok_at(overall, now)
     state_reasons = _state_reasons(
         status, errors, real_errors, coll, notify, ocr, stalls, run_overdue=run_overdue,
         guard_violations=guard_violations, backup_bad=backup_bad, ocr_bad=ocr_bad,
         disk_low=disk_low, backup_deferred=backup_deferred,
-        backup_local_overdue=backup_local_overdue, access_bad=access_bad)
+        backup_local_overdue=backup_local_overdue, access_bad=access_bad,
+        heartbeat_bad=heartbeat_bad)
+    try:
+        import recovery_postcheck
+        if recovery_postcheck.last_failed() is not None:
+            state_reasons = list(state_reasons) + ["recovery_postcheck_failed"]
+    except Exception:
+        pass
     report = {
         "overall": overall, "run_status": status,
         "last_ok_at": last_ok_at,
@@ -1203,6 +1285,7 @@ def build_health(db, result: dict, status: str,
         "run": run,
         "ledger_guards": guards,
         "backup": backup,
+        **({"heartbeat": heartbeat} if heartbeat is not None else {}),
         "attachment_ocr": ocr,
         "access_log": access,
         "at": now,
@@ -1216,6 +1299,7 @@ def build_health(db, result: dict, status: str,
         "disk_free_mb": round(free_mb) if free_mb is not None else None,
         "disk_low": disk_low,
         "notify": {"state": notify["state"],
+                   "journal_state": notify["journal_state"],
                    **notify["outbox"],
                    "held": notify["held"],
                    "held_reasons": notify["held_reasons"],

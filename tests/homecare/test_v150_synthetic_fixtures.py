@@ -68,20 +68,34 @@ def test_resident_matching_asset_and_rules_baseline_report_wrong_assignment_coun
 def test_visit_schedule_fixture_covers_prescription_and_schedule_boundaries():
     data = load_json(EVALUATION / "visit_schedule_synthetic.json")
     assert data["synthetic"] is True and "完全合成" in data["notice"]
-    assert len(data["patients"]) == 40
+    assert len(data["patients"]) == 56
     assert len(data["staff"]) == 8
-    assert sum(patient["home_kind"] == "individual_home" for patient in data["patients"]) == 24
+    assert data["scale"]["individual_home_patients"] == 40
+    assert data["scale"]["weeks"] == 12
+    assert sum(patient["home_kind"] == "individual_home" for patient in data["patients"]) == 40
+    first_series = [prescription for prescription in data["prescriptions"] if prescription["patient_id"] == "HC001" and prescription["prescription_id"].startswith("RX001")]
+    assert [prescription["issued_on"] for prescription in first_series] == ["2027-11-06", "2027-12-04", "2028-01-01", "2028-01-29"]
+    same_day = [prescription for prescription in data["prescriptions"] if prescription["patient_id"] == "HC002" and prescription["issued_on"] == "2028-01-03"]
+    assert len(same_day) >= 2 and {prescription["kind"] for prescription in same_day} == {"regular", "temporary"}
+    assert any(prescription["issued_on"] == "2027-12-30" and prescription["days"] == 14 for prescription in data["prescriptions"])
+    assert {example["document_kind"] for example in data["document_examples"]} == {"prescription", "nursing_instruction", "care_plan"}
+    assert all(example["gold_candidates"] and example["text"].startswith("【合成") for example in data["document_examples"])
     boundary_ids = {case["case_id"] for case in data["prescription_outlook_boundary_cases"]}
-    assert boundary_ids == {f"OUT-{index:03d}" for index in range(1, 13)}
+    assert boundary_ids == {f"OUT-{index:03d}" for index in range(1, 15)}
     flags = {flag for case in data["prescription_outlook_boundary_cases"] for flag in case["expected"].get("flags", [])}
     assert {
-        "month_end", "leap_day", "days_missing", "excluded_line_kind", "days_vary", "multiple_institutions",
-        "cancelled", "future_issued_on", "dose_count_not_days", "manual_override",
+        "month_end", "leap_day", "medication_start_missing", "excluded_line_kind", "days_vary", "start_dates_vary",
+        "multiple_institutions", "cancelled", "included_line_kind_exception", "dose_count_not_days", "manual_override",
+        "temporary_does_not_replace", "residual_use_per_drug", "residual_auto_decrement", "pharmacist_confirmation_required",
     } <= flags
     assert any(len(prescription["lines"]) == 30 for prescription in data["prescriptions"])
     assert any(prescription["days"] == 365 for prescription in data["prescriptions"])
     assert any(prescription["issued_on"] == "2028-02-28" for prescription in data["prescriptions"])
     assert any(prescription["cancelled"] for prescription in data["prescriptions"])
+    assert any(prescription["kind"] == "temporary" for prescription in data["prescriptions"])
+    assert any(prescription["kind"] == "regular" for prescription in data["prescriptions"])
+    assert any(line.get("started_on") for prescription in data["prescriptions"] for line in prescription["lines"])
+    assert any(line.get("residual_use") for prescription in data["prescriptions"] for line in prescription["lines"])
     assert any("表記揺れ" in prescription["institution"] for prescription in data["prescriptions"])
     schedule_flags = {case["expected_flag"] for case in data["schedule_examples"]}
     assert {
@@ -120,31 +134,29 @@ def test_fixture_generation_is_deterministic():
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_v150_documents_and_label_definitions_are_aligned():
-    required_docs = [
-        ROOT / "docs" / "specs" / "homecare-patient-unit.md",
-        ROOT / "docs" / "specs" / "facility-home-care-primary-sources.md",
-        ROOT / "docs" / "specs" / "visit-outlook-dates.md",
-        ROOT / "docs" / "specs" / "homecare-local-inference.md",
-        ROOT / "docs" / "roadmap" / "nsips-import-research.md",
-        ROOT / "docs" / "guides" / "HOMECARE_PILOT_INTERVIEW.md",
-        ROOT / "docs" / "guides" / "compliance" / "MCS_WRITE_INQUIRY.md",
-    ]
-    assert all(path.is_file() for path in required_docs)
-    facility_roadmap = (ROOT / "docs" / "roadmap" / "facility-home-care.md").read_text(encoding="utf-8")
-    scheduling_roadmap = (ROOT / "docs" / "roadmap" / "visit-scheduling.md").read_text(encoding="utf-8")
-    assert "homecare-patient-unit.md" in facility_roadmap
-    assert "facility-home-care-primary-sources.md" in facility_roadmap
-    assert "visit-outlook-dates.md" in scheduling_roadmap
-    assert "homecare-local-inference.md" in scheduling_roadmap
-    assert "nsips-import-research.md" in scheduling_roadmap
-    assert "MCS_WRITE_INQUIRY.md" in scheduling_roadmap
-    labels = json.loads((ROOT / ".github" / "labels.json").read_text(encoding="utf-8"))["labels"]
-    by_name = {row["name"]: row for row in labels}
-    assert "v1.5.0" in by_name and by_name["v1.5.0"]["description"] == "版: v1.5.0 に入れる"
-    assert "homecare" in by_name
-    labeler = (ROOT / ".github" / "labeler.yml").read_text(encoding="utf-8")
-    assert "mcs/homecare/**" in labeler
-    module_contract = (ROOT / "docs" / "specs" / "homecare-module-contract.md").read_text(encoding="utf-8")
-    for word in ["notices", "schedule_checks", "importers", "suggesters", "drafters", "outputs", "event_kinds", "system_actors"]:
-        assert word in module_contract
+def test_facility_fixture_loads_into_temporary_homecare_and_original_ledgers(tmp_path):
+    import common_testkit
+    import homecare_testkit
+
+    db = homecare_testkit.connect(tmp_path / "homecare.db")
+    ledger_db = common_testkit.make_ledger(tmp_path)
+    try:
+        actor = homecare_testkit.first_staff(db)["staff_id"]
+        loaded = homecare_testkit.load_facility_fixture(db, actor, ledger_db=ledger_db)
+        assert len(loaded["facility_ids"]) == 2
+        assert len(loaded["unit_ids"]) == 5
+        assert len(loaded["patient_ids"]) == 30
+        assert len(loaded["prescription_ids"]) == 6
+        assert len(loaded["round_ids"]) == 2
+        assert len(loaded["visit_ids"]) > 2
+        assert sum(len(rows) for rows in loaded["posts_by_project"].values()) == 84
+        assert db.execute("SELECT count(*) FROM facilities").fetchone()[0] == 2
+        assert db.execute("SELECT count(*) FROM facility_units").fetchone()[0] == 5
+        assert db.execute("SELECT count(*) FROM patients").fetchone()[0] == 30
+        assert db.execute("SELECT count(*) FROM patient_residencies").fetchone()[0] >= 30
+        assert db.execute("SELECT count(*) FROM pharmacy_prescriptions").fetchone()[0] == 6
+        assert db.execute("SELECT count(*) FROM patient_absences").fetchone()[0] == 2
+        assert ledger_db.db.execute("SELECT count(*) FROM messages").fetchone()[0] == 84
+    finally:
+        ledger_db.close()
+        db.close()

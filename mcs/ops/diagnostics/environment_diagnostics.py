@@ -17,6 +17,7 @@ import runtime_inspection
 import service_contract
 import service_launchd
 import service_management
+import summary_schedule
 from lifecycle_io import KEYCHAIN_SERVICE
 from mcs_config import remote_access
 from mcs_util import env_value
@@ -262,25 +263,34 @@ def system_alert_target_warnings(cfg: dict) -> list[str]:
     import notify_sender
     import summary_schedule
     warnings = []
-    patient_target = cfg.get("notify_target").strip() if isinstance(cfg.get("notify_target"), str) else ""
     system_target = cfg.get("notify_system_target").strip() if isinstance(cfg.get("notify_system_target"), str) else ""
+    patient_text_target = _canonical_notice_target(cfg.get("notify_target"))
+    patient_targets = _patient_notice_targets(cfg)
+    system_notice_target = _canonical_notice_target(system_target)
     notify = cfg.get("notify")
     lineworks = isinstance(notify, dict) and notify.get("interactive") == "lineworks"
-    if patient_target not in ("", "off", "local") and (not system_target or system_target == patient_target):
+    lineworks_target = (lineworks or any(target.startswith("lineworks:") for target in patient_targets)
+                        or (system_notice_target or "").startswith("lineworks:"))
+    lineworks_limit = ("（LINE WORKSだけの構成では運用通知だけを別ルームに分けられないため、"
+                       "運用通知には別サービスの通知先を使ってください）" if lineworks_target else "")
+    if patient_targets and not system_target:
+        if patient_text_target is not None:
+            warnings.append("運用の通知先が患者の通知先と同じです。更新・稼働の通知で患者の通知が埋もれにくくなるよう、"
+                            "notify_system_targetに別の通知先を設定してください" + lineworks_limit)
+        else:
+            warnings.append("運用の通知先が未設定です。更新・稼働の通知を確実に受け取るため、"
+                            "notify_system_targetに患者の通知先とは別の通知先を設定してください" + lineworks_limit)
+    elif system_notice_target is not None and system_notice_target in patient_targets:
         warnings.append("運用の通知先が患者の通知先と同じです。更新・稼働の通知で患者の通知が埋もれにくくなるよう、"
-                        "notify_system_targetに別の通知先を設定してください"
-                        + ("（LINE WORKSだけの構成では運用通知だけを別ルームに分けられないため、運用通知には別サービスの通知先を使ってください）"
-                           if lineworks or patient_target.startswith("lineworks:") else ""))
+                        "notify_system_targetに別の通知先を設定してください" + lineworks_limit)
     if system_target:
         return warnings
     summary = summary_schedule.target(cfg)
-    if (isinstance(summary, str) and summary.startswith("slack:")) \
-            and notify_sender.target(cfg, "run_failed") is None:
+    if (isinstance(summary, str) and summary.startswith("slack:"))             and notify_sender.target(cfg, "run_failed") is None:
         warnings.append("まとめ配信の送り先がSlackで、運用通知の送り先（notify_system_target）が未設定です。"
                         "現在の送信規則ではrun_failedを含む運用通知は送られません。"
                         "運用通知が必要なら送り先を設定してください")
     return warnings
-
 
 def launch_agents_to_check(cfg: dict) -> list[str]:
     """LaunchAgents this check expects: standalone checks its own host elsewhere, and the resident patient
@@ -288,6 +298,107 @@ def launch_agents_to_check(cfg: dict) -> list[str]:
     if cfg.get("runtime_mode") == "standalone":
         return [service_contract.REMOTE_ACCESS_LABEL] if remote_access(cfg) else []
     return service_contract.diagnosed_agent_labels(cfg)
+
+
+def _canonical_notice_target(value):
+    """Comparable concrete notification target, or None for placeholders/no external target."""
+    if not isinstance(value, str):
+        return None
+    target = value.strip()
+    if not target or target in ("off", "local", "slack:new") or ":" not in target:
+        return None
+    transport, _, channel = target.partition(":")
+    transport = transport.strip()
+    channel = channel.strip()
+    if not transport or not channel:
+        return None
+    target = transport + ":" + channel
+    if target == "slack:new":
+        return None
+    if transport == "discord" and channel.isdecimal():
+        try:
+            return "discord:" + str(int(channel))
+        except ValueError:
+            return None
+    return target
+
+
+def _patient_notice_targets(cfg: dict) -> frozenset:
+    """Concrete destinations that may carry patient content: text, summary and card routes."""
+    found = {_canonical_notice_target(cfg.get("notify_target")),
+             _canonical_notice_target(summary_schedule.configured_target(cfg))}
+    notify = cfg.get("notify") if isinstance(cfg.get("notify"), dict) else {}
+    transport = notify.get("interactive")
+    scope = notify.get(transport) if isinstance(transport, str) else None
+    if transport in ("slack", "discord", "lineworks") and isinstance(scope, dict) \
+            and isinstance(scope.get("channel_id"), str):
+        found.add(_canonical_notice_target(transport + ":" + scope["channel_id"]))
+    routes = notify.get("routes")
+    if isinstance(routes, list):
+        for route in routes:
+            if not isinstance(route, dict) or route.get("transport") not in ("slack", "discord", "lineworks"):
+                continue
+            if isinstance(route.get("channel_id"), str):
+                found.add(_canonical_notice_target(route["transport"] + ":" + route["channel_id"]))
+    return frozenset(target for target in found if target is not None)
+
+
+def _pmset_value(output: str, key: str) -> int | None:
+    """Read one integer power setting from pmset output, never a subprocess detail."""
+    match = re.search(rf"^\s*{re.escape(key)}\s+(\d+)(?:\s|$)", output or "", re.M)
+    return int(match.group(1)) if match else None
+
+
+def bcp_power_warnings(run, *, platform: str) -> list[str]:
+    """Read-only macOS BCP checks for disk encryption, sleep prevention and restart.
+
+    Warnings are operator guidance only: unknown command results are never treated
+    as healthy, and Linux/other platforms are explicitly out of scope."""
+    if platform != "darwin":
+        return ["macOS以外のため、FileVaultと電源設定のBCP点検は対象外です"]
+    warnings = []
+    try:
+        vault = run(["/usr/bin/fdesetup", "status"], timeout=10)
+    except (OSError, TypeError, ValueError):
+        vault = None
+    vault_text = getattr(vault, "stdout", "") or ""
+    if getattr(vault, "returncode", 1) != 0 or not vault_text.strip():
+        warnings.append(
+            "FileVault（ディスクの暗号化）の状態を確認できません。要確認です。"
+            "FileVaultと自動ログインは両立しないため、端末の暗号化と無人再起動の方針を"
+            "システム設定で確認してください")
+    elif "FileVault is Off" in vault_text:
+        warnings.append(
+            "FileVault（ディスクの暗号化）がオフです。このMacの盗難・修理・廃棄のときに、"
+            "保存している患者の記録と認証情報をそのまま読み取られます。"
+            "システム設定の「プライバシーとセキュリティ」でFileVaultをオンにしてください。"
+            "FileVaultと自動ログインは両立しないため、無人再起動の運用もあわせて確認してください")
+    elif "FileVault is On" not in vault_text:
+        warnings.append(
+            "FileVault（ディスクの暗号化）の状態が不明です。要確認です。"
+            "FileVaultと自動ログインは両立しないため、端末の暗号化と無人再起動の方針を"
+            "システム設定で確認してください")
+    try:
+        power = run(["/usr/bin/pmset", "-g"], timeout=10)
+    except (OSError, TypeError, ValueError):
+        power = None
+    power_text = getattr(power, "stdout", "") or ""
+    if getattr(power, "returncode", 1) != 0 or not power_text.strip():
+        warnings.append(
+            "電源設定（pmset）を確認できません。スリープしない設定と停電後の自動再起動を"
+            "システム設定で確認してください")
+    else:
+        sleep = _pmset_value(power_text, "sleep")
+        if sleep != 0:
+            warnings.append(
+                "スリープ防止の設定がオフまたは不明です。収集と通知を止めないため、"
+                "pmsetのsleepが0になるよう端末の電源設定を確認してください")
+        restart = _pmset_value(power_text, "autorestart")
+        if restart != 1:
+            warnings.append(
+                "停電後の自動再起動がオフまたは不明です。停電復帰後に収集を再開するため、"
+                "pmsetのautorestartが1になるよう端末の電源設定を確認してください")
+    return warnings
 
 
 def check_environment(cfg: dict, *, paths: service_management.ServicePaths,
@@ -348,14 +459,7 @@ def check_environment(cfg: dict, *, paths: service_management.ServicePaths,
                         f"キーチェーンに'{KEYCHAIN_SERVICE}'はありますが、"
                         f"パスワードを読み取れません（終了コード={w.returncode}）。"
                         "`mcs_setup.py init`で再登録してください")
-        # The ledger, backups, attachments and the .env fallback are plaintext on this disk; disk
-        # encryption is what protects them when the Mac is stolen, repaired or disposed of.  Only a
-        # positive "Off" warns: an unreadable answer says nothing, and a warning never blocks an update.
-        if "FileVault is Off" in (run(["/usr/bin/fdesetup", "status"]).stdout or ""):
-            warnings.append(
-                "FileVault（ディスクの暗号化）がオフです。このMacの盗難・修理・廃棄のときに、"
-                "保存している患者の記録と認証情報をそのまま読み取られます。"
-                "システム設定の「プライバシーとセキュリティ」でFileVaultをオンにしてください")
+    warnings.extend(bcp_power_warnings(run, platform=paths.platform))
     if not os.path.exists(chrome_bin):
         errors.append(f"Chromeが見つかりません。インストール先を確認してください: {chrome_bin}")
     llm_errors, llm_warnings = check_llm(cfg, **probe_args)

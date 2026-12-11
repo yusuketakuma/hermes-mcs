@@ -739,7 +739,7 @@ def _open_unit(ledger, cfg, claim, *, now, workday_id, deadline, admit, complete
             return None, {"status": "source_changed", "done": 0, **stats}
         snapshot = hydrated
     frozen_scan_sig = patient_context_refresh_state._scan_sig(ledger.db, pid, source_keys=source_keys)
-    meta = {"source_sig": snapshot["source_sig"], "workday_id": workday_id}
+    meta = {"source_sig": snapshot["source_sig"], "input_sig": snapshot["input_sig"], "workday_id": workday_id}
     patient_context_refresh_state._record_backend(meta, patient_context_refresh_state._local_provenance(cfg))
     meta["contract"] = snapshot["contract"]
     if lane == 'A' and source_keys is not None:

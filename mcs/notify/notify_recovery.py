@@ -203,6 +203,15 @@ def recovery_worklist(db, cfg=None, *, limit=20, offset=0) -> dict:
             "truncated": offset + len(items) < total, "items": items}
 
 
+PREFLIGHT_REASONS = frozenset({
+    "edit_scope_unverified", "edit_history_unverified", "edit_reference_missing",
+    "edit_thread_mismatch", "edit_author_unverified", "edit_file_hash_mismatch",
+    "edit_file_info_unverified", "edit_file_info_permission",
+    "edit_native_client_unverified", "edit_target_ambiguous",
+    "edit_timestamp_unverified", "edit_target_missing",
+    "edit_file_name_mismatch", "edit_file_size_mismatch",
+    "edit_file_mode_unverified", "edit_file_external_unverified",
+    "edit_file_editability_unverified"})
 _CARD_PART_CHECK_PROOFS = ("no_journal_started", "api_rejected", "remote_absent")
 _CARD_PART_CHECK_EXTERNAL = ("worker_stop_evidence", "human_approval",
                              "remote_identity_or_absence", "apply_revalidation")
@@ -258,20 +267,13 @@ def card_part_check(ledger, data_dir, delivery_id, part_id) -> dict:
         proofs = list(_CARD_PART_CHECK_PROOFS)
         if part is not None and preflight_proof_applies(plan["transport"], part["kind"], part["error_code"]):
             proofs.append(PREFLIGHT_PROOF)
-    try:
-        attempts, incomplete = notify_journal.scan_journals(
-            notify_spool.notify_dirs(data_dir),
-            deadline=time.monotonic() + _CARD_PART_CHECK_DEADLINE_S,
-            max_bytes=_CARD_PART_CHECK_MAX_BYTES,
-            max_rows=_CARD_PART_CHECK_MAX_ROWS)
-        journal_state = "incomplete" if incomplete else "clean"
-        journal_reason = None
-    except notify_journal.JournalReadLimit:
-        attempts, incomplete = {}, True
-        journal_state, journal_reason = "read_limited", "journal_read_limit"
-    except OSError:
-        attempts, incomplete = {}, True
-        journal_state, journal_reason = "unreadable", None
+    journal_state, attempts = notify_journal.scan_state(
+        notify_spool.notify_dirs(data_dir),
+        deadline=time.monotonic() + _CARD_PART_CHECK_DEADLINE_S,
+        max_bytes=_CARD_PART_CHECK_MAX_BYTES,
+        max_rows=_CARD_PART_CHECK_MAX_ROWS)
+    incomplete = journal_state != "clean"
+    journal_reason = "journal_read_limit" if journal_state == "read_limited" else None
     scope_rows = None
     if journal_state == "clean":
         try:
@@ -285,6 +287,10 @@ def card_part_check(ledger, data_dir, delivery_id, part_id) -> dict:
     fact_rows = scope_rows or []
     delivered = [row for row in fact_rows if row.get("phase") == "result"
                  and row.get("result") == "delivered"]
+    preflight_reasons = {row["preflight_reason"] for row in fact_rows
+                         if row.get("phase") == "result"
+                         and row.get("preflight_reason") in PREFLIGHT_REASONS}
+    preflight_reason = sorted(preflight_reasons)[0] if len(preflight_reasons) == 1 else None
     result = {"version": 1, "delivery_id": plan["delivery_id"],
               "part_id": plan["part_id"], "attempt_id": plan["attempt_id"],
               "transport": plan["transport"], "expected_state": plan["expected_state"],
@@ -298,7 +304,8 @@ def card_part_check(ledger, data_dir, delivery_id, part_id) -> dict:
                           "has_delivered_result": bool(delivered) if scope_rows else None,
                           "remote_id_recorded": any(
                               row.get("remote_id") or row.get("message_id")
-                              for row in delivered) if scope_rows else None},
+                              for row in delivered) if scope_rows else None,
+                          "preflight_reason": preflight_reason if scope_rows else None},
               "journal_observed_at": time.time(),
               "note": "read-only check on separate snapshot/journal observations; "
                       "apply revalidates all evidence"}

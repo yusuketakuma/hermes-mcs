@@ -416,6 +416,89 @@ def _apply_signal_dismiss_tx(db, req: dict, now: float) -> tuple[str | None, dic
                   "signal_type": content.get("type")}
 
 
+def _apply_handled_outside_tx(db, req: dict, now: float) -> tuple[str | None, dict]:
+    """MCSの外で済んだ対応を、却下ではなく人の対応記録として保存する。"""
+    target = req["target_kind"]
+    details = {"target_kind": target, "channel": req["channel"]}
+    message_id = None
+    if target == "signal":
+        row = db.execute(
+            """SELECT artifact_id, project_id, content FROM artifacts
+               WHERE kind='signal_v1' AND json_valid(meta)
+                 AND json_extract(meta,'$.key')=?
+               ORDER BY artifact_id DESC LIMIT 1""",
+            (req["signal_key"],)).fetchone()
+        if row is None:
+            return "signal_not_found", details
+        if row["project_id"] != req["project_id"]:
+            return "project_mismatch", details
+        if row["artifact_id"] != req["expected_signal_artifact_id"]:
+            return "signal_changed", {**details, "current_artifact_id": row["artifact_id"]}
+        try:
+            content = json.loads(row["content"])
+        except (ValueError, TypeError, RecursionError):
+            return "signal_corrupt", details
+        if not isinstance(content, dict):
+            return "signal_corrupt", details
+        if content.get("state") != "open":
+            return "signal_not_open", {**details, "state": content.get("state")}
+        evidence = content.get("evidence") if isinstance(content.get("evidence"), dict) else {}
+        message_id = evidence.get("message_id") or evidence.get("discharge_message_id")
+        details["signal_key"] = req["signal_key"]
+        details["signal_type"] = content.get("type")
+        target_ref = {"signal_key": req["signal_key"], "signal_artifact_id": row["artifact_id"]}
+    elif target == "loop":
+        row = db.execute("SELECT artifact_id,project_id,message_id,content FROM artifacts "
+                         "WHERE artifact_id=? AND kind='loop_candidate'",
+                         (req["loop_artifact_id"],)).fetchone()
+        if row is None:
+            return "loop_not_found", details
+        if row["project_id"] != req["project_id"]:
+            return "project_mismatch", details
+        from request_loops import current_eligible_loop
+        if current_eligible_loop(db, req["project_id"], req["loop_artifact_id"]) is None:
+            return "loop_not_current", details
+        message_id = row["message_id"]
+        details["loop_artifact_id"] = row["artifact_id"]
+        target_ref = {"loop_artifact_id": row["artifact_id"]}
+    else:
+        row = db.execute("SELECT request_id,project_id,status,revision,source_message_id "
+                         "FROM requests WHERE request_id=?", (req["request_id"],)).fetchone()
+        if row is None:
+            return "request_not_found", details
+        if row["project_id"] != req["project_id"]:
+            return "project_mismatch", details
+        if row["status"] not in ("open", "in_progress"):
+            return "request_not_open", {**details, "status": row["status"]}
+        if row["revision"] != req["expected_revision"]:
+            return "request_changed", {**details, "current_revision": row["revision"]}
+        updated = db.execute(
+            "UPDATE requests SET status='done',revision=revision+1,updated_at=? "
+            "WHERE request_id=? AND revision=? AND status IN ('open','in_progress')",
+            (now, req["request_id"], req["expected_revision"])).rowcount
+        if updated != 1:
+            return "request_changed", details
+        message_id = row["source_message_id"]
+        details.update(request_id=row["request_id"], status="done")
+        target_ref = {"request_id": row["request_id"], "expected_revision": req["expected_revision"]}
+    if type(message_id) is not int or db.execute(
+            "SELECT 1 FROM messages WHERE project_id=? AND message_id=?",
+            (req["project_id"], message_id)).fetchone() is None:
+        message_id = None
+    record = {"type": "external_handling_v1", "target_kind": target, **target_ref,
+              "channel": req["channel"], "reason": req["reason"], "note": req.get("note"),
+              "actor": req["actor"], "handled_at": now, "command_id": req["command_id"]}
+    cur = db.execute(
+        "INSERT INTO artifacts(kind,project_id,message_id,content,model,meta,created_at) "
+        "VALUES(?,?,?,?,?,?,?)",
+        ("external_handling_v1", req["project_id"], message_id,
+         json.dumps(record, ensure_ascii=False), "human",
+         json.dumps({"type": "external_handling_v1", "target_kind": target,
+                     "command_id": req["command_id"], "actor": req["actor"]},
+                    ensure_ascii=False), now))
+    return None, {**details, "external_handling_artifact_id": cur.lastrowid}
+
+
 def _apply_extract_feedback_tx(db, req: dict, now: float, cfg=None) \
         -> tuple[str | None, dict]:
     """Human ⚠ report on one extraction: an append-only
@@ -811,6 +894,8 @@ def apply_tx(db, req: dict, now: float | None = None, *,
         return _apply_adopt_summary_tx(db, req, current)
     if req["cmd"] == "ops.signal_dismiss":
         return _apply_signal_dismiss_tx(db, req, current)
+    if req["cmd"] == "ops.handled_outside":
+        return _apply_handled_outside_tx(db, req, current)
     if req["cmd"] == "ops.signal_policy":
         return _apply_signal_policy_tx(db, req, current)
     if req["cmd"] == "ops.extract_feedback":

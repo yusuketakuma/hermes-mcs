@@ -24,6 +24,7 @@ import cloud_profile_contract
 import cloud_usage_record
 import cloud_inference
 import patient_context_refresh as context_refresh
+import patient_context_refresh_selection
 from extract_testkit import _message
 from test_patient_context_refresh import _prepare_summary, _raw_proof, _semantic_proof, document, seed, stamp
 from common_testkit import follow_cloud_mode
@@ -202,13 +203,12 @@ def test_failed_cloud_does_not_bypass_local_admission(runtime, cloud):
 
 def test_local_fallback_does_not_skip_a_preexisting_negative_quality_result(runtime, cloud, monkeypatch):
     import semantic_jev
-    from inference_version import CURRENT_VERSION, VERSION_KEY
 
-    led, _, local_calls = runtime
+    led, clock, local_calls = runtime
     seed(led, body="見出しのない完全合成の居住記録。")
+    _complete_first_scan(runtime)
     failure_id = led.artifact_add(patient_context_refresh_state.QUALITY_FAIL, '{}', project_id=1,
-        meta={VERSION_KEY: CURRENT_VERSION, 'input_key': '1' * 64, 'candidate_key': '2' * 64,
-              'failure_key': '3' * 64, 'audit_key': '4' * 64})
+        meta=_summary_failure_meta(led, clock))
     cloud[2][0] = True
     monkeypatch.setattr(semantic_jev, 'api_key', lambda *_: None)
     for _ in range(20):
@@ -218,6 +218,23 @@ def test_local_fallback_does_not_skip_a_preexisting_negative_quality_result(runt
     assert result.get('reason') in ('source_quality_deferred', 'summary_quality_deferred')
     assert local_calls and patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG) is None
     assert led.db.execute('SELECT 1 FROM artifacts WHERE artifact_id=?', (failure_id,)).fetchone()
+
+
+def test_unrelated_quality_failure_does_not_block_local_fallback(runtime, cloud, monkeypatch):
+    import semantic_jev
+    from inference_version import CURRENT_VERSION, VERSION_KEY
+
+    led, _, local_calls = runtime
+    seed(led, body="見出しのない完全合成の居住記録。")
+    led.artifact_add(patient_context_refresh_state.QUALITY_FAIL, '{}', project_id=1,
+        meta={VERSION_KEY: CURRENT_VERSION, 'input_key': '1' * 64, 'candidate_key': '2' * 64,
+              'failure_key': '3' * 64, 'audit_key': '4' * 64})
+    cloud[2][0] = True
+    monkeypatch.setattr(semantic_jev, 'api_key', lambda *_: None)
+    drain(runtime)
+    assert led.artifacts(patient_context_refresh_state.QUALITY_SKIP, project_id=1)
+    assert local_calls
+    assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
 
 
 @pytest.mark.parametrize('failure_kind', ['summary', 'source'])
@@ -312,7 +329,7 @@ def test_mid_audit_budget_skip_cannot_override_prior_negative(runtime, cloud, mo
     name = 'audit_patient_quality_page' if purpose == 'source' else 'audit_patient_summary_chunk'
     real = getattr(semantic_audit, name)
     monkeypatch.setattr(semantic_audit, name, _budget_exhausted_audit)
-    if purpose == 'summary' and mode == 'off':
+    if purpose == 'summary':
         _complete_first_scan(runtime)
         meta = _summary_failure_meta(led, clock)
     else:
@@ -378,6 +395,344 @@ def test_crossing_midnight_preserves_cloud_publication_and_progress(runtime, clo
     after = len(cloud[0])
     assert after >= before
     assert step(runtime)["status"] == "complete" and len(cloud[0]) == after
+
+
+def _strip_latest_overview_input_sig(led):
+    row = led.db.execute("SELECT artifact_id,meta FROM artifacts WHERE kind=? AND project_id=1 ORDER BY artifact_id DESC LIMIT 1", (patient_context_refresh_state.KIND,)).fetchone()
+    meta = json.loads(row['meta'] if isinstance(row, dict) else row[1])
+    meta.pop('input_sig', None)
+    led.db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=?", (json.dumps(meta), row['artifact_id'] if isinstance(row, dict) else row[0]))
+    led.db.commit()
+
+
+def test_cloud_mode_off_to_on_reuses_finished_local_overview(runtime, cloud):
+    led, clock, local_calls = runtime
+    cloud[1][0] = 'off'
+    seed(led, body="見出しのない完全合成の居住記録。")
+    drain(runtime)
+    assert local_calls and not cloud[0]
+    before = patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
+    assert before
+    _strip_latest_overview_input_sig(led)
+    rows_before = [(r['artifact_id'], r['content'], r['meta']) for r in led.artifacts(patient_context_refresh_state.KIND, project_id=1)]
+    cloud[1][0] = 'on'
+    assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG) == before
+    _, _, pending = patient_context_refresh_readiness._pending(led.db, 1, CFG)
+    assert not pending['A']
+    clock.wall += 3 * 60 * 60
+    clock.mono += 3 * 60 * 60
+    drain(runtime)
+    assert [(r['artifact_id'], r['content'], r['meta']) for r in led.artifacts(patient_context_refresh_state.KIND, project_id=1)] == rows_before
+    assert not cloud[0]
+
+
+def test_legacy_overview_input_change_requires_new_generation(runtime, cloud):
+    led, _, _ = runtime
+    cloud[1][0] = 'off'
+    seed(led, body="見出しのない完全合成の居住記録。")
+    drain(runtime)
+    _strip_latest_overview_input_sig(led)
+    row = led.db.execute("SELECT artifact_id,meta FROM artifacts WHERE kind=? AND project_id=1 ORDER BY artifact_id DESC LIMIT 1", (patient_context_refresh_state.KIND,)).fetchone()
+    changed_meta = json.loads(row[1])
+    changed_meta['source_sig'] = '0' * 64
+    led.db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=?", (json.dumps(changed_meta), row[0]))
+    led.db.commit()
+    cloud[1][0] = 'on'
+    _, _, pending = patient_context_refresh_readiness._pending(led.db, 1, CFG)
+    assert pending['A']
+
+
+@pytest.mark.parametrize("mode", ["off", "shadow"])
+def test_cloud_mode_on_to_local_mode_reuses_finished_cloud_overview(runtime, cloud, mode):
+    led, clock, local_calls = runtime
+    seed(led, body="見出しのない完全合成の居住記録。")
+    drain(runtime)
+    assert cloud[0] and not local_calls
+    before = patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
+    assert before
+    _strip_latest_overview_input_sig(led)
+    rows_before = [(r['artifact_id'], r['content'], r['meta']) for r in led.artifacts(patient_context_refresh_state.KIND, project_id=1)]
+    cloud[1][0] = mode
+    assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG) == before
+    _, _, pending = patient_context_refresh_readiness._pending(led.db, 1, CFG)
+    assert not pending['A']
+    clock.wall += 3 * 60 * 60
+    clock.mono += 3 * 60 * 60
+    drain(runtime)
+    assert [(r['artifact_id'], r['content'], r['meta']) for r in led.artifacts(patient_context_refresh_state.KIND, project_id=1)] == rows_before
+    assert not local_calls
+
+
+@pytest.mark.parametrize("start,end", [("on", "off"), ("off", "on")])
+def test_cloud_mode_config_switch_reuse_keeps_display(runtime, cloud, monkeypatch, start, end):
+    led, clock, _ = runtime
+    cloud[1][0] = start
+    monkeypatch.setitem(CFG, 'cloud_llm', {'mode': start, 'project_ids': [1], 'provider': 'anthropic',
+                                           'routes': ['patient_context']})
+    if start == 'off':
+        monkeypatch.setitem(CFG, 'extract', {'patient_context': {'enabled': True, 'publication': False}})
+    seed(led, body="見出しのない完全合成の居住記録。")
+    drain(runtime)
+    before = patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
+    assert bool(before) == (start == 'on')
+    row = led.db.execute("SELECT meta, content FROM artifacts WHERE kind=? AND project_id=1 ORDER BY artifact_id DESC LIMIT 1",
+                         (patient_context_refresh_state.KIND,)).fetchone()
+    started_meta, started_doc = json.loads(row[0]), json.loads(row[1])
+    cloud[1][0] = end
+    CFG['cloud_llm'] = {'mode': end, 'project_ids': [1], 'provider': 'anthropic',
+                        'routes': ['patient_context']}
+    if start == 'off':
+        CFG['extract'] = {'patient_context': {'enabled': True, 'publication': True}}
+    clock.wall += 3 * 60 * 60
+    clock.mono += 3 * 60 * 60
+    _, _, pending = patient_context_refresh_readiness._pending(led.db, 1, CFG)
+    assert pending['A']
+    drain(runtime)
+    assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
+    row = led.db.execute("SELECT meta, content FROM artifacts WHERE kind=? AND project_id=1 ORDER BY artifact_id DESC LIMIT 1",
+                         (patient_context_refresh_state.KIND,)).fetchone()
+    reused_meta, reused_doc = json.loads(row[0]), json.loads(row[1])
+    assert (reused_meta.get('provider') is None) == (started_meta.get('provider') is None)
+    assert reused_doc['generated_at'] == started_doc['generated_at']
+    _, _, pending = patient_context_refresh_readiness._pending(led.db, 1, CFG)
+    assert not pending['A']
+
+
+def test_mixed_overview_route_meta_rebuilds_without_quality_error(runtime, cloud, monkeypatch):
+    led, clock, _ = runtime
+    monkeypatch.setitem(CFG, 'cloud_llm', {'mode': 'on', 'project_ids': [1], 'provider': 'anthropic',
+                                           'routes': ['patient_context']})
+    seed(led, body="見出しのない完全合成の居住記録。")
+    drain(runtime)
+    cloud[1][0] = 'off'
+    CFG['cloud_llm'] = {'mode': 'off', 'project_ids': [1], 'provider': 'anthropic',
+                        'routes': ['patient_context']}
+    off_snapshot = patient_context_refresh_sources._snapshot(led.db, 1, CFG, hydrate=False)
+    row = led.db.execute("SELECT artifact_id,meta FROM artifacts WHERE kind=? AND project_id=1 ORDER BY artifact_id DESC LIMIT 1",
+                         (patient_context_refresh_state.KIND,)).fetchone()
+    meta = json.loads(row[1])
+    assert meta.get('provider') is not None and meta['source_sig'] != off_snapshot['source_sig']
+    meta['source_sig'] = off_snapshot['source_sig']
+    led.db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=?", (json.dumps(meta), row[0]))
+    led.db.commit()
+    led.artifact_add(patient_context_refresh_state.QUALITY_FAIL, '{}', project_id=1,
+                     meta=_summary_failure_meta(led, clock))
+    live = patient_context_refresh_sources._snapshot(led.db, 1, CFG, hydrate=False)
+    assert patient_context_refresh_selection._generation_plan(led.db, 1, CFG, live, clock.wall) is not None
+    clock.wall += 3 * 60 * 60
+    clock.mono += 3 * 60 * 60
+    drain(runtime)
+    assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
+    _, _, pending = patient_context_refresh_readiness._pending(led.db, 1, CFG)
+    assert not pending['A']
+
+
+def test_cloud_regeneration_after_mode_switch_keeps_summary_quality_required(runtime, cloud):
+    led, clock, _ = runtime
+    cloud[1][0] = 'off'
+    seed(led, body="見出しのない完全合成の居住記録。")
+    drain(runtime)
+    row = led.db.execute("SELECT artifact_id,content,meta FROM artifacts WHERE kind=? AND project_id=1 ORDER BY artifact_id DESC LIMIT 1", (patient_context_refresh_state.KIND,)).fetchone()
+    old_id = row[0]
+    doc = json.loads(row[1])
+    meta = json.loads(row[2])
+    assert meta.get('provider') is None
+    assert not led.artifacts(patient_context_refresh_state.QUALITY_FAIL, project_id=1)
+    doc['facts_sig'] = '0' * 64
+    meta['scan_facts_sig'] = '0' * 64
+    led.db.execute("UPDATE artifacts SET content=?,meta=? WHERE artifact_id=?", (json.dumps(doc), json.dumps(meta), old_id))
+    led.db.commit()
+    cloud[1][0] = 'on'
+    clock.wall += 3 * 60 * 60 + 1
+    clock.mono += 3 * 60 * 60 + 1
+    new_meta = None
+    for _ in range(30):
+        result = step(runtime, role='cloud')
+        row = led.db.execute("SELECT artifact_id,meta FROM artifacts WHERE kind=? AND project_id=1 ORDER BY artifact_id DESC LIMIT 1", (patient_context_refresh_state.KIND,)).fetchone()
+        if row[0] != old_id:
+            new_meta = json.loads(row[1])
+            break
+        assert result['status'] == 'progressed' or result.get('reason') in ('summary_quality_pending', 'source_quality_pending'), result
+    assert new_meta is not None
+    assert new_meta.get('provider') is not None
+    assert new_meta.get('published') is not True or new_meta.get('quality_audit_key')
+    for _ in range(30):
+        if new_meta.get('quality_audit_key'):
+            break
+        result = step(runtime, role='cloud')
+        row = led.db.execute("SELECT meta FROM artifacts WHERE kind=? AND project_id=1 ORDER BY artifact_id DESC LIMIT 1", (patient_context_refresh_state.KIND,)).fetchone()
+        new_meta = json.loads(row[0])
+        assert result['status'] in ('progressed', 'complete') or result.get('reason') in ('summary_quality_pending', 'source_quality_pending'), result
+    assert new_meta.get('quality_audit_key')
+
+
+@pytest.mark.parametrize("mode", ["off", "shadow"])
+def test_cloud_quality_failure_survives_cloud_mode_off(runtime, cloud, mode):
+    led, clock, _ = runtime
+    seed(led, body="見出しのない完全合成の居住記録。")
+    drain(runtime)
+    meta = _summary_failure_meta(led, clock)
+    led.artifact_add(patient_context_refresh_state.QUALITY_FAIL, '{}', project_id=1, meta=meta)
+    row = led.db.execute("SELECT artifact_id,meta FROM artifacts WHERE kind=? AND project_id=1 ORDER BY artifact_id DESC LIMIT 1", (patient_context_refresh_state.KIND,)).fetchone()
+    overview_meta = json.loads(row[1])
+    overview_meta.pop('quality_audit_key', None)
+    overview_meta.pop('quality_audit_status', None)
+    led.db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=?", (json.dumps(overview_meta), row[0]))
+    led.db.commit()
+    cloud[1][0] = mode
+    assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG) is None
+
+
+def test_summary_quality_input_keys_without_receipts_reads_one_snapshot(runtime, monkeypatch):
+    led, clock, _ = runtime
+    seed(led, body="見出しのない完全合成の居住記録。")
+    snapshot = patient_context_refresh_sources._snapshot(led.db, 1, CFG, hydrate=False)
+    led.db.execute('DELETE FROM artifacts WHERE project_id=1 AND kind IN (?,?)',
+                   (patient_context_refresh_state.QUALITY_FAIL, patient_context_refresh_state.QUALITY_PASS))
+    led.db.commit()
+    real_snapshot = patient_context_refresh_sources._snapshot
+    calls = []
+    def counted_snapshot(*args, **kwargs):
+        calls.append(True)
+        return real_snapshot(*args, **kwargs)
+    monkeypatch.setattr(patient_context_refresh_sources, '_snapshot', counted_snapshot)
+    workday_id = patient_context_refresh_state.workday_window(clock.wall)[0]
+    led.db.execute('BEGIN')
+    try:
+        patient_context_refresh_sources._summary_quality_input_keys(led.db, 1, CFG, snapshot, workday_id)
+    finally:
+        led.db.rollback()
+    assert len(calls) == 1
+
+
+def test_cloud_quality_failure_rebuilds_locally_after_mode_off(runtime, cloud, monkeypatch):
+    led, clock, local_calls = runtime
+    seed(led, body="見出しのない完全合成の居住記録。")
+    drain(runtime)
+    meta = _summary_failure_meta(led, clock)
+    failure_id = led.artifact_add(patient_context_refresh_state.QUALITY_FAIL, '{}', project_id=1, meta=meta)
+    row = led.db.execute("SELECT artifact_id,meta FROM artifacts WHERE kind=? AND project_id=1 ORDER BY artifact_id DESC LIMIT 1",
+                         (patient_context_refresh_state.KIND,)).fetchone()
+    overview_meta = json.loads(row[1])
+    overview_meta.pop('quality_audit_key', None)
+    overview_meta.pop('quality_audit_status', None)
+    led.db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=?", (json.dumps(overview_meta), row[0]))
+    led.db.commit()
+    real_quality_step = patient_context_quality_controller._quality_step
+    quality_calls = []
+    def quality_step(*args, **kwargs):
+        quality_calls.append(True)
+        return real_quality_step(*args, **kwargs)
+    monkeypatch.setattr(patient_context_quality_controller, '_quality_step', quality_step)
+    cloud[1][0] = 'off'
+    local_before = len(local_calls)
+    clock.wall += 3 * 60 * 60
+    clock.mono += 3 * 60 * 60
+    drain(runtime)
+    row = led.db.execute("SELECT meta FROM artifacts WHERE kind=? AND project_id=1 ORDER BY artifact_id DESC LIMIT 1",
+                         (patient_context_refresh_state.KIND,)).fetchone()
+    regenerated_meta = json.loads(row[0])
+    assert len(local_calls) > local_before
+    assert regenerated_meta.get('provider') is None
+    assert quality_calls
+    assert led.db.execute('SELECT 1 FROM artifacts WHERE artifact_id=?', (failure_id,)).fetchone()
+    assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
+
+
+@pytest.mark.parametrize("mode", ["off", "shadow"])
+def test_scoped_cloud_quality_failure_does_not_crash_after_mode_switch(runtime, cloud, mode):
+    led, clock, _ = runtime
+    seed(led, body="見出しのない完全合成の居住記録。")
+    drain(runtime)
+    meta = _summary_failure_meta(led, clock)
+    led.artifact_add(patient_context_refresh_state.QUALITY_FAIL, '{}', project_id=1, meta=meta)
+    scoped = patient_context_refresh_sources._snapshot(led.db, 1, CFG, hydrate=False, source_keys=[1])
+    row = led.db.execute("SELECT artifact_id,meta FROM artifacts WHERE kind=? AND project_id=1 ORDER BY artifact_id DESC LIMIT 1", (patient_context_refresh_state.KIND,)).fetchone()
+    overview_meta = json.loads(row[1])
+    overview_meta['source_scope'] = [1]
+    overview_meta['source_sig'] = scoped['source_sig']
+    overview_meta['input_sig'] = scoped['input_sig']
+    overview_meta.pop('quality_audit_key', None)
+    overview_meta.pop('quality_audit_status', None)
+    led.db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=?", (json.dumps(overview_meta), row[0]))
+    led.db.commit()
+    cloud[1][0] = mode
+    live = patient_context_refresh_sources._snapshot(led.db, 1, CFG, hydrate=False)
+    plan = patient_context_refresh_selection._generation_plan(led.db, 1, CFG, live, clock.wall)
+    assert plan is not None
+    assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG) is None
+
+
+
+def _refresh_summary_schedule_key(led):
+    row = led.db.execute("SELECT artifact_id,meta FROM artifacts WHERE kind=? AND project_id=1 ORDER BY artifact_id DESC LIMIT 1", (patient_context_refresh_state.KIND,)).fetchone()
+    meta = json.loads(row[1])
+    meta['quality_schedule_key'] = patient_context_refresh_state._digest(
+        [CFG, patient_context_refresh_state._quality_assessment_code_for_config(CFG)])
+    led.db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=?", (json.dumps(meta), row[0]))
+    led.db.commit()
+
+
+def test_cloud_contract_change_keeps_display_and_requires_regeneration(runtime, cloud, monkeypatch):
+    led, _, _ = runtime
+    seed(led, body="見出しのない完全合成の居住記録。")
+    drain(runtime)
+    assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
+    monkeypatch.setitem(CFG, 'cloud_llm', {'provider': 'openai'})
+    _refresh_summary_schedule_key(led)
+    assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
+    _, _, pending = patient_context_refresh_readiness._pending(led.db, 1, CFG)
+    assert pending['A']
+
+
+def test_cloud_contract_default_restore_keeps_display_and_requires_regeneration(runtime, cloud, monkeypatch):
+    led, _, _ = runtime
+    provider = ['openai']
+    def resolve(_cfg):
+        return worker.cloud_policy.resolve_settings(
+            {'cloud_llm': {'mode': cloud[1][0], 'project_ids': [1], 'provider': provider[0],
+                           'routes': ['patient_context']}}, worker.HOME)[0]
+    monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings', resolve)
+    had_cloud_cfg = 'cloud_llm' in CFG
+    old_cloud_cfg = CFG.get('cloud_llm')
+    CFG['cloud_llm'] = {'provider': 'openai'}
+    try:
+        seed(led, body="見出しのない完全合成の居住記録。")
+        drain(runtime)
+        row = led.db.execute("SELECT meta FROM artifacts WHERE kind=? AND project_id=1 ORDER BY artifact_id DESC LIMIT 1", (patient_context_refresh_state.KIND,)).fetchone()
+        assert json.loads(row[0])['provider']['backend'] == 'openai'
+        assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
+        provider[0] = 'anthropic'
+        if had_cloud_cfg:
+            CFG['cloud_llm'] = old_cloud_cfg
+        else:
+            CFG.pop('cloud_llm', None)
+        _refresh_summary_schedule_key(led)
+        assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
+        _, _, pending = patient_context_refresh_readiness._pending(led.db, 1, CFG)
+        assert pending['A']
+    finally:
+        if had_cloud_cfg:
+            CFG['cloud_llm'] = old_cloud_cfg
+        else:
+            CFG.pop('cloud_llm', None)
+
+
+def test_legacy_progress_survives_cloud_mode_switch(runtime, cloud):
+    led, _, _ = runtime
+    seed(led, body="見出しのない完全合成の居住記録。")
+    drain(runtime)
+    row = led.db.execute("SELECT artifact_id,content FROM artifacts WHERE kind=? AND project_id=1 ORDER BY artifact_id DESC LIMIT 1", (patient_context_refresh_state.PROGRESS,)).fetchone()
+    progress = json.loads(row[1])
+    progress.pop('input_sig', None)
+    progress['held'] = True
+    progress['failure'] = 'patient_context_unsplittable_assertion'
+    led.db.execute("UPDATE artifacts SET content=? WHERE artifact_id=?", (json.dumps(progress), row[0]))
+    led.db.commit()
+    cloud[1][0] = 'off'
+    _, progress, _ = patient_context_refresh_readiness._pending(led.db, 1, CFG)
+    assert progress.get('held') is True
+    assert progress.get('failure') == 'patient_context_unsplittable_assertion'
 
 
 @pytest.mark.parametrize("mode", ["off", "shadow"])
@@ -731,6 +1086,21 @@ def test_pending_estimate_completed_current_context_has_no_due_work(runtime, clo
     route = patient_context_refresh_state._route(CFG, 1)
     monkeypatch.setattr(worker.cloud_policy, "api_key", lambda *args: pytest.fail("estimate read a credential"))
     assert not any(patient_context_refresh_readiness.pending_estimate(led.db, 1, CFG, route=route).values())
+
+
+@pytest.mark.parametrize("mode", ["off", "shadow"])
+def test_pending_estimate_after_cloud_mode_switch_does_not_read_provider_key(runtime, cloud, monkeypatch, mode):
+    led, _, _ = runtime
+    seed(led)
+    drain(runtime)
+    _strip_latest_overview_input_sig(led)
+    cloud[1][0] = mode
+    monkeypatch.setitem(CFG, 'cloud_llm', {'mode': mode, 'project_ids': [1], 'provider': 'auto',
+                                           'routes': ['patient_context']})
+    route = patient_context_refresh_state._route(CFG, 1)
+    monkeypatch.setattr(worker.cloud_policy, "api_key", lambda *args: pytest.fail("estimate read a credential"))
+    monkeypatch.setattr(worker.cloud_policy, "private_env_value", lambda *args: pytest.fail("estimate read a credential"))
+    patient_context_refresh_readiness.pending_estimate(led.db, 1, CFG, route=route)
 
 
 @pytest.mark.parametrize('fact_source', ['shadow', 'canonical'])

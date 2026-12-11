@@ -153,6 +153,14 @@ def drain_commands(ledger, result, cmd_dir: str = CMD_DIR, *, consent_only=False
                 if ledger.db.in_transaction:
                     raise
                 continue
+            except mcs_requests.AliasRecoveryRequired:
+                # The config switch could not be verified or restored: the
+                # journal and config need explicit recovery, as for an
+                # uncertain commit. Never swallow this into a per-command error.
+                result['errors'].append('drug_alias_recovery_required')
+                if ledger.db.in_transaction:
+                    raise
+                continue
             except mcs_requests.AliasRetirementUnavailable as error:
                 # Hold only the affected alias apply; never continue on a
                 # connection whose transaction could still be committed.

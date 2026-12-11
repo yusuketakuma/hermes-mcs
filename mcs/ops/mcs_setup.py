@@ -712,6 +712,56 @@ def cmd_features(args) -> int:
     return 0
 
 
+def cmd_backup(args) -> int:
+    """Create the owner-approved encrypted-backup policy and app connection interactively."""
+    args._config_saved = False
+    args._config_publication_started = False
+    if not sys.stdin.isatty():
+        print("暗号化外部バックアップ: 端末から実行してください。policyとconfigは変更していません。")
+        return 1
+    import backup_setup
+    import config_edit
+    try:
+        cfg, initial = _init_config_snapshot()
+    except (OSError, ValueError, RecursionError, mcs_util.ProviderSettingsUnreadable, config_edit.ConfigConflict):
+        print("暗号化外部バックアップ: config.jsonを信頼して読み取れないため開始できません。mcs setup checkで確認してください。")
+        return 1
+    try:
+        plan = backup_setup.collect_backup_plan()
+        if plan is None:
+            return 1
+        candidate = deepcopy(cfg)
+        candidate["backup"] = plan.config
+        errors, _ = validate_config(candidate)
+        if errors:
+            print("暗号化外部バックアップ: 設定契約を満たさないため保存していません: " + "; ".join(errors))
+            return 1
+        policy = backup_setup.write_backup_policy(plan)
+        _init_save_config(candidate, initial, args, origin='setup_backup')
+    except backup_setup.BackupSetupAbort as error:
+        print(f"暗号化外部バックアップ: 中止しました。{error}")
+        return 130
+    except backup_setup.BackupSetupError as error:
+        print(f"暗号化外部バックアップ: {error}")
+        return 1
+    except config_edit.ConfigConflict:
+        print("暗号化外部バックアップ: 別の設定保存と競合したためconfigは保存していません。policyファイルだけが残っている場合があります。")
+        return 1
+    except (OSError, ValueError, TypeError, RecursionError, mcs_util.ProviderSettingsUnreadable):
+        if getattr(args, "_config_publication_started", False):
+            print("暗号化外部バックアップ: configの保存結果を確認できません。端末で mcs setup backup を再実行する前に現在の設定を確認してください。")
+        else:
+            print("暗号化外部バックアップ: 保存に失敗しました。問題を確認して再実行してください。")
+        return 1
+    print("暗号化外部バックアップのpolicyとconfig.json.backupを保存しました。servicesで定期実行へ反映してください。")
+    try:
+        backup_setup.offer_keygen(policy)
+    except (backup_setup.BackupSetupAbort, backup_setup.BackupSetupError) as error:
+        print(f"鍵生成: {error}")
+        return 1
+    return 0
+
+
 def cmd_doctor(args) -> int:
     """Local read-only diagnostics; explicit probes return only safe counts."""
     return setup_doctor.cmd_doctor(args, home=HOME, agents_dir=AGENTS_DIR, checkout=REPO_ROOT,
@@ -865,6 +915,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(fn=cmd_slack_channels, yes=True)
     p = sub.add_parser("features", help='任意機能のセットアップ案内を表示するかを選びます（CSDCは現在既定で省略）')
     p.set_defaults(fn=cmd_features, yes=False)
+    p = sub.add_parser("backup", help='暗号化外部バックアップのpolicyと定期実行設定を対話で作ります')
+    p.set_defaults(fn=cmd_backup, yes=False)
     p = sub.add_parser("browser", help='専用Chromeを開き、本人がMCSへログインしたことを確認します')
     p.set_defaults(fn=cmd_browser, yes=True)
     p = sub.add_parser("accounts", help='MCSアカウント・管理者アカウント・スタッフアカウントの初期設定を案内します')

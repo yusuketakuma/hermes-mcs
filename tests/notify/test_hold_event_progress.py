@@ -37,3 +37,15 @@ def test_rescue_and_hold_land_together(store):
                                (eid,)).fetchone()
     assert json.loads(rescued["payload"])["rescue_of"] == eid
     assert not store.db.in_transaction
+
+
+def test_hold_records_only_a_bounded_machine_detail(store):
+    eid = store.outbox_add("new_messages", 1, {"message_ids": [1]})
+    notify_flush.hold_event(store, _row(store, eid), {}, reason="synthetic_reason",
+                            detail_code="slack_api_channel_not_found")
+    assert json.loads(_row(store, eid)["progress"])["hold_detail"] == "slack_api_channel_not_found"
+
+    eid = store.outbox_add("new_messages", 1, {"message_ids": [2]})
+    notify_flush.hold_event(store, _row(store, eid), {}, reason="synthetic_reason",
+                            detail_code="private text with spaces")
+    assert "hold_detail" not in json.loads(_row(store, eid)["progress"])

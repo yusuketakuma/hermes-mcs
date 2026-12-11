@@ -153,6 +153,7 @@ def _action_rows(db, card, content, now, context=None,
     if kind == "signal" and len(keys) == 1 \
             and keys[0] in (context.get("signals") or {}):
         btn("dismiss", {"signal_key": keys[0]})
+        btn("handled_outside", {"target_kind": "signal", "signal_key": keys[0]})
     if kind == "thread" and positive(pid) and _stamp_enabled(cfg) \
             and not (own_post(card) and len(content["shown"]) == 1):
         btn("stamp")

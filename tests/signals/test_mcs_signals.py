@@ -209,6 +209,48 @@ def test_comm_concentration_resolves_when_only_deleted_posts_cross_threshold(led
 
 
 
+def test_comm_concentration_compares_the_patient_baseline(led):
+    # 3 posts/day over the preceding 28 days makes the same-length baseline about
+    # 9 posts per 72h; 10 current posts are above the fixed floor but not 3x baseline.
+    mid = 1000
+    for day in range(signal_policy.CONC_BASELINE_DAYS):
+        for _ in range(3):
+            _msg(led.db, mid, ts=NOW - (4 + day) * DAY, chash=f"base{mid}")
+            mid += 1
+    for i in range(signal_policy.CONC_MIN_POSTS):
+        _msg(led.db, mid + i, ts=NOW - 3600, chash=f"cur{mid + i}")
+    assert _ev(led)["open"] == 0
+    start = mid + signal_policy.CONC_MIN_POSTS
+    for i in range(18):
+        _msg(led.db, start + i, ts=NOW - 1800, chash=f"burst{start + i}")
+    assert _ev(led)["open"] == 1
+    sig = mcs_signals.current_open(led.db)["items"][0]
+    assert sig["context"]["baseline_posts"] == signal_policy.CONC_BASELINE_DAYS * 3
+    assert sig["context"]["threshold"] > signal_policy.CONC_MIN_POSTS
+
+
+def test_posting_silence_requires_observed_zero_not_failed_fetch(led):
+    mid = 3000
+    for days in (29, 22, 15, 14.1):
+        _msg(led.db, mid, ts=NOW - int(days * DAY), chash=f"silence{mid}")
+        mid += 1
+    led.db.execute("UPDATE patients SET fetch_state='complete',history_floor=-1 WHERE project_id=1")
+    led.ensure_patient(2)
+    led.db.execute("UPDATE patients SET fetch_state='incomplete' WHERE project_id=2")
+    for days in (29, 22, 15, 14.1):
+        _msg(led.db, mid, pid=2, ts=NOW - int(days * DAY), chash=f"silence{mid}")
+        mid += 1
+    led.db.execute("UPDATE patients SET history_floor=NULL WHERE project_id=1")
+    assert _ev(led)["open"] == 0
+    led.db.execute("UPDATE patients SET history_floor=-1 WHERE project_id=1")
+    assert _ev(led)["open"] == 1
+    sig = mcs_signals.current_open(led.db)["items"][0]
+    assert sig["type"] == "posting_silence" and sig["project_id"] == 1
+    assert sig["context"]["observed_zero"] is True and sig["context"]["fetch_state"] == "complete"
+    assert sig["context"]["baseline_posts"] == 4  # the silent days are not part of the ordinary rhythm
+    assert "取得完了済み" in sig["note"]
+
+
 def test_comm_concentration_key_and_policy_backcompat(led):
     """承認済みの閾値が変わってもシグナル鍵は変わらず、解消は現在の承認閾値で測る。"""
     key = "comm_concentration:1:current"

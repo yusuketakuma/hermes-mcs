@@ -315,10 +315,11 @@ def _tree(root):
 
 
 def git_reads_or(stub):
-    """run_bounded stand-in for diagnostics tests: only the two read-only git calls of
+    """run_bounded stand-in for diagnostics tests: the two read-only git calls of
     environment_diagnostics.source_status reach the real bounded runner (and through it
-    any lifecycle_io.subprocess.run patch); every other argv, any other git included,
-    goes to ``stub`` so tests keep forbidding service access."""
+    any lifecycle_io.subprocess.run patch); exact read-only macOS BCP probes receive a
+    healthy synthetic answer; every other argv, any other git included, goes to ``stub``
+    so tests keep forbidding service access."""
     import lifecycle_io
     real = lifecycle_io.run_bounded
 
@@ -327,6 +328,10 @@ def git_reads_or(stub):
                 and argv[3:] in (["rev-parse", "HEAD"],
                                  ["status", "--porcelain", "--untracked-files=no"])):
             return real(argv, **kwargs)
+        if argv == ["/usr/bin/fdesetup", "status"]:
+            return subprocess.CompletedProcess(argv, 0, "FileVault is On.\n", "")
+        if argv == ["/usr/bin/pmset", "-g"]:
+            return subprocess.CompletedProcess(argv, 0, " sleep                0\n autorestart          1\n", "")
         return stub(argv, **kwargs)
     return run
 

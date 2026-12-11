@@ -48,6 +48,7 @@ _MODULES += (
     'semantic_fact_stages',
     'semantic_job_processor',
     'semantic_reprocess',
+    'semantic_patient_gate',
     'semantic_scheduler_state',
     'semantic_due_selection',
     'semantic_drain_accounting',
@@ -105,7 +106,7 @@ _MODULES += (
 )
 
 # Runtime paths and callable registries are bound by loaded source, not runtime values.
-_RUNTIME_STATE = {'semantic_transport': frozenset({'_FMT_MODE', '_FMT_TS', '_FMT_CACHE', '_FMT_MIRROR', '_LONG_UNSAVED',
+_RUNTIME_STATE = {'semantic_transport': frozenset({'_FMT_MODE', '_FMT_TS', '_FMT_CACHE', '_FMT_MIRROR', '_SUMMARY_FMT_CACHE', '_LONG_UNSAVED',
                                        '_LONG_MARK_FAILURES', '_LLM_FAILURE'}),
                   'semantic_drain': frozenset({'_BACKLOG_TURN'}),
                   'writer_lock': frozenset({'_MCS_ROOT', 'RUN_LOCK'}),

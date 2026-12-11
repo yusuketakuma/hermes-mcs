@@ -379,7 +379,7 @@ def _reconcile_part(ledger, db, cfg, aid, info, dirs, now) -> dict:
     else:
         receipt["error_code"] = "restore_unfinished"
     out = notify_part_receipts.apply_part_receipt(
-        ledger, receipt, cfg, now=now)
+        ledger, receipt, cfg, now=now, issue_successor=False)
     if out.get("applied"):
         return {"attempt_id": aid, "delivery_id": delivery_id,
                 "verdict": "settled", "detail": result}

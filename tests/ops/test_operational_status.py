@@ -14,6 +14,8 @@ import extract_llm
 import operational_status as observation
 import setup_doctor
 
+from ops_testkit import git_reads_or
+
 NOW = 20000.0
 
 
@@ -268,7 +270,7 @@ def test_doctor_includes_stored_operations_without_probes_or_exit_change(
     def forbidden(*args, **kwargs):
         pytest.fail("doctor operation display must not probe services, secrets or DB")
 
-    monkeypatch.setattr(lifecycle_io, 'run_bounded', forbidden)
+    monkeypatch.setattr(lifecycle_io, 'run_bounded', git_reads_or(forbidden))
     monkeypatch.setattr(environment_diagnostics, "check_llm", forbidden)
     monkeypatch.setattr(service_runtime_gate, 'check_runtime', forbidden)
     monkeypatch.setattr(environment_diagnostics, "env_value", forbidden)

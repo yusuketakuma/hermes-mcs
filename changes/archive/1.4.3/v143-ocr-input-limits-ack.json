@@ -1,0 +1,19 @@
+{
+  "category": "fixed",
+  "title": "入力上限で止まったOCR警報を受付できるように修正",
+  "summary": "入力上限に達して自動再試行を止めたOCRについて、利用者は運用警報だけを既存の人承認手順で受け付けられるようになります。本文や原本の確認済みを意味せず、OCR結果や失敗記録は変わりません。",
+  "upgrade": "追加操作は不要です。受付は既存どおり計画の確認と人の承認が必要です。",
+  "details": [
+    "受付対象は、現在の入力上限契約で3回失敗した最新の`input_limits`と、従来の`output_schema_table_overlap`です。",
+    "入力上限の契約を証明できない失敗、途中の失敗、別理由の失敗は受け付けません。",
+    "受付は警報の追跡を終えるだけで、OCRの成功・本文回収・臨床職による原本確認を意味しません。"
+  ],
+  "refs": [
+    "mcs/extract/attachment_ocr_ack.py",
+    "mcs/ops/ocr_failure_ack.py",
+    "mcs/ingest/ocr_health.py",
+    "tests/ops/test_ocr_failure_ack.py",
+    "docs/guides/ATTACHMENT_OCR.md",
+    "docs/guides/NOTIFICATION_RECOVERY.md"
+  ]
+}

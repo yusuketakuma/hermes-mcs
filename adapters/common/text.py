@@ -6,31 +6,10 @@ hands these results to its own ephemeral-reply path.
 """
 from __future__ import annotations
 
-import re
 
 from . import forms
 
-# kept verbatim: runner footer mentions (pings stay off via
-# allowed_mentions) and URLs (a substitution would break the link)
-_MD_KEEP = re.compile(r"(<@[!&]?\w+>|https?://[^\s<>\[\]|`\\]+)")
-# same-length look-alikes, so escaping never moves a text budget
-_MD_INLINE = str.maketrans("*_~|`[]<\\", "＊＿～｜｀［］＜＼")
-_MD_LINE = re.compile(r"^([ \t]*)(?:(\d+)\.|([#>+-]))", re.M)
-_MD_LEAD = str.maketrans("#>+-", "＃＞＋－")
-
-
-def escape_md(text: str) -> str:
-    """User-authored text as literal Discord text with the same length:
-    inline markup (``* _ ~ | ` [ ] < \\`` — no masked link, no tag)
-    and the block markers at a line start (``#``/``-#`` headings, ``>``
-    quote, ``-``/``+``/``1.`` lists) become fullwidth look-alikes.
-    Mentions and URLs are kept verbatim (``_MD_KEEP``): pings stay off
-    via allowed_mentions and a substitution would break the link."""
-    text = "".join(part if i % 2 else part.translate(_MD_INLINE)
-                   for i, part in enumerate(_MD_KEEP.split(text)))
-    return _MD_LINE.sub(
-        lambda m: m.group(1) + (f"{m.group(2)}．" if m.group(2)
-                                else m.group(3).translate(_MD_LEAD)), text)
+from mcs.notify.presentation.discord_escape import escape_md as escape_md
 
 
 ERR_JA = {
@@ -422,6 +401,13 @@ def preview_text(action: str, payload: dict, markdown: bool, target: str | None 
                 + (f"区分: {code}\n" if code else "")
                 + (f"理由: {reason}\n" if reason != code else "")
                 + "確定すると、この候補を却下済みにし、あなたの名前と理由を記録します。"
+                + CONFIRM_TTL_NOTE)
+    if action == "handled_outside":
+        channel = dict(forms.HANDLED_OUTSIDE_CHANNELS).get(payload.get("channel"), "?")
+        return (f"{bold}確認 — MCSの外で対応済み{bold}\n" + about
+                + f"手段: {channel}\n理由: {lit(payload['reason'])}\n"
+                + (f"メモ: {lit(payload['note'])}\n" if payload.get("note") else "")
+                + "確定すると、この候補を却下せず、MCSの外で対応した記録として残します。"
                 + CONFIRM_TTL_NOTE)
     if action == "report":
         return (f"{bold}確認 — 抽出の誤り報告{bold}\n" + about +

@@ -122,11 +122,13 @@ def test_cli_record_lock_spans_action_and_success_evidence(tmp_path, monkeypatch
         finally:
             os.close(fd)
 
-    def action(snapshot, actual_policy, read_key):
+    def action(snapshot, actual_policy, read_key, *, homecare_snapshot=None, homecare_in_use=False):
         locked()
         assert actual_policy is policy and read_key() == key
         calls.append("action")
-        return {"created_at": 100, "last_successful_run": 90}
+        return {"bundle": str(tmp_path / "medium" / ("snapshot-" + "b" * 32 + ".mcsb")),
+                "sha256": "a" * 64, "created_at": 100, "policy_id": "synthetic",
+                "last_successful_run": 90}
 
     def publish(path, writer, **kwargs):
         locked()
@@ -137,7 +139,7 @@ def test_cli_record_lock_spans_action_and_success_evidence(tmp_path, monkeypatch
     monkeypatch.setattr(evidence, "atomic_write", publish)
     assert backup.main(["offsite", "--policy", "synthetic-policy", "--state-dir", str(root),
                         "--keychain", "--snapshot", "synthetic.db"], keychain_reader=lambda: key) == 0
-    assert calls == ["action", "evidence"]
+    assert calls == ["action", "evidence", "evidence"]
     assert json.loads(capsys.readouterr().out)["created_at"] == 100
     assert json.loads((root / "backup_state.json").read_text())["last_action_status"] == "ok"
     # The original caller scope, not the evidence helper, releases the action lock.

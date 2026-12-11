@@ -18,6 +18,17 @@ _TOKEN = re.compile(r'^[a-z0-9][a-z0-9_.-]{0,63}$')
 _EVENT = re.compile(r'^[a-z0-9][a-z0-9_.-]{0,63}$')
 _HEALTH_VALUES = {'ok', 'degraded', 'failed', 'unknown'}
 _RUN_VALUES = {'ok', 'partial', 'failed', 'session_expired', 'unknown'}
+_SERVICE_STATES = {'running', 'stopped', 'unknown', 'not_running', 'waiting', 'suspended', 'revoked', 'pending'}
+
+
+def _finite_number(value):
+    """A real int/float that is finite; huge ints that cannot become floats are not."""
+    if type(value) not in (int, float):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def _sysctl(name, *, timeout=2):
@@ -74,13 +85,13 @@ def collect_hardware():
 
 
 def _service_state(value):
-    return value if value in ('running', 'stopped', 'unknown', 'not_running', 'waiting') else 'unknown'
+    return value if value in _SERVICE_STATES else 'unknown'
 
 
 def collect_operations(facts, sdc_state, *, boot_time=None):
     """Uptime/boot id plus fixed service names only; facts come from sdc_cli's fixed probes."""
     section = {'schema_version': 'sdc.telemetry.operations.v1'}
-    if isinstance(boot_time, (int, float)) and not isinstance(boot_time, bool) and math.isfinite(boot_time) and boot_time > 0:
+    if _finite_number(boot_time) and boot_time > 0:
         uptime = int(time.time() - boot_time)
         if uptime >= 0:
             section['uptime_seconds'] = uptime
@@ -125,16 +136,19 @@ def _read_log_entries(path, *, now=None):
             continue
         try:
             record = json.loads(line.decode('utf-8'))
-        except (ValueError, UnicodeDecodeError):
+        except (ValueError, UnicodeDecodeError, RecursionError):
             continue
         if not isinstance(record, dict):
             continue
         event, stamp = record.get('event'), record.get('ts')
         if not isinstance(event, str) or not _EVENT.fullmatch(event):
             continue
-        if isinstance(stamp, bool) or not isinstance(stamp, (int, float)) or not math.isfinite(stamp) or stamp <= 0:
+        if not _finite_number(stamp) or stamp <= 0:
             continue
-        at = int(stamp * 1000)
+        stamp_ms = stamp * 1000
+        if not _finite_number(stamp_ms):
+            continue
+        at = int(stamp_ms)
         if at > now_ms or now_ms - at > LOG_WINDOW_SECONDS * 1000:
             continue
         entries.append({'at': at, 'level': _log_level(event), 'source': event})
@@ -164,7 +178,7 @@ def collect_mcs(health_path, *, now=None):
         with open(health_path, 'rb') as stream:
             raw = stream.read(262144)
         health = json.loads(raw.decode('utf-8'))
-    except (OSError, ValueError, UnicodeDecodeError):
+    except (OSError, ValueError, UnicodeDecodeError, RecursionError):
         return None
     if not isinstance(health, dict):
         return None
@@ -187,7 +201,7 @@ def collect_mcs(health_path, *, now=None):
         if isinstance(state, str) and _TOKEN.fullmatch(state):
             section['backup_state'] = state
     last_ok = health.get('last_ok_at')
-    if isinstance(last_ok, (int, float)) and not isinstance(last_ok, bool) and math.isfinite(last_ok) and last_ok > 0:
+    if _finite_number(last_ok) and last_ok > 0:
         now_s = time.time() if now is None else now
         age = int(now_s - last_ok)
         if age >= 0:
@@ -213,13 +227,13 @@ def _read_health(health_path):
         with open(health_path, 'rb') as stream:
             raw = stream.read(262144)
         health = json.loads(raw.decode('utf-8'))
-    except (OSError, ValueError, UnicodeDecodeError):
+    except (OSError, ValueError, UnicodeDecodeError, RecursionError):
         return None
     return health if isinstance(health, dict) else None
 
 
 def _finite_int(value):
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+    if not _finite_number(value) or value < 0:
         return None
     return int(value)
 

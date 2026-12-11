@@ -270,8 +270,11 @@ class PartsMixin:
 
         def journaled(part):
             rows = result_rows(part)
-            if not thread_failed and any(r.get("phase") == "result" and self._part_result_deferred(r)
-                                         for r in rows):
+            # Only the latest result row defers finality: once a retried hold
+            # is delivered, its stale deferred row must not rescan the group
+            # every tick forever.
+            latest = _latest_result(rows)
+            if not thread_failed and latest is not None and self._part_result_deferred(latest):
                 return False
             return bool({r.get("phase") for r in rows} & final)
 
@@ -338,13 +341,15 @@ class PartsMixin:
                 "attachment_id": part["attachment_id"],
                 "sha256": part["sha256"], "bytes": part["bytes"],
                 "thread_id": ctx.get("thread_id")}
+        preflight = ({"preflight_reason": outcome["preflight_reason"]}
+                     if isinstance(outcome.get("preflight_reason"), str) else {})
         self._journal("result", attempt_id=aid,
                       delivery_id=spec["delivery_id"],
                       part_id=part["part_id"], kind=part["kind"],
                       result=outcome["result"],
                       remote_id=outcome.get("remote_id"),
                       error_code=outcome.get("error_code"),
-                      receipt_envelope=env, **origin)
+                      receipt_envelope=env, **preflight, **origin)
         await asyncio.to_thread(
             envelopes.publish_command, self._dirs["cmd_int"], env)
         self._journal("receipt", attempt_id=aid,
