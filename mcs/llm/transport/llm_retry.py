@@ -30,3 +30,46 @@ def http_error(status):
     if 400 <= status < 500:
         return "contract_error", False
     return "protocol_error", False
+
+
+# One shared bound for congestion-exempt retries across extract and semantic:
+# a timeout with /slots-observed contention retries free of the attempt
+# ceiling at most this many times per input, then charges like any other.
+CONGESTION_EXEMPT_CAP = 5
+# The exempt row returns soon instead of walking the escalation back into
+# the same congested hour.
+CONGESTION_RETRY_S = 300
+
+
+def congestion_exemption(spent: int) -> tuple[bool, int]:
+    """The one congestion-exemption decision both callers share: given the
+    exemptions this input already spent, (whether this failure retries
+    free, the count to record). The cap decided here is per input; the
+    caller owns where the count is stored."""
+    spent = spent if type(spent) is int and spent >= 0 else 0
+    free = spent < CONGESTION_EXEMPT_CAP
+    return free, spent + 1 if free else spent
+
+
+def exemption_count_select(rows_from: str, meta_expr: str) -> str:
+    """The one SELECT-MAX both extract and semantic shape their own scope
+    around: the highest exemption count over an input's bookkeeping rows.
+    Callers append their own scope predicate (version, hash, generation)."""
+    return ("SELECT COALESCE(MAX(CASE WHEN json_type(" + meta_expr + ",'$.congestion_exemptions')='integer' "
+            "THEN json_extract(" + meta_expr + ",'$.congestion_exemptions') ELSE 0 END),0) " + rows_from)
+
+
+def record_exemption(ledger, *, kind: str, project_id: int, message_id: int,
+                     generation: str, job_id: int, count: int):
+    """Fold-then-write the one live count row of this job input: every
+    prior row of the job's kind is withdrawn first — an old generation's
+    count is meaningless once the input re-seeds, so at most one row per
+    job ever lives and the ledger never accumulates them."""
+    import json as _json
+    ledger.db.execute(
+        "DELETE FROM artifacts WHERE kind=? AND project_id=? AND message_id=?",
+        (kind, project_id, message_id))
+    ledger.artifact_add(
+        kind, _json.dumps({"job_id": job_id}),
+        project_id=project_id, message_id=message_id,
+        model="", meta={"congestion_exemptions": count, "generation": generation})
