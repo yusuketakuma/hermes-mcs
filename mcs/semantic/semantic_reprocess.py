@@ -292,14 +292,48 @@ def _reprocess_row_plan(ledger, row, scfg, cfg, generation, sources, adopt, dead
 
 def _priority_reprocess_rows(db, limit, generation, deadline=None):
     """Row- and time-bounded active-patient replay candidates in context priority order."""
-    import patient_priority
+    import patient_priority  # noqa: F401 — used by the query builder below
     import sql_deadline
     if deadline is not None and time.monotonic() >= deadline:
         return []
-    if deadline is not None:
-        sql_deadline.stop_at(db, deadline)
+    if deadline is None:
+        return _priority_reprocess_sql(db, limit, generation)
+    if db.in_transaction:
+        # shortcut: a mid-transaction caller needs the shared connection's
+        # uncommitted state, which cannot take our deadline handler (it may
+        # carry a caller-owned one); skipping only loses prioritisation for
+        # this pass — the bulk walk in reprocess_step is the backstop.
+        return []
+    # The shared write connection may carry a caller-owned cancellation
+    # handler (same contract as the cloud selection scan): only a separate
+    # read-only connection owns our deadline handler.
     try:
-        return db.execute(
+        import os
+        from contextlib import closing
+        from pathlib import Path
+        path = db.execute('PRAGMA database_list').fetchone()[2]
+        if not path:
+            return []
+        before = os.stat(path)
+        with closing(sqlite3.connect(Path(path).absolute().as_uri() + '?mode=ro',
+                                     uri=True, timeout=0)) as reader:
+            after = os.stat(path)
+            if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
+                return []
+            reader.row_factory = sqlite3.Row
+            sql_deadline.stop_at(reader, deadline)
+            try:
+                return _priority_reprocess_sql(reader, limit, generation)
+            except sqlite3.OperationalError:
+                return []
+    except (sqlite3.OperationalError, OSError):
+        return []
+
+
+def _priority_reprocess_sql(db, limit, generation):
+    """The bounded priority candidate query itself."""
+    import patient_priority
+    return db.execute(
         'SELECT m.message_id,m.project_id,m.parent_id,m.body_state,m.body_text,'
         'p.project_id AS patient_id,p.fetch_reason FROM fetch_jobs j '
         'JOIN patients p ON p.project_id=j.project_id AND COALESCE(p.is_archived,0)=0 '
@@ -314,13 +348,6 @@ def _priority_reprocess_rows(db, limit, generation, deadline=None):
         'ORDER BY ' + patient_priority.latest_activity_sql('p.project_id') + ' DESC,p.project_id ASC,'
         'm.posted_at_ts DESC,m.message_id DESC LIMIT ?',
             (JOB_KIND, generation, CURRENT_VERSION, limit)).fetchall()
-    except sqlite3.OperationalError:
-        if deadline is not None and time.monotonic() >= deadline:
-            return []
-        raise
-    finally:
-        if deadline is not None:
-            sql_deadline.release(db)
 
 
 def _reprocess_next_day(now):
