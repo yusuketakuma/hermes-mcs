@@ -434,8 +434,12 @@ def _verified_pair(db, project_id, message_id, fingerprint, policy, revision, mo
 
 
 def usable_summary_verification(db, project_id, message_id, revision, mode, *,
-                                bundle, fact_source=None, status=None):
-    """Newest verified PASS/SKIPPED pair whose input generation is unchanged."""
+                                bundle, fact_source=None, status=None, policy=None):
+    """Newest verified PASS/SKIPPED pair whose input generation is unchanged.
+
+    ``policy`` (the caller's own policy fingerprint) bounds adoption across
+    generations: a pair assessed under different rules never stands in, while
+    generation-side fingerprint changes (prompts, scaffold) may be crossed."""
     if mode not in ("shadow", "assist", "enforce") or not isinstance(bundle, dict):
         return None
 
@@ -446,7 +450,8 @@ def usable_summary_verification(db, project_id, message_id, revision, mode, *,
                               bundle, fact_source, audit_row=audit_row, input_cache=input_cache)
 
     return semantic_store.usable_summary_pair(
-        db, project_id, message_id, bundle, revision, mode, verify, status=status)
+        db, project_id, message_id, bundle, revision, mode, verify, status=status,
+        policy=policy, registry=semantic_jev.REGISTRY_VERSION)
 
 
 def passed_summary_current(db, project_id, message_id, fingerprint, policy, revision, mode, *,
@@ -507,7 +512,7 @@ def current_summary(db, project_id: int, message_id: int,
         return None
     pair = usable_summary_verification(
         db, project_id, message_id, target.get("revision"), "enforce",
-        bundle=bundle, fact_source=fact_source)
+        bundle=bundle, fact_source=fact_source, policy=policy)
     if pair is None:
         return None
     return pair[0]

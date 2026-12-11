@@ -197,7 +197,8 @@ def valid_fingerprint(value) -> bool:
 
 
 def usable_summary_pair(db, project_id: int, message_id: int, bundle: dict, revision: str,
-                        mode: str, verify_pair, *, status: str | None = None):
+                        mode: str, verify_pair, *, status: str | None = None,
+                        policy: str | None = None, registry: str | None = None):
     """Newest input-current, quality-passing summary/audit pair.
 
     This resolver owns the stacking rule: a newer NEEDS_REVIEW removes only
@@ -241,6 +242,18 @@ def usable_summary_pair(db, project_id: int, message_id: int, bundle: dict, revi
         # its NEEDS_REVIEW or PENDING retires the whole generation, but never
         # hides a verified PASS/SKIPPED of an older different generation.
         if generation in dead_generations:
+            continue
+        # Assessment rules are the adoption boundary: a generation written
+        # under different thresholds/calibration/judge (policy) or a different
+        # proposition registry was judged by rules the caller no longer
+        # applies, so it can never stand in as usable evidence.  Only the
+        # generation side of the fingerprint (prompts, scaffold, pipeline)
+        # may differ.  Audits recorded before the registry key existed predate
+        # any registry change (the constant is unchanged since 2026-09-20,
+        # verified in git), so a missing key reads as the current registry.
+        if policy is not None and meta.get("policy_fingerprint") != policy:
+            continue
+        if registry is not None and meta.get("registry", registry) != registry:
             continue
         summary_id = meta.get("summary_artifact_id")
         if (audit_status == "NEEDS_REVIEW"
@@ -1192,7 +1205,7 @@ def reprocess_target_state(ledger, row, scfg, *, cfg=None, deadline=None, observ
         import semantic_send_gate
         pair = semantic_send_gate.usable_summary_verification(
             ledger.db, pid, mid, member['revision'], scfg['summary_mode'],
-            bundle=bundle, fact_source=scfg.get('fact_source'))
+            bundle=bundle, fact_source=scfg.get('fact_source'), policy=policy)
         if pair is None:
             return None
         summary_receipt, audit_receipt = pair

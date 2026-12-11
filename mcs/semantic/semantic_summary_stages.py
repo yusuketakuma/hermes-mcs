@@ -884,6 +884,7 @@ def _write_result(ledger, pid: int, mid: int, r: dict, fp: str,
                     "output_overlong": bool(r["summary"].get("_output_overlong")), **skip_meta}
     audit_content = {"status": final_status, "findings": r["findings"], "target_message_id": mid}
     audit_meta = {VERSION_KEY: CURRENT_VERSION, "inference_requests": semantic_transport.inference_requests(), "fingerprint": fp, "policy_fingerprint": policy, "schema": SCHEMA_VERSION,
+                  "registry": jev.REGISTRY_VERSION,
                   "audit_status": final_status, "publication_mode": publication_mode,
                   "repair_count": 1 if r["repaired"] else 0,
                   "summary_hash": mcs_util.payload_hash(summary),

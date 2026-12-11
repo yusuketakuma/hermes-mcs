@@ -142,7 +142,7 @@ class JobRun:
                                ensure_ascii=False),
                     project_id=self.pid, message_id=self.root, model=jev.model_in_use(scfg),
                     meta={VERSION_KEY: CURRENT_VERSION, "inference_requests": semantic_transport.inference_requests(), "fingerprint": fp, "policy_fingerprint": self.policy, "schema": SCHEMA_VERSION,
-                          "audit_status": "STALE",
+                          "registry": jev.REGISTRY_VERSION, "audit_status": "STALE",
                           "technical_status": "stale"})
             raise
 
