@@ -26,7 +26,7 @@ from homecare_store import read_snapshot
 
 # Fixed, non-clinical codes the browser may see.
 ERRORS = frozenset({"version_conflict", "already_linked", "not_linked", "already_assigned", "actor_required",
-                    "admin_required", "not_qualified", "role_not_allowed", "still_assigned", "team_changed", "visit_not_qualified", "invalid_fields", "not_found",
+                    "admin_required", "not_qualified", "role_not_allowed", "still_assigned", "team_changed", "visit_not_qualified", "invalid_fields", "not_found", "visit_cancelled",
                     "project_not_allowed", "route_unavailable", "route_failed",
                     "too_many_stops", "bad_request", "bad_scope", "already_resident", "already_absent", "round_not_planned", "round_has_done_visits",
                     "round_already_planned", "round_has_no_visits", "unit_in_use", "facility_in_use",
@@ -57,24 +57,30 @@ def _read(db, route, params, *, registry, mcs_patients, identity_candidates, fol
     if sub_route:
         return registry.module(module).api.read(db, sub_route, params)
     if route == "visits":
+        import homecare_memos
         if params.get("date"):
             items = visits.for_day(db, params["date"])
             residencies = homecare_facilities.residencies_on(db, [row["patient_id"] for row in items], params["date"])
             conditions = homecare_conditions.primary_of(db, [row["patient_id"] for row in items])
             allergies = homecare_conditions.allergies_of(db, [row["patient_id"] for row in items])
+            memos = homecare_memos.for_visits(db, [row["visit_id"] for row in items])
             return {"items": [{**row, "current_residency": residencies.get(row["patient_id"]),
                                "primary_condition": conditions.get(row["patient_id"]),
-                               "allergies": allergies.get(row["patient_id"])} for row in items]}
+                               "allergies": allergies.get(row["patient_id"]),
+                               "memo": memos.get(row["visit_id"])} for row in items]}
         patient_id = _id(params.get("patient"))
         today = visits.site_today()
         residencies = homecare_facilities.residencies_on(db, [patient_id], today)
         conditions = homecare_conditions.primary_of(db, [patient_id])
         allergies = homecare_conditions.allergies_of(db, [patient_id])
-        return records.page(lambda limit, offset: [
-            {**row, "current_residency": residencies.get(patient_id),
-             "primary_condition": conditions.get(patient_id), "allergies": allergies.get(patient_id)}
-            for row in visits.for_patient(db, patient_id, limit=limit, offset=offset)
-        ], params, size=50)
+
+        def _visit_page(limit, offset):
+            rows = visits.for_patient(db, patient_id, limit=limit, offset=offset)
+            memos = homecare_memos.for_visits(db, [row["visit_id"] for row in rows])
+            return [{**row, "current_residency": residencies.get(patient_id),
+                     "primary_condition": conditions.get(patient_id), "allergies": allergies.get(patient_id),
+                     "memo": memos.get(row["visit_id"])} for row in rows]
+        return records.page(_visit_page, params, size=50)
     if route == "days":
         return {"days": visits.week(db, params.get("from"))}
     if route == "sheet":
@@ -328,6 +334,9 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
     if op == "keyperson.deactivate":
         return {"record": homecare_keypersons.deactivate(db, _id(body.get("id")),
                                                          expected_version=body.get("expected_version"), actor=actor)}
+    if op == "visit_memo.add":
+        import homecare_memos
+        return {"record": homecare_memos.add(db, _id(body.get("visit")), body.get("body") or "", actor=actor)}
     if op == "visit.create":
         created = visits.create(db, registry, body.get("values"), actor=actor)
         return {"record": created, "warnings": _event_warnings(db, registry, created)}

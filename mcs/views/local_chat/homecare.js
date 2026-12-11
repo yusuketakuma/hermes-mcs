@@ -36,7 +36,7 @@ const STAFF_FORM = [
 const HC_ERRORS = {version_conflict: "ほかの人が先に更新しました。最新を読み直してから、もう一度やり直してください。入力した内容は残しています。",
   already_linked: "この患者か MCS の患者は、すでに別の相手と対応付けられています。", identity_already_linked: "この外部の利用者IDは、すでに別の職員に登録されています。", not_linked: "対応付けが見つかりません。読み直してください。",
   already_assigned: "この職員はすでにこの役割の担当です。", admin_required: "この操作は管理者だけができます。",
-  not_qualified: "この役割に必要な資格を持つ在籍中の職員を選んでください。", role_not_allowed: "この役割は今は使えません。", still_assigned: "担当を持っています。先に担当を交代するか外してください。", team_changed: "ほかの人が先に担当を変えました。最新のケアチームを読み直しました。",
+  not_qualified: "この役割に必要な資格を持つ在籍中の職員を選んでください。", visit_cancelled: "取消しになった訪問には書けません。", role_not_allowed: "この役割は今は使えません。", still_assigned: "担当を持っています。先に担当を交代するか外してください。", team_changed: "ほかの人が先に担当を変えました。最新のケアチームを読み直しました。",
   visit_not_qualified: "この種類の訪問を「実施」にできるのは、必要な資格を持つ職員だけです。記録する人と訪問した職員を確かめてください。",
   event_crosses_midnight: "日付をまたぐ予定は1件では登録できません。その日の23:59までの予定と、翌日の00:00からの予定の2件に分けて登録してください。",
   actor_required: "操作者を選んでください。", invalid_fields: "入力を確認してください。", not_found: "記録が見つかりません。",
@@ -1231,8 +1231,52 @@ async function patientVisits(box, patientId, reload, current) {
   if (!current()) return;
   if (!data) {box.replaceChildren(el("p", "訪問の記録を読み込めませんでした。", "state-note")); return;}
   const {table, body} = rowTable(["訪問日", "種類", "状態", "職員", "記録・申し送り"]);
+function memoEditor(visit, reload) {
+  // One small write per save, no other read blocks it; a failed save keeps the text and the "未保存" state.
+  if (visit.status === "cancelled") return el("span");
+  const box = el("div", null, "hc-memo");
+  const state = el("span", "", "hc-quiet");
+  const area = el("textarea", null, "hc-memo-text");
+  area.rows = 3; area.maxLength = 4000;
+  area.placeholder = "訪問で気づいたことを書き留める欄です。";
+  area.value = visit.memo?.latest?.body || "";
+  let savedText = area.value, dirty = false;
+  const guard = event => { if (dirty) { event.preventDefault(); event.returnValue = ""; } };
+  const markDirty = yes => {
+    dirty = yes;
+    if (yes && !memoEditor.guarded) { window.addEventListener("beforeunload", guard); memoEditor.guarded = true; }
+    if (!yes && memoEditor.guarded) { window.removeEventListener("beforeunload", guard); memoEditor.guarded = false; }
+  };
+  const stateLine = () => { state.textContent = dirty ? "未保存" : (savedText ? "保存済み" : ""); };
+  stateLine();
+  area.addEventListener("input", () => { markDirty(area.value !== savedText); stateLine(); });
+  const save = el("button", "メモを保存", "text-button"); save.type = "button";
+  save.onclick = async () => {
+    if (!area.value.trim()) return;
+    save.disabled = true;
+    try {
+      await hcPost("visit_memo.add", {visit: visit.visit_id, body: area.value});
+      savedText = area.value; markDirty(false); stateLine();
+      if (reload) await reload();
+    } catch (error) {
+      // The input stays as typed; the person can press save again.
+      markDirty(true); stateLine();
+      fail(error);
+    }
+    save.disabled = false;
+  };
+  box.append(el("h4", "訪問のメモ"), area, el("div", null, "hc-inline", [save, state]));
+  const versions = visit.memo?.versions || [];
+  if (versions.length) {
+    const details = el("details", null, "hc-expand");
+    details.append(el("summary", "前の版（取り消されず残っています）"));
+    for (const version of [...versions].reverse()) details.append(el("p", version.body, "hc-memo-old"));
+    box.append(details);
+  }
+  return box;
+}
   const visitRow = visit => expandRow([visitWhen(visit), kindLabel(visit.kind), visitChip(visit), visit.staff_name || "未定", clipped(visit.note)],
-    () => recordForm("visit", visitForm(), visit, reload), 5);
+    () => {const wrap = el("div"); wrap.append(recordForm("visit", visitForm(), visit, reload), memoEditor(visit, reload)); return wrap;}, 5);
   if (!data.items.length) body.append(emptyRow("訪問の記録はまだありません。", 5));
   box.replaceChildren(table, historyPages(body, data, visitRow, offset => api("hc/visits", {patient: patientId, offset}), "以前の訪問を表示", current));
 }
