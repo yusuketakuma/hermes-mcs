@@ -1,0 +1,12 @@
+{
+  "category": "added",
+  "title": "休みの前のまとめ: 休みの間に見込み日が来る患者と前倒しで要る処方・訪問",
+  "summary": "休みの期間を入れると、その間に次回処方の見込み日（幅の調整があるときは調整後の日）が来る患者を、期間内の訪問の予定と一緒に1面に出す読取りを用意しました。前倒しの依頼や配達は人が行います。規則だけで出し、推論は使いません。",
+  "upgrade": "操作は必要ありません。画面への配置はこの続きの作業です。",
+  "details": [],
+  "refs": [
+    "#685",
+    "mcs/homecare/pharmacy/pharmacy_holiday_prep.py",
+    "tests/homecare/test_pharmacy_holiday_prep.py"
+  ]
+}
