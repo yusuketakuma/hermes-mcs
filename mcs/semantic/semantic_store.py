@@ -16,7 +16,6 @@ import time
 import mcs_util
 
 from mcs_util import payload_hash
-from semantic_jev import UNRECORDED_REGISTRY_VERSION
 from mcs_util import load_config, loads_dict, strict_json
 from inference_version import CURRENT_VERSION, LEGACY_VERSION, VERSION_KEY, is_current, read_version
 import semantic_jev as jev
@@ -285,7 +284,7 @@ def usable_summary_pair(db, project_id: int, message_id: int, bundle: dict, revi
         # that version (never the registry current at read time).
         if policy is not None and candidate_policy != policy:
             continue
-        if registry is not None and meta.get("registry", UNRECORDED_REGISTRY_VERSION) != registry:
+        if registry is not None and meta.get("registry", jev.UNRECORDED_REGISTRY_VERSION) != registry:
             continue
         return pair
     return None

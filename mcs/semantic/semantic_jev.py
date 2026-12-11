@@ -75,7 +75,9 @@ REGISTRY_VERSION = "2026-09-20"
 # The registry every audit and execution marker was written under before the
 # registry was recorded with them. A record without the key is read as this
 # fixed version, never as whatever REGISTRY_VERSION is current at read time,
-# so a later registry bump stops adopting those records.
+# so a later registry bump stops adopting those records. While the registry is
+# still this one, the execution identity leaves the key out, which keeps the
+# stored markers, bookmarks and retry budgets unchanged.
 UNRECORDED_REGISTRY_VERSION = "2026-09-20"
 # Why a job ran without Jev. Every stored SKIPPED receipt and its readers use
 # this one set; REVIEW_HELD is the facility review not covering Jev
