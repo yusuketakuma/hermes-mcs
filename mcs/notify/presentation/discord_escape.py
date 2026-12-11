@@ -1,4 +1,9 @@
-"""Discord markup escaping shared by renderers."""
+"""Discord markup escaping shared by renderers.
+
+コアだけで起動する経路（mcs_update・notify_flush）と adapters の両方から
+読むため、依存の末端である mcs 側に置く。adapters 側へ移すとコアのみの
+起動が adapters を読めずに落ちる。
+"""
 import re
 
 _MD_KEEP = re.compile(r"(<@[!&]?\w+>|https?://(?:\[[0-9A-Fa-f:.]+\](?!\()|[^\s<>\[\]|`\\]+)(?:[^\s<>\[\]|`\\]|\[[^\s<>\[\]|`\\]*\](?!\())*)")

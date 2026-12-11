@@ -112,7 +112,7 @@ def test_non_integer_remote_size_cannot_bind_or_authorize_caption_edit(world, re
     assert asyncio.run(world.worker._file_remote_match(ROOT_TS, part, context, prior_only=True)) is None
     out = asyncio.run(world.worker._attachment_part(_spec(part, update=True), part, context))
     assert out == {"result": "unknown", "error_code": "edit_target_unverified",
-                   "preflight_reason": "edit_file_size_mismatch"}
+                    "preflight_reason": "edit_file_size_mismatch"}
     assert context["consumed"] == set()
     assert [op for op, _ in world.client.calls] == ["auth_test", "files_info"]
 
