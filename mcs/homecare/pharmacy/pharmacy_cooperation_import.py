@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
 import homecare_links
@@ -13,6 +14,9 @@ import pharmacy_cooperation as cooperation
 SYSTEM_ACTOR = "pharmacy.cooperation_import"
 JST = timezone(timedelta(hours=9))
 SCAN_LIMIT = 200
+RELINK_LIMIT = 50
+# Lengths of the copied post's columns in pharmacy_cooperation_events.
+EVENT_TEXT_LIMITS = {"sender_name": 100, "organization": 100, "posted_at": 40}
 
 _MARKERS = (
     "開始手続きの完了状況", "【患者登録のお願い】",
@@ -217,10 +221,11 @@ def parse_message(body):
                              _clean_line(body, "・訪問時の注意（感染症対策、家族の状況等）:"),
         })
     elif kind == "request":
+        needed_by = _section(body, "希望日時")
         parsed.update({
-            "reason": _section(body, "依頼の理由（緊急その他やむを得ない事由）"),
-            "request_details": _section(body, "お願いしたい内容"),
-            "needed_by": "" if "／" in _first_content_line(_section(body, "希望日時")) else _section(body, "希望日時").replace("\n", " "),
+            "reason": _filled(_section(body, "依頼の理由（緊急その他やむを得ない事由）")),
+            "request_details": _filled(re.sub(r"^（例[:：][^\n]*）\s*", "", _section(body, "お願いしたい内容"))),
+            "needed_by": "" if "／" in _first_content_line(needed_by) else _filled(needed_by.replace("\n", " ")),
             **_parse_physician_request(body),
         })
     elif kind == "availability":
@@ -257,19 +262,20 @@ def parse_message(body):
             "service_category": service_category,
             "physician_requested": True if physician else None,
             "physician_name": _filled(physician.group(1)) if physician else "",
-            "performed": _section(body, "実施した内容"),
-            "patient_state": _section(body, "患者の状態"),
+            "performed": _filled(_section(body, "実施した内容")),
+            "patient_state": _filled(_section(body, "患者の状態")),
             "doctor_report_needed": _yes_no_choice(report_needed),
             "doctor_report": report_needed,
             "urgency": urgency,
             "prescription_accepted": _yes_no_choice(prescription),
-            "handover": _section(body, "次回への申し送り"),
+            "handover": _filled(_section(body, "次回への申し送り")),
         })
     elif kind == "plan_change":
-        parsed["change"] = _section(body, "変更の内容")
+        parsed["change"] = _filled(_section(body, "変更の内容"))
     elif kind == "urgent":
-        parsed.update({"situation": _section(body, "状況"), "action_taken": _section(body, "すでに行った対応"),
-                       "request": _section(body, "お願いしたいこと"), "occurred_at": _filled(_line_value(body, "発生・発見日時:"))})
+        parsed.update({"situation": _filled(_section(body, "状況")), "action_taken": _filled(_section(body, "すでに行った対応")),
+                       "request": _filled(_section(body, "お願いしたいこと")),
+                       "occurred_at": _filled(_line_value(body, "発生・発見日時:"))})
     elif kind == "settlement_confirmation":
         month = re.search(r"(?:【|^)(\d{1,2})月分\s+代行案件の照合", body) or re.search(r"(\d{1,2})月分の代行案件について", body)
         parsed["month_number"] = int(month.group(1)) if month else None
@@ -302,7 +308,7 @@ def parse_message(body):
             "receiver_name": _filled(received_match.group(2)) if received_match else "",
             "caller_kind": caller_kind,
             "caller_detail": _filled(caller),
-            "subject": _section(body, "用件"),
+            "subject": _filled(_section(body, "用件")),
             "core_contact_result": _section(body, "貴局への連絡"),
             "response_kind": response_kind,
             "response_detail": response,
@@ -315,27 +321,66 @@ def parse_message(body):
 
 def _message_posted_at(row):
     if row["posted_at"]:
-        return row["posted_at"]
+        return row["posted_at"][:EVENT_TEXT_LIMITS["posted_at"]]
     if type(row["posted_at_ts"]) in (int, float):
         return datetime.fromtimestamp(row["posted_at_ts"], JST).isoformat(timespec="seconds")
     return ""
 
 
-def _linked_patient(db, project_id):
-    return homecare_links.patient_of(db, project_id)
+def _patient_rooms(db):
+    """``{project_id: patient_id}`` for every room that is exactly one patient's own confirmed room.
+
+    The same rule as ``homecare_links.patient_of``, read once per scan instead of once per post.
+    """
+    rooms = {}
+    for row in homecare_links.current_rows(db):
+        if row["kind"] == "patient_room":
+            rooms.setdefault(row["project_id"], []).append(row["patient_id"])
+    return {project_id: patients[0] for project_id, patients in rooms.items() if len(patients) == 1}
 
 
-def _insert_event(db, row, parsed, patient_id, case_id, now):
+@contextmanager
+def _savepoint(db):
+    """Undo only this block's writes when it fails, leaving the rest of the scan's transaction intact."""
+    db.execute("SAVEPOINT coop_post")
+    try:
+        yield
+    except BaseException:
+        db.execute("ROLLBACK TO coop_post")
+        db.execute("RELEASE coop_post")
+        raise
+    db.execute("RELEASE coop_post")
+
+
+def _apply_or_failure(db, registry, patient_id, parsed, source, now):
+    """``(case_id, None)`` once the post is applied, or ``(None, error name)`` with none of its writes kept."""
+    try:
+        with _savepoint(db):
+            return _apply_linked_event(db, registry, patient_id, parsed, source, now), None
+    except Exception as error:  # one malformed post must not stop every later post from being imported
+        return None, type(error).__name__
+
+
+def _audit_apply_failure(db, registry, event_id, patient_id, error, source):
+    system_audit(db, registry, SYSTEM_ACTOR, "pharmacy.cooperation.event.apply_failed", event_id, None,
+                 {"patient_id": patient_id, "error": error, "match_state": "unlinked"}, source=source)
+
+
+def _insert_event(db, row, parsed, patient_id, case_id, match_state, now):
     cursor = db.execute(
         "INSERT INTO pharmacy_cooperation_events(case_id,patient_id,project_id,message_id,template_no,event_kind,"
         "match_state,sender_name,organization,posted_at,posted_at_ts,body_text,parsed_json,imported_at) "
         "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (case_id, patient_id, row["project_id"], row["message_id"], parsed["template_no"], parsed["event_kind"],
-         "not_patient" if parsed["event_kind"] == "settlement_confirmation" else "linked" if patient_id is not None else "unlinked",
-         row["sender_name"] or "", row["organization"] or "",
+         match_state, (row["sender_name"] or "")[:EVENT_TEXT_LIMITS["sender_name"]],
+         (row["organization"] or "")[:EVENT_TEXT_LIMITS["organization"]],
          _message_posted_at(row), row["posted_at_ts"], row["body_text"],
          json.dumps(parsed, ensure_ascii=False, sort_keys=True), now))
     return cursor.lastrowid
+
+
+def _enrollment_text(field, parsed):
+    return cooperation.clip_text({field: parsed.get(field) or ""}, cooperation.ENROLLMENT_TEXT_LIMITS)[field]
 
 
 def _enrollment_row(db, patient_id):
@@ -359,7 +404,7 @@ def _apply_plan_share(db, registry, patient_id, parsed, source, now):
             (patient_id, "active" if complete else "preparing", int(bool(checklist.get("contracted"))), contracted_on,
              int(bool(checklist.get("patient_explained"))), int(bool(checklist.get("professions_explained"))),
              int(bool(checklist.get("initial_document_delivered"))), delivered_on,
-             (parsed.get("professions_explained_detail") or "")[:200], "八幡薬剤師会薬局", "MCSの共有から取り込み", now, now)).lastrowid
+             _enrollment_text("professions_explained_detail", parsed), "八幡薬剤師会薬局", "MCSの共有から取り込み", now, now)).lastrowid
         after = _enrollment_row(db, patient_id)
         system_audit(db, registry, SYSTEM_ACTOR, "pharmacy.cooperation.enrollment.create", enrollment_id,
                      None, after, source=source)
@@ -375,7 +420,7 @@ def _apply_plan_share(db, registry, patient_id, parsed, source, now):
     if delivered_on and not before["initial_document_delivered_on"]:
         changes["initial_document_delivered_on"] = delivered_on
     if parsed.get("professions_explained_detail") and not before["professions_explained_detail"]:
-        changes["professions_explained_detail"] = parsed["professions_explained_detail"][:200]
+        changes["professions_explained_detail"] = _enrollment_text("professions_explained_detail", parsed)
     if complete and before["status"] == "preparing":
         changes["status"] = "active"
     if not changes:
@@ -390,7 +435,7 @@ def _apply_plan_share(db, registry, patient_id, parsed, source, now):
 
 def _apply_termination(db, registry, patient_id, parsed, source, now):
     ended_on = _japanese_date(parsed.get("ended_on_text"), source.get("posted_at") or "")
-    reason = (parsed.get("end_reason") or "")[:100]
+    reason = _enrollment_text("end_reason", parsed)
     before = _enrollment_row(db, patient_id)
     if before is None:
         enrollment_id = db.execute(
@@ -467,15 +512,15 @@ def _latest_case(db, patient_id, status):
 
 def _report_summary(parsed):
     parts = [part for part in (parsed.get("performed"), parsed.get("patient_state"), parsed.get("handover")) if part]
-    return "\n".join(parts)[:1000]
+    return "\n".join(parts)
 
 
 def _month_of(timestamp):
     return timestamp[:7] if isinstance(timestamp, str) and re.match(r"^\d{4}-\d{2}", timestamp) else ""
 
 
-def _clip(value, size):
-    return (value or "")[:size]
+def _case_values(values):
+    return cooperation.clip_text(values, cooperation.CASE_TEXT_LIMITS)
 
 
 def _apply_case_event(db, registry, patient_id, parsed, source, now):
@@ -484,11 +529,11 @@ def _apply_case_event(db, registry, patient_id, parsed, source, now):
         enrollment = _enrollment_row(db, patient_id)
         if enrollment and enrollment["status"] == "ended":
             return None
-        values = {"needed_by": _clip(parsed.get("needed_by"), 80), "reason": parsed.get("reason", "")[:500],
-                  "request_details": parsed.get("request_details", "")[:500],
-                  "physician_requested": parsed.get("physician_requested"),
-                  "physician_name": _clip(parsed.get("physician_name"), 60),
-                  "physician_requested_at": _clip(parsed.get("physician_requested_at"), 40)}
+        values = _case_values({"needed_by": parsed.get("needed_by") or "", "reason": parsed.get("reason") or "",
+                               "request_details": parsed.get("request_details") or "",
+                               "physician_requested": parsed.get("physician_requested"),
+                               "physician_name": parsed.get("physician_name") or "",
+                               "physician_requested_at": parsed.get("physician_requested_at") or ""})
         # A re-posted identical request is evidence of the same open case, not a second concurrent visit.
         before = _latest_open_case(db, patient_id, ("requested", "accepted"))
         if before is not None and all(before[field] == values[field] for field in values):
@@ -504,8 +549,9 @@ def _apply_case_event(db, registry, patient_id, parsed, source, now):
             # An unedited できます／できません line is evidence to review, never a refusal.
             return None if before is None else before["case_id"]
         status = "accepted" if accepted else "declined"
-        changes = {"status": status, "response_message_id": source["message_id"],
-                   "planned_visit_at": _clip(parsed.get("planned_visit_at"), 80), "visitor_name": _clip(parsed.get("visitor_name"), 60)}
+        changes = _case_values({"status": status, "response_message_id": source["message_id"],
+                                "planned_visit_at": parsed.get("planned_visit_at") or "",
+                                "visitor_name": parsed.get("visitor_name") or ""})
         if before is None:
             enrollment = _enrollment_row(db, patient_id)
             if enrollment and enrollment["status"] == "ended":
@@ -522,16 +568,8 @@ def _apply_case_event(db, registry, patient_id, parsed, source, now):
     if kind == "report":
         before = _latest_open_case(db, patient_id, ("requested", "accepted"))
         reported_at = source.get("posted_at") or ""
-        summary = _report_summary(parsed)
-        if before is None:
-            # Re-sent reports must not become a second case merely because the first report already closed it.
-            reported = _latest_case(db, patient_id, "reported")
-            if (reported is not None and parsed.get("visit_at") and reported["planned_visit_at"] == parsed["visit_at"]
-                    and reported["report_summary"] == summary
-                    and (not parsed.get("visitor_name") or reported["visitor_name"] == parsed["visitor_name"])):
-                return reported["case_id"]
         changes = {"status": "reported", "reported_at": reported_at, "report_message_id": source["message_id"],
-                   "report_summary": summary,
+                   "report_summary": _report_summary(parsed),
                    "doctor_report_needed": None if parsed.get("doctor_report_needed") is None else int(bool(parsed.get("doctor_report_needed"))),
                    "urgency": parsed.get("urgency", "unknown"),
                    "prescription_accepted": None if parsed.get("prescription_accepted") is None else int(bool(parsed.get("prescription_accepted"))),
@@ -539,14 +577,22 @@ def _apply_case_event(db, registry, patient_id, parsed, source, now):
         if parsed.get("service_category") != "unknown":
             changes["service_category"] = parsed["service_category"]
         if parsed.get("physician_name") and not (before or {}).get("physician_name"):
-            changes["physician_name"] = _clip(parsed["physician_name"], 60)
+            changes["physician_name"] = parsed["physician_name"]
         if parsed.get("physician_requested") is not None and (before or {}).get("physician_requested") is None:
             changes["physician_requested"] = int(bool(parsed["physician_requested"]))
         if parsed.get("visitor_name") and not (before or {}).get("visitor_name"):
-            changes["visitor_name"] = _clip(parsed["visitor_name"], 60)
+            changes["visitor_name"] = parsed["visitor_name"]
         if parsed.get("visit_at"):
-            changes["planned_visit_at"] = _clip(parsed["visit_at"], 80)
+            changes["planned_visit_at"] = parsed["visit_at"]
+        changes = _case_values(changes)
         if before is None:
+            # Re-sent reports must not become a second case merely because the first report already closed it.
+            reported = _latest_case(db, patient_id, "reported")
+            if (reported is not None and parsed.get("visit_at")
+                    and reported["planned_visit_at"] == changes["planned_visit_at"]
+                    and reported["report_summary"] == changes["report_summary"]
+                    and (not parsed.get("visitor_name") or reported["visitor_name"] == changes["visitor_name"])):
+                return reported["case_id"]
             enrollment = _enrollment_row(db, patient_id)
             if enrollment and enrollment["status"] == "ended":
                 return None
@@ -575,38 +621,42 @@ def _apply_linked_event(db, registry, patient_id, parsed, source, now):
     if parsed["event_kind"] == "plan_share":
         _apply_plan_share(db, registry, patient_id, parsed, source, now)
     elif parsed["event_kind"] == "direct_contact":
-        contact_values = {"patient_id": patient_id, "received_at": _clip(parsed.get("received_at"), 40),
-                          "receiver_name": _clip(parsed.get("receiver_name"), 60),
-                          "caller_kind": parsed.get("caller_kind", "unknown"),
-                          "caller_detail": _clip(parsed.get("caller_detail"), 100),
-                          "subject": (parsed.get("subject") or "")[:1000],
-                          "core_contact_result": _clip(parsed.get("core_contact_result"), 200),
+        contact_values = {"patient_id": patient_id, "caller_kind": parsed.get("caller_kind", "unknown"),
                           "response_kind": parsed.get("response_kind", "unknown"),
-                          "response_detail": (parsed.get("response_detail") or "")[:500],
                           "message_id": source["message_id"], "note": "MCSの直接連絡報告から取り込み"}
-        cooperation.import_contact_tx(db, contact_values, audit_write)
+        for field in ("received_at", "receiver_name", "caller_detail", "subject", "core_contact_result", "response_detail"):
+            contact_values[field] = parsed.get(field) or ""
+        cooperation.import_contact_tx(db, cooperation.clip_text(contact_values, cooperation.CONTACT_TEXT_LIMITS), audit_write)
     elif parsed["event_kind"] == "termination":
         _apply_termination(db, registry, patient_id, parsed, source, now)
     return _apply_case_event(db, registry, patient_id, parsed, source, now)
 
 
-def _relink_unlinked(db, registry, now, limit=50):
+def _relink_unlinked(db, registry, rooms, now, limit=RELINK_LIMIT):
     """Apply already imported events whose room was linked after the first scan.
 
-    Only the internal association columns change; the trigger keeps the copied post itself immutable.
-    The ascending order preserves request → answer → report transitions.
+    Only events in a room that is now a confirmed patient room are read, so posts in rooms that stay unlinked never
+    crowd out the ones that can be applied. Only the internal association columns change; the trigger keeps the
+    copied post itself immutable. The ascending order preserves request → answer → report transitions.
+    An event that names its patient but stays ``unlinked`` could not be applied; it waits for a person, not a retry.
     """
-    relinked = 0
+    if not rooms:
+        return 0
+    projects = sorted(rooms)
     rows = db.execute(
         "SELECT event_id,project_id,message_id,posted_at,parsed_json FROM pharmacy_cooperation_events "
-        "WHERE match_state='unlinked' ORDER BY event_id LIMIT ?", (limit,)).fetchall()
+        f"WHERE match_state='unlinked' AND patient_id IS NULL AND project_id IN ({','.join('?' * len(projects))}) "
+        "ORDER BY event_id LIMIT ?", (*projects, limit)).fetchall()
+    relinked = 0
     for row in rows:
-        patient_id = _linked_patient(db, row["project_id"])
-        if patient_id is None:
-            continue
+        patient_id = rooms[row["project_id"]]
         parsed = json.loads(row["parsed_json"])
         source = {"project_id": row["project_id"], "message_id": row["message_id"], "posted_at": row["posted_at"] or ""}
-        case_id = _apply_linked_event(db, registry, patient_id, parsed, source, now)
+        case_id, error = _apply_or_failure(db, registry, patient_id, parsed, source, now)
+        if error is not None:
+            db.execute("UPDATE pharmacy_cooperation_events SET patient_id=? WHERE event_id=?", (patient_id, row["event_id"]))
+            _audit_apply_failure(db, registry, row["event_id"], patient_id, error, source)
+            continue
         db.execute("UPDATE pharmacy_cooperation_events SET patient_id=?,case_id=?,match_state='linked' WHERE event_id=?",
                    (patient_id, case_id, row["event_id"]))
         system_audit(db, registry, SYSTEM_ACTOR, "pharmacy.cooperation.event.link", row["event_id"],
@@ -616,11 +666,34 @@ def _relink_unlinked(db, registry, now, limit=50):
     return relinked
 
 
+def _import_post(db, registry, rooms, row, parsed, now):
+    """Record one template post and apply it to its patient's ledger; returns the stored match state."""
+    patient_id = rooms.get(row["project_id"])
+    source = {"project_id": row["project_id"], "message_id": row["message_id"], "posted_at": _message_posted_at(row)}
+    case_id = error = None
+    if patient_id is not None:
+        case_id, error = _apply_or_failure(db, registry, patient_id, parsed, source, now)
+    if parsed["event_kind"] == "settlement_confirmation":
+        stored_patient_id, match_state = None, "not_patient"
+    else:
+        # A post that could not be applied keeps its patient but stays unlinked, visible for a person to review.
+        stored_patient_id, match_state = patient_id, "linked" if patient_id is not None and error is None else "unlinked"
+    event_id = _insert_event(db, row, parsed, stored_patient_id, case_id, match_state, now)
+    system_audit(db, registry, SYSTEM_ACTOR, "pharmacy.cooperation.event.import", event_id,
+                 None, {"template_no": parsed["template_no"], "event_kind": parsed["event_kind"],
+                        "patient_id": stored_patient_id, "case_id": case_id, "match_state": match_state},
+                 source=source)
+    if error is not None:
+        _audit_apply_failure(db, registry, event_id, patient_id, error, source)
+    return match_state
+
+
 def scan_messages(ledger_db, homecare_db, registry, *, limit=SCAN_LIMIT, now=None):
     """Import newly collected MCS template posts; returns counts and the checkpoint.
 
     Patient association uses only the human-confirmed patient-room link in the home-care ledger. Posts in
     unlinked or shared rooms are preserved as unlinked events for review rather than guessed from names.
+    Each post is isolated, so one that cannot be stored or applied never holds the checkpoint back.
     """
     now = time.time() if now is None else now
     state = homecare_db.execute("SELECT last_message_id FROM pharmacy_cooperation_import_state WHERE state_id=1").fetchone()
@@ -628,7 +701,7 @@ def scan_messages(ledger_db, homecare_db, registry, *, limit=SCAN_LIMIT, now=Non
     maximum = ledger_db.execute("SELECT COALESCE(MAX(message_id),0) FROM messages").fetchone()[0]
     if last >= maximum:
         with transaction(homecare_db):
-            relinked = _relink_unlinked(homecare_db, registry, now)
+            relinked = _relink_unlinked(homecare_db, registry, _patient_rooms(homecare_db), now)
         return {"done": 0, "imported": 0, "unlinked": 0, "relinked": relinked, "last_message_id": last, "left": 0}
     # Scan a bounded slice of every new message in Python. A SQL LIKE prefilter would still
     # have to inspect the same unindexed bodies without limiting how much history one tick reads.
@@ -638,7 +711,8 @@ def scan_messages(ledger_db, homecare_db, registry, *, limit=SCAN_LIMIT, now=Non
         (last, limit)).fetchall()
     imported = unlinked = 0
     with transaction(homecare_db):
-        relinked = _relink_unlinked(homecare_db, registry, now)
+        rooms = _patient_rooms(homecare_db)
+        relinked = _relink_unlinked(homecare_db, registry, rooms, now)
         for row in rows:
             if homecare_db.execute("SELECT 1 FROM pharmacy_cooperation_events WHERE message_id=?",
                                    (row["message_id"],)).fetchone():
@@ -648,20 +722,16 @@ def scan_messages(ledger_db, homecare_db, registry, *, limit=SCAN_LIMIT, now=Non
             parsed = parse_message(row["body_text"])
             if parsed is None:
                 continue
-            patient_id = _linked_patient(homecare_db, row["project_id"])
-            source = {"project_id": row["project_id"], "message_id": row["message_id"], "posted_at": _message_posted_at(row)}
-            case_id = None
-            if patient_id is not None:
-                case_id = _apply_linked_event(homecare_db, registry, patient_id, parsed, source, now)
-            stored_patient_id = None if parsed["event_kind"] == "settlement_confirmation" else patient_id
-            event_id = _insert_event(homecare_db, row, parsed, stored_patient_id, case_id, now)
-            match_state = "not_patient" if parsed["event_kind"] == "settlement_confirmation" else "linked" if patient_id else "unlinked"
-            system_audit(homecare_db, registry, SYSTEM_ACTOR, "pharmacy.cooperation.event.import", event_id,
-                         None, {"template_no": parsed["template_no"], "event_kind": parsed["event_kind"],
-                                "patient_id": stored_patient_id, "case_id": case_id, "match_state": match_state},
-                         source=source)
+            try:
+                with _savepoint(homecare_db):
+                    match_state = _import_post(homecare_db, registry, rooms, row, parsed, now)
+            except Exception as error:  # e.g. a post without a room id cannot even be recorded as an event
+                system_audit(homecare_db, registry, SYSTEM_ACTOR, "pharmacy.cooperation.event.import_failed",
+                             row["message_id"], None, {"error": type(error).__name__},
+                             source={"project_id": row["project_id"], "message_id": row["message_id"]})
+                continue
             imported += 1
-            unlinked += patient_id is None and parsed["event_kind"] != "settlement_confirmation"
+            unlinked += match_state == "unlinked"
         checkpoint = rows[-1]["message_id"] if len(rows) == limit else maximum
         homecare_db.execute(
             "INSERT INTO pharmacy_cooperation_import_state(state_id,last_message_id,updated_at) VALUES(1,?,?) "

@@ -686,3 +686,130 @@ def test_unedited_request_physician_choice_remains_unknown():
 ■ 希望日時
 できるだけ早く""")
     assert parsed["physician_requested"] is None and parsed["physician_name"] == ""
+
+
+PLAN_SHARE = """【患者登録のお願い】
+患者: 合成 花子 様（生年月日: 1930年1月1日）
+住所: {address}
+保険区分: 医療保険
+
+■ 開始手続きの完了状況
+・患者との契約: 済
+・患者・家族への説明と事前同意（代行訪問・MCS共有）: 済
+・関係職種への説明: 済（説明した職種: 訪問看護）
+・初回交付文書（連絡先・緊急時注意事項）: 交付済
+
+■ 薬学的管理指導計画
+{plan}
+訪問頻度: 週1回
+"""
+
+
+def test_an_over_long_shared_value_is_clipped_and_does_not_stall_the_scan(db, ledger):
+    actor = pharmacist(db)
+    row = patient(db, actor["staff_id"])
+    links.link(db, row["patient_id"], 11, actor=actor["staff_id"])
+    add_message(ledger, 1, 11, PLAN_SHARE.format(address="合" * 300, plan="計" * 1200))
+    add_message(ledger, 2, 11, REQUEST.replace("基幹薬局が休日で対応できないため", "理" * 700))
+    outcome = importing.scan_messages(ledger, db, REGISTRY, now=1700000000)
+    assert outcome["imported"] == 2 and outcome["unlinked"] == 0 and outcome["last_message_id"] == 2
+    profile = cooperation.profile_of(db, row["patient_id"])
+    assert profile["shared_address"] == "合" * 200 and profile["plan_summary"] == "計" * 1000
+    assert cooperation.list_cases(db, patient_id=row["patient_id"])[0]["reason"] == "理" * 500
+
+
+def test_a_post_that_cannot_be_applied_is_kept_for_review_and_the_checkpoint_advances(db, ledger, monkeypatch):
+    actor = pharmacist(db)
+    row = patient(db, actor["staff_id"])
+    links.link(db, row["patient_id"], 11, actor=actor["staff_id"])
+    add_message(ledger, 1, 11, PLAN_SHARE.format(address="合成町1", plan="計画"))
+    add_message(ledger, 2, 11, REQUEST)
+    original = importing._apply_case_event
+
+    def failing(db_, registry, patient_id, parsed, source, now):
+        if source["message_id"] == 1:
+            raise records.InvalidFields(["shared_address"])
+        return original(db_, registry, patient_id, parsed, source, now)
+
+    monkeypatch.setattr(importing, "_apply_case_event", failing)
+    outcome = importing.scan_messages(ledger, db, REGISTRY, now=1700000000)
+    assert outcome["imported"] == 2 and outcome["unlinked"] == 1 and outcome["last_message_id"] == 2
+    # None of the failed post's writes survive: the profile and enrollment it would have created are absent.
+    assert cooperation.profile_of(db, row["patient_id"]) is None and cooperation.enrollment_of(db, row["patient_id"]) is None
+    failed = db.execute("SELECT * FROM pharmacy_cooperation_events WHERE message_id=1").fetchone()
+    assert failed["match_state"] == "unlinked" and failed["patient_id"] == row["patient_id"] and failed["case_id"] is None
+    assert len(cooperation.list_cases(db, patient_id=row["patient_id"])) == 1
+    assert [item["message_id"] for item in pharmacy_api.read(db, "cooperation/events/unlinked", {})["items"]] == [1]
+    audits = db.execute("SELECT entity_id,after_json FROM audit_events WHERE kind='pharmacy.cooperation.event.apply_failed'").fetchall()
+    assert [audit["entity_id"] for audit in audits] == [failed["event_id"]] and "InvalidFields" in audits[0]["after_json"]
+    # A later tick does not retry the failed post forever.
+    importing.scan_messages(ledger, db, REGISTRY, now=1700000001)
+    assert db.execute("SELECT COUNT(*) FROM audit_events WHERE kind='pharmacy.cooperation.event.apply_failed'").fetchone()[0] == 1
+
+
+def test_a_post_that_cannot_be_recorded_is_audited_and_skipped(db, ledger):
+    add_message(ledger, 1, None, REQUEST)
+    add_message(ledger, 2, 11, REQUEST)
+    outcome = importing.scan_messages(ledger, db, REGISTRY, now=1700000000)
+    assert outcome["imported"] == 1 and outcome["last_message_id"] == 2
+    assert [row["message_id"] for row in db.execute("SELECT message_id FROM pharmacy_cooperation_events")] == [2]
+    failed = db.execute("SELECT entity_id FROM audit_events WHERE kind='pharmacy.cooperation.event.import_failed'").fetchall()
+    assert [row["entity_id"] for row in failed] == [1]
+
+
+def test_events_in_rooms_that_stay_unlinked_do_not_starve_newly_linked_rooms(db, ledger):
+    actor = pharmacist(db)
+    row = patient(db, actor["staff_id"])
+    for message_id in range(1, importing.RELINK_LIMIT + 2):
+        add_message(ledger, message_id, 99, REQUEST)
+    add_message(ledger, importing.RELINK_LIMIT + 2, 11, REQUEST)
+    importing.scan_messages(ledger, db, REGISTRY, now=1700000000)
+    links.link(db, row["patient_id"], 11, actor=actor["staff_id"])
+    second = importing.scan_messages(ledger, db, REGISTRY, now=1700000001)
+    assert second["relinked"] == 1
+    assert cooperation.list_cases(db, patient_id=row["patient_id"])[0]["status"] == "requested"
+
+
+def test_settlement_amount_truncates_the_yen_fraction_with_integer_arithmetic():
+    assert cooperation.settlement_amount({"base_amount": 5180, "rate_percent": 133, "transport_amount": 0}) == 6889
+    assert cooperation.settlement_amount({"base_amount": 5180, "rate_percent": 133, "transport_amount": 120}) == 7009
+
+
+def test_unedited_request_placeholders_are_not_imported_as_the_case_text(db):
+    actor = pharmacist(db)
+    row = patient(db, actor["staff_id"])
+    parsed = importing.parse_message(templates.render(db, "request", patient_id=row["patient_id"]))
+    assert (parsed["reason"], parsed["request_details"], parsed["needed_by"]) == ("", "", "")
+    filled = importing.parse_message(REQUEST.replace("状態確認と服薬状況の確認", "（例: 服薬指導／状態確認）\n合成の確認"))
+    assert filled["request_details"] == "合成の確認"
+
+
+def test_report_template_leaves_the_performed_section_for_the_visitor(db):
+    actor = pharmacist(db)
+    row = patient(db, actor["staff_id"])
+    case = cooperation.create_case(db, {"patient_id": row["patient_id"], "request_details": "合成の依頼内容"},
+                                   actor=actor["staff_id"])
+    text = templates.render(db, "report", patient_id=row["patient_id"], case_id=case["case_id"])
+    assert "■ 実施した内容\n＿＿＿＿\n" in text and "合成の依頼内容" not in text
+
+
+def test_settlement_counts_every_case_of_the_month_and_reads_profiles_once(db):
+    actor = pharmacist(db)
+    first = patient(db, actor["staff_id"])
+    second = patient(db, actor["staff_id"], name="合成 次郎")
+    cooperation.save_profile(db, {"patient_id": first["patient_id"], "management_no": "A001"}, actor=actor["staff_id"])
+    with homecare_store.transaction(db):
+        for index in range(1001):
+            cooperation.create_case_tx(db, {"patient_id": (first, second)[index % 2]["patient_id"], "status": "reported",
+                                            "reported_at": "2028-01-04T11:00:00+09:00", "base_amount": 1000,
+                                            "transport_amount": 0, "rate_percent": 100}, actor=actor["staff_id"])
+    statements = []
+    db.set_trace_callback(statements.append)
+    try:
+        month = cooperation.settlement_rows(db, "2028-01")
+    finally:
+        db.set_trace_callback(None)
+    assert month["case_count"] == 1001 and month["settlement_total"] == 1001000
+    assert sum("pharmacy_cooperation_patient_profiles" in statement for statement in statements) == 1
+    assert {item["management_no"] for item in month["items"] if item["patient_id"] == first["patient_id"]} == {"A001"}
+    assert {item["management_no"] for item in month["items"] if item["patient_id"] == second["patient_id"]} == {""}
