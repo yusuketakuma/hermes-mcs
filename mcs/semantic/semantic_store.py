@@ -209,9 +209,12 @@ def usable_summary_pair(db, project_id: int, message_id: int, bundle: dict, revi
     if not isinstance(bundle, dict):
         return None
     try:
+        # Newest-first window: production max is 49 audits for one message
+        # (2025-12), so 100 covers it with headroom while bounding the scan.
+        # Rows beyond the window are the oldest; dropping them fails closed.
         rows = db.execute(
             "SELECT * FROM artifacts WHERE kind=? AND project_id=? AND message_id=? "
-            "ORDER BY artifact_id DESC", (KIND_AUDIT, project_id, message_id)).fetchall()
+            "ORDER BY artifact_id DESC LIMIT 100", (KIND_AUDIT, project_id, message_id)).fetchall()
     except sqlite3.Error:
         return None
     rejected_summaries = set()
@@ -1147,7 +1150,7 @@ def reprocess_target_state(ledger, row, scfg, *, cfg=None, deadline=None, observ
     Locally produced results are judged by the enclosing local model scope:
     the semantic reprocess loop uses the host configuration (as its writers
     and job generations do), a patient-context reader the config it holds."""
-    from mcs_queries import current_v4_id, paused
+    from mcs_queries import paused
     import semantic_publication as v4
     pid, mid = row['project_id'], row['message_id']
     import semantic_patient_gate
@@ -1205,14 +1208,9 @@ def reprocess_target_state(ledger, row, scfg, *, cfg=None, deadline=None, observ
             if not v4.current_skipped(ledger.db, pid, mid, generation_fp, generation_policy, member):
                 return None
         else:
-            vid = ledger.db.execute(f'SELECT {current_v4_id()} FROM messages m '
-                                    'WHERE m.message_id=?', (mid,)).fetchone()[0]
-            published = ledger.db.execute('SELECT meta FROM artifacts WHERE artifact_id=?',
-                                          (vid,)).fetchone() if vid is not None else None
-            meta = loads_dict(published[0]) if published is not None else {}
-            if not (meta and meta.get('fingerprint') == generation_fp
-                    and meta.get('policy_fingerprint') == generation_policy
-                    and v4.reproject_doc(ledger.db, mid, meta)[0] is not None):
+            import semantic_send_gate
+            if not semantic_send_gate.canonical_projection_verified(
+                    ledger.db, pid, mid, generation_fp, generation_policy):
                 return None
         return 'legacy_skipped' if status == 'SKIPPED' else 'legacy_passed'
 
@@ -1238,16 +1236,8 @@ def reprocess_target_state(ledger, row, scfg, *, cfg=None, deadline=None, observ
         if scfg.get('fact_source') != 'canonical':
             if current_artifact(ledger.db, KIND_FACTS, mid, fp) is not None:
                 return 'current'
-        vid = ledger.db.execute(f'SELECT {current_v4_id()} FROM messages m '
-                                'WHERE m.message_id=?', (mid,)).fetchone()[0]
-        published = ledger.db.execute('SELECT meta FROM artifacts WHERE artifact_id=?',
-                                       (vid,)).fetchone() if vid is not None else None
-        meta = loads_dict(published[0]) if published is not None else {}
-        if (meta and meta.get('fingerprint') == fp
-                and meta.get('policy_fingerprint') == policy):
-            doc, _ = v4.reproject_doc(ledger.db, mid, meta)
-            if doc is not None:
-                return 'current'
+        if semantic_send_gate.canonical_projection_verified(ledger.db, pid, mid, fp, policy):
+            return 'current'
     legacy = legacy_usable_state()
     if legacy is not None:
         return legacy

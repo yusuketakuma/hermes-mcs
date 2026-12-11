@@ -347,6 +347,25 @@ def _canonical_chain_current(db, project_id, message_id, fingerprint, policy, me
             and projection["content"] == semantic_projection.project_v2_doc_legacy(doc))
 
 
+def canonical_projection_verified(db, project_id, message_id, fingerprint, policy) -> bool:
+    """Per-generation projection validity shared by the send gate and readiness.
+
+    The newest canonical projection row of one processing generation (fp,
+    policy) must still reproject the audited v2 document it binds.  This is
+    the same per-generation lookup the chain check uses, never a max-id scan
+    across generations."""
+    import semantic_publication
+    row = _latest_receipt_for_generation(db, semantic_publication.KIND_V4, project_id, message_id,
+                                         fingerprint, policy)
+    if row is None:
+        return False
+    meta = row["meta"]
+    from inference_version import is_current
+    if not is_current(meta) or not _receipt_not_invalidated(meta):
+        return False
+    return semantic_publication.reproject_doc(db, message_id, meta)[0] is not None
+
+
 def _claim_binding_current(db, project_id, message_id, fingerprint, policy, revision,
                            summary, audit, member, fact_source):
     try:

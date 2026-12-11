@@ -488,6 +488,28 @@ def test_pending_of_the_same_generation_hides_that_generation(world):
     assert summary is not None and summary["artifact_id"] == ids["summary"]
 
 
+def test_canonical_policy_only_change_keeps_reused_fact_document(tmp_path):
+    """A policy-only change rebuilds audit/projection under the new policy while
+    the facts document row is reused as written; the chain must match facts by
+    fingerprint alone (regression: facts lookup scoped by policy hid the chain)."""
+    from semantic_testkit import _drain, _PassJev, _seeded_two
+
+    db = _seeded_two(tmp_path)
+    try:
+        assert _drain(db, jev=_PassJev())["done"] == 1
+        bundle = semantic_store.thread_bundle(db.db, 1, 1)
+        fp = bundle["source_fingerprint"]
+        member = next(m for m in bundle["members"] if m["message_id"] == 1)
+        new_policy = "f" * 64
+        with db.db:
+            for kind in (semantic_policy.KIND_FACT_AUDIT, "semantic_facts_v4"):
+                db.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.policy_fingerprint',?) WHERE kind=?",
+                              (new_policy, kind))
+        assert gate._canonical_chain_current(db.db, 1, 1, fp, new_policy, member, "PASS")
+    finally:
+        db.close()
+
+
 def test_needs_review_of_the_same_summary_invalidates_legacy_pass(world):
     db, _, payload, bundle, ids = world
     copied = _copy_generation(db, bundle, ids, "0" * 64, "1" * 64)
