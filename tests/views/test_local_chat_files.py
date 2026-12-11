@@ -1,6 +1,5 @@
 """Patient-file routes: resident-only upload and serve, CSRF shape, view recording."""
 import io
-import json
 from email.message import Message
 from types import SimpleNamespace
 
