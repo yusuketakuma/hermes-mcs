@@ -25,6 +25,10 @@ class AliasCommitUnknown(RuntimeError):
     pass
 
 
+class AliasRecoveryRequired(RuntimeError):
+    pass
+
+
 class AliasRetirementUnavailable(RuntimeError):
     def __init__(self, reason):
         self.reason = (reason if reason in ('alias_retirement_invalid', 'alias_retirement_capacity')

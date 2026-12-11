@@ -342,8 +342,8 @@ def make_matching_cases() -> dict:
 
 
 def make_boundary_cases() -> list[dict]:
-    def case(case_id, today, entries, expected):
-        return {"case_id": case_id, "today": today, "prescriptions": entries, "expected": expected}
+    def case(case_id, today, rx_entries, expected):
+        return {"case_id": case_id, "today": today, "prescriptions": rx_entries, "expected": expected}
 
     def rx(issued_on, days, institution, lines, **extra):
         row = {"issued_on": issued_on, "days": days, "institution": institution, "lines": lines}

@@ -8,6 +8,7 @@ lock and names an unfinished row's cause only when that proof holds:
 
 - ``watchdog_exit``: the dump starts with faulthandler's fixed timeout header.
 - ``update_preempted``: the run lock was lost while the update state changed.
+- ``run_lock_lost``: the run lock was lost without an update state change.
 - ``host_restart``: the host's boot session identifier changed and its boot
   time moved to after the run started and before its watchdog's exit time,
   and the process never reached its exit path. The boot time alone follows
@@ -42,7 +43,7 @@ TRANSCRIPT_MAX_BYTES = 64 * 1024
 BOOT_SKEW_S = 5.0
 STALE_TMP_S = 3600
 _KEYS = frozenset({"v", "pid", "armed_at", "boot", "boot_session", "exit_by",
-                   "run_id", "started_at", "update_preempted", "exited"})
+                   "run_id", "started_at", "update_preempted", "run_lock_lost", "exited"})
 _PROVEN = frozenset(INTERRUPT_REASONS) - {"unknown"}
 
 
@@ -114,6 +115,10 @@ class Evidence:
         """The run lock was lost while the update state changed."""
         self._publish(update_preempted=True)
 
+    def mark_lock_lost(self) -> None:
+        """The run lock was lost without an update state change."""
+        self._publish(run_lock_lost=True)
+
     def close(self, *, exited: bool = True) -> None:
         """Record that the process reached its exit path and release the dump."""
         if exited:
@@ -145,7 +150,7 @@ def open_evidence(data_dir: str, *, boot_time=host_clock.boot_time,
     evidence = Evidence(folder, stem, dump, {
         "v": SCHEMA, "pid": os.getpid(), "armed_at": time.time(),
         "boot": boot, "boot_session": session, "exit_by": None, "run_id": None,
-        "started_at": None, "update_preempted": False, "exited": False})
+        "started_at": None, "update_preempted": False, "run_lock_lost": False, "exited": False})
     evidence._publish()
     return evidence
 
@@ -156,11 +161,16 @@ def _read_record(folder: str, stem: str):
                                                RECORD_MAX_BYTES).decode("utf-8"))
     except (OSError, ValueError, UnicodeDecodeError, RecursionError):
         return None
-    if not isinstance(record, dict) or set(record) != _KEYS or record["v"] != SCHEMA:
+    if not isinstance(record, dict) or record.get("v") != SCHEMA:
+        return None
+    if set(record) == _KEYS - {"run_lock_lost"}:
+        record["run_lock_lost"] = False      # written before the key existed
+    if set(record) != _KEYS:
         return None
     if type(record["run_id"]) is not int or not _number(record["started_at"]):
         return None
-    if type(record["update_preempted"]) is not bool or type(record["exited"]) is not bool:
+    if (type(record["update_preempted"]) is not bool or type(record["exited"]) is not bool
+            or type(record["run_lock_lost"]) is not bool):
         return None
     return record
 
@@ -226,6 +236,8 @@ class Classifier:
             return "watchdog_exit"
         if record["update_preempted"]:
             return "update_preempted"
+        if record["run_lock_lost"]:
+            return "run_lock_lost"
         exit_by, armed_boot = record["exit_by"], record["boot"]
         armed_session = record["boot_session"]
         if record["exited"] or not (_number(exit_by) and _number(armed_boot)

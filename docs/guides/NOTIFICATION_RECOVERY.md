@@ -348,9 +348,12 @@ DBと`data/notification_cancellations/COMMAND_UUID/receipt.json`に理由・結�
 
 この経路はカード配送の記録を持たないため送信先 transport が空になり、
 通常取消が要求する通知ワーカー・アダプターの停止証跡は不要です。
-適用時には update/run の排他ロック・lifecycle marker・復元保留の不在・
-計画と現在状態の再照合・変更前 DB の検証付き退避・`--confirm-human` の
-承認が引き続き必要です。ただし実際の送信子プロセスの終了は証明しないため、
+適用時には update/run の排他ロック・lifecycle marker・復元処理の保留がないこと・
+復元で保留された配送が残っていないこと・計画と現在状態の再照合・
+変更前 DB の検証付き退避・`--confirm-human` の承認が引き続き必要です。
+バックアップの復元を採用した環境では `data/restore_pending.json` が残り、
+配送の保留を片付けても、この経路は `lifecycle_operation_pending` で拒否され続けます。
+実際の送信子プロセスの終了は証明しないため、
 孤児の送信子が後から配送する可能性は残ります。receipt には
 `action: retire_operational_alert`・`delivery_outcome: unknown`・
 `residual: orphan_delivery_unproven` が記録され、リモート投稿の取消・
@@ -361,11 +364,13 @@ DBと`data/notification_cancellations/COMMAND_UUID/receipt.json`に理由・結�
 ## OCR警報の運用受付と本文未回収
 
 表の行列対応を確定できない表はその表だけを文字記録から除くため、`output_schema_table_overlap`の失敗は新しく記録されません。
-この節は、それより前に記録された失敗が残っている間だけ使います。そうした失敗は、原本が残っていれば受付の有無に関係なく次のOCR実行で1回読み直します。
+表の失敗は、原本が残っていれば受付の有無に関係なく次のOCR実行で1回読み直します。3回失敗した`input_limits`は、実行契約や入力上限の契約が変わるまで自動では再試行しません。
 
-`output_schema_table_overlap` で自動再試行が3回に達した最新の失敗は、
-対象を明示して運用警報を受付できます。受付はOCRの成功、本文回収、
+`output_schema_table_overlap`、または現在の入力上限契約の`input_limits`で
+自動再試行が3回に達した最新の失敗は、対象を明示して運用警報を受付できます。受付はOCRの成功、本文回収、
 臨床職による原本確認を意味しません。元の失敗と欠落の表示は残します。
+バックアップの復元を採用した環境では `data/restore_pending.json` が残り、
+配送の保留を片付けても、OCR警報の受付は `lifecycle_operation_pending` で拒否され続けます。
 
 1. `"$PY" mcs/ops/ocr_failure_ack.py --root "$HOME/.mcs" list` で未受付の
    失敗artifactのidと件数を確認します。件数はこのページの分です。
@@ -427,3 +432,8 @@ Slackの過去の未配送部品は、同じ配送先で後続のカードが配
 workerの照合が一致しなかった添付は、書き込まれないまま`unknown`（`edit_file_unverified`）で止まり、後続の更新を待たせます。この場合は配送先で、記録上のファイルIDのファイルが今の添付と同じものか（名前・容量・内容）を人が確認し、確認できた場合に限り既存の`card_part_resolve`で`mark_delivered`（`remote_id`は記録上のファイルID）として解いてください。確認できないものは`unknown`のまま調査します。journalに開始行があるため`no_journal_started`では解けません。添付説明の編集で対象を確認できなかった場合（`edit_target_unverified`）やスレッド履歴を取得できなかった場合（`edit_history_unverified`）は、前記の自動確定の対象です。
 
 workerとspecの形式は変わらないため、Hermesのgateway再起動は不要です。Discord・LINE WORKSと、`worker_crash`・`part_owner_ambiguous`などの理由の部品は対象外です。
+
+## ジャーナルの健全性と事前検証の理由
+
+- Slack の編集事前検証で止まったパート送信は、固定語彙の `preflight_reason` がジャーナルの結果行に残ります。`card_part_check` の `journal.preflight_reason` で読めます。語彙外の値は無効として null です。
+- ヘルスレポートの notify 節にある `journal_state` は `clean` / `incomplete` / `unreadable` / `read_limited` / `absent` のいずれかです。`incomplete`・`unreadable` では状態理由に `notification_journal_incomplete` が加わります。`read_limited` は破損ではなくその tick の観測が予算内に終わらなかった読み切れですが、未解決の行でジャーナルが容量を超えたままだと後ろの壊れた行にいつまでも届かないため、状態理由に `notification_journal_unavailable` が加わります。単発の混雑で鳴らさないよう、警報は3回連続した場合に限られます。ワーカーは従来どおりジャーナルが読めない間は新規送信を止めます（このゲート自体は変わっていません）。破損したジャーナル行は `mcs_setup.py check`（setup check）が該当するファイルを列挙します。復旧は hermes_plugin/README.md の手順（ファイルの複製保存と人による照合）に従ってください。

@@ -68,6 +68,15 @@ def loopback_endpoint_allowed(endpoint: str) -> bool:
             and not parts.fragment)
 
 
+def _unauthenticated_external_allowed(endpoint: str, method: str, body) -> bool:
+    """Unauthenticated non-loopback transport is read-only HTTPS only."""
+    try:
+        scheme = urlsplit(endpoint).scheme
+    except ValueError:
+        return False
+    return scheme == "https" and method == "GET" and body is None
+
+
 def _worker_endpoint_allowed(endpoint: str, allowed, api_key,
                              allow_unauthenticated=False) -> bool:
     """Worker-side check mirroring the parent-side endpoint policy."""
@@ -111,6 +120,8 @@ def _http_worker_main() -> int:
                 or not all(isinstance(e, str) for e in allowed)
                 or not isinstance(allow_unauthenticated, bool)
                 or (allow_unauthenticated and api_key is not None)
+                or (api_key is None and not loopback_endpoint_allowed(endpoint)
+                    and not _unauthenticated_external_allowed(endpoint, method, body))
                 or not _worker_endpoint_allowed(endpoint, allowed, api_key,
                                                 allow_unauthenticated)
                 or method not in ("GET", "POST")
@@ -234,7 +245,8 @@ def bounded_http_request(endpoint: str, method: str, body,
         raise ValueError("auth_endpoint_not_allowed")
     if api_key is None:
         if not loopback_endpoint_allowed(endpoint) and (
-                not allow_unauthenticated or endpoint not in allowed):
+                not allow_unauthenticated or endpoint not in allowed
+                or not _unauthenticated_external_allowed(endpoint, method, body)):
             raise ValueError("local_endpoint_not_allowed")
     elif not isinstance(api_key, str) or endpoint not in allowed:
         raise ValueError("endpoint_not_allowed")

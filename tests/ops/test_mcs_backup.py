@@ -91,6 +91,16 @@ def world(tmp_path, monkeypatch):
     return snapshot, source, attachment, policy
 
 
+def test_periodic_drill_fingerprint_keeps_the_legacy_policy_shape():
+    policy = backup_evidence.BackupPolicy(
+        destination="/medium", destination_device=123, destination_inode=456,
+        scratch_dir="/scratch", policy_id="synthetic-policy", key_custody_confirmed=True,
+        allow_os_openssl=True, max_snapshots=4, deletion="manual",
+        max_rpo_seconds=86400, max_snapshot_bytes=8 * 1024 * 1024)
+    assert backup_evidence.periodic_drill_fingerprint(policy) == \
+        "df9b5b5f8384ed0788e418a0ee08bdfd3a588647dadf2dfbce647711f28dd770"
+
+
 def _create(world):
     snapshot, _, _, policy = world
     return backup.offsite(str(snapshot), policy, lambda: KEY)

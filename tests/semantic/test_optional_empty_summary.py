@@ -43,6 +43,38 @@ def test_prior_audit_of_another_policy_does_not_hold_current_empty_audit(tmp_pat
         db.close()
 
 
+def _prior_audit_bound_with_invalidated(tmp_path, invalidated):
+    from types import SimpleNamespace
+    from inference_version import CURRENT_VERSION, VERSION_KEY
+    from semantic_testkit import _ledger, _message
+
+    db = _ledger(tmp_path)
+    try:
+        db.save_messages([_message()])
+        fp, policy = 'fp-current', 'policy-current'
+        run = SimpleNamespace(ledger=db, pid=1, fp=fp, policy=policy)
+        target = SimpleNamespace(mid=1, prev_audit=None)
+        meta = {VERSION_KEY: CURRENT_VERSION, 'fingerprint': fp, 'policy_fingerprint': policy,
+                'invalidated': invalidated}
+        db.artifact_add('semantic_audit', '{"status":"PENDING","findings":[]}',
+                        project_id=1, message_id=1, meta=meta)
+        return semantic_job_audit._prior_audit_bound(run, target)
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize('invalidated', [True, 1])
+def test_invalidated_prior_audit_does_not_hold_current_empty_audit(tmp_path, invalidated):
+    """A boolean or numeric invalidated row is not the prior audit of this pass."""
+    assert _prior_audit_bound_with_invalidated(tmp_path, invalidated) is True
+
+
+@pytest.mark.parametrize('invalidated', ['true', 'yes', 2])
+def test_unreadable_invalidated_prior_audit_fails_closed(tmp_path, invalidated):
+    """A value that cannot prove invalidation still counts as possible prior evidence."""
+    assert _prior_audit_bound_with_invalidated(tmp_path, invalidated) is False
+
+
 def test_first_empty_candidate_gets_one_repair_and_real_audit(tmp_path, monkeypatch):
     from semantic_testkit import _FakeJev
 

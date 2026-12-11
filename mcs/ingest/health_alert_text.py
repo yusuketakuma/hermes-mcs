@@ -32,6 +32,7 @@ _STANDALONE_RESTART = ("hostを再起動（macOS: launchctl kickstart -k gui/$(i
                        "Linux: systemctl --user restart mcs-standalone.service）")
 
 _REASON_JA = {
+    "recovery_postcheck_failed": "復旧ツールが適用済みと記録した更新の事後検証に失敗しています。mcs_update.py status で状態を確認してください",
     "run_lock_starved": ("収集が実行ロックを繰り返し取得できていません", "収集と同時に実行中の台帳処理を確認してください"),
     'attachment_ocr_acknowledged_gap': ('過去のOCR警報は受付済みですが、本文は未回収です',
         '原本の確認状況は未確認です。必要な情報は元の添付で確認してください'),
@@ -116,6 +117,10 @@ _REASON_JA = {
                                        "次回の収集で再確認します。続く場合は収集ログを確認"),
     "notification_pending_unavailable": ("通知の送信待ち件数を確認できません",
                                          "次回の収集で再確認します。続く場合は収集ログを確認"),
+    "notification_journal_incomplete": ("通知の配送記録を読み取れません",
+                                        "配送の証拠が欠けている間は新規送信が止まります。setup check が該当するファイルを列挙します。復旧は hermes_plugin/README.md の手順（ファイルの複製保存と人による照合）に従ってください"),
+    "notification_journal_unavailable": ("通知の配送記録を最後まで読めていません",
+                                         "次回の収集で再確認します。続く場合は配送記録の容量と収集ログを確認"),
     "disk_low": ("ディスクの空き容量が不足しています", "不要なファイルを削除するか保存先を広げる"),
     "card_delivery_stalled": ("カードの配送が30分以上止まっています",
                               "slack_profile / profile と worker_started の記録を確認。設定が正しくworkerが停止している場合は hermes gateway restart"),
@@ -310,7 +315,8 @@ def _unverified_reason(report: dict, reason: str) -> bool:
     if base == "notification_parts_incomplete":
         return report.get('notify_parts_measurement') != 'recorded'
     return base in (_DELIVERY_UNVERIFIED, "notification_cards_unavailable",
-                    "notification_pending_unavailable", "notification_parts_unavailable")
+                    "notification_pending_unavailable", "notification_parts_unavailable",
+                    "notification_journal_unavailable")
 
 
 def _impact(report: dict, reasons) -> str:
@@ -367,6 +373,7 @@ _WAIT_JA = {
 _INTERRUPT_JA = {
     "watchdog_exit": "制限時間超過で打ち切り",
     "update_preempted": "更新処理による中断",
+    "run_lock_lost": "実行排他の喪失による中断",
     "host_restart": "端末の再起動",
     "unknown": "原因を特定できません",
 }

@@ -73,26 +73,29 @@ def _summary_prior_quality_failure(db, pid, input_key):
         input_keys = set(input_key)
     else:
         return True
-    max_fail = 0
+    relevant = []
     for artifact_id, raw in failures:
         meta = _strict_meta(raw)
         if (meta is None or not valid_hash(meta.get("input_key"))
                 or (VERSION_KEY in meta and read_version(meta) is None)):
             return True
-        if read_version(meta) != CURRENT_VERSION:
+        if read_version(meta) != CURRENT_VERSION or meta["input_key"] not in input_keys:
             continue
-        if meta["input_key"] in input_keys:
-            max_fail = max(max_fail, artifact_id)
-    if not max_fail:
+        if not valid_hash(meta.get("candidate_key")):
+            return True
+        relevant.append((artifact_id, meta["input_key"], meta["candidate_key"]))
+    if not relevant:
         return False
-    max_pass = 0
+    passes = []
     for artifact_id, raw in db.execute("SELECT artifact_id,meta FROM artifacts WHERE project_id=? AND kind=?",
                                        (pid, patient_context_refresh_state.QUALITY_PASS)):
         meta = _strict_meta(raw)
         if (meta is not None and read_version(meta) == CURRENT_VERSION
-                and meta.get("input_key") in input_keys):
-            max_pass = max(max_pass, artifact_id)
-    return max_fail > max_pass
+                and meta.get("input_key") in input_keys and valid_hash(meta.get("candidate_key"))):
+            passes.append((artifact_id, meta["input_key"], meta["candidate_key"]))
+    return any(not any(pass_id > fail_id and pass_candidate == fail_candidate
+                       for pass_id, _pass_input, pass_candidate in passes)
+               for fail_id, _fail_input, fail_candidate in relevant)
 
 
 def _summary_quality_required(db, pid, snapshot, input_key=None):
@@ -478,8 +481,9 @@ def _quality_skip_evidence(db, pid, identity, selected, threshold):
     """Reject unresolved or adverse existing answers before accepting a skip."""
     import semantic_runtime
     purpose = identity.get("purpose", "summary")
-    if (_has_prior_quality_failure(db, pid, purpose='source' if purpose == 'source' else None)
-            or _quality_failed(db, pid, identity)
+    prior = (_has_prior_quality_failure(db, pid, purpose='source') if purpose == 'source'
+             else _summary_prior_quality_failure(db, pid, identity.get('input_key')))
+    if (prior or _quality_failed(db, pid, identity)
             or semantic_runtime.patient_summary_request_problem(
                 db, pid, identity, identity["fact_ids"], purpose=purpose)):
         return False

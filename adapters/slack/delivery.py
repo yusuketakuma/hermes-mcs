@@ -678,7 +678,8 @@ class DeliveryWorker(SlackFileParts, _BaseWorker):
                 or not self._sender._owns(spec["delivery"])
                 or not isinstance(prior, str) or prior in ctx["consumed"]):
             self._log("edit_preflight_held", reason="edit_scope_unverified")
-            return {"result": "unknown", "error_code": "edit_target_unverified"}
+            return {"result": "unknown", "error_code": "edit_target_unverified",
+                    "preflight_reason": "edit_scope_unverified"}
         if ctx.get("history") is None:
             try:
                 ctx["history"] = await self._replies(thread_ts, (spec["delivery"].get("channel_id") or self._settings["channel_id"]))
@@ -686,7 +687,8 @@ class DeliveryWorker(SlackFileParts, _BaseWorker):
                 raise
             except Exception:
                 self._log("edit_preflight_held", reason="edit_history_unverified")
-                return {"result": "unknown", "error_code": "edit_history_unverified"}
+                return {"result": "unknown", "error_code": "edit_history_unverified",
+                        "preflight_reason": "edit_history_unverified"}
         targets = []
         reason = "edit_reference_missing"
         sender = self._sender.single_attempt()
@@ -739,12 +741,15 @@ class DeliveryWorker(SlackFileParts, _BaseWorker):
         if len(targets) != 1 or sender is None:
             self._log("edit_preflight_held", reason=("edit_native_client_unverified" if sender is None
                       else "edit_target_ambiguous" if len(targets) > 1 else reason), rows=len(targets))
-            return {"result": "unknown", "error_code": "edit_target_unverified"}
+            return {"result": "unknown", "error_code": "edit_target_unverified",
+                    "preflight_reason": ("edit_native_client_unverified" if sender is None
+                                         else "edit_target_ambiguous" if len(targets) > 1 else reason)}
         target = targets[0]
         ts = target.get("ts")
         if not isinstance(ts, str) or not _TS.fullmatch(ts):
             self._log("edit_preflight_held", reason="edit_timestamp_unverified")
-            return {"result": "unknown", "error_code": "edit_target_unverified"}
+            return {"result": "unknown", "error_code": "edit_target_unverified",
+                    "preflight_reason": "edit_timestamp_unverified"}
         if len(text.encode("utf-8")) > BODY_WIRE_MAX:
             return {"result": "not_sent", "error_code": "body_part_wire_too_long"}
         try:
@@ -757,12 +762,14 @@ class DeliveryWorker(SlackFileParts, _BaseWorker):
             if (getattr(getattr(exc, "response", None), "status_code", None) in (404, 410)
                     or _payload(getattr(exc, "response", None)).get("error") == "message_not_found"):
                 return ({"result": "delivered", "remote_id": prior} if missing_is_settled else
-                        {"result": "unknown", "error_code": "edit_target_unverified"})
+                        {"result": "unknown", "error_code": "edit_target_unverified",
+                         "preflight_reason": "edit_target_missing"})
             return _failed(exc, "body_part", thread_ts)
         data = _payload(response)
         if data.get("ok") is False and data.get("error") == "message_not_found":
             return ({"result": "delivered", "remote_id": prior} if missing_is_settled else
-                    {"result": "unknown", "error_code": "edit_target_unverified"})
+                    {"result": "unknown", "error_code": "edit_target_unverified",
+                     "preflight_reason": "edit_target_missing"})
         if (data.get("ok") is not True or data.get("ts") != ts
                 or data.get("channel") not in (None, (spec["delivery"].get("channel_id") or self._settings["channel_id"]))):
             return {"result": "unknown", "error_code": "bad_slack_response"}

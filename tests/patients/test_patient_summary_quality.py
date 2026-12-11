@@ -844,7 +844,7 @@ def repair(tmp_path, monkeypatch):
     monkeypatch.setattr(extract_llm_selection, 'load_config', worker.load_config)
     monkeypatch.setattr(extract_llm_store, 'load_config', worker.load_config)
     monkeypatch.setattr(cloud_inference, 'load_config', lambda: repair_cfg)
-    def capture(db, pid, cfg, workday_id, repaired, contract, projection, *, source_keys=None):
+    def capture(db, pid, cfg, workday_id, repaired, contract, projection, *, route=None, source_keys=None):
         assert source_keys is None
         assert db.in_transaction and pid == 1 and contract == assessment
         key = patient_context_refresh_state._digest(sorted((row['fact_ids'][0], row['text']) for row in repaired))
@@ -1392,3 +1392,95 @@ def test_reservation_reaching_the_commit_margin_is_rolled_back_and_asked_next_ru
 def test_quality_detail_field_only_reports_a_quality_deferral(code, reason, failure, child_wait, expected):
     # the early deadline return and the final return share this rule
     assert refresh._quality_detail_field(code, reason, failure=failure, child_wait=child_wait) == expected
+
+
+def test_summary_pass_for_another_candidate_does_not_clear_failed_candidate(tmp_path):
+    from extract_testkit import _ledger
+    from inference_version import CURRENT_VERSION
+    ledger = _ledger(tmp_path)
+    try:
+        input_key = 'a' * 64
+        fail_candidate, pass_candidate = 'b' * 64, 'c' * 64
+        audit = 'd' * 64
+        base = {VERSION_KEY: CURRENT_VERSION, 'input_key': input_key, 'audit_key': audit}
+        ledger.artifact_add(patient_context_refresh_state.QUALITY_FAIL, '{}', project_id=1,
+                            meta={**base, 'candidate_key': fail_candidate})
+        assert patient_context_quality_receipts._summary_prior_quality_failure(ledger.db, 1, input_key)
+        ledger.artifact_add(patient_context_refresh_state.QUALITY_PASS, '{}', project_id=1,
+                            meta={**base, 'candidate_key': pass_candidate})
+        assert patient_context_quality_receipts._summary_prior_quality_failure(ledger.db, 1, input_key)
+        ledger.artifact_add(patient_context_refresh_state.QUALITY_PASS, '{}', project_id=1,
+                            meta={**base, 'candidate_key': fail_candidate})
+        assert not patient_context_quality_receipts._summary_prior_quality_failure(ledger.db, 1, input_key)
+        other_candidate = '9' * 64
+        ledger.artifact_add(patient_context_refresh_state.QUALITY_FAIL, '{}', project_id=1,
+                            meta={**base, 'candidate_key': other_candidate})
+        assert patient_context_quality_receipts._summary_prior_quality_failure(ledger.db, 1, input_key)
+        ledger.artifact_add(patient_context_refresh_state.QUALITY_PASS, '{}', project_id=1,
+                            meta={**base, 'candidate_key': other_candidate})
+        assert not patient_context_quality_receipts._summary_prior_quality_failure(ledger.db, 1, input_key)
+    finally:
+        ledger.close()
+
+
+def test_summary_skip_evidence_ignores_failure_from_another_input(tmp_path):
+    from extract_testkit import _ledger
+    from inference_version import CURRENT_VERSION
+    ledger = _ledger(tmp_path)
+    try:
+        old_input, current_input = 'a' * 64, 'e' * 64
+        candidate, audit = 'b' * 64, 'f' * 64
+        ledger.artifact_add(patient_context_refresh_state.QUALITY_FAIL, '{}', project_id=1,
+                            meta={VERSION_KEY: CURRENT_VERSION, 'input_key': old_input,
+                                  'candidate_key': candidate, 'audit_key': audit})
+        identity = {'input_key': current_input, 'candidate_key': candidate, 'audit_key': audit,
+                    'fact_ids': [], 'purpose': 'summary', 'failure_key': '0' * 64}
+        assert not patient_context_quality_receipts._summary_prior_quality_failure(ledger.db, 1, current_input)
+        assert patient_context_quality_receipts._quality_skip_evidence(ledger.db, 1, identity, set(), 0.5)
+    finally:
+        ledger.close()
+
+
+def _overview_save_meta_for_quality_test(led, input_key, identity, *, skipped):
+    from types import SimpleNamespace
+    cfg = {'extract': {'patient_context': {'enabled': True, 'publication': True}}}
+    snapshot = {'source_sig': 'source-sig', 'sources': [],
+                'route': {'contract': 'scan-contract', 'provider': None, 'local_model_pinned': False},
+                'dependencies': {'complete': True}, 'acquisition': {'complete': True},
+                'attachment_coverage': {'complete': True}}
+    result = {'facts_sig': 'facts-sig', 'summary': [], 'temporal_view': {'groups': {}, 'relations': []}}
+    unit = SimpleNamespace(ledger=led, cfg=cfg, pid=1, snapshot=snapshot, result=result, progress={},
+                           frozen_scan_sig='scan-sig', meta={}, generation_plan={}, source_keys=None,
+                           quality_required=True, quality_identity=identity, quality_skipped=skipped,
+                           summary_input_key=input_key)
+    led.db.execute('BEGIN')
+    try:
+        patient_context_refresh_save._save_overview(unit)
+        led.db.commit()
+    finally:
+        if led.db.in_transaction:
+            led.db.rollback()
+    return patient_context_refresh_state._latest(led.db, patient_context_refresh_state.KIND, 1)[1]
+
+
+def test_repaired_candidate_pass_does_not_publish_the_failed_old_candidate(tmp_path):
+    from extract_testkit import _ledger
+    from inference_version import CURRENT_VERSION
+    ledger = _ledger(tmp_path)
+    try:
+        ledger.ensure_patient(1)
+        input_key = 'a' * 64
+        old_candidate, repaired_candidate = 'b' * 64, 'c' * 64
+        base = {VERSION_KEY: CURRENT_VERSION, 'input_key': input_key, 'audit_key': 'd' * 64}
+        ledger.artifact_add(patient_context_refresh_state.QUALITY_FAIL, '{}', project_id=1,
+                            meta={**base, 'candidate_key': old_candidate})
+        ledger.artifact_add(patient_context_refresh_state.QUALITY_PASS, '{}', project_id=1,
+                            meta={**base, 'candidate_key': repaired_candidate})
+        repaired_identity = {'input_key': input_key, 'candidate_key': repaired_candidate, 'audit_key': 'e' * 64}
+        old_identity = {'input_key': input_key, 'candidate_key': old_candidate, 'audit_key': 'f' * 64}
+        assert _overview_save_meta_for_quality_test(
+            ledger, input_key, repaired_identity, skipped=False)['published'] is True
+        assert _overview_save_meta_for_quality_test(
+            ledger, input_key, old_identity, skipped=True)['published'] is False
+    finally:
+        ledger.close()

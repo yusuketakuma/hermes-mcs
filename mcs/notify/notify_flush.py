@@ -783,9 +783,12 @@ def flush(ledger, limit: int = 10, deadline: float | None = None, *, arrivals_af
     import notify_spool
     backup_receipt_notice.enqueue_receipt_handoffs(ledger, notify_spool.data_root(ledger))
     import notify_batch
-    released = notify_batch.release_immediate(ledger, cfg, time.time())
+    batch_scan = {}
+    released = notify_batch.release_immediate(ledger, cfg, time.time(), telemetry=batch_scan)
     if released:
         res["batch_released"] = released
+    if batch_scan.get("scan_pages"):
+        res["batch_scan_pages"] = batch_scan["scan_pages"]
     if arrivals_after is None and (deadline is None or time.monotonic() < deadline):
         from private_previsit import dispatch_due, prepare_night
         prepare_night(ledger, cfg)

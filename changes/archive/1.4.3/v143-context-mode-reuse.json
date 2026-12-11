@@ -1,0 +1,25 @@
+{
+  "category": "fixed",
+  "title": "クラウド方式の切替だけで患者コンテキストを作り直さないように修正",
+  "summary": "クラウド利用の off・shadow・on を切り替えただけで、既存の患者コンテキストが全患者分作り直される問題を修正しました。切替後も入力が同じ既存の概況は再利用し、その概況を作った経路の品質条件で確認します。",
+  "upgrade": "既定の fact_source=legacy では追加操作は不要です。意味解析の候補指紋が変わります。承認済み（fact_source=canonical）の環境では、承認を更新するまで意味解析が止まります。shadow では保存済みの結果と品質確認の合格記録が現行として再利用されなくなります。切替前に保存された患者コンテキストは、初回の再利用判定で入力一致を確認して引き続き使われます。",
+  "details": [
+    "クラウド方式の切替自体は入力変更として扱いません。プロバイダー・モデル・effort・profile の変更は従来どおり作り直しです。",
+    "ローカルで作られた概況をクラウド有効化後に再利用しても、クラウド品質確認を後付けで要求しません。",
+    "クラウドで作られた概況に未解決の品質失敗がある場合、その失敗記録を残したまま、クラウド停止後はローカル経路で新しい概況を作り直して品質確認します。失敗したクラウド概況は公開しません。",
+    "患者ごとの見積りでは、再利用判定に使う現在のクラウド契約を資格情報を読まずに解決します。",
+    "処理中のスキャンは従来どおり生成元の経路に固定し、完了済みスキャンだけを入力証拠として再利用します。"
+  ],
+  "refs": [
+    "mcs/llm/cloud_inference.py",
+    "mcs/patients/patient_context_refresh_sources.py",
+    "mcs/patients/patient_context_quality_controller.py",
+    "mcs/patients/patient_context_refresh_readiness.py",
+    "mcs/patients/patient_context_refresh_selection.py",
+    "mcs/patients/patient_context_refresh_work.py",
+    "mcs/patients/patient_context_refresh_save.py",
+    "mcs/patients/patient_context_refresh_unit.py",
+    "mcs/patients/patient_context_refresh.py",
+    "mcs/patients/patient_context_progress.py"
+  ]
+}

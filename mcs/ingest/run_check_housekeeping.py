@@ -37,6 +37,13 @@ def housekeeping(result, *, db, deadline):
     except Exception as e:
         result["errors"].append(f"homecare_backup: {type(e).__name__}")
     try:
+        import recovery_postcheck
+        verified = recovery_postcheck.verify_pending()
+        if verified:
+            result["recovery_postcheck"] = verified
+    except Exception as e:
+        result["errors"].append(f"recovery_postcheck: {type(e).__name__}")
+    try:
         upkeep = maintenance.db_maintenance(db, deadline=deadline)
         if upkeep:
             result["db_maintenance"] = upkeep

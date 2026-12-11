@@ -599,8 +599,9 @@ def resume(destination: str, *, receipt_sha256: str, confirm_human: bool,
         if os.path.lexists(path / RESUMED):
             # A repeated resume of the same decision is idempotent. A crash
             # between the BLOCKED publish and its unlink leaves the marker
-            # behind — this path returns early and does not remove it, so
-            # the owner clears it after review.
+            # behind — the entry check above refuses every later resume with
+            # restore_resume_blocked before this point, so the owner clears
+            # the marker after review.
             if _read(fd, RESUMED)[0] != activation:
                 raise RestoreConsentError("restore_already_resumed")
             if not _compatible_binding(

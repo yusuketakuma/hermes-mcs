@@ -17,6 +17,7 @@ import runtime_inspection
 import service_contract
 import service_launchd
 import service_management
+import summary_schedule
 from lifecycle_io import KEYCHAIN_SERVICE
 from mcs_config import remote_access
 from mcs_util import env_value
@@ -257,6 +258,48 @@ def jev_notice(cfg: dict, root) -> str | None:
     return "Jev: 未導入（Jev への送信は行いません）"
 
 
+def system_alert_target_warnings(cfg: dict) -> list[str]:
+    """Warn when operational alerts have no separate, deliverable destination."""
+    import notify_sender
+    import summary_schedule
+    warnings = []
+    system_target = cfg.get("notify_system_target").strip() if isinstance(cfg.get("notify_system_target"), str) else ""
+    patient_text_target = _canonical_notice_target(cfg.get("notify_target"))
+    patient_targets = _patient_notice_targets(cfg)
+    system_notice_target = _canonical_notice_target(system_target)
+    notify = cfg.get("notify")
+    lineworks = isinstance(notify, dict) and notify.get("interactive") == "lineworks"
+    lineworks_target = (lineworks or any(target.startswith("lineworks:") for target in patient_targets)
+                        or (system_notice_target or "").startswith("lineworks:"))
+    lineworks_limit = ("（LINE WORKSだけの構成では運用通知だけを別ルームに分けられないため、"
+                       "運用通知には別サービスの通知先を使ってください）" if lineworks_target else "")
+    if patient_targets and not system_target:
+        if patient_text_target is not None:
+            warnings.append("運用の通知先が患者の通知先と同じです。更新・稼働の通知で患者の通知が埋もれにくくなるよう、"
+                            "notify_system_targetに別の通知先を設定してください" + lineworks_limit)
+        else:
+            warnings.append("運用の通知先が未設定です。更新・稼働の通知を確実に受け取るため、"
+                            "notify_system_targetに患者の通知先とは別の通知先を設定してください" + lineworks_limit)
+    elif system_notice_target is not None and system_notice_target in patient_targets:
+        warnings.append("運用の通知先が患者の通知先と同じです。更新・稼働の通知で患者の通知が埋もれにくくなるよう、"
+                        "notify_system_targetに別の通知先を設定してください" + lineworks_limit)
+    if system_target:
+        return warnings
+    summary = summary_schedule.target(cfg)
+    if (isinstance(summary, str) and summary.startswith("slack:"))             and notify_sender.target(cfg, "run_failed") is None:
+        warnings.append("まとめ配信の送り先がSlackで、運用通知の送り先（notify_system_target）が未設定です。"
+                        "現在の送信規則ではrun_failedを含む運用通知は送られません。"
+                        "運用通知が必要なら送り先を設定してください")
+    return warnings
+
+def launch_agents_to_check(cfg: dict) -> list[str]:
+    """LaunchAgents this check expects: standalone checks its own host elsewhere, and the resident patient
+    workspace is checked here in either mode."""
+    if cfg.get("runtime_mode") == "standalone":
+        return [service_contract.REMOTE_ACCESS_LABEL] if remote_access(cfg) else []
+    return service_contract.diagnosed_agent_labels(cfg)
+
+
 def _canonical_notice_target(value):
     """Comparable concrete notification target, or None for placeholders/no external target."""
     if not isinstance(value, str):
@@ -282,7 +325,6 @@ def _canonical_notice_target(value):
 
 def _patient_notice_targets(cfg: dict) -> frozenset:
     """Concrete destinations that may carry patient content: text, summary and card routes."""
-    import summary_schedule
     found = {_canonical_notice_target(cfg.get("notify_target")),
              _canonical_notice_target(summary_schedule.configured_target(cfg))}
     notify = cfg.get("notify") if isinstance(cfg.get("notify"), dict) else {}
@@ -299,42 +341,6 @@ def _patient_notice_targets(cfg: dict) -> frozenset:
             if isinstance(route.get("channel_id"), str):
                 found.add(_canonical_notice_target(route["transport"] + ":" + route["channel_id"]))
     return frozenset(target for target in found if target is not None)
-
-
-def system_alert_target_warnings(cfg: dict) -> list[str]:
-    """Warn when operational alerts have no separate, deliverable destination."""
-    import notify_sender
-    import summary_schedule
-    warnings = []
-    notify = cfg.get("notify")
-    lineworks = isinstance(notify, dict) and notify.get("interactive") == "lineworks"
-    patient_text_target = _canonical_notice_target(cfg.get("notify_target"))
-    patient_targets = _patient_notice_targets(cfg)
-    system_target = cfg.get("notify_system_target").strip() if isinstance(cfg.get("notify_system_target"), str) else ""
-    system_notice_target = _canonical_notice_target(system_target)
-    lineworks_target = (lineworks or any(target.startswith("lineworks:") for target in patient_targets)
-                        or (system_notice_target or "").startswith("lineworks:"))
-    lineworks_limit = ("（LINE WORKSだけの構成では運用通知だけを別ルームに分けられないため、"
-                       "運用通知には別サービスの通知先を使ってください）" if lineworks_target else "")
-    if patient_targets and not system_target:
-        if patient_text_target is not None:
-            warnings.append("運用の通知先が患者の通知先と同じです。更新・稼働の通知で患者の通知が埋もれにくくなるよう、"
-                            "notify_system_targetに別の通知先を設定してください" + lineworks_limit)
-        else:
-            warnings.append("運用の通知先が未設定です。更新・稼働の通知を確実に受け取るため、"
-                            "notify_system_targetに患者の通知先とは別の通知先を設定してください" + lineworks_limit)
-    elif system_notice_target is not None and system_notice_target in patient_targets:
-        warnings.append("運用の通知先が患者の通知先と同じです。更新・稼働の通知で患者の通知が埋もれにくくなるよう、"
-                        "notify_system_targetに別の通知先を設定してください" + lineworks_limit)
-    if system_target:
-        return warnings
-    summary = summary_schedule.target(cfg)
-    if (isinstance(summary, str) and summary.startswith("slack:")) \
-            and notify_sender.target(cfg, "run_failed") is None:
-        warnings.append("まとめ配信の送り先がSlackで、運用通知の送り先（notify_system_target）が未設定です。"
-                        "現在の送信規則ではrun_failedを含む運用通知は送られません。"
-                        "運用通知が必要なら送り先を設定してください")
-    return warnings
 
 
 def _pmset_value(output: str, key: str) -> int | None:
@@ -393,14 +399,6 @@ def bcp_power_warnings(run, *, platform: str) -> list[str]:
                 "停電後の自動再起動がオフまたは不明です。停電復帰後に収集を再開するため、"
                 "pmsetのautorestartが1になるよう端末の電源設定を確認してください")
     return warnings
-
-
-def launch_agents_to_check(cfg: dict) -> list[str]:
-    """LaunchAgents this check expects: standalone checks its own host elsewhere, and the resident patient
-    workspace is checked here in either mode."""
-    if cfg.get("runtime_mode") == "standalone":
-        return [service_contract.REMOTE_ACCESS_LABEL] if remote_access(cfg) else []
-    return service_contract.diagnosed_agent_labels(cfg)
 
 
 def check_environment(cfg: dict, *, paths: service_management.ServicePaths,

@@ -23,7 +23,7 @@ def _ledger(tmp_path):
 
 
 def _crashed_by(tmp_path, *, dump=None, boot_at_arm=None, boot_now=None, exit_in=600.0,
-                exited=False, preempted=False, bind=True, started_shift=0.0, run_shift=0,
+                exited=False, preempted=False, lock_lost=False, bind=True, started_shift=0.0, run_shift=0,
                 session_at_arm="SESSION-A", session_now="SESSION-B"):
     """One run leaves evidence and dies; the next begin_run classifies it."""
     data = tmp_path / "data"
@@ -41,6 +41,8 @@ def _crashed_by(tmp_path, *, dump=None, boot_at_arm=None, boot_now=None, exit_in
             ev.bind(run_id + run_shift, started + started_shift)
         if preempted:
             ev.mark_update_preempted()
+        if lock_lost:
+            ev.mark_lock_lost()
         if dump is not None:
             ev.dump.write(dump)
             ev.dump.flush()
@@ -120,6 +122,36 @@ def test_evidence_of_another_row_is_ignored(tmp_path, bind, started_shift, run_s
 
 def test_update_preemption_is_recorded(tmp_path):
     assert _crashed_by(tmp_path, preempted=True, exited=True)[0] == "update_preempted"
+
+
+def test_lock_loss_is_recorded(tmp_path):
+    assert _crashed_by(tmp_path, lock_lost=True, exited=True)[0] == "run_lock_lost"
+
+
+def test_record_without_the_lock_loss_key_still_reads(tmp_path):
+    """Evidence written before the key existed stays classifiable."""
+    data = tmp_path / "data"
+    data.mkdir()
+    error = None
+    with closing(_ledger(tmp_path)) as db:
+        ev = run_interrupt.open_evidence(str(data), boot_time=lambda: None)
+        assert ev is not None
+        ev.armed(time.time() + 600.0)
+        run_id = db.begin_run(None)
+        started = db.db.execute("SELECT started_at FROM runs WHERE run_id=?",
+                                (run_id,)).fetchone()[0]
+        ev.bind(run_id, started)
+        ev.mark_update_preempted()
+        ev.close(exited=True)
+        path = data / run_interrupt.DIR_NAME / (ev.stem + ".json")
+        record = json.loads(path.read_text())
+        record.pop("run_lock_lost", None)
+        path.write_text(json.dumps(record, sort_keys=True))
+        db.begin_run(None, interrupt_reason=run_interrupt.Classifier(
+            str(data), boot_time=lambda: None))
+        error = db.db.execute("SELECT error FROM runs WHERE run_id=?",
+                              (run_id,)).fetchone()[0]
+    assert error == "update_preempted"
 
 
 @pytest.mark.parametrize("boot_at_arm, boot_now, exit_in, exited, expected", [

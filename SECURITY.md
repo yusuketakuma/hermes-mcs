@@ -33,6 +33,7 @@
     操作者が「ルートを作る」を押したときに、患者の住所の文字列を国土地理院の住所検索（`https://msearch.gsi.go.jp`）へ、
     出発地と訪問先の緯度・経度、時刻を決めた訪問の時刻の幅を openrouteservice（`https://api.openrouteservice.org`）へ送る。訪問は要求ごとの通し番号で区別し、氏名・台帳の ID・電話・注意事項・メモは送らない。
     宛先はこの2 host に固定し、proxy 無効・redirect 拒否（`mcs/homecare/core/homecare_route.py`）。
+- `health.heartbeat_url` を設定した場合だけ、未読収集の snapshot を取れた tick の health 書込み時に、その URL へ本文なし GET を1回送る。MCS は患者情報・患者件数・hostname・ファイルパスを足さない。運用者は URL 自体にもそれらを入れない。失敗は固定理由だけを `health.json` へ残す。送信先は明示した1 URLに限り、proxy 無効・redirect 拒否・短い timeout（`mcs/core/runtime/health_heartbeat.py`）。`http` は loopback のみで、通常の外部サービスは `https` を使う。URL の path/query は死活監視サービスの秘密になり得るため、ログ・設定変更 receipt・health へ URL を出さない
 - MCSスタンプの追加・変更・取消は、操作者1人とMCSアカウントを明示した場合だけ既定で有効（`stamps.enabled=false`で無効）。操作できるのはその操作者だけで、カードのスタンプ列の1回押し（理由は自動記録）またはフォームの確認画面を通して依頼する。
   保存済みの承認・投稿の版・患者範囲を照合し、同じセッションの本人IDを再取得してから送る。
   送信前に私有領域`data/stamp_operations/`へ記録を同期し、POSTは1回だけ試みる。
@@ -42,6 +43,7 @@
   そのため、ログイン可能な別のアカウントがあるMacでは、自動ログインはCDP付きChromeを起動せず、
   パスワードも入力せずに`manual_required:multi_user_host`で止まる。単一ユーザーのMacで運用する
 - ローカルLLM の推論経路は loopback 固定・proxy 無効
+- クラウド backup は policy で明示した施設所有の S3 互換 endpoint へ、Mac上で暗号化済みの `.mcsb` だけを PUT/HEAD/GET する。平文・患者情報を含む未暗号化メタデータ・復号鍵は送らない。bundleはsymlinkを辿らずregular fileかつpolicy上限以内だけを開き、SigV4、短いtimeout、redirect拒否、proxy非使用で、offsite receipt SHAに束縛し、送信後に size/checksum/Object Lock保持期限と `COMPLIANCE` modeを確認する。`GOVERNANCE` やmode不明は immutable evidence にしない。write-only と read-only の資格情報を分け、`.env`（0600）からだけ読み、ログへ出さない。国内リージョンは policy で明示し、国外リージョンは拒否する（`mcs/ops/backup/cloud_s3.py`）
 - MCS 訪問薬剤管理の常駐モード（`mcs_local_chat.py --tailnet-host <名前>.ts.net --socket <path>`、在宅ケア台帳とアクセスログの置き場所が必須。`mcs setup remote` が設定した Mac だけ常駐サービス `ai.mcs.local-chat` として動く）は所有者だけが使える Unix socket にだけ待ち受け、
   `tailscale serve` が tailnet 内の端末へ HTTPS で公開する（Funnel で一般公開しない。TCP の待ち受けと `--port` は使えない）。Tailscale のデーモン（root）からの接続だけを tailnet 経由と認め、
   その要求の `Tailscale-User-Login` が、登録リンク（30分・1回だけ有効）で発行した職員セッションのログインと一致する在籍中の職員にだけ応答する。
@@ -75,6 +77,12 @@
   APIキーを使う送信・診断は、実行時にプロセスの環境変数から読まず、MCS導入先の `.env`（実行ユーザー所有の通常ファイル・0600・symlink不可・キーは1行・`export` 接頭辞なし）からだけ読む。
   同名の環境変数（`MCS_ANTHROPIC_API_KEY`・`MCS_OPENAI_API_KEY`・`TYPESAFE_API_KEY`）は、導入時の init が `.env` へ書き込む入力と、その事前表示にだけ使う。
   キーの登録前に送信先・対象と契約を確認する（[設定と保持条件](docs/guides/CLOUD_LLM.md)）
+- 在宅台帳の推論はローカルが既定。所有者の決定（2026-12-07）により、台帳の内容はクラウドへも送ってよいが、
+  クラウド利用は API キー登録だけで有効になり、MCS 投稿向けの新規導入時の施設確認（`external_transfer`）は
+  台帳の内容には適用しない。これは所有者が受け入れた境界であり、同意・契約・周知を確かめる責任は導入先の施設にある。
+  クラウドへは電話番号・住所の番地以下・連絡先のメモ・入り方のメモを送らず、NSIPS 由来の処方も送らない。
+  台帳は薬剤服用歴の補助で、服用期間・記録・報告は事務の職員が下書き、薬剤師が確定する。
+  この例外は在宅台帳の推論に限り、MCS 投稿・患者文脈・Jev などの既存ゲートを弱めない
 - 公開医薬品情報の照会はローカルTinyFishゲートウェイだけを使う。トークンファイルがない場合・不正な場合、
   認証拒否・上限・通信障害では照会を停止し、別の外部経路へ切り替えない。同梱公開マスターと一致した薬品名、
   一般的な疾患のキーワード、公式URLだけを送り、患者情報・本文・私有辞書は送らない。通信の上限・期限と
@@ -89,6 +97,7 @@
   DB 復元同意、外部AI送信の施設確認）は `--confirm-human` + receipt 記録が必須で、依頼・却下・閾値変更・
   外部AI送信の施設確認は `reason` も必須（core の validator が強制）。外部AI送信の施設確認
   （`ops.external_transfer_acknowledge`）はチャットのボタンに出さず、端末の `mcs_compliance.py acknowledge` から実行する
+- なおクラウドの費用上限の変更は、意図した設計として人承認操作に含みません（docs/guides/CLOUD_LLM.md 参照）。
 - 自己更新の信頼境界は GitHub/TLS と approval receipt。タグ署名は
   検証しないため `update.mode=auto` は「GitHub リポジトリへの
   push 権限 = このマシンでのコード実行」を意味する — auto は
@@ -121,9 +130,10 @@ README「現在の機能・運用上の制約」から移設。
   端末・OS・アカウントの侵害や未保存情報を暗号化だけで解決するものではありません。
 - offsite の復元は既存原本を上書きせず、新規ディレクトリに同意待ち hold を先に
   保存します。配置成功はサービス起動・通知再開の許可ではありません。
-  添付の行・保存済み hash は保持しますが、添付実体・資格情報・配送 journal は
-  bundle に含みません。保持世代の削除と平文 scratch・訓練 DB の清掃は
-  オーナーの承認範囲で行い、unlink を安全消去とみなしません。
+  新規 v3 bundle には、現行保存形で bytes/SHA-256 が検証できた `state='downloaded'` の添付実体も
+  暗号化して含みます。`data/homecare_files/`、資格情報・配送 journal は bundle に含みません。
+  外付けSSDの保持世代間引きは policy opt-in のみで、世代順は検証済みreceiptのcreated_atを使い、全対象世代の検証記録と現在hashが揃わなければ削除しません。
+  平文 scratch・訓練 DB の清掃はオーナーの承認範囲で行い、unlink を安全消去とみなしません。
 - `semantic --status` と `semantic_observe.py` の既存 `audit_statuses` 等は
   再試行・旧世代を含む `history` です。`current_quality` は現在の本文・文脈・
   policy に一致する要約と監査の組を、設定対象の保存済みメッセージ数で評価します。

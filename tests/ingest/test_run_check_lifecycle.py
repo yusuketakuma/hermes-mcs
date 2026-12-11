@@ -638,7 +638,7 @@ def test_code_changed_is_recorded_once(monkeypatch):
 
 @pytest.mark.parametrize("held, updated, status, reason", [
     (True, False, "partial", None), (True, True, "partial", None),
-    (False, False, "running", None), (False, True, "running", "update_preempted")])
+    (False, False, "running", "run_lock_lost"), (False, True, "running", "update_preempted")])
 def test_run_lock_lost_ends_tick_without_later_stages(
         tmp_path, monkeypatch, capsys, held, updated, status, reason):
     """Held: the run is recorded partial. Not held: no DB write at all —

@@ -61,13 +61,21 @@ def test_discord_literal_keeps_mentions_and_urls_verbatim():
     assert out == "<@123> と <@&45> 参照 https://example.invalid/a_b*c 終わり＊"
 
 
-@pytest.mark.parametrize("raw,expected", [
-    ("https://e.invalid/a[x]", "https://e.invalid/a［x］"),
-    ("https://e.invalid/a|x", "https://e.invalid/a｜x"),
+@pytest.mark.parametrize("raw", [
+    "https://e.invalid/a[x]",
+    "http://[2001:db8::1]:8080/a",
+    "https://e.invalid/search?x[]=1&y[0]=2",
 ])
-def test_discord_literal_stops_url_before_markup_delimiter(raw, expected):
+def test_discord_literal_keeps_brackets_inside_a_url(raw):
     out = present_discord.literal(raw)
-    assert out == expected
+    assert out == raw
+    assert len(out) == len(raw)
+
+
+def test_discord_literal_stops_url_before_markup_delimiter():
+    raw = "https://e.invalid/a|x"
+    out = present_discord.literal(raw)
+    assert out == "https://e.invalid/a｜x"
     assert len(out) == len(raw)
 
 
@@ -225,3 +233,14 @@ def test_lineworks_card_split_keeps_whole_posts():
     assert head[:-len(present_lineworks.MORE)].count("合成 職員") == \
         head[:-len(present_lineworks.MORE)].count("・")       # no post cut in half
     assert rest.startswith("09-24") and SECTION_RULE not in head[-30:]
+
+@pytest.mark.parametrize("raw", [
+    "https://a.invalid/x[偽リンク](https://evil.invalid)",
+    "https://a.invalid/[click](https://evil.invalid/)",
+    "[https://a.invalid](https://evil.invalid/)",
+    "https://a.invalid/x]tail",
+])
+def test_masked_link_brackets_do_not_join_the_url(raw):
+    out = present_discord.literal(raw)
+    assert "](https://evil.invalid" not in out
+    assert len(out) == len(raw)

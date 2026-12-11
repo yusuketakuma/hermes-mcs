@@ -1,0 +1,20 @@
+{
+  "category": "added",
+  "title": "暗号化外部バックアップの対話setupでクラウド併用を設定できるようにする",
+  "summary": "mcs setup backupで、外付けSSDなどのローカル媒体に加えてS3互換クラウドを第二の保存先にするpolicyを対話で作れるようになりました。endpoint・bucket・国内region・URL形式・write専用/read専用の認証情報変数名・timeout・Object Lock条件を明示し、認証情報の値そのものはsetupへ入力しません。",
+  "upgrade": "クラウドを併用する場合は、保存方針と施設の契約を確認した本人が非共有の対話端末で ~/.local/bin/mcs setup backup を実行し、その後 mcs setup services で定期実行へ反映してください。write専用とread専用に分けた認証情報の値は、policyではなく0600の.envへ登録してください。既存のローカル媒体だけのpolicyは変わりません。",
+  "details": [
+    "クラウド保存は、ローカル媒体へ作った暗号化bundleを複写する第二の保存先です。クラウドだけの構成はこのsetupでは作れません。",
+    "policyにはendpoint、bucket、region、region_jurisdiction、url_style、認証情報を入れる.env変数名、timeout_seconds、Object Lockの要否と最小残存秒数を保存します。認証情報の値は保存しません。",
+    "write専用とread専用の4つの変数名はすべて別であることを確認します。endpointはpath・query・認証情報を含まないHTTPS URLだけを受け付けます。",
+    "復旧準備の確認項目は、世代の間引き方針と保持数を所有者が承認する文言に合わせました。"
+  ],
+  "refs": [
+    "#808",
+    "#809",
+    "mcs/ops/setup/backup_setup.py",
+    "mcs/ops/mcs_setup.py",
+    "mcs/ops/backup/backup_evidence.py",
+    "tests/ops/test_backup_setup.py"
+  ]
+}

@@ -275,3 +275,4 @@ def _install_progress_warning(*, home):
                 "実行中の場合は終了を待ち、mcs recover で状態を確認してください")
     return (f"導入の記録が{label}の段階で残っています。完了は記録されていません。"
             "実行中の場合は完了を待ち、終了していれば install.sh を同じ引数で再実行すると途中から再開します")
+
