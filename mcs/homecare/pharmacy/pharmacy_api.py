@@ -35,6 +35,12 @@ def read(db, route, params):
                 "kinds": coverages.KINDS, "methods": coverages.METHODS, "care_levels": list(coverages.CARE_LEVELS)}
     if route == "coverage-on":
         return {"coverage": coverages.on_day(db, _id(params.get("patient")), params.get("date"))}
+    if route == "expected-next":
+        import pharmacy_expected
+        patient_id = params.get("patient_id")
+        if not patient_id:
+            raise ValueError("bad_request")
+        return {"expected": pharmacy_expected.expected_with_width(db, int(patient_id))}
     if route == "care-plan-document":
         import pharmacy_plan_document as plan_document
         patient_id = params.get("patient_id")
