@@ -390,7 +390,7 @@ def test_care_team_roles_need_the_declared_qualification_and_hand_over(db):
     assert ended["ended_by"] == clerk["staff_id"]
     team.end(db, REGISTRY, team.current(db, row["patient_id"])[0]["assignment_id"], actor=me["staff_id"])
     assert team.current(db, row["patient_id"]) == []
-    kinds = [r["kind"] for r in db.execute("SELECT kind FROM audit_events WHERE kind LIKE 'care_team.%'")]
+    kinds = [r["kind"] for r in db.execute("SELECT kind FROM audit_events WHERE kind LIKE 'care_team.%' ORDER BY rowid")]
     assert kinds == ["care_team.assign", "care_team.end", "care_team.assign", "care_team.end"]
 
 
