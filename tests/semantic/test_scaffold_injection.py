@@ -4,8 +4,10 @@ import json
 import time
 
 import semantic_extraction
+import semantic_fact_stages
 import semantic_scaffold
 import semantic_store
+from semantic_policy import KIND_FACTS
 from semantic_testkit import facts_llm, _ledger, _patient, _message  # noqa: F401  (path bootstrap)
 
 BODY = "午前の訪問で合成薬Aを5mgに増量しました。頭痛はありません。"
@@ -119,6 +121,24 @@ def test_scaffold_hash_is_provenance_not_identity(tmp_path):
     assert result["producer_evidence"]["extract_scaffold"] == expected
     # the hash is provenance only: it never enters the prompt text
     assert prompts and not any(expected in p for p in prompts)
+
+
+def test_legacy_facts_meta_records_scaffold_provenance(tmp_path):
+    db = _ledger(tmp_path)
+    mid = _seed_with_extract(db)
+    bundle = semantic_store.thread_bundle(db.db, 1, mid)
+    fp = bundle["source_fingerprint"]
+    member = [m for m in bundle["members"] if m["message_id"] == mid][0]
+    lines, expected = semantic_scaffold.message_scaffold(db.db, mid)
+    assert lines is not None and expected != "none"
+    semantic_fact_stages._fact_legacy(
+        db, member, 1, mid, fp, "pol1", _capture_once([]), time.monotonic() + 30)
+    row = db.db.execute(
+        "SELECT meta FROM artifacts WHERE kind=? AND message_id=? ORDER BY artifact_id DESC LIMIT 1",
+        (KIND_FACTS, mid)).fetchone()
+    proof = json.loads(row["meta"])["provider_provenance"]
+    assert proof["extract_scaffold"] == expected
+    assert semantic_store.thread_bundle(db.db, 1, mid)["source_fingerprint"] == fp
 
 
 def test_redone_extraction_does_not_defer_and_uses_newest(tmp_path):

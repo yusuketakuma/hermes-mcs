@@ -578,7 +578,8 @@ def _fact_legacy(ledger, member, pid, mid, fp, policy, llm_fn, deadline):
               # the producers decide whether a local model change redoes these facts
               "provider_provenance": {"version": 1, "stage": "facts_v1",
                                       "providers": producer.get("providers", []),
-                                      "complete": producer.get("complete") is True}})
+                                      "complete": producer.get("complete") is True,
+                                      "extract_scaffold": producer.get("extract_scaffold", "none")}})
     if not facts and substantive and not empty_final:
         # The summary must not be generated — nor its one repair spent —
         # over fact candidates still owed their single re-extraction;
