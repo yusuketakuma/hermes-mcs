@@ -3,7 +3,6 @@
 規則で埋め、推論は使わない。材料のない欄は空のまま「未登録」と出し、推測で埋めない。
 確定した版だけを書類として出せる。下書きには「下書き」と入れる。出力は HTML（PDF のライブラリは足さない）。"""
 import html
-import time
 
 import homecare_conditions as conditions
 import homecare_outputs as outputs
