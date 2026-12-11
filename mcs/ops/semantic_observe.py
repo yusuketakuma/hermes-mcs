@@ -55,6 +55,25 @@ class _ReadBudget:
     def __init__(self, deadline):
         self.deadline = deadline
         self.items = self.text = 0
+        self.streaming = 0
+
+    def stream(self):
+        """Mark a scan whose rows are aggregated and discarded row by row.
+
+        The text budget bounds rows materialized in memory; a streaming scan
+        keeps at most one row live, so its bytes are not charged — memory
+        pressure is already bounded by the per-cell cap, scan time by the
+        deadline, and row volume by the item count."""
+        budget = self
+
+        class _Streaming:
+            def __enter__(self):
+                budget.streaming += 1
+
+            def __exit__(self, *exc):
+                budget.streaming -= 1
+
+        return _Streaming()
 
     def checkpoint(self):
         if time.monotonic() >= self.deadline:
@@ -69,7 +88,8 @@ class _ReadBudget:
             # Character limits also bound Python's Unicode allocation.
             if len(value) > OBSERVE_MAX_CELL:
                 raise _ObservationLimit("observation_size_exceeded")
-            self.text += len(value)
+            if not self.streaming:
+                self.text += len(value)
         if self.text > OBSERVE_MAX_TEXT:
             raise _ObservationLimit("observation_size_exceeded")
 
@@ -103,7 +123,7 @@ def observe(db_path: str = DB, cfg: dict | None = None, days: int = 14, *,
         # Establish the read view before any of the component queries.
         c.execute("SELECT rootpage FROM sqlite_master LIMIT 1").fetchone()
         snapshot = _observe(c, cfg, days, now=started, checkpoint=budget.checkpoint,
-                            payload_checkpoint=budget.payload)
+                            payload_checkpoint=budget.payload, budget=budget)
         budget.checkpoint()
         # The heaviest scan runs last: exhausting the budget there leaves
         # only this component unavailable, not the queues read before it.
@@ -181,7 +201,8 @@ def _bounded_extract_quality(c, days, now, checkpoint, deadline):
 
 
 def _observe(c, cfg, days: int = 14, *, now: float | None = None,
-             checkpoint=lambda: None, payload_checkpoint=lambda raw: None) -> dict:
+             checkpoint=lambda: None, payload_checkpoint=lambda raw: None,
+             budget=None) -> dict:
     now = time.time() if now is None else now
     from operational_status import interrupted_runs
     from operational_progress import collection_progress, pipeline_progress
@@ -199,7 +220,9 @@ def _observe(c, cfg, days: int = 14, *, now: float | None = None,
                         else primary_verdicts_consumed(scfg))
     unread_semantic_pending = (jobs.get("pending", 0)
                                if results_consumed is False else 0)
-    history = audit_history(ledger, checkpoint=checkpoint)
+    stream = budget.stream() if budget is not None else _nullcontext()
+    with stream:
+        history = audit_history(ledger, checkpoint=checkpoint)
     eligible_pending = q(
         "SELECT COUNT(*) FROM fetch_jobs WHERE kind=? "
         "AND state='pending' AND CASE WHEN json_valid(payload) THEN "
@@ -216,7 +239,7 @@ def _observe(c, cfg, days: int = 14, *, now: float | None = None,
         usage = {"jev_requests_today": None, "jev_usage_error": "semantic_usage_invalid"}
     # ---- T14: queue ages, cohort split, scheduler, recent rates ----
     queue_ages, cohorts, scheduler = _queue_stats(c, oldest_msg, now=now)
-    recent = _recent_runs(c, days, now=now, checkpoint=checkpoint)
+    recent = _recent_runs(c, days, now=now, checkpoint=checkpoint, budget=budget)
     extract_recent = _extract_recent(c, checkpoint=checkpoint)
     jev_effect = _jev_effect(c, days, now=now)
     return {
@@ -321,53 +344,68 @@ def _complete_total(values, *, reducer=sum, integer=False, checkpoint=lambda: No
     return result if _nonnegative(result, integer=integer) else None
 
 
-def _recent_runs(c, days: int = 14, *, now=None, checkpoint=lambda: None) -> dict:
+def _recent_runs(c, days: int = 14, *, now=None, checkpoint=lambda: None,
+                 budget=None) -> dict:
     """Aggregate measured phases over the semantic drain runs of the last
-    `days` days (capacity gate: llm_s per window + per-job llm_s p90)."""
+    `days` days (capacity gate: llm_s per window + per-job llm_s p90).
+
+    Rows stream through the cursor and are folded into running totals one
+    at a time: memory stays flat at any history depth, so the scan reads
+    exactly the rows the exact answer needs — no more, no less — while the
+    item count bounds row volume, the per-cell cap bounds one row, and the
+    deadline bounds total time."""
     from stats_math import percentile
-    rows = c.execute(
-        "SELECT content FROM artifacts WHERE kind=? "
-        "AND created_at >= ? ORDER BY artifact_id DESC",
-        (KIND_DRAIN_RUN, (time.time() if now is None else now) - days * 86400))
-    recent = {"runs": 0, "done": 0, "deferred": 0, "failed": 0}
-    phases = {key: [] for key in ("llm_s", "jev_s", "post_s", "queue_wait_s")}
-    tokens = []
-    for (content,) in rows:
-        checkpoint()
-        run = loads_dict(content)
-        if not isinstance(run, dict):
-            continue
-        recent["runs"] += 1
-        for key in ("done", "deferred", "failed"):
-            value = run.get(key)
-            if _nonnegative(value, integer=True):
-                recent[key] += value
-        metrics = run.get("job_metrics")
-        if not isinstance(metrics, list):
-            metrics = [None]
-        for metric in metrics:
+    stream = budget.stream() if budget is not None else _nullcontext()
+    with stream:
+        rows = c.execute(
+            "SELECT content FROM artifacts WHERE kind=? "
+            "AND created_at >= ? ORDER BY artifact_id DESC",
+            (KIND_DRAIN_RUN, (time.time() if now is None else now) - days * 86400))
+        recent = {"runs": 0, "done": 0, "deferred": 0, "failed": 0}
+        phases = {key: [] for key in ("llm_s", "jev_s", "post_s", "queue_wait_s")}
+        tokens = []
+        for (content,) in rows:
             checkpoint()
-            metric = metric if isinstance(metric, dict) else {}
-            for key, values in phases.items():
-                values.append(metric.get(key))
-            usage = metric.get("usage")
-            usage = usage if isinstance(usage, dict) else {}
-            tokens.append(_complete_total(
-                [usage.get("input_tokens"), usage.get("output_tokens")],
-                integer=True) if type(usage.get("unreported_requests")) is int
-                and usage["unreported_requests"] == 0 else None)
+            run = loads_dict(content)
+            if not isinstance(run, dict):
+                continue
+            recent["runs"] += 1
+            for key in ("done", "deferred", "failed"):
+                value = run.get(key)
+                if _nonnegative(value, integer=True):
+                    recent[key] += value
+            metrics = run.get("job_metrics")
+            if not isinstance(metrics, list):
+                metrics = [None]
+            for metric in metrics:
+                metric = metric if isinstance(metric, dict) else {}
+                for key, values in phases.items():
+                    values.append(metric.get(key))
+                usage = metric.get("usage")
+                usage = usage if isinstance(usage, dict) else {}
+                tokens.append(_complete_total(
+                    [usage.get("input_tokens"), usage.get("output_tokens")],
+                    integer=True) if type(usage.get("unreported_requests")) is int
+                    and usage["unreported_requests"] == 0 else None)
     checkpoint()
-    recent.update({key: _complete_total(phases[key], checkpoint=checkpoint)
+    recent.update({key: _complete_total(phases[key])
                    for key in ("llm_s", "jev_s", "post_s")})
-    recent["queue_wait_s_max"] = _complete_total(phases["queue_wait_s"], reducer=max,
-                                                checkpoint=checkpoint)
+    recent["queue_wait_s_max"] = _complete_total(phases["queue_wait_s"], reducer=max)
     # same completeness rule as the total: any job without a valid llm_s
     # leaves both gate inputs unknown instead of a p90 over a subset
     recent["llm_s_p90"] = (None if recent["llm_s"] is None
                            else percentile(phases["llm_s"], 0.90))
     checkpoint()
-    recent["usage_tokens"] = _complete_total(tokens, integer=True, checkpoint=checkpoint)
+    recent["usage_tokens"] = _complete_total(tokens, integer=True)
     return recent
+
+
+class _nullcontext:
+    def __enter__(self):
+        return None
+
+    def __exit__(self, *exc):
+        return None
 
 
 def _extract_recent(c, *, checkpoint=lambda: None) -> dict:

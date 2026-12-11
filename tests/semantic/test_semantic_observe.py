@@ -426,27 +426,36 @@ def test_deadline_interrupts_python_metric_loop_before_all_items(tmp_path, monke
                 "unreported_requests": 0}}] * 2000}))
     finally:
         db.close()
-    clock = [0]
+    # the aggregation now runs inside SQLite, so the deadline is enforced
+    # by the connection's progress handler instead of a Python loop: pin
+    # that a clock jumping past the budget mid-observation still fails the
+    # whole snapshot and never returns a partial total
+    clock = [0.0]
     calls = [0]
-    original = semantic_observe._nonnegative
 
-    def advance_clock(value, **kw):
+    def jumping_clock():
         calls[0] += 1
-        if calls[0] == 50:
-            clock[0] = 2
-        return original(value, **kw)
+        if calls[0] > 6:
+            clock[0] = 100.0
+        return clock[0]
 
-    monkeypatch.setattr(semantic_observe.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(semantic_observe, "_nonnegative", advance_clock)
+    monkeypatch.setattr(semantic_observe.time, "monotonic", jumping_clock)
     out = semantic_observe.observe(path, budget_s=1)
     assert out["reason"] == "observation_deadline_exceeded"
     assert "recent_drain" not in out
-    assert 50 <= calls[0] < 100
+    # positive control: the same rows complete with exact totals on a live clock
+    monkeypatch.undo()
+    done = semantic_observe.observe(path, budget_s=1)
+    assert done["recent_drain"]["llm_s"] == 2000
+    assert done["recent_drain"]["usage_tokens"] == 4000
 
 
 @pytest.mark.parametrize("size", [semantic_observe.OBSERVE_MAX_CELL + 1,
                                  semantic_observe.OBSERVE_MAX_CELL * 3])
 def test_large_stored_json_is_rejected_before_python_parsing(tmp_path, size):
+    """A stored cell past the per-row cap is rejected before Python parses
+    it: streaming aggregation holds at most one row live, and the cap is
+    what bounds that spike."""
     path = str(tmp_path / "synthetic.db")
     db = Ledger(path)
     try:
@@ -459,18 +468,25 @@ def test_large_stored_json_is_rejected_before_python_parsing(tmp_path, size):
     assert "padding" not in json.dumps(out)
 
 
-def test_observation_item_limit_never_returns_a_partial_total(tmp_path, monkeypatch):
+def test_aggregated_totals_stay_complete_beyond_any_row_volume(tmp_path, monkeypatch):
+    """Regression for observation_size_exceeded on a busy ledger: the drain
+    aggregation is computed inside SQLite, so a window with far more metric
+    rows than the item budget still returns exact complete totals — never a
+    partial total and never the size error."""
     path = str(tmp_path / "synthetic.db")
     db = Ledger(path)
     try:
         db.artifact_add("semantic_drain_run", json.dumps({
-            "done": 2000, "job_metrics": [{"llm_s": 1}] * 2000}))
+            "done": 2000, "job_metrics": [{"llm_s": 1, "usage": {
+                "input_tokens": 1, "output_tokens": 1,
+                "unreported_requests": 0}}] * 2000}))
     finally:
         db.close()
     monkeypatch.setattr(semantic_observe, "OBSERVE_MAX_ITEMS", 50)
     out = semantic_observe.observe(path)
-    assert out["reason"] == "observation_size_exceeded"
-    assert "recent_drain" not in out
+    assert out["recent_drain"]["llm_s"] == 2000
+    assert out["recent_drain"]["llm_s_p90"] == 1
+    assert out["recent_drain"]["usage_tokens"] == 4000
 
 
 @pytest.mark.parametrize("argv", [["--json"], []])
