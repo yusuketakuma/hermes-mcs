@@ -285,7 +285,7 @@ def restore_tx(db, prescription_id, note, *, expected_version, actor):
     require_actor(db, actor)
     before = prescription(db, prescription_id)
     if before["voided_at"] is None:
-        raise ValueError("not_voided")
+        raise Conflict("not_voided")  # restored already (perhaps by someone else): a state conflict
     if before["version"] != expected_version:
         raise Conflict("version_conflict")
     db.execute("UPDATE pharmacy_prescriptions SET voided_at=NULL,voided_by=NULL,void_kind=NULL,void_note='',"
