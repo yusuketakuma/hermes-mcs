@@ -2,7 +2,7 @@
 
 **在宅ケアと保存・復旧、朝の配信を強化**
 
-在宅ケアの記録と画面、対応待ちの追跡、暗号化外部バックアップの世代復元とクラウド保存を強化します。朝の配信を1通のブリーフへ統合し、Mac停止の外部死活監視とbackupのSHA控え通知を追加します。あわせて、要約・抽出処理、更新中止、常駐処理の読込み直し、更新通知の送信に関する不具合を修正します。
+在宅ケアの記録と画面、対応待ちの追跡、暗号化外部バックアップの世代復元とクラウド保存を強化します。朝の配信を1通のブリーフへ統合し、Mac停止の外部死活監視とbackupのSHA控え通知を追加します。診断では端末のFileVault・停電後の自動起動・スリープを読み取り要確認として案内し、復旧ツールで適用した更新は翌朝の事後検証で確認します。あわせて、要約・抽出処理、患者コンテキストの走査と再利用、通知の受領とまとめ配信、更新中止、常駐処理の読み込み直し、更新通知の送信に関する不具合を修正します。
 
 | 以前 | v1.4.3 | 利用者のメリット |
 | --- | --- | --- |
@@ -36,6 +36,12 @@
 - **端末のFileVaultと電源設定を診断で要確認にする**
   mcs setup checkとmcs doctorが、macOSのFileVault状態とpmset -gのスリープ防止・停電後自動再起動を読み取り、オフまたは不明なら注意として表示します。FileVaultと自動ログインが両立しないことも案内します。
 
+- **doctor の点検に端末の BCP 設定（FileVault・自動起動・スリープ）を足す（#814）**
+  mcs_setup.py check（doctor）が macOS の FileVault・停電後の自動起動・スリープを読取りだけで点検し、オフ・不明は要確認として案内するようになりました。設定は変わりません。Linux では対象外と表示します。
+
+- **復旧ツールの「適用済み」へ翌朝の事後検証を足す（#844 項目21）**
+  独立の復旧ツールが適用済みを記録した更新は、日次の保守の次回実行で更新と同じ事後検証を1回だけ受けるようになりました。検証に失敗すると health の理由 recovery_postcheck_failed として警報に出ます。
+
 ### 改善
 
 - **使われていないクラウド契約の内部関数を削除**
@@ -50,10 +56,19 @@
 - **投稿集中を患者ごとの平常と比べ、いつもの投稿の途絶えを知らせる**
   投稿集中のシグナルは、固定件数だけでなく、その患者の直前28日間の投稿頻度との比でも判定するようになりました。普段投稿が多い患者では固定件数を超えただけでは通知せず、平常の3倍を超える場合に絞ります。また、取得が完了している患者で、いつもの投稿間隔の2倍以上、投稿の記録がない場合に「沈黙」のシグナルを出します。未取得・一部未取得・取得失敗・閲覧権限なしの患者は沈黙として扱いません。
 
+- **意味解析の患者単位の判定を1つの共有ロジックに統合**
+  意味解析の実行・再処理・送信ゲートが患者ごとに行う判定（一時停止・範囲・権限・不正なID）を、固定コードを返す1つの共有ロジックにまとめました。動作の順序や結果は従来と同じです。
+
 - **朝の配信を1通のブリーフへ統合**
   日次サマリーを2段構成の朝ブリーフへ刷新し、まとめ配信が有効な環境では朝の1通に要対応と本日訪問の注意を同梱します。重複整理・単独日次サマリーの抑止・静かな朝の省略は既定で有効です。設定画面と診断で配信形態と無効化方法を示します。
 
 ### 不具合修正
+
+- **SDCテレメトリで停止中の状態が不明になり、異常な時刻の行で報告全体が欠ける問題を修正**
+  中央へ送る稼働状況で、SDCの停止中・取消済み・登録待ちを、不明にまとめずにその状態のまま送ります。実行ログに極端に大きな時刻の行が混ざっていても、その行だけを読み飛ばし、ほかの行とほかの項目は通常どおり送ります。
+
+- **Discordで角括弧を含むURLが壊れる問題を修正**
+  Discord向けの表示で、IPv6ホストや配列クエリを含むURLの角括弧を URL の一部として保持します。利用者が書いたマークアップは従来どおり表示専用の文字へ置き換え、リンクへ化けることを防ぎます。
 
 - **常駐画面の行と絞り込みの背景色を正しく表示する**
   常駐画面で未定義の色変数を使っていたため、対応待ちの行と患者絞り込みの背景色指定が効いていませんでした。画面に定義済みの背景色を使うように修正し、行と入力欄が意図した配色で表示されます。
@@ -61,14 +76,41 @@
 - **セキュリティ：Mac停止を外部死活監視で検知できるようにする**
   health.heartbeat_url を設定した場合だけ、未読収集の snapshot を取れた tick から監視サービスへ本文なし GET を1回送り、合図が途絶えた停止を外部で検知できるようになります。MCS は患者情報・患者件数・hostname を足さず、URL にもそれらを入れない運用です。既定では送信しません。
 
+- **患者集計の読取り確認で元の障害理由が隠れる問題を修正**
+  患者集計の現行確認で、SQLiteが処理を自動で巻き戻した場合でも、後始末のsavepointエラーが元の障害理由を上書きしません。読取り専用の確認は共通のsavepoint処理を使います。
+
 - **Hermes送信に失敗した通知へ原因コードを残すように修正**
   Hermes送信のJSON応答を読み、配送へ進む前に失敗したことが確かな場合だけ安全に再試行します。途中まで配送された可能性がある失敗は従来どおり自動再送せず、保持した通知の進捗へ経路・宛先・自由文を含まない固定の原因コードを残します。今回の観測では、配送前にHermes内部の非同期実行橋渡しが見つからない失敗（hermes_async_runner_missing）へ到達することを、実送信を行わない合成probeで確認しました。
 
 - **Hermes再起動の直前に通知送信が始まることがある問題を修正**
   テキスト通知の各送信を始める直前にもHermes再起動の保留記録を確認し、再起動予定があれば送信子プロセスと送信中マーカーを作らず次回へ延期します。定期処理の開始時だけでは間に合わない競合を狭め、再起動と送信が重なったときに配送結果不明へ進むことを防ぎます。
 
+- **薬剤別名の復旧要エラーと実行排他の喪失を正しく記録するように修正**
+  薬剤別名の切替で復旧が必要な失敗が、定期処理全体を止める未処理の例外にならず、復旧が必要なエラーとして記録されるようになりました。実行排他が更新以外の理由で失われた実行は、次の実行で「原因不明の異常終了」ではなく run_lock_lost として記録されます。添付OCRの段ごとの失敗に例外の種類を残し、状態ファイルの形は変わりません。
+
+- **クラウド方式の切替だけで患者コンテキストを作り直さないように修正**
+  クラウド利用の off・shadow・on を切り替えただけで、既存の患者コンテキストが全患者分作り直される問題を修正しました。切替後も入力が同じ既存の概況は再利用し、その概況を作った経路の品質条件で確認します。
+
+- **患者コンテキストの新しい原文優先と繰り返し失敗の保留**
+  患者コンテキストの走査で、同じ優先順位の原文は新しい投稿から処理するようにしました。また lane B で同じ理由の失敗が5回続いた原文は、無期限の再試行をやめて保留状態にします。
+
 - **lane2の抽出がsemanticに埋もれる停滞を修正**
   日中に抽出の残件が減りやすくなります。患者コンテキストの作成は変わりません。lane2だけ、移動1時間窓で抽出がlane時間の半分に届くまではsemantic passの開始を遅らせます。実行中の処理は中断しません。
+
+- **まとめ配信の保留が100件を超えると対象を見落とす問題を修正**
+  まとめ配信の保留が100件を超えても、既存のまとめへ正しく合流し、保留中の投稿が通常カードへ早く漏れず、緊急化やまとめ配信の停止による即時解除も遅れないようにしました。
+
+- **通知の受領と配送ジャーナルの証拠を強化**
+  配送ジャーナルの追記がmacOSでもドライブへ確実に届くようになり、Slack編集の事前検証で止まった理由がジャーナルに記録され、パート受領でカードの後続描画がすぐ起きるようになりました。ジャーナルの読めない状態はヘルスレポートに出ます。
+
+- **入力上限で止まったOCR警報を受付できるように修正**
+  入力上限に達して自動再試行を止めたOCRについて、利用者は運用警報だけを既存の人承認手順で受け付けられるようになります。本文や原本の確認済みを意味せず、OCR結果や失敗記録は変わりません。
+
+- **品質確認の失敗記録を対象ごとに扱うように修正**
+  患者コンテキストで、別の入力や別候補の品質確認結果が混ざり、公開が止まったり未解決の失敗がある候補が公開されたりする問題を修正しました。空の意味解析では、方針が違う監査や無効化された監査を確認済みとして扱わないようにしました。
+
+- **患者コンテキストのレーンBの失敗の内訳を走査の行に記録する**
+  患者コンテキストの走査（レーンB）が失敗したとき、走査の行に失敗の内訳（項目の形が不正・原文で裏付けられない・長さ上限の3区分の件数）を試行回数の隣に記録するようになりました。どの失敗が主なのかを件数で追えます。失敗が解消されると試行回数と同じく内訳も消えます。
 
 - **常駐処理の読込み直し判定がシンボリックリンクをたどらないように修正**
   他の端末から使う常駐処理では、ソースの変更を調べるときにシンボリックリンクの先を読まなくなりました。リンク先のファイルが変わっても読込み直しの理由にせず、通常ファイルだけを上限付きで確認します。
@@ -81,11 +123,15 @@
 
 ### 更新時の注意
 
+- 追加操作は不要です。中央の契約（sdc.telemetry.operations.v1）はこれらの状態名をもともと受け付けるため、中央側の変更もありません。
+
 - 追加操作は不要です。通知は控えの写しで、正式な独立保管先と認めるかは従来どおりオーナーが決めます。認めない運用では別の承認済み保管先にもreceiptを退避してください。
 
 - クラウド保存を使う場合は、施設の契約で決めたendpoint、bucket、国内region、Object LockのCOMPLIANCE保持期限、write専用とread専用に分けた認証情報変数名をbackup policyへ明示し、各値を0600の.envへ登録してください。世代数とSSD間引きはpolicyへ明示した場合だけ有効です。既存v1バックアップは検証・復元できますが、このPR内の中間v2は読みません。
 
 - fact_source=legacyでは追加の操作は不要です。fact_source=shadowまたはcanonicalの環境では候補指紋が変わります。canonicalでは承認を更新するまで意味解析が止まります。shadowでは保存済みの結果と品質確認の合格記録が現行として再利用されないため、新しい候補で再確認してください。
+
+- 追加操作は不要です。
 
 - 既存の受信箱と通知は自動で移行されます。MCSの外で対応済みの記録を使うには、この版を適用した常駐画面または通知カードから操作してください。
 
@@ -109,9 +155,23 @@
 
 - 追加操作は不要です。延期された通知は次回以降の定期処理で送信されます。
 
+- 追加操作は不要です。実行排他を失った実行の中断理由が、従来の「原因不明」から run_lock_lost（実行排他の喪失による中断）へ変わります。これは意図した要件の変更で、tests/ingest/test_run_check_lifecycle.py の期待値も同じ理由へ更新しています。触ったファイルは意味解析の候補指紋の対象モジュールに含まれないため、fact_source=shadow/canonical の環境でも再承認・再確認は不要です。
+
+- 既定の fact_source=legacy では追加操作は不要です。意味解析の候補指紋が変わります。承認済み（fact_source=canonical）の環境では、承認を更新するまで意味解析が止まります。shadow では保存済みの結果と品質確認の合格記録が現行として再利用されなくなります。切替前に保存された患者コンテキストは、初回の再利用判定で入力一致を確認して引き続き使われます。
+
+- 既定の fact_source=legacy では追加操作は不要です。意味解析の候補指紋が変わります。承認済み（fact_source=canonical）の環境では、承認を更新するまで意味解析が止まります。shadow では保存済みの結果と品質確認の合格記録が現行として再利用されなくなります。
+
+- gateway の再起動で反映されます。追加の操作は不要です。
+
 - fact_source=legacyでは追加の操作は不要です。fact_source=shadowまたはcanonicalの環境では候補指紋が変わります。canonicalでは承認を更新するまで意味解析が止まります。shadowでは保存済みの結果と品質確認の合格記録が現行として再利用されないため、新しい候補で再確認してください。lane2のログでは extraction_share、extraction_floor、semantic_extraction_floor を確認できます。
 
-- 追加操作は不要です。
+- 追加操作は不要です。通知の設定や保存形式の移行もありません。flush結果には、まとめ配信の走査に要したページ数を示す batch_scan_pages が含まれることがあります。
+
+- 追加操作は不要です。ジャーナル追記ごとの同期が強化され、1回の追記が数ミリ秒長くなります。更新前バックアップが大きくなると健康観測に警告（preupdate_backups_large）が出ます。adapters/ の変更は gateway と LINE WORKS アダプターの再起動で反映されます。
+
+- 追加操作は不要です。受付は既存どおり計画の確認と人の承認が必要です。
+
+- 追加操作は不要です。意味解析の候補指紋が変わります。fact_source=canonical（承認済み）の環境では承認を更新するまで意味解析が止まります。fact_source=shadow では保存済みの結果と品質確認の合格記録が現行として再利用されなくなります。
 
 - 既定のfact_source=legacyでは追加操作は不要です。既存の要約は再生成されません。fact_source=shadowまたはcanonicalの環境では候補指紋が変わります。canonicalでは承認を更新するまで意味解析が止まります。shadowでは保存済みの結果と品質確認の合格記録が現行として再利用されないため、新しい候補で再確認してください。出力過長になった対象は従来どおり監査で要確認になり、自動公開されません。
 
@@ -121,6 +181,14 @@
 
 <details>
 <summary>技術詳細・根拠を表示</summary>
+
+#### SDCテレメトリで停止中の状態が不明になり、異常な時刻の行で報告全体が欠ける問題を修正
+
+- 以前は、SDCの状態がsuspended・revoked・pendingのとき、services[].stateが常にunknownになっていました。
+- 以前は、ログの時刻が1e308のような巨大な有限値だとミリ秒への換算で例外になり、その回のテレメトリが丸ごと送られませんでした。
+- Pythonの版によって深い入れ子のJSONで起きるRecursionErrorも、壊れた入力として扱い、その項目だけを欠けさせます。
+- 合成テストはtests/adapters/sdc/test_sdc_telemetry.pyに残しています。
+- 根拠: #887、adapters/sdc/telemetry.py、tests/adapters/sdc/test_sdc_telemetry.py
 
 #### 暗号化backupのSHA控えを運用通知へ送る
 
@@ -151,6 +219,13 @@
 - 実際の送信契約は、実行単位が固定する既存のroute_contractとresolve_contractを使い続けます。
 - 利用者向けの設定や保存形式は変更していません。
 - 根拠: mcs/llm/cloud_profile_contract.py、tests/semantic/test_semantic_cloud.py
+
+#### Discordで角括弧を含むURLが壊れる問題を修正
+
+- URLの検出では角括弧を終端として扱わず、IPv6のホストや配列クエリを含むURLを切りません。
+- Discordカードの表示と操作結果の短文で同じ変換定義を使い、2か所の写しがずれないようにしました。
+- 角括弧をURLの外で使うマスクリンクや装飾の扱いは変えていません。
+- 根拠: adapters/common/text.py、mcs/notify/presentation/discord_escape.py、mcs/notify/presentation/present_discord.py、tests/adapters/common/test_card_buttons_render.py、tests/notify/test_present_transports.py
 
 #### 対応待ち受信箱とMCS外対応の記録を追加する
 
@@ -224,6 +299,13 @@
 - 沈黙の文脈には fetch_state=complete と observed_zero=true を持たせ、取得できていない状態と観測済みの0件を区別します。
 - 根拠: #527、#528、mcs/signals/signal_detectors.py、mcs/signals/signal_policy.py、mcs/signals/mcs_signals.py、mcs/signals/signal_store.py、tests/signals/test_mcs_signals.py
 
+#### 患者集計の読取り確認で元の障害理由が隠れる問題を修正
+
+- 確認の途中でSQLiteがsavepointを消した場合は、後始末の失敗を抑えて元の例外を保ちます。
+- 読取りの途中に書込みが起きた場合は、これまでどおり確認を現行の証拠として使いません。
+- 患者集計の内容、生成条件、保存形式は変更していません。
+- 根拠: mcs/patients/rollup_coverage.py、mcs/core/patient_read_scope.py、tests/patients/test_rollup_completion_witness.py
+
 #### Hermes送信に失敗した通知へ原因コードを残すように修正
 
 - Slack APIが明確なエラーコードを返した場合はslack_api_ にエラーコードを付けた形で残し、トークンや宛先ID、本文は保存しません。Hermes内部で配送前に停止した今回の形はhermes_async_runner_missingとして残ります。
@@ -238,6 +320,37 @@
 - 合成テストはtests/ingest/test_gateway_restart_pause.pyに残しています。
 - 根拠: mcs/notify/notify_flush.py、mcs/notify/notify_sender.py、tests/ingest/test_gateway_restart_pause.py
 
+#### 薬剤別名の復旧要エラーと実行排他の喪失を正しく記録するように修正
+
+- 薬剤別名の切替で設定の検証や復旧用の書き戻しができなかった失敗は、AliasRecoveryRequired として伝播し、定期処理のコマンド実行は drug_alias_recovery_required を記録して止めます。commit 結果が不明な場合と同じく、トランザクションが残るときは伝播を保ちます。
+- 復旧用の書き戻し自体に失敗した場合は設定の状態が確定できないため、従来の個別エラー（alias_switch_failed）ではなく復旧が必要なエラーに変わります。復旧用の控え（journal）は残り、既存の rollback コマンドで復旧できます。
+- 実行排他が失われた実行のうち、更新処理が絡まない場合は証拠ファイルにだけ run_lock_lost を記録し、データベースには書きません。次の実行が中断理由を分類するとき、更新による中断の直後・終了記録の確認の前に読みます。古い形式の証拠ファイル（キーが無いもの）はこれまでどおり読めます。
+- 添付OCRの段（local/ocr）で例外が起きたとき、例外の種類名だけを result の stage_error_types に残します。状態ファイルの読み手が未知のキーを拒むため、状態ファイルにはこのキーを書きません。
+- 合成テストは tests/medications/test_drug_alias.py、tests/medications/test_drug_alias_recovery_status.py、tests/ingest/test_run_interrupt.py、tests/ingest/test_run_check_lifecycle.py、tests/ops/test_mcs_ocr_entry.py、tests/ops/test_ocr_independent_drain.py に残しています。
+- 根拠: mcs/medications/drug_alias.py、mcs/ops/commands/mcs_requests.py、mcs/ingest/command_drain.py、mcs/ingest/run_interrupt.py、mcs/ingest/run_check.py、mcs/core/runtime/health_policy.py、mcs/ingest/health_alert_text.py、mcs/ops/mcs_ocr.py、tests/medications/test_drug_alias.py、tests/medications/test_drug_alias_recovery_status.py、tests/ingest/test_run_interrupt.py、tests/ingest/test_run_check_lifecycle.py、tests/ops/test_mcs_ocr_entry.py、tests/ops/test_ocr_independent_drain.py
+
+#### クラウド方式の切替だけで患者コンテキストを作り直さないように修正
+
+- クラウド方式の切替自体は入力変更として扱いません。プロバイダー・モデル・effort・profile の変更は従来どおり作り直しです。
+- ローカルで作られた概況をクラウド有効化後に再利用しても、クラウド品質確認を後付けで要求しません。
+- クラウドで作られた概況に未解決の品質失敗がある場合、その失敗記録を残したまま、クラウド停止後はローカル経路で新しい概況を作り直して品質確認します。失敗したクラウド概況は公開しません。
+- 患者ごとの見積りでは、再利用判定に使う現在のクラウド契約を資格情報を読まずに解決します。
+- 処理中のスキャンは従来どおり生成元の経路に固定し、完了済みスキャンだけを入力証拠として再利用します。
+- 根拠: mcs/llm/cloud_inference.py、mcs/patients/patient_context_refresh_sources.py、mcs/patients/patient_context_quality_controller.py、mcs/patients/patient_context_refresh_readiness.py、mcs/patients/patient_context_refresh_selection.py、mcs/patients/patient_context_refresh_work.py、mcs/patients/patient_context_refresh_save.py、mcs/patients/patient_context_refresh_unit.py、mcs/patients/patient_context_refresh.py、mcs/patients/patient_context_progress.py
+
+#### 患者コンテキストの新しい原文優先と繰り返し失敗の保留
+
+- 走査対象の並び全体や scan_source_sig は変えず、lane B が同じ順位から選ぶ候補だけを新しい投稿順にします。添付OCRは親投稿のid、カルテ要約は最後です。
+- 失敗回数 attempts と backoff は従来どおりです。同じ固定理由コードが連続した回数だけを別に数え、5回目で保留します。理由が変われば連続回数は1に戻ります。
+- RETRY_GENERATION は据え置きです。コードやモデルの更新で再開できる既存の仕組みは変わりません。
+- 根拠: mcs/patients/patient_context_refresh_work.py、mcs/patients/patient_context_refresh_save.py、mcs/patients/patient_context_refresh_readiness.py
+
+#### doctor の点検に端末の BCP 設定（FileVault・自動起動・スリープ）を足す（#814）
+
+- 読取りは /usr/bin/fdesetup status と /usr/bin/pmset -g を shell なし・短い timeout で行い、読めない・timeout は不明＝要確認として扱います。
+- FileVault と自動ログインが両立しない旨を案内に含めています。
+- 根拠: mcs/ops/setup/setup_check_warnings.py
+
 #### lane2の抽出がsemanticに埋もれる停滞を修正
 
 - 抽出turnとcarry処理をlane2の抽出時間として計ります。lane時間に対する割合が半分に届かず、選択可能な抽出がある間は、次のsemantic passを開始しません。開幕のJev-only semantic passも同じ境界で遅らせます。
@@ -247,12 +360,66 @@
 - 状態はプロセス内のmonotonicな移動窓だけに保持し、DBや共有ファイルへは書き込みません。観測用にlane2のpass logへ3項目を追加しました。
 - 根拠: mcs/extract/llm/extract_llm_resident.py、tests/extract/llm/test_resident_lane_fairness.py、tests/extract/llm/test_lane_slot_and_lock.py
 
+#### まとめ配信の保留が100件を超えると対象を見落とす問題を修正
+
+- 既存のまとめ配信は、保存されたgroupとlegacyなpatient単位の保存形をSQLで候補絞り込みし、最終判定は従来のPython側契約で行います。不正なJSONや不正なgroupは安全側に扱います。
+- 保留中の投稿IDの収集でも100件上限を外し、facility/unitのまとめに含まれる対象projectを取りこぼさないようにしました。
+- 即時解除は100件ごとのkeysetページで全件を1回のflush内に走査します。走査ページ数はテストとflush結果で確認できます。
+- 合成テストはtests/notify/test_notify_batch.pyに残しています。
+- 根拠: mcs/notify/notify_batch.py、mcs/notify/notify_flush.py、tests/notify/test_notify_batch.py
+
+#### 通知の受領と配送ジャーナルの証拠を強化
+
+- 配送ジャーナルの追記は macOS では F_FULLFSYNC でドライブのフラッシュまで待ち、失敗・未対応では従来の fsync に退避します。
+- Slack の編集対象を検証できなかった結果には固定語彙の preflight_reason がジャーナルの結果行に残り、復旧チェック（card_part_check）が読めます。語彙外の値は無効として null になります。
+- パート受領が初回の状態遷移でカードの全パートが終着したとき、その場で後続のカード描画を発行します（従来は次の sweep 待ち）。冪等な再受領では描画しません。復元 reconcile 経路は従来どおり描画しません。
+- ジャーナルの状態（clean/incomplete/unreadable/read_limited/absent）を共有ヘルパーで読み、health の notify 節に journal_state として出します。incomplete・unreadable では状態理由に notification_journal_incomplete が加わります。read_limited はその tick の観測が予算内に終わらなかった読み切れであり、notification_journal_unavailable として理由に載せます。単発の混雑では鳴らないよう警報は3回連続に限ります。送信停止ゲートの動作は変わりません。
+- 更新前バックアップの合計が閾値（512MiB）を超えると固定警告コード preupdate_backups_large が出ます。削除や通知文の追加はありません。
+- Slack の外部共有で保留になった送信は、再試行で届いたあとは毎回の読み直しが止まります。送信の判断は変わりません。gateway の再起動で反映されます。
+- 根拠: adapters/common/journal.py、adapters/common/paths.py、adapters/slack/delivery.py、adapters/common/worker_parts.py、mcs/notify/notify_part_receipts.py、mcs/notify/notify_journal.py、mcs/notify/notify_recovery.py、mcs/ingest/health_report.py、mcs/notify/notify_auto_verify.py、mcs/ingest/health_alert_text.py、mcs/ingest/health_watch.py
+
+#### 入力上限で止まったOCR警報を受付できるように修正
+
+- 受付対象は、現在の入力上限契約で3回失敗した最新の`input_limits`と、従来の`output_schema_table_overlap`です。
+- 入力上限の契約を証明できない失敗、途中の失敗、別理由の失敗は受け付けません。
+- 受付は警報の追跡を終えるだけで、OCRの成功・本文回収・臨床職による原本確認を意味しません。
+- 根拠: mcs/extract/attachment_ocr_ack.py、mcs/ops/ocr_failure_ack.py、mcs/ingest/ocr_health.py、tests/ops/test_ocr_failure_ack.py、docs/guides/ATTACHMENT_OCR.md、docs/guides/NOTIFICATION_RECOVERY.md
+
+#### 品質確認の失敗記録を対象ごとに扱うように修正
+
+- 概要の失敗記録は同じ入力でも別候補の合格では解消しません。
+- Jev 割当による省略記録は別入力の古い失敗では止めません。
+- 空の意味解析の監査は現行入力・現行方針に結び付き無効化されていない行だけを既読証拠に使います。
+- 根拠: mcs/patients/patient_context_quality_receipts.py、mcs/patients/patient_context_quality_controller.py、mcs/semantic/semantic_job_audit.py
+
+#### 患者コンテキストのレーンBの失敗の内訳を走査の行に記録する
+
+- 失敗の再試行の記録に failure_breakdown キーを足しました。値は invalid_items・unsupported_items・length_stop の件数です。
+- 走査が成功すると試行回数と同じく内訳も空に戻ります。
+- patient_context_refresh_save.py は意味解析の候補指紋（semantic_candidate._MODULES）の対象です。この変更で候補指紋が変わります。
+- 根拠: mcs/patients/patient_context_refresh_save.py
+
+#### 復旧ツールの「適用済み」へ翌朝の事後検証を足す（#844 項目21）
+
+- 復旧ツールは適用の記録に postcheck: pending を残すだけで、壊れた repo でも動く独立性は変わりません。
+- 検証は本体側が update_execution._postcheck を呼び出して行い、結果を data/recovery_postcheck.json に記録します。1回だけで、成功すればそれ以上は行いません。
+- 検証そのものを起動できないときは失敗と区別して次回へ持ち越します。
+- 適用から4時間は検証を待つため、適用直後の再起動途中を失敗と読みません。
+- 根拠: mcs/ops/recovery_postcheck.py、deployment/recovery/mcs_recover.py
+
 #### 常駐処理の読込み直し判定がシンボリックリンクをたどらないように修正
 
 - ソースの指紋を計算する読込みを、シンボリックリンクをたどらず通常ファイルだけを読む共通経路へ移しました。
 - 読めないファイルや通常ファイルではないものは、読めない入力と同じ扱いにします。
 - 合成テストはtests/ops/test_remote_access_setup.pyに残しています。
 - 根拠: mcs/ops/services/service_management.py、tests/ops/test_remote_access_setup.py
+
+#### 意味解析の患者単位の判定を1つの共有ロジックに統合
+
+- 4か所（drain ループ・実行ガード・再処理の状態観察・送信ゲート）でばらばらだった患者単位の判定を、固定コード（paused/scope/permission/invalid_project）を返す純関数 semantic_patient_gate.patient_gate に統合しました。
+- 各呼出元の評価の順序（一時停止が先か、権限が先か、不正なIDの先行拒否か）と、権限を見るかどうかは従来のままです。条件が重なったときの優先順は呼出元ごとに変わりません。
+- 挙動を変えない統合であり、利用者向けの動作変更はありません。
+- 根拠: mcs/semantic/semantic_patient_gate.py、mcs/semantic/semantic_drain.py、mcs/semantic/semantic_runtime.py、mcs/semantic/semantic_store.py、mcs/semantic/semantic_send_gate.py、mcs/semantic/semantic_reprocess.py、mcs/semantic/semantic_candidate.py、tests/semantic/test_semantic_patient_gate.py
 
 #### 意味要約の出力過長と形式修復の浪費を抑えるように修正
 
