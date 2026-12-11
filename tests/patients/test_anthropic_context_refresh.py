@@ -583,6 +583,28 @@ def test_cloud_quality_failure_survives_cloud_mode_off(runtime, cloud, mode):
     assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG) is None
 
 
+def test_summary_quality_input_keys_without_receipts_reads_one_snapshot(runtime, monkeypatch):
+    led, clock, _ = runtime
+    seed(led, body="見出しのない完全合成の居住記録。")
+    snapshot = patient_context_refresh_sources._snapshot(led.db, 1, CFG, hydrate=False)
+    led.db.execute('DELETE FROM artifacts WHERE project_id=1 AND kind IN (?,?)',
+                   (patient_context_refresh_state.QUALITY_FAIL, patient_context_refresh_state.QUALITY_PASS))
+    led.db.commit()
+    real_snapshot = patient_context_refresh_sources._snapshot
+    calls = []
+    def counted_snapshot(*args, **kwargs):
+        calls.append(True)
+        return real_snapshot(*args, **kwargs)
+    monkeypatch.setattr(patient_context_refresh_sources, '_snapshot', counted_snapshot)
+    workday_id = patient_context_refresh_state.workday_window(clock.wall)[0]
+    led.db.execute('BEGIN')
+    try:
+        patient_context_refresh_sources._summary_quality_input_keys(led.db, 1, CFG, snapshot, workday_id)
+    finally:
+        led.db.rollback()
+    assert len(calls) == 1
+
+
 def test_cloud_quality_failure_rebuilds_locally_after_mode_off(runtime, cloud, monkeypatch):
     led, clock, local_calls = runtime
     seed(led, body="見出しのない完全合成の居住記録。")

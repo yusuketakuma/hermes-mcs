@@ -944,6 +944,10 @@ def _summary_quality_input_keys(db, pid, cfg, snapshot, workday_id, *, read_proo
     facts, total, state, input_key = _summary_quality_input_facts(
         db, pid, cfg, snapshot, workday_id, read_proof=read_proof)
     keys = [input_key]
+    if db.execute("SELECT 1 FROM artifacts WHERE project_id=? AND kind IN (?,?) LIMIT 1",
+                  (pid, patient_context_refresh_state.QUALITY_FAIL,
+                   patient_context_refresh_state.QUALITY_PASS)).fetchone() is None:
+        return facts, total, state, tuple(keys)
     current_keys = {context_plan.source_key(source) for source in snapshot['sources']}
     routes = [snapshot['route']]
     opposite = dict(snapshot['route'])
