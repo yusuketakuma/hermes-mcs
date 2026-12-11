@@ -510,8 +510,8 @@ hc.modules.pharmacy = {
       };
       if (!data.items.length) body.append(emptyRow("処方の記録はまだありません。", 4));
       // Folded-spelling candidates only ever list: merging is a deliberate write with a reason, and can be undone.
-      api("hc/pharmacy/sources").then(found => {
-        if (!current() || !(found.candidates || []).length) return;
+      const merging = api("hc/pharmacy/sources").then(found => {
+        if (!(found.candidates || []).length) return null;
         const detail = el("details", null, "hc-note");
         detail.append(el("summary", `同じ処方元かもしれない表記が${found.candidates.length}組あります`));
         for (const pair of found.candidates) {
@@ -529,11 +529,12 @@ hc.modules.pharmacy = {
           line.append(el("span", `${pair.from.name}${pair.from.department ? `（${pair.from.department}）` : ""} → ${pair.into.name}${pair.into.department ? `（${pair.into.department}）` : ""}`), go);
           detail.append(line);
         }
-        box.prepend(detail);
-      }).catch(() => {});
+        return detail;
+      }).catch(() => null);
       const coverage = await coverageBlock(patientId, reload, current);
+      const mergeCandidates = await merging;
       if (!current()) return;
-      box.replaceChildren(coverage, table, historyPages(body, data, rxRow, offset => api("hc/pharmacy/prescriptions", {patient: patientId, offset}), "以前の処方を表示", current));
+      box.replaceChildren(...[mergeCandidates, coverage].filter(Boolean), table, historyPages(body, data, rxRow, offset => api("hc/pharmacy/prescriptions", {patient: patientId, offset}), "以前の処方を表示", current));
     }, {label: "＋ 処方を登録する", form: added => rxForm(patientId, null, added)});
   },
   // The visit-sheet card: today's insurance first (unregistered stays unregistered), then the latest prescriptions.

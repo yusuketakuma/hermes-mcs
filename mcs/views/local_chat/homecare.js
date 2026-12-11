@@ -245,6 +245,16 @@ function rowTable(headers) {
   return {table, body};
 }
 const emptyRow = (text, span) => {const row = el("tr", null, "hc-empty"), cell = el("td", text); cell.colSpan = span; row.append(cell); return row;};
+// A row that only reads: no form behind it.
+function plainRow(cells) {
+  const row = el("tr");
+  for (const value of cells) {
+    const cell = el("td");
+    if (value instanceof Node) cell.append(value); else cell.textContent = value == null || value === "" ? "—" : String(value);
+    row.append(cell);
+  }
+  return row;
+}
 // One record per row; opening it shows its edit form on the row below, built when first opened.
 function expandRow(cells, makeForm, span, onToggle) {
   const row = el("tr", null, "hc-open"), formRow = el("tr", null, "hc-form-row"), holder = el("td");
@@ -562,17 +572,13 @@ async function showClosingHistory() {
   const latest = new Map();
   for (const row of data.items || []) if (!latest.has(row.close_date)) latest.set(row.close_date, row);
   const {table, body} = rowTable(["日付", "版", "確認済み", "担当", "まとめ", "外部対応", "未確認", "数えられなかった部屋"]);
-  const today = new Date();
+  const today = siteToday();
   for (let offset = 0; offset < 14; offset++) {
-    const day = new Date(today.getTime() - offset * 86400000);
-    const iso = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}-${String(day.getDate()).padStart(2, "0")}`;
-    const row = latest.get(iso);
-    if (!row) body.append(expandRow([iso, el("span", "記録なし", "hc-quiet"), "", "", "", "", "", ""], () => el("span"), 8));
-    else {
-      const counts = row.counts || {};
-      body.append(expandRow([iso, row.version, counts.confirmed || 0, counts.assigned || 0, counts.deferred || 0,
-        counts.external_done || 0, counts.unconfirmed || 0, (row.uncounted || []).length], () => el("span"), 8));
-    }
+    const iso = shiftDay(today, -offset), row = latest.get(iso);
+    const counts = row?.counts || {};
+    body.append(plainRow(row
+      ? [iso, row.version, counts.confirmed || 0, counts.assigned || 0, counts.deferred || 0, counts.external_done || 0, counts.unconfirmed || 0, (row.uncounted || []).length]
+      : [iso, el("span", "記録なし", "hc-quiet"), "", "", "", "", "", ""]));
   }
   hcMain(officePage("closing", card("直近14日の締め", [table, el("p", "締めの記録は、臨床的な対応が完了したことを意味しません。", "state-note")], {wide: true})));
 }
@@ -659,9 +665,11 @@ async function showScheduleChecks() {
         el("span", `（予定 ${finding.visits.filter(id => id).length} 件）`, "hc-quiet"));
       const dismissButton = el("button", "このままでよい", "reply-link");
       dismissButton.onclick = async () => {
-        await hcPost("check.dismiss", {rule: finding.rule, target_key: finding.target_key, fingerprint: finding.fingerprint,
-          note: ""}).catch(() => {});
-        showScheduleChecks();
+        dismissButton.disabled = true;
+        try {
+          await hcPost("check.dismiss", {rule: finding.rule, target_key: finding.target_key, fingerprint: finding.fingerprint, note: ""});
+          showScheduleChecks();
+        } catch (error) {dismissButton.disabled = false; fail(error);}
       };
       row.append(" ", dismissButton);
       rows.push(row);
@@ -1274,9 +1282,10 @@ function filesCard(patientId, rows, current) {
     withdraw.onclick = async () => {
       if (!confirm(`「${row.title}」を取り下げますか。画面から外れますが記録は残ります。`)) return;
       withdraw.disabled = true;
-      const result = await hcPost("file.withdraw", {id: row.file_id});
-      if (result.ok) {if (current()) drawPatient(patientId, "sheet", current).catch(fail);}
-      else {withdraw.disabled = false; fail(new Error(result.unknown || "取り下げられませんでした。"));}
+      try {
+        await hcPost("file.withdraw", {id: row.file_id});
+        if (current()) drawPatient(patientId, "sheet", current).catch(fail);
+      } catch (error) {withdraw.disabled = false; fail(error);}
     };
     line.append(withdraw);
     lines.push(line);
@@ -2152,8 +2161,9 @@ function stepScreen(title, count, draw, closed) {
   const overlay = el("section", null, "round-screen");
   overlay.setAttribute("role", "dialog");
   overlay.setAttribute("aria-modal", "true");
+  overlay.setAttribute("aria-label", title);
   document.body.append(overlay);
-  const state = {index: 0, count, closed: false, turn: 0};
+  const state = {index: 0, count, closed: false, turn: 0, locked: false};
   const close = () => {
     if (state.closed) return;
     state.closed = true;
@@ -2161,11 +2171,12 @@ function stepScreen(title, count, draw, closed) {
     overlay.remove();
     closed?.();
   };
-  const back = () => {if (state.index > 0) {state.index--; render();}};
-  const forward = () => {if (state.index < state.count - 1) {state.index++; render();}};
+  // While a write is pending the person cannot move on, step back or leave; the write's own result moves the screen.
+  const back = () => {if (!state.locked && state.index > 0) {state.index--; render();}};
+  const forward = () => {if (!state.locked && state.index < state.count - 1) {state.index++; render();}};
   const go = index => {if (index >= 0 && index < state.count) {state.index = index; render();}};
   const keys = event => {
-    if (event.key === "Escape") close();
+    if (event.key === "Escape" && !state.locked) close();
     if (event.key === "ArrowLeft") back();
     if (event.key === "ArrowRight") forward();
   };
@@ -2175,7 +2186,7 @@ function stepScreen(title, count, draw, closed) {
     overlay.replaceChildren();
     const head = el("header", null, "round-head");
     const exit = el("button", `${title}を終える`, "button");
-    exit.onclick = close;
+    exit.onclick = () => {if (!state.locked) close();};
     head.append(exit, el("strong", `残り ${state.count - state.index} 件（${state.index + 1}/${state.count}）`));
     const body = el("div", null, "round-body");
     const status = el("p", null, "hc-quiet round-status");
@@ -2185,10 +2196,27 @@ function stepScreen(title, count, draw, closed) {
     previous.onclick = back;
     actions.append(previous);
     overlay.append(head, body, status, actions);
-    const api = {body, status, actions, close, back, forward, go, render,
+    const api = {body, status, actions, close, back, forward, go, render, guard,
                  current: () => turn === state.turn && overlay.isConnected && !state.closed,
                  syncCount: count => {state.count = count; state.index = Math.min(state.index, Math.max(0, count - 1));}};
-    await draw(state.index, api);
+    const drawing = draw(state.index, api);
+    // The reader lands on the new item's heading (the draw's first, synchronous part has built it).
+    const heading = body.querySelector("h2");
+    if (heading) {heading.tabIndex = -1; heading.focus();}
+    await drawing;
+  }
+  // Runs one write with every button of the screen off; a second tap while it is pending is ignored. The buttons return to
+  // what they were unless the write moved the screen (which draws a fresh set), and one that must stay off keeps `data-hold`.
+  async function guard(write) {
+    if (state.locked) return undefined;
+    state.locked = true;
+    const buttons = overlay.querySelectorAll("button"), before = buttons.map(button => button.disabled);
+    buttons.forEach(button => {button.disabled = true;});
+    try {return await write();}
+    finally {
+      state.locked = false;
+      buttons.forEach((button, index) => {button.disabled = before[index] || Boolean(button.dataset.hold);});
+    }
   }
   render();
   return {close, forward, back};
@@ -2209,8 +2237,7 @@ async function showRoundScreen(items, labels, actionLabels) {
     const batchItems = queue.filter(candidate => candidate.project_id === item.project_id && candidate.item_id && candidate.message_id && batchableKinds.has(candidate.kind));
     if (batchItems.length) {
       const batch = el("button", `この患者の新着${batchItems.length}件をまとめて確認`, "button round-batch");
-      batch.onclick = async () => {
-        batch.disabled = true;
+      batch.onclick = () => frame.guard(async () => {
         const result = await submitRoundBatch(item.project_id, batchItems, frame.status);
         if (result?.applied) {
           const position = queue.indexOf(item);
@@ -2223,14 +2250,15 @@ async function showRoundScreen(items, labels, actionLabels) {
           frame.syncCount(queue.length);
           if (!queue.length) frame.close();
           else frame.go(Math.min(position - removedBefore, queue.length - 1));
-        } else batch.disabled = false;
-      };
+        }
+      });
       frame.actions.append(batch);
     }
     for (const [action, label] of Object.entries(actionLabels)) {
       if (action === "external_done" && (!hc.resident || !hc.user || !item.external_target)) continue;
       const button = el("button", label, "button round-action");
-      button.onclick = async () => {
+      button.dataset.roundAction = action;
+      button.onclick = () => frame.guard(async () => {
         const result = action === "external_done"
           ? await submitExternalDoneAction(item, button, frame.status)
           : await submitRoundAction(item, action, button, frame.status);
@@ -2243,20 +2271,27 @@ async function showRoundScreen(items, labels, actionLabels) {
           if (!queue.length) frame.close();
           else frame.go(Math.min(position, queue.length - 1));
         }
-      };
+      });
       frame.actions.append(button);
     }
     const undo = el("button", "やり直す", "button");
     undo.disabled = !undoStack.length;
-    undo.onclick = async () => {
-      const last = undoStack.pop();
+    undo.onclick = () => frame.guard(async () => {
+      // The entry leaves the stack only once the withdrawal is applied, so a failure can be tried again.
+      const last = undoStack.at(-1);
       if (!last) return;
-      if (await withdrawRoundAction(last.item, last.commandId, frame.status)) {
-        if (!queue.includes(last.item)) queue.splice(Math.min(last.position ?? queue.length, queue.length), 0, last.item);
-        frame.syncCount(queue.length);
-        frame.go(queue.indexOf(last.item));
+      let withdrawn;
+      try {withdrawn = await withdrawRoundAction(last.item, last.commandId, frame.status);}
+      catch (error) {
+        frame.status.textContent = error.unknown ? "通信結果が不明です。やり直せたか記録を確認してください。" : `やり直せませんでした（${error.message}）。`;
+        return;
       }
-    };
+      if (!withdrawn) return;
+      undoStack.pop();
+      if (!queue.includes(last.item)) queue.splice(Math.min(last.position ?? queue.length, queue.length), 0, last.item);
+      frame.syncCount(queue.length);
+      frame.go(queue.indexOf(last.item));
+    });
     frame.actions.append(undo);
     try {
       const [source, replies] = await Promise.all([
@@ -2272,7 +2307,13 @@ async function showRoundScreen(items, labels, actionLabels) {
       if (source.message.reply_count > source.message.stored_replies) thread.append(el("p", "未取得の返信があります。", "state-note"));
       evidence.append(thread);
     } catch {
-      if (frame.current() && queue[index] === item) evidence.replaceChildren(el("p", "投稿を読み込めませんでした。", "empty"));
+      if (frame.current() && queue[index] === item) {
+        evidence.replaceChildren(el("p", "投稿を読み込めませんでした。", "empty"));
+        // Without the post in view, 確認した would confirm what was not read.
+        for (const button of frame.actions.querySelectorAll("button")) {
+          if (button.dataset.roundAction === "confirmed" || button.className.includes("round-batch")) {button.dataset.hold = "1"; button.disabled = true;}
+        }
+      }
     }
   }, () => showToday());
 }
@@ -2328,8 +2369,10 @@ function renderNoticeRows(card, data, showAcked) {
       undo.type = "button";
       undo.onclick = async () => {
         undo.disabled = true;
-        const result = await hcPost("notice.unack", {id: ack.ack_id});
-        if (result.ok) loadNotices(card); else {undo.disabled = false; line.append(el("p", result.unknown || "取り消せませんでした。", "hc-quiet state-note"));}
+        try {
+          await hcPost("notice.unack", {id: ack.ack_id});
+          loadNotices(card);
+        } catch (error) {undo.disabled = false; line.append(el("p", error.message || "取り消せませんでした。", "hc-quiet state-note"));}
       };
       line.append(undo);
     } else {
@@ -2341,8 +2384,10 @@ function renderNoticeRows(card, data, showAcked) {
         const note = until && !/^\d{4}-\d{2}-\d{2}$/.test(until.trim()) ? until.trim() : prompt("理由（任意）", "") || "";
         const date = /^\d{4}-\d{2}-\d{2}$/.test(until.trim()) ? until.trim() : "";
         ackButton.disabled = true;
-        const result = await hcPost("notice.ack", {values: {notice_id: row.notice_id, until: date, note: typeof note === "string" ? note : ""}});
-        if (result.ok) loadNotices(card); else {ackButton.disabled = false; line.append(el("p", result.unknown || "記録できませんでした。", "hc-quiet state-note"));}
+        try {
+          await hcPost("notice.ack", {values: {notice_id: row.notice_id, until: date, note: typeof note === "string" ? note : ""}});
+          loadNotices(card);
+        } catch (error) {ackButton.disabled = false; line.append(el("p", error.message || "記録できませんでした。", "hc-quiet state-note"));}
       };
       line.append(ackButton);
     }
@@ -2493,6 +2538,7 @@ async function showToday() {
           const recorded = marksByItem[item.item_id]?.[action] || roundsByMessage[item.message_id]?.[action];
           const opened = item.opened_at ?? item.last_seen_at ?? item.first_seen_at ?? 0;
           const mark = recorded && typeof recorded.marked_at === "number" && !(recorded.marked_at < opened) ? recorded : null;
+          if (mark && action === "confirmed") confirmedItems.add(item);
           const button = el("button", mark ? `${label}済み` : label, "button");
           button.disabled = Boolean(mark);
           button.dataset.followupAction = `${item.item_id}:${action}`;
@@ -2516,8 +2562,10 @@ async function showToday() {
     }
   }
 
+  // The round walks the open items; those whose 確認 is already on record are not offered again.
   let roundItems = [];
-  roundStart.onclick = () => showRoundScreen(roundItems, labels, actionLabels);
+  const confirmedItems = new Set();
+  roundStart.onclick = () => showRoundScreen(roundItems.filter(item => !confirmedItems.has(item)), labels, actionLabels);
 
   async function load(cursor=null) {
     const params = {};
@@ -2535,7 +2583,7 @@ async function showToday() {
         if (option.value) option.textContent = `${labels[option.value]}（${data.counts[option.value] || 0}件）`;
       }
     }
-    if (!cursor) roundItems = data.items || [];
+    if (!cursor) {roundItems = data.items || []; confirmedItems.clear();}
     await appendItems(data);
     // A snapshot from before the follow-up table existed has not computed them yet: that is not "none found".
     if (!cursor && data.computed === false) list.append(el("p", "対応待ちはまだ集計されていません。次の更新の後に表示されます。", "empty"));
@@ -3467,7 +3515,7 @@ async function initHomecare() {
     $("hc-tools").hidden = false; renderScreenNav(); renderPatientViewSwitch();
     $("hc-actor").onchange = () => {
       hc.actor = $("hc-actor").value ? Number($("hc-actor").value) : null;
-      if (hc.mode === "office") showStaff();
+      if (hc.mode === "office") showOffice();
       if (hc.scope !== "all") applyScope().then(() => setScreen(hc.mode, hc.mode === "patients" ? {view: hc.patientView} : {})).catch(fail);
     };
     state.onSelect = showLinkedPharmacyPatient;
