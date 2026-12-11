@@ -1,4 +1,6 @@
 """Synthetic-only cooperative-pharmacy records, template import, settlement and API routes."""
+import dataclasses
+import shutil
 import sqlite3
 import time
 from types import SimpleNamespace
@@ -8,12 +10,14 @@ import pytest
 import homecare_api
 import homecare_catalog
 import homecare_links as links
+import homecare_modules
 import homecare_records as records
 import homecare_store
 import pharmacy_api
 import pharmacy_cooperation as cooperation
 import pharmacy_cooperation_import as importing
 import pharmacy_cooperation_templates as templates
+import pharmacy_module
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 
@@ -526,6 +530,7 @@ def test_termination_import_ends_enrollment_and_blocks_later_requests(db, ledger
 def test_profile_contact_incident_and_performance_api_roundtrip(db):
     actor = pharmacist(db)
     row = patient(db, actor["staff_id"])
+    cooperation.save_enrollment(db, {"patient_id": row["patient_id"], "status": "active"}, actor=actor["staff_id"])
     profile = cooperation.save_profile(db, {"patient_id": row["patient_id"], "management_no": "A001", "insurance_type": "medical",
                                             "primary_doctor_name": "合成 一郎", "primary_doctor_after_hours": "時間外電話",
                                             "visit_frequency": "週1回", "medication_management_note": "朝薬",
@@ -551,6 +556,7 @@ def test_profile_contact_incident_and_performance_api_roundtrip(db):
     assert "患者（管理番号）: A001" in incident_text and "合成 花子" not in incident_text and "A001の文面として確認" in incident_text
     report = cooperation.performance_report(db, month, months=1)
     assert report["request_count"] == 1 and report["category_counts"]["emergency_1"]["count"] == 1
+    assert report["active_patients"] == 1 and report["medical_patients"] == 1
     assert report["time_band_counts"]["night"] == 1 and report["direct_contact_count"] == 1
     assert report["incident_counts"]["near_miss"] == 1 and report["same_day_report_rate"] == 100
     text = cooperation.performance_text(report)
@@ -559,6 +565,44 @@ def test_profile_contact_incident_and_performance_api_roundtrip(db):
     assert api_report["record"]["request_count"] == 1 and "緊急訪問1: 1件" in api_report["text"]
     template = pharmacy_api.read(db, "cooperation/template", {"kind": "incident_report", "incident": str(incident["incident_id"])})
     assert "ヒヤリハット" in template["text"]
+
+
+def test_cooperation_rows_survive_upgrade_to_profiles(tmp_path):
+    folder = tmp_path / "pharmacy-0003"
+    folder.mkdir()
+    for source in sorted(pharmacy_module.MODULE.migrations.glob("000*.sql"))[:3]:
+        shutil.copy(source, folder / source.name)
+    path = tmp_path / "homecare.db"
+    old_module = dataclasses.replace(pharmacy_module.MODULE, migrations=folder)
+    old = homecare_store.connect(path, [homecare_modules.CORE, old_module])
+    actor = pharmacist(old)
+    row = patient(old, actor["staff_id"])
+    now = time.time()
+    old.execute("INSERT INTO pharmacy_cooperation_enrollments(patient_id,status,created_at,updated_at) VALUES(?,?,?,?)",
+                (row["patient_id"], "active", now, now))
+    old.execute("INSERT INTO pharmacy_cooperation_cases(patient_id,status,created_at,updated_at) VALUES(?,?,?,?)",
+                (row["patient_id"], "reported", now, now))
+    case_id = old.execute("SELECT case_id FROM pharmacy_cooperation_cases").fetchone()[0]
+    old.execute("INSERT INTO pharmacy_cooperation_events(case_id,patient_id,project_id,message_id,template_no,event_kind,match_state,"
+                "body_text,parsed_json,imported_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (case_id, row["patient_id"], 11, 501, 4, "report", "linked", "合成の報告", "{}", now))
+    old.close()
+    db = homecare_store.connect(path, REGISTRY.modules)
+    try:
+        assert db.execute("SELECT 1 FROM schema_migrations WHERE module='pharmacy' AND number=4").fetchone() is not None
+        enrollment = db.execute("SELECT * FROM pharmacy_cooperation_enrollments").fetchone()
+        assert enrollment["status"] == "active" and enrollment["ended_on"] is None
+        case = db.execute("SELECT * FROM pharmacy_cooperation_cases").fetchone()
+        assert case["status"] == "reported" and case["service_category"] == "unknown"
+        event = db.execute("SELECT * FROM pharmacy_cooperation_events WHERE message_id=501").fetchone()
+        assert event["template_no"] == 4 and event["body_text"] == "合成の報告"
+        db.execute("INSERT INTO pharmacy_cooperation_events(patient_id,project_id,message_id,template_no,event_kind,match_state,"
+                   "body_text,parsed_json,imported_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                   (row["patient_id"], 11, 502, 8, "direct_contact", "linked", "合成の直接連絡", "{}", now))
+        with pytest.raises(sqlite3.IntegrityError, match="append_only"):
+            db.execute("UPDATE pharmacy_cooperation_events SET body_text='書換え' WHERE message_id=501")
+    finally:
+        db.close()
 
 
 def test_generated_latest_templates_remain_recognizable_and_do_not_mix_patients(db):
