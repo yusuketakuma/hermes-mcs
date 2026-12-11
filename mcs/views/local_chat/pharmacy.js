@@ -2,6 +2,61 @@
 // Pharmacy module screens: prescription history in the patient register and on the visit sheet.
 // Uses the core's el, api, hcPost and hc from homecare.js; routes live under api/hc/pharmacy/.
 const RX_LINE = [["drug_name", "薬剤名（必須）"], ["dose", "用量"], ["usage", "用法"], ["days", "日数", "number"], ["started_on", "配薬開始", "date"], ["ended_on", "配薬終了", "date"]];
+const RX_LINE_KINDS = {regular: "毎日使う薬", prn: "頓用", topical: "外用", injection: "注射", other: "その他"};
+const RX_TIMINGS = {morning: "朝", noon: "昼", evening: "夕", bedtime: "眠前", waking: "起床時"};
+function rxStructuredRow(line, row) {
+  // What kind of medicine, when and how much: filled from the usage text by the server's rules, fixed by hand.
+  const box = el("div", null, "rx-structured"), kind = el("select");
+  kind.name = "line_kind"; kind.setAttribute("aria-label", "区分");
+  kind.append(el("option", "区分（未設定）", null, {value: ""}));
+  for (const [value, label] of Object.entries(RX_LINE_KINDS)) kind.append(el("option", label, null, {value}));
+  kind.value = line.line_kind || "";
+  const times = el("span", null, "rx-timings");
+  for (const [value, label] of Object.entries(RX_TIMINGS)) {
+    const wrap = el("label", null, "rx-timing"), check = el("input");
+    check.type = "checkbox"; check.name = `timing-${value}`; check.checked = (line.timings || []).includes(value);
+    wrap.append(check, el("span", label)); times.append(wrap);
+  }
+  const number = (name, label, value, step) => {
+    const input = el("input"); input.type = "number"; input.name = name; input.min = name === "per_day" ? 1 : 0;
+    if (step) input.step = step;
+    input.placeholder = label; input.setAttribute("aria-label", label);
+    if (value != null) input.value = value;
+    return input;
+  };
+  const perDay = number("per_day", "1日の回数", line.per_day), quantity = number("daily_quantity", "1日の量", line.daily_quantity, "any");
+  const unit = el("input"); unit.name = "quantity_unit"; unit.placeholder = "単位"; unit.setAttribute("aria-label", "単位"); unit.value = line.quantity_unit || "";
+  const interval = number("interval_days", "間隔（日）", line.interval_days);
+  const read = el("input"); read.type = "hidden"; read.name = "usage_read"; read.value = line.usage_read || "";
+  for (const input of [kind, ...times.querySelectorAll("input"), perDay, quantity, unit, interval])
+    input.addEventListener("input", () => { if ([kind, perDay, quantity, unit, interval].some(node => node.value) || times.querySelector("input:checked")) read.value = "manual"; });
+  box.append(kind, times, perDay, quantity, unit, interval, read);
+  row.append(box);
+  return box;
+}
+async function rxReadUsage(row) {
+  // The server reads the fixed spellings; the screen only shows what came back, and the person saves what they keep.
+  const dose = row.querySelector('[name="dose"]')?.value || "", usageText = row.querySelector('[name="usage"]')?.value || "";
+  if (!dose.trim() && !usageText.trim()) return;
+  const data = await api("hc/pharmacy/usage", {dose, usage: usageText}).catch(() => null);
+  if (!data || !row.isConnected) return;
+  const read = data.read, kind = row.querySelector('[name="line_kind"]'), usageRead = row.querySelector('[name="usage_read"]');
+  let filled = false;
+  if (read.line_kind && kind && !kind.value) { kind.value = read.line_kind; filled = true; }
+  for (const [value] of Object.entries(RX_TIMINGS)) {
+    const check = row.querySelector(`[name="timing-${value}"]`);
+    if (check && !check.checked && read.timings.includes(value)) { check.checked = true; filled = true; }
+  }
+  for (const [name, value] of [["per_day", read.per_day], ["daily_quantity", read.daily_quantity], ["interval_days", read.interval_days]]) {
+    const input = row.querySelector(`[name="${name}"]`);
+    if (input && !input.value && value != null) { input.value = value; filled = true; }
+  }
+  const unit = row.querySelector('[name="quantity_unit"]');
+  if (unit && !unit.value && read.quantity_unit) { unit.value = read.quantity_unit; filled = true; }
+  if (filled && usageRead) usageRead.value = "rule";
+  const note = row.querySelector(".rx-unread");
+  if (note) note.textContent = read.unread.length ? `読めなかった部分: ${read.unread.join("、")}` : "";
+}
 function rxLineRow(line = {}) {
   const row = el("div", null, "rx-line"), inputs = el("div", null, "hc-inline"), picked = el("p", null, "hc-note"), choices = el("div", null, "rx-choices");
   for (const [key, label, type] of RX_LINE) {
@@ -37,6 +92,11 @@ function rxLineRow(line = {}) {
     } catch (error) {choices.replaceChildren(el("p", "薬剤マスターを検索できませんでした。", "hc-note"));}
     finally {search.disabled = false;}
   };
+  const usageInput = inputs.querySelector('[name="usage"]');
+  if (usageInput) usageInput.addEventListener("blur", () => rxReadUsage(row));
+  const unread = el("p", null, "hc-note rx-unread");
+  row.append(unread);
+  rxStructuredRow(line, row);
   const remove = el("button", "削除", "text-button"); remove.type = "button"; remove.onclick = () => row.remove();
   inputs.append(search, remove); row.append(inputs, picked, choices);
   return row;
@@ -45,6 +105,12 @@ function rxLines(form) {
   return [...form.querySelectorAll(".rx-line")].map(row => {
     const value = name => row.querySelector(`[name="${name}"]`).value.trim();
     const line = {drug_name: value("drug_name"), dose: value("dose"), usage: value("usage"), days: value("days") ? Number(value("days")) : null,
+      line_kind: value("line_kind"),
+      timings: [...row.querySelectorAll(".rx-timings input:checked")].map(check => check.name.replace("timing-", "")),
+      per_day: value("per_day") ? Number(value("per_day")) : null,
+      daily_quantity: value("daily_quantity") ? Number(value("daily_quantity")) : null,
+      quantity_unit: value("quantity_unit"), interval_days: value("interval_days") ? Number(value("interval_days")) : null,
+      usage_read: value("usage_read"),
                   started_on: value("started_on") || null, ended_on: value("ended_on") || null};
     if (row.dataset.code && row.dataset.name === line.drug_name) {line.code_system = row.dataset.system; line.drug_code = row.dataset.code;}
     return line;
@@ -109,13 +175,14 @@ function rxForm(patientId, record, onSaved) {
 }
 function rxTable(lines) {
   // One 配薬期間 column holds both dates, so the headings match the cells.
-  const labels = [...RX_LINE.slice(0, 4).map(([, label]) => label.replace("（必須）", "")), "配薬期間"];
+  const labels = [...RX_LINE.slice(0, 4).map(([, label]) => label.replace("（必須）", "")), "配薬期間", "区分"];
   const {table, body} = rowTable(labels);
   for (const line of lines) {
     const row = el("tr");
     // Each cell names its field, which phones show in place of the hidden column headings.
     const period = line.started_on || line.ended_on ? `${line.started_on ? dayLabel(line.started_on) : ""}〜${line.ended_on ? dayLabel(line.ended_on) : ""}` : "";
-    [line.drug_name, line.dose, line.usage, line.days ? `${line.days}日分` : "", period].forEach((value, index) => {
+    const kind = line.line_kind ? RX_LINE_KINDS[line.line_kind] || "" : "未設定";
+    [line.drug_name, line.dose, line.usage, line.days ? `${line.days}日分` : "", period, kind].forEach((value, index) => {
       const cell = el("td", value || "—", value ? null : "hc-none"); cell.dataset.label = labels[index]; row.append(cell);
     });
     body.append(row);

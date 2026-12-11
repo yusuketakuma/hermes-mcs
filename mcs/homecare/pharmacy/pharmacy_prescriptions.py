@@ -1,6 +1,7 @@
 """The pharmacy module's prescription history: a prescription and its drug lines, versioned and audited."""
 from __future__ import annotations
 
+import json
 import re
 import time
 
@@ -14,7 +15,8 @@ VOID_KINDS = {"wrong_patient": "患者の取り違え", "entry_error": "入力�
               "duplicate": "二重の登録", "other": "その他"}
 # Reads that feed calculations (expected dates, notices, differences, the visit sheet) filter with this one condition.
 EFFECTIVE = "voided_at IS NULL"
-LINE_FIELDS = ("drug_name", "code_system", "drug_code", "dose", "usage", "days", "started_on", "ended_on")
+LINE_FIELDS = ("drug_name", "code_system", "drug_code", "dose", "usage", "days", "started_on", "ended_on",
+               "line_kind", "timings", "per_day", "daily_quantity", "quantity_unit", "interval_days", "usage_read")
 MAX_LINES = 30
 _CODE = re.compile(r"^[0-9A-Za-z]{1,20}$")
 _SYSTEM = re.compile(r"^[a-z][a-z0-9_]{0,19}$")
@@ -67,15 +69,49 @@ def _clean_line(line, bad, where):
             errors.append(field)
     if row["started_on"] is not None and row["ended_on"] is not None and row["ended_on"] < row["started_on"]:
         errors.extend(("started_on", "ended_on"))
+    import pharmacy_usage as _usage
+    kind = line.get("line_kind") or ""
+    if kind and kind not in _usage.LINE_KINDS:
+        errors.append("line_kind")
+    row["line_kind"] = kind if kind in _usage.LINE_KINDS else ""
+    timings = line.get("timings", [])
+    if not isinstance(timings, list) or any(timing not in _usage.TIMING_WORDS for timing in timings):
+        errors.append("timings")
+        timings = []
+    row["timings"] = json.dumps(sorted({timing for timing in timings if timing in _usage.TIMING_WORDS}), ensure_ascii=False)
+    row["per_day"] = line.get("per_day")
+    if row["per_day"] is not None and (type(row["per_day"]) is not int or not 1 <= row["per_day"] <= 24):
+        errors.append("per_day")
+    row["daily_quantity"] = line.get("daily_quantity")
+    if row["daily_quantity"] is not None:
+        if isinstance(row["daily_quantity"], bool) or not isinstance(row["daily_quantity"], (int, float)) or row["daily_quantity"] <= 0:
+            errors.append("daily_quantity")
+        else:
+            row["daily_quantity"] = float(row["daily_quantity"])
+    row["quantity_unit"] = text_field(line, errors, "quantity_unit", 10)
+    if row["daily_quantity"] is not None and not row["quantity_unit"]:
+        errors.append("quantity_unit")
+    row["interval_days"] = line.get("interval_days")
+    if row["interval_days"] is not None and (type(row["interval_days"]) is not int or not 1 <= row["interval_days"] <= 31):
+        errors.append("interval_days")
+    usage_read = line.get("usage_read") or ""
+    if usage_read and usage_read not in ("manual", "rule"):
+        errors.append("usage_read")
+    # Any structured value is a person's save: without the mark the read never happened on this row.
+    row["usage_read"] = usage_read if usage_read in ("manual", "rule") else ""
     bad.extend(f"{where}.{field}" for field in errors)
     return row
+
+
+def _line(row):
+    return {**dict(row), "timings": json.loads(row["timings"] or "[]")}
 
 
 def prescription(db, prescription_id):
     row = db.execute("SELECT * FROM pharmacy_prescriptions WHERE prescription_id=?", (prescription_id,)).fetchone()
     if row is None:
         raise ValueError("not_found")
-    return {**dict(row), "lines": [dict(line) for line in db.execute(
+    return {**dict(row), "lines": [_line(line) for line in db.execute(
         f"SELECT {','.join(LINE_FIELDS)} FROM pharmacy_prescription_lines WHERE prescription_id=? ORDER BY position",
         (prescription_id,))]}
 

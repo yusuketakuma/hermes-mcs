@@ -4,9 +4,23 @@ from __future__ import annotations
 from homecare_records import page, record_id as _id
 import pharmacy_prescriptions as prescriptions
 import pharmacy_sources as sources
+import pharmacy_usage as usage_rules
 
 
 def read(db, route, params):
+    if route == "usage-review":
+        # Lines without a kind, read by the rules for a person to check; nothing is saved here.
+        rows = []
+        for line in db.execute("SELECT l.prescription_id, l.position, l.dose, l.usage, p.patient_id FROM pharmacy_prescription_lines l "
+                               "JOIN pharmacy_prescriptions p ON p.prescription_id=l.prescription_id "
+                               "WHERE l.line_kind='' AND p.voided_at IS NULL ORDER BY l.prescription_id DESC LIMIT 200"):
+            read = usage_rules.read(line["dose"], line["usage"])
+            rows.append({"prescription_id": line["prescription_id"], "position": line["position"], "patient_id": line["patient_id"],
+                         "usage": line["usage"], "read": read, "readable": bool(read["line_kind"] or read["per_day"] or read["timings"])})
+        return {"items": rows}
+    if route == "usage":
+        # The one place the parsing rules run; the screen shows what they read and the person decides what to save.
+        return {"read": usage_rules.read(params.get("dose", ""), params.get("usage", ""))}
     if route == "sources":
         patient = params.get("patient")
         return {"items": sources.for_office(db),
