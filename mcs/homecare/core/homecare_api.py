@@ -77,6 +77,12 @@ def _read(db, route, params, *, registry, mcs_patients, identity_candidates, fol
             raise ValueError("bad_request")
         return {"schedule": homecare_recipient_schedules.rows(db, registry, recipient_type,
                                                               _id(params.get("recipient_id")), month)}
+    if route == "monthly-review":
+        import homecare_monthly
+        month = params.get("month") or ""
+        if len(month) != 7:
+            raise ValueError("bad_request")
+        return {"review": homecare_monthly.review(db, registry, month)}
     if route == "handover-changed":
         import homecare_handovers
         month = params.get("month") or ""
@@ -329,6 +335,12 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
     if not isinstance(body, dict):
         raise ValueError("bad_request")
     actor = body.get("actor")
+    if op == "monthly-review.mark":
+        import homecare_monthly
+        from homecare_store import transaction
+        with transaction(db):
+            homecare_monthly.mark_reviewed(db, body.get("month") or "", body.get("hash") or "", actor=actor)
+        return {"done": True}
     if op == "handover.record":
         import homecare_handovers
         return {"record": homecare_handovers.record(db, registry, body.get("values"), actor=actor)}
