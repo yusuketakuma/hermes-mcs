@@ -203,7 +203,7 @@ def _pair_meta_consistent(summary_meta, audit_meta, *, fingerprint, policy,
              ("target_revision", revision), ("publication_mode", mode))
     if any(want is not _ANY and audit_meta.get(key) != want for key, want in fixed):
         return False
-    if registry is not None and audit_meta.get("registry", registry) != registry:
+    if registry is not None and audit_meta.get("registry", semantic_jev.UNRECORDED_REGISTRY_VERSION) != registry:
         return False
     return True
 

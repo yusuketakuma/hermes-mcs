@@ -279,12 +279,12 @@ def usable_summary_pair(db, project_id: int, message_id: int, bundle: dict, revi
         # proposition registry was judged by rules the caller no longer
         # applies, so it can never stand in as usable evidence.  Only the
         # generation side of the fingerprint (prompts, scaffold, pipeline)
-        # may differ.  Audits recorded before the registry key existed predate
-        # any registry change (the constant is unchanged since 2026-09-20,
-        # verified in git), so a missing key reads as the current registry.
+        # may differ.  Audits written before the registry key existed were
+        # assessed under the fixed pre-key registry, so a missing key reads as
+        # that version (never the registry current at read time).
         if policy is not None and candidate_policy != policy:
             continue
-        if registry is not None and meta.get("registry", registry) != registry:
+        if registry is not None and meta.get("registry", jev.UNRECORDED_REGISTRY_VERSION) != registry:
             continue
         return pair
     return None
