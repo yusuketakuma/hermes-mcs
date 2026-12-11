@@ -58,6 +58,27 @@ INCIDENT_IMPACTS = ("none", "minor", "treatment_required", "unknown")
 EXPLANATION_STATES = ("done", "pending", "unnecessary")
 REPORT_STATES = ("draft", "reported")
 _MONTH = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
+# Column text limits, shared by the manual forms (which refuse longer text) and the MCS importer (which clips to them).
+ENROLLMENT_TEXT_LIMITS = {"backup_pharmacy_name": 100, "note": 500, "professions_explained_detail": 200, "end_reason": 100}
+CASE_TEXT_LIMITS = {"requested_at": 40, "needed_by": 80, "reason": 500, "request_details": 500, "visitor_name": 60,
+                    "planned_visit_at": 80, "reported_at": 40, "report_summary": 1000, "physician_name": 60,
+                    "physician_requested_at": 40, "nonbillable_reason": 200, "note": 500}
+PROFILE_TEXT_LIMITS = {"management_no": 40, "shared_address": 200, "shared_contact": 200, "emergency_contact": 200,
+                       "care_level": 20, "primary_doctor_name": 60, "primary_doctor_institution": 100,
+                       "primary_doctor_after_hours": 200, "nursing_contact": 200, "caremanager_contact": 200,
+                       "other_professions_contact": 200, "visit_frequency": 80, "plan_summary": 1000,
+                       "medication_history_summary": 1000, "medication_management_note": 500, "allergy_side_effect": 500,
+                       "interaction_note": 500, "narcotics_note": 200, "visit_caution": 500, "source_posted_at": 40}
+CONTACT_TEXT_LIMITS = {"received_at": 40, "receiver_name": 60, "caller_detail": 100, "subject": 1000,
+                       "core_contact_result": 200, "response_detail": 500, "note": 500}
+# rate_percent is a percentage; the settlement keeps whole yen and truncates the fraction (切り捨て).
+RATE_DENOMINATOR = 100
+
+
+def clip_text(values, limits):
+    """``values`` with each text named in ``limits`` stripped and cut to its column limit, for imported posts."""
+    return {field: value.strip()[:limits[field]] if field in limits and isinstance(value, str) else value
+            for field, value in values.items()}
 
 
 def _bool_field(values, bad, field, *, default=False):
@@ -111,11 +132,10 @@ def _clean_enrollment(db, values):
     patient_id = values.get("patient_id")
     if not _patient_exists(db, patient_id):
         bad.append("patient_id")
-    row = {"patient_id": patient_id,
-           "backup_pharmacy_name": text_field(values, bad, "backup_pharmacy_name", 100) or "八幡薬剤師会薬局",
-           "note": text_field(values, bad, "note", 500),
-           "professions_explained_detail": text_field(values, bad, "professions_explained_detail", 200),
-           "end_reason": text_field(values, bad, "end_reason", 100)}
+    row = {"patient_id": patient_id}
+    for field, limit in ENROLLMENT_TEXT_LIMITS.items():
+        row[field] = text_field(values, bad, field, limit)
+    row["backup_pharmacy_name"] = row["backup_pharmacy_name"] or "八幡薬剤師会薬局"
     row["status"] = values.get("status", "preparing")
     if row["status"] not in ENROLLMENT_STATUSES:
         bad.append("status")
@@ -199,19 +219,9 @@ def _clean_case(db, values):
     patient_id = values.get("patient_id")
     if not _patient_exists(db, patient_id):
         bad.append("patient_id")
-    row = {"patient_id": patient_id,
-           "requested_at": text_field(values, bad, "requested_at", 40),
-           "needed_by": text_field(values, bad, "needed_by", 80),
-           "reason": text_field(values, bad, "reason", 500),
-           "request_details": text_field(values, bad, "request_details", 500),
-           "visitor_name": text_field(values, bad, "visitor_name", 60),
-           "planned_visit_at": text_field(values, bad, "planned_visit_at", 80),
-           "reported_at": text_field(values, bad, "reported_at", 40),
-           "report_summary": text_field(values, bad, "report_summary", 1000),
-           "physician_name": text_field(values, bad, "physician_name", 60),
-           "physician_requested_at": text_field(values, bad, "physician_requested_at", 40),
-           "nonbillable_reason": text_field(values, bad, "nonbillable_reason", 200),
-           "note": text_field(values, bad, "note", 500)}
+    row = {"patient_id": patient_id}
+    for field, limit in CASE_TEXT_LIMITS.items():
+        row[field] = text_field(values, bad, field, limit)
     row["status"] = values.get("status", "requested")
     if row["status"] not in CASE_STATUSES:
         bad.append("status")
@@ -271,12 +281,23 @@ def case(db, case_id):
     return _case_shape(db, dict(row))
 
 
-def _case_shape(db, row):
+def _management_numbers(db, patient_ids):
+    """``{patient_id: management_no}`` for the shared profiles of ``patient_ids`` in one query."""
+    patient_ids = sorted(set(patient_ids))
+    if not patient_ids:
+        return {}
+    return {row["patient_id"]: row["management_no"] for row in db.execute(
+        "SELECT patient_id,management_no FROM pharmacy_cooperation_patient_profiles "
+        f"WHERE patient_id IN ({','.join('?' * len(patient_ids))})", patient_ids)}
+
+
+def _case_shape(db, row, management_numbers=None):
     if "patient_name" not in row:
         patient = db.execute("SELECT name,kana FROM patients WHERE patient_id=?", (row["patient_id"],)).fetchone()
         row["patient_name"] = patient["name"] if patient else None
-    profile = profile_of(db, row["patient_id"])
-    row["management_no"] = (profile or {}).get("management_no", "")
+    if management_numbers is None:
+        management_numbers = _management_numbers(db, [row["patient_id"]])
+    row["management_no"] = management_numbers.get(row["patient_id"], "")
     row["suggested_base_amount"] = suggested_base_amount(row.get("service_category"), row.get("time_band"))
     row["settlement_amount"] = settlement_amount(row)
     return row
@@ -296,7 +317,7 @@ def settlement_amount(row):
     """The current calculation in yen: base amount at 10/10 times the case rate, plus transport."""
     if row.get("base_amount") is None:
         return None
-    return int(row["base_amount"] * row.get("rate_percent", 150) / 100) + row.get("transport_amount", 0)
+    return row["base_amount"] * row.get("rate_percent", 150) // RATE_DENOMINATOR + row.get("transport_amount", 0)
 
 
 def create_case_tx(db, values, *, actor):
@@ -347,6 +368,7 @@ def update_case(db, case_id, values, *, expected_version, actor):
 
 
 def list_cases(db, *, patient_id=None, status=None, month=None, limit=50, offset=0):
+    """Cases newest first; ``limit=None`` returns every matching case."""
     clauses, values = [], []
     if patient_id is not None:
         get(db, "patient", patient_id)
@@ -363,10 +385,13 @@ def list_cases(db, *, patient_id=None, status=None, month=None, limit=50, offset
         clauses.append("COALESCE(NULLIF(c.settlement_month,''),substr(c.reported_at,1,7))=?")
         values.append(month)
     where = " WHERE " + " AND ".join(clauses) if clauses else ""
-    return [_case_shape(db, dict(row)) for row in db.execute(
+    # SQLite reads a negative LIMIT as no limit.
+    rows = [dict(row) for row in db.execute(
         "SELECT c.*,p.name AS patient_name,p.kana AS patient_kana FROM pharmacy_cooperation_cases c "
         "JOIN patients p ON p.patient_id=c.patient_id" + where +
-        " ORDER BY c.case_id DESC LIMIT ? OFFSET ?", (*values, limit, offset))]
+        " ORDER BY c.case_id DESC LIMIT ? OFFSET ?", (*values, -1 if limit is None else limit, offset))]
+    management_numbers = _management_numbers(db, [row["patient_id"] for row in rows])
+    return [_case_shape(db, row, management_numbers) for row in rows]
 
 
 def _clean_profile(db, values):
@@ -374,13 +399,8 @@ def _clean_profile(db, values):
     patient_id = values.get("patient_id")
     if not _patient_exists(db, patient_id):
         bad.append("patient_id")
-    limits = {"management_no": 40, "shared_address": 200, "shared_contact": 200, "emergency_contact": 200, "care_level": 20, "primary_doctor_name": 60, "primary_doctor_institution": 100,
-              "primary_doctor_after_hours": 200, "nursing_contact": 200, "caremanager_contact": 200,
-              "other_professions_contact": 200, "visit_frequency": 80, "plan_summary": 1000,
-              "medication_history_summary": 1000, "medication_management_note": 500, "allergy_side_effect": 500,
-              "interaction_note": 500, "narcotics_note": 200, "visit_caution": 500, "source_posted_at": 40}
     row = {"patient_id": patient_id}
-    for field, limit in limits.items():
+    for field, limit in PROFILE_TEXT_LIMITS.items():
         row[field] = text_field(values, bad, field, limit)
     row["insurance_type"] = values.get("insurance_type", "unknown")
     if row["insurance_type"] not in INSURANCE_TYPES:
@@ -479,7 +499,8 @@ def merge_imported_profile_tx(db, patient_id, values, audit_write):
     base["patient_id"] = patient_id
     if base.get("insurance_type") is None:
         base["insurance_type"] = "unknown"
-    for field, value in values.items():
+    # A shared post is evidence, not a form: over-long text is kept to the column limit instead of refusing the post.
+    for field, value in clip_text(values, PROFILE_TEXT_LIMITS).items():
         if field not in PROFILE_FIELDS or field == "patient_id" or value in (None, ""):
             continue
         if field == "insurance_type" and value == "unknown":
@@ -540,14 +561,9 @@ def _clean_contact(db, values):
     patient_id = values.get("patient_id")
     if not _patient_exists(db, patient_id):
         bad.append("patient_id")
-    row = {"patient_id": patient_id,
-           "received_at": text_field(values, bad, "received_at", 40),
-           "receiver_name": text_field(values, bad, "receiver_name", 60),
-           "caller_detail": text_field(values, bad, "caller_detail", 100),
-           "subject": text_field(values, bad, "subject", 1000),
-           "core_contact_result": text_field(values, bad, "core_contact_result", 200),
-           "response_detail": text_field(values, bad, "response_detail", 500),
-           "note": text_field(values, bad, "note", 500)}
+    row = {"patient_id": patient_id}
+    for field, limit in CONTACT_TEXT_LIMITS.items():
+        row[field] = text_field(values, bad, field, limit)
     row["caller_kind"] = values.get("caller_kind", "unknown")
     if row["caller_kind"] not in CALLER_KINDS:
         bad.append("caller_kind")
@@ -747,12 +763,14 @@ def list_enrollments(db, *, status=None):
         raise ValueError("bad_request")
     where, values = ("", ()) if status is None else (" WHERE e.status=?", (status,))
     rows = []
+    profiles = {row["patient_id"]: dict(row) for row in db.execute(
+        "SELECT * FROM pharmacy_cooperation_patient_profiles")}
     for row in db.execute(
             "SELECT e.*,p.name AS patient_name,p.kana AS patient_kana,p.status AS patient_status "
             "FROM pharmacy_cooperation_enrollments e JOIN patients p ON p.patient_id=e.patient_id" + where +
             " ORDER BY e.status='ended',p.kana,p.name,e.patient_id", values):
         item = dict(row)
-        shared = profile_of(db, item["patient_id"])
+        shared = profiles.get(item["patient_id"])
         item["management_no"] = (shared or {}).get("management_no", "")
         item["profile_missing"] = missing_profile_items(shared)
         rows.append(item)
@@ -762,7 +780,7 @@ def list_enrollments(db, *, status=None):
 def settlement_rows(db, month):
     if not _MONTH.match(month or ""):
         raise ValueError("bad_request")
-    rows = list_cases(db, month=month, limit=1000)
+    rows = list_cases(db, month=month, limit=None)
     return {"month": month,
             "items": rows,
             "case_count": len(rows),
@@ -833,10 +851,9 @@ def performance_report(db, end_month, *, months=3):
     category_counts = {key: {"count": 0, "amount": 0} for _key, _label, keys in CATEGORY_REPORT_ORDER for key in keys}
     time_counts = {"unknown": 0, "none": 0, "night": 0, "holiday": 0, "midnight": 0}
     for row in cases:
-        row = _case_shape(db, row)
         if row["service_category"] in category_counts:
             category_counts[row["service_category"]]["count"] += 1
-            category_counts[row["service_category"]]["amount"] += row["settlement_amount"] or 0
+            category_counts[row["service_category"]]["amount"] += settlement_amount(row) or 0
         time_counts[row["time_band"]] += 1
     reported = [row for row in cases if row["status"] in ("reported", "settled")]
     same_day = sum(bool(row["requested_at"][:10] and row["requested_at"][:10] == row["reported_at"][:10]) for row in reported)

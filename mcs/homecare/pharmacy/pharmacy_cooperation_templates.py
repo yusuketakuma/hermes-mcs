@@ -181,7 +181,7 @@ def render(db, kind, *, patient_id=None, case_id=None, month=None, contact_id=No
 区分: {_category_text(case)}（主治医の求め: {case.get('physician_name') or '＿＿'}医師）
 
 ■ 実施した内容
-{case.get('request_details') or '＿＿＿＿'}
+＿＿＿＿
 
 ■ 患者の状態
 ＿＿＿＿
@@ -229,8 +229,8 @@ def render(db, kind, *, patient_id=None, case_id=None, month=None, contact_id=No
 
 電話でもご連絡しています。詳細は追ってお知らせします。"""
     if kind == "settlement":
-        rows = cooperation.settlement_rows(db, month or "")
-        month_number = int(month.split("-")[1]) if month else "＿"
+        rows = cooperation.settlement_rows(db, month or "")  # refuses a missing or malformed month
+        month_number = int(month.split("-")[1])
         lines = []
         for index, row in enumerate(rows["items"], 1):
             visited = row.get("reported_at") or row.get("requested_at") or ""
