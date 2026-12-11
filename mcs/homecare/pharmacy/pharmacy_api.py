@@ -90,24 +90,20 @@ def read(db, route, params):
 def write(db, op, body, *, actor, registry=None):
     if op == "care-plan.create":
         import pharmacy_care_plans as care_plans
-        from homecare_store import transaction
         with transaction(db):
             return {"record": care_plans.create_tx(db, body.get("values"), actor=actor)}
     if op == "care-plan.update":
         import pharmacy_care_plans as care_plans
-        from homecare_store import transaction
         with transaction(db):
             return {"record": care_plans.update_tx(db, _id(body.get("id")), body.get("values"),
                                                    expected_version=body.get("expected_version"), actor=actor)}
     if op == "care-plan.confirm":
         import pharmacy_care_plans as care_plans
-        from homecare_store import transaction
         with transaction(db):
             return {"record": care_plans.confirm_tx(db, registry, _id(body.get("id")),
                                                     expected_version=body.get("expected_version"), actor=actor)}
     if op == "care-plan.revise":
         import pharmacy_care_plans as care_plans
-        from homecare_store import transaction
         with transaction(db):
             return {"record": care_plans.revise_tx(db, _id(body.get("id")), body.get("values"),
                                                    expected_version=body.get("expected_version"), actor=actor)}
