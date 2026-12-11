@@ -65,7 +65,7 @@ def test_report_flow_and_provision(world):
     with homecare_store.transaction(db):
         rec = records_reports.create_tx(db, {"visit_id": visit_id, "patient_id": pid, "patient_specific": "確認"}, actor=pharmacist)
     with homecare_store.transaction(db):
-        confirmed = records_reports.confirm_tx(db, REGISTRY, rec["record_id"], expected_version=rec["version"], actor=pharmacist)
+        records_reports.confirm_tx(db, REGISTRY, rec["record_id"], expected_version=rec["version"], actor=pharmacist)
     # 医師とケアマネジャー、同じ表で相手の区分つき
     with homecare_store.transaction(db):
         report = records_reports.draft_report_tx(db, REGISTRY, rec["record_id"], "caremanager", recipient="合成 ケアマネ", actor=clerical)
