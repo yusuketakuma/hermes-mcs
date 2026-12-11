@@ -46,6 +46,10 @@ const HC_ERRORS = {version_conflict: "ほかの人が先に更新しました。
   too_many_files: "1人に登録できるファイルは20件までです。いらないものを取り下げてください。",
   file_missing: "ファイルの実体が見つかりません。写しから戻す必要があるかもしれません。事業所の画面で件数を確かめてください。",
   disk_full: "保存する場所の空きが足りません。いらないファイルを減らしてからやり直してください。",
+  unknown_setting: "その設定はありません。",
+  module_disabled: "その設定の機能はいま使われていません。",
+  resident_required: "この設定は、事業所の画面からしか変えられません。",
+  reason_required: "理由を入力してください。",
   project_not_allowed: "この MCS の患者は閲覧範囲の外です。",
   bad_request: "この操作は受け付けられませんでした。画面を読み直してから、もう一度やり直してください。", bad_scope: "この範囲は選べません。",
   already_resident: "この患者はその日にほかの入居が続いています。先に退去を記録してください。",
@@ -1126,7 +1130,7 @@ function filesCard(patientId, rows, current) {
       const bytes = await input.files[0].arrayBuffer();
       const params = new URLSearchParams({patient: String(patientId), kind: kind.value, title: title.value.trim(), taken_on: taken.value || ""});
       const response = await fetch(`api/hc/file.upload?${params}`, {method: "POST",
-        headers: {"Content-Type": "application/octet-stream", "X-MCS-CSRF": hc.csrf}, body: bytes});
+        headers: {"Content-Type": "application/octet-stream", "X-MCS-CSRF": hc.csrf}, body: bytes, credentials: "same-origin"});
       const result = await response.json().catch(() => ({}));
       if (response.ok && result.ok) {
         if (current()) drawPatient(patientId, "sheet", current).catch(fail);

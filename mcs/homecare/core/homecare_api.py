@@ -23,6 +23,7 @@ import homecare_keypersons
 import homecare_conditions
 import homecare_notices
 import homecare_files
+import homecare_settings
 import homecare_visits as visits
 from homecare_records import record_id as _id
 from homecare_store import read_snapshot
@@ -35,7 +36,7 @@ ERRORS = frozenset({"version_conflict", "already_linked", "not_linked", "already
                     "round_already_planned", "round_has_no_visits", "unit_in_use", "facility_in_use",
                     "output_unknown", "output_unencodable", "keyperson_required", "too_many_keypersons", "allergy_rows_exist", "prescription_voided", "pharmacist_required", "copy_not_allowed", "coverage_overlap", "source_merged",
                     "batch_stale", "batch_already_reverted", "batch_revert_not_allowed",
-                    "batch_nothing_to_revert", "identity_already_linked", "event_crosses_midnight", "bad_format", "file_too_large", "pdf_document_only", "too_many_files", "file_missing", "disk_full"})
+                    "batch_nothing_to_revert", "identity_already_linked", "event_crosses_midnight", "bad_format", "file_too_large", "pdf_document_only", "too_many_files", "file_missing", "disk_full", "unknown_setting", "module_disabled", "resident_required", "reason_required"})
 
 
 def _no_items(_ids):
@@ -65,6 +66,8 @@ def read(db, route, params, *, registry, mcs_patients, identity_candidates=_empt
 
 
 def _read(db, route, params, *, registry, mcs_patients, identity_candidates, followup_items):
+    if route == "settings":
+        return homecare_settings.read(db, registry, module=params.get("module") or None)
     module, _, sub_route = route.partition("/")
     if sub_route:
         return registry.module(module).api.read(db, sub_route, params)
@@ -253,7 +256,7 @@ def _round_answer(db, registry, record):
             "warnings": _event_warnings(db, registry, as_visit) + homecare_rounds.other_visits(db, record)}
 
 
-def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None, followup_items=_no_items):
+def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None, followup_items=_no_items, actor_context=None):
     """POST api/hc/<op>; the body names its actor, and updates carry the version they edit.
 
     A new link must name an MCS room in the current snapshot and scope; an unlink only needs the scope, so a
@@ -262,6 +265,22 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
     if not isinstance(body, dict):
         raise ValueError("bad_request")
     actor = body.get("actor")
+    if op == "settings.update":
+        from homecare_store import transaction
+        if not isinstance(actor, int):
+            raise ValueError("actor_required")
+        row = db.execute("SELECT admin FROM staff WHERE staff_id=? AND active=1", (actor,)).fetchone()
+        if row is None:
+            raise ValueError("actor_required")
+        # resident/auth_method are derived on the server; the body can never spoof them (#455 design 8)
+        context = actor_context or {}
+        session_member = context.get("staff_id")
+        if context.get("resident") and session_member is not None and session_member != actor:
+            raise ValueError("actor_required")  # the claimed actor must be the session's member, never someone else
+        with transaction(db):
+            return homecare_settings.update_tx(db, registry, actor, body.get("changes"),
+                                               reason=body.get("reason"), admin=bool(row["admin"]),
+                                               resident=context.get("resident") is True)
     module, _, sub_op = op.partition("/")
     if sub_op:
         return registry.module(module).api.write(db, sub_op, body, actor=actor, registry=registry)

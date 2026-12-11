@@ -209,6 +209,6 @@ def test_prune_withdrawn_never_follows_a_planted_symlink(db, tmp_path):
 
 def test_upload_stops_when_the_disk_is_below_the_floor(db, monkeypatch):
     actor, patient = _setup(db)
-    monkeypatch.setattr(files, "enough_free", lambda root, needed: False)
+    monkeypatch.setattr(files, "enough_free", lambda root, needed, **kw: False)
     with pytest.raises(ValueError, match="disk_full"):
         files.add(db, {"patient_id": patient, "kind": "other", "title": "玄関"}, _jpeg(), actor=actor)

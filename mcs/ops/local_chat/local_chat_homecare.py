@@ -167,7 +167,7 @@ def mcs_subject(method, route, query, body, result):
     return None
 
 
-def answer(server, method, route, query=None, body=None, *, actor=None):
+def answer(server, method, route, query=None, body=None, *, actor=None, session_member=None):
     """The pharmacy records under api/hc/; a fresh connection per request keeps threads apart.
 
     ``actor`` is the authenticated staff member of a resident-mode read: it replaces whatever the page sent."""
@@ -186,9 +186,12 @@ def answer(server, method, route, query=None, body=None, *, actor=None):
                                      mcs_patients=lambda: mcs_patients(server.snapshot, server.allowed),
                                      identity_candidates=lambda: identity_candidates_for(db, server.snapshot, actor),
                                      followup_items=items)
+        resident = bool(server.tailnet_host and session_member is not None)
         return homecare_api.write(db, route, body, registry=registry, allowed=server.allowed,
                                   mcs_patients=lambda: mcs_patients(server.snapshot, server.allowed),
-                                  route_settings=server.route_settings, followup_items=items)
+                                  route_settings=server.route_settings, followup_items=items,
+                                  actor_context={"staff_id": session_member, "resident": resident,
+                                                 "auth_method": "session" if resident else "none"})
     finally:
         db.close()
 
@@ -278,8 +281,11 @@ def handle(handler, method, route, query=None, body=None):
     pre_recorded = subject is not None
     try:
         # Who reads is the authenticated staff member, never what the page says (POST bodies are set by the caller).
-        reader = handler.user["staff_id"] if method == "GET" and handler.server.tailnet_host and handler.user else None
-        result = answer(handler.server, method, route, query, body, actor=reader)
+        # The session member is derived for writes too: settings and security-sensitive operations need the
+        # server-side actor context, which a body can never spoof.
+        session_member = handler.user["staff_id"] if handler.server.tailnet_host and handler.user else None
+        reader = session_member if method == "GET" else None
+        result = answer(handler.server, method, route, query, body, actor=reader, session_member=session_member)
     except homecare_store.Conflict as exc:
         _failed(handler, method, route, subject, "conflict")
         handler._json(409, homecare_api.error_body(exc))

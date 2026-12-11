@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import time
@@ -179,7 +180,7 @@ def add_tx(db, values, content, *, actor):
     digest = hashlib.sha256(cleaned).hexdigest()
     root = root_for(db)
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if not enough_free(root, len(cleaned)):
+    if not enough_free(root, len(cleaned), floor_mb=_setting_int(db, "core.security.upload_free_floor_mb", 500)):
         raise ValueError("disk_full")
     path = root / digest
     if not path.exists():
@@ -276,22 +277,41 @@ def check(db, root):
     return {"missing_content": missing, "size_mismatch": wrong, "orphan_content": orphans}
 
 
-def enough_free(root, needed):
+def enough_free(root, needed, *, floor_mb=None):
     """Whether ``root``'s device holds ``needed`` bytes plus the floor; uploads stop before saving when not."""
     import shutil
-    floor = 500 * 1024 * 1024  # provisional floor until the owner decides (#649/#704 preparation task)
+    floor = (floor_mb if floor_mb is not None else 500) * 1024 * 1024
     try:
         return shutil.disk_usage(root).free >= needed + floor
     except OSError:
         return False
 
 
-def prune_withdrawn(db, root, *, days=30, now=None):
+def _setting_int(db, key, default):
+    try:
+        row = db.execute("SELECT value_json FROM homecare_settings WHERE key=?", (key,)).fetchone()
+    except Exception:
+        return default
+    if row is None:
+        return default
+    try:
+        raw = row["value_json"]
+    except (TypeError, KeyError, IndexError):
+        raw = row[0]
+    try:
+        return int(json.loads(raw))
+    except (ValueError, TypeError):
+        return default
+
+
+def prune_withdrawn(db, root, *, days=None, now=None):
     """Delete the content of rows withdrawn longer than ``days`` ago, unless a live row names the same content.
 
     The ledger rows stay; only the bytes go.  Links are never followed: a planted symlink in the store
-    removes itself, not its target.  Provisional default of 30 days until the office setting (#455) exists.
+    removes itself, not its target.  ``days`` defaults to the output-retention setting (30 unset).
     """
+    if days is None:
+        days = max(1, _setting_int(db, "core.security.output_retention_days", 30))
     now = time.time() if now is None else now
     cutoff = now - days * 86400
     rows = db.execute(
