@@ -163,3 +163,17 @@ def test_the_tables_arrive_on_a_ledger_at_0016_and_the_inner_writes_need_a_trans
         assert conditions.allergies_for_patient(connection, 1) == {"items": [], "none": {}}
     finally:
         connection.close()
+
+
+def test_an_edit_that_sets_ended_on_also_drops_the_primary_mark(db):
+    actor = _actor(db)
+    patient = _patient(db, actor)
+    row = conditions.create_condition(db, patient, {"name": "合成症候群", "source": "other"}, actor=actor)
+    conditions.set_primary(db, patient, row["condition_id"], actor=actor)
+    version = conditions.primary(db, patient)["version"]
+    kept = conditions.update_condition(db, row["condition_id"], {"note": "合成メモ"}, expected_version=version, actor=actor)
+    assert kept["primary_flag"] == 1
+    ended = conditions.update_condition(db, row["condition_id"], {"ended_on": "2026-03-31"},
+                                        expected_version=kept["version"], actor=actor)
+    assert ended["ended_on"] == "2026-03-31" and ended["primary_flag"] == 0
+    assert conditions.primary(db, patient) is None
