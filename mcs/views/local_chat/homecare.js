@@ -1854,6 +1854,57 @@ async function submitRoundAction(item, action, button, status) {
   }
 }
 
+async function submitExternalDoneAction(item, button, status) {
+  const channelNames = {"電話": "phone", "FAX": "fax", "対面": "in_person", "その他": "other"};
+  const channelInput = globalThis.prompt("MCSの外での対応手段を入力してください（電話・FAX・対面・その他）");
+  if (channelInput === null) return false;
+  const channel = channelNames[channelInput.trim()];
+  if (!channel) {globalThis.alert("手段は 電話・FAX・対面・その他 から選んでください。"); return false;}
+  const reason = globalThis.prompt("対応内容と理由（必須・記録に残ります）");
+  if (reason === null) return false;
+  if (!reason.trim()) {globalThis.alert("理由は必須です。"); return false;}
+  button.disabled = true;
+  if (status) status.textContent = "";
+  try {
+    const preview = await opsPost("api/ops/external.preview", {item: item.item_id, channel, reason: reason.trim(), ...item.external_target});
+    const target = preview.payload.target_kind === "signal" ? "シグナル" : preview.payload.target_kind === "task" ? "期限のある作業" : "Loop候補";
+    if (!globalThis.confirm(`${target}をMCSの外で対応済みとして記録します。\n手段: ${channelInput.trim()}\n理由: ${reason.trim()}\n\nこの内容で送信しますか？`)) {
+      button.disabled = false;
+      return false;
+    }
+    const answer = await opsPost("api/ops/external.confirm", {payload: preview.payload, payload_hash: preview.payload_hash});
+    button.textContent = `${button.textContent} — 送信待ち`;
+    if (status) status.textContent = "送信待ちです。まだ確認済みではありません。記録を確認しています。";
+    return await new Promise(resolve => pollUntil(async attempt => {
+      let receipt = {};
+      try {receipt = (await api("ops/receipt", {command_id: answer.receipt.command_id, payload_hash: answer.receipt.payload_hash})).receipt || {};} catch {}
+      if (receipt.outcome === "applied") {
+        button.textContent = button.textContent.replace(" — 送信待ち", "済み");
+        if (status) status.textContent = "記録されました。";
+        resolve({applied: true, commandId: answer.receipt.command_id});
+        return true;
+      }
+      if (receipt.outcome === "rejected") {
+        button.disabled = false;
+        if (status) status.textContent = `拒否されました（${receipt.error || "理由不明"}）。操作は記録されていません。`;
+        resolve(false);
+        return true;
+      }
+      if (attempt < 75) return false;
+      button.disabled = false;
+      if (status) status.textContent = "結果不明です。操作が記録されたか確認してから再度実行してください。";
+      resolve(false);
+      return true;
+    }));
+  } catch (error) {
+    button.disabled = false;
+    const message = error.unknown ? "通信結果が不明です。記録されたか確認してください。" : `送信できませんでした（${error.message}）。`;
+    if (status) status.textContent = message;
+    else fail(error);
+    return false;
+  }
+}
+
 async function submitRoundBatch(projectId, batchItems, status) {
   status.textContent = "";
   try {
@@ -2016,12 +2067,16 @@ async function showRoundScreen(items, labels, actionLabels) {
       frame.actions.append(batch);
     }
     for (const [action, label] of Object.entries(actionLabels)) {
+      if (action === "external_done" && (!hc.resident || !hc.user || !item.external_target)) continue;
       const button = el("button", label, "button round-action");
       button.onclick = async () => {
-        const result = await submitRoundAction(item, action, button, frame.status);
+        const result = action === "external_done"
+          ? await submitExternalDoneAction(item, button, frame.status)
+          : await submitRoundAction(item, action, button, frame.status);
         if (result?.applied) {
           const position = queue.indexOf(item);
-          undoStack.push({item, commandId: result.commandId, position});
+          // 外部対応の記録（handled_outside）には取消しの経路がないので、やり直しの積み残しは巡回確認だけ
+          if (action !== "external_done") undoStack.push({item, commandId: result.commandId, position});
           queue.splice(position, 1);
           frame.syncCount(queue.length);
           if (!queue.length) frame.close();
@@ -2200,29 +2255,8 @@ async function showToday() {
             if (action === "external_done") {
               const nodes = document.querySelectorAll(`[data-followup-action="${button.dataset.followupAction}"]`);
               for (const node of nodes) node.disabled = true;
-              const channelNames = {"電話": "phone", "FAX": "fax", "対面": "in_person", "その他": "other"};
-              const channelInput = globalThis.prompt("MCSの外での対応手段を入力してください（電話・FAX・対面・その他）");
-              if (channelInput === null) {for (const node of nodes) node.disabled = false; return;}
-              const channel = channelNames[channelInput.trim()];
-              if (!channel) {globalThis.alert("手段は 電話・FAX・対面・その他 から選んでください。"); for (const node of nodes) node.disabled = false; return;}
-              const reason = globalThis.prompt("対応内容と理由（必須・記録に残ります）");
-              if (reason === null) {for (const node of nodes) node.disabled = false; return;}
-              if (!reason.trim()) {globalThis.alert("理由は必須です。"); for (const node of nodes) node.disabled = false; return;}
-              try {
-                const preview = await opsPost("api/ops/external.preview", {item: item.item_id, channel, reason: reason.trim(), ...item.external_target});
-                const target = preview.payload.target_kind === "signal" ? "シグナル" : preview.payload.target_kind === "task" ? "期限のある作業" : "Loop候補";
-                if (!globalThis.confirm(`${target}をMCSの外で対応済みとして記録します。\n手段: ${channelInput.trim()}\n理由: ${reason.trim()}\n\nこの内容で送信しますか？`)) {
-                  for (const node of nodes) node.disabled = false;
-                  return;
-                }
-                const answer = await opsPost("api/ops/external.confirm", {payload: preview.payload, payload_hash: preview.payload_hash});
-                const receipt = answer.receipt || {};
-                button.textContent = "記録を受理";
-                if (receipt.command_id) pollOpsReceipt(receipt.command_id, receipt.payload_hash, button, receipt.outcome === "queued");
-              } catch (error) {
-                for (const node of nodes) node.disabled = false;
-                fail(error);
-              }
+              const result = await submitExternalDoneAction(item, button, status);
+              if (!result?.applied) for (const node of nodes) node.disabled = false;
               return;
             }
             await submitRoundAction(item, action, button, status);
