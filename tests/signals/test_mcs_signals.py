@@ -231,6 +231,15 @@ def test_comm_concentration_compares_the_patient_baseline(led):
     assert "いつもは9件前後" in sig["note"]
 
 
+def test_comm_concentration_note_omits_usual_count_without_a_baseline(led):
+    for i in range(signal_policy.CONC_MIN_POSTS):
+        _msg(led.db, 100 + i, ts=NOW - 3600)
+    assert _ev(led)["open"] == 1
+    note = mcs_signals.current_open(led.db)["items"][0]["note"]
+    assert "いつもは" not in note and "0件前後" not in note
+    assert "比較できる過去の記録がまだ少ない" in note
+
+
 def test_comm_concentration_opens_when_two_professions_newly_enter_below_the_volume_floor(led):
     mid = 5000
     for days in (60, 50, 40, 30, 20, 10):
