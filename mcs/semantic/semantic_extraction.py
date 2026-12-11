@@ -29,6 +29,7 @@ from semantic_policy import KIND_MANIFEST
 import clinical_chunking
 from semantic_chunk_cache import _chunk_provider_binding, _read_cached_chunks
 from semantic_v1_hints import _v1_category_signals, _v1_hint_items
+import semantic_scaffold as scaffold_module
 
 
 KIND_CHUNK = "semantic_extraction_chunk"
@@ -114,9 +115,12 @@ def chunk_implementation_identity(prompt_template: str, *, chunk_size: int = 300
                                   'size': chunk_size})[:16]
 
 
-def _chunk_prompt(template, spec, manifest, source, chunk_size):
+def _chunk_prompt(template, spec, manifest, source, chunk_size, scaffold=None):
     """Expose bounded source neighbours as reference only; evidence stays in the core piece."""
     prompt = template % spec["text"]
+    if scaffold:
+        prompt = prompt.rsplit("JSON:", 1)[0] + (
+            "\n" + scaffold_module.scaffold_section(scaffold) + "JSON:")
     references = set(spec.get("context_atom_ids") or []) | set(spec.get("dependency_atom_ids") or [])
     fragments = [source[atom["start"]:atom["end"]] for atom in manifest["atoms"]
                  if atom["atom_id"] in references]
@@ -523,6 +527,19 @@ def extract_facts_resumable(llm_fn, member: dict,
     failed_dropped = 0
     failure_reason = None
     providers = {}
+    scaffold = None
+    member_scaffold = member.get("extract_scaffold_hash") if isinstance(member, dict) else None
+    if ledger is not None and member_scaffold is not None:
+        lines, current_hash = scaffold_module.message_scaffold(ledger.db, message_id)
+        if current_hash != member_scaffold:
+            # The extraction the bundle's fingerprint binds has since been
+            # redone — this job's input is stale; defer rather than write
+            # facts whose scaffold does not match the fingerprint.
+            return {"facts": [], "complete": False,
+                    "producer_evidence": {"providers": [], "complete": False},
+                    **assembly.chunk_progress(specs, [], [], [s["index"] for s in specs],
+                                              "scaffold_changed", 0, source_fp)}
+        scaffold = lines
     for spec in specs:
         index = spec["index"]
         cached_chunk = cached.get(index)
@@ -539,7 +556,8 @@ def extract_facts_resumable(llm_fn, member: dict,
             break
         with semantic_transport.trace_inference() as observed:
             parsed, reason = _chunk_llm(
-                llm_fn, _chunk_prompt(semantic_llm._FACT_PROMPT, spec, manifest, source, chunk_size), deadline)
+                llm_fn, _chunk_prompt(semantic_llm._FACT_PROMPT, spec, manifest, source, chunk_size,
+                                      scaffold=scaffold), deadline)
         if reason is not None:
             failed.append(index)
             failure_reason = reason

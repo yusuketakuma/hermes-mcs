@@ -315,11 +315,18 @@ def thread_bundle(db, project_id: int, root_id: int,
         # A reply committed after the member snapshot belongs to the next bundle.
         if message_id in attachments:
             attachments[message_id].append(attachment)
+    import semantic_scaffold
+    scaffold_hashes = {m["message_id"]: semantic_scaffold.message_scaffold(
+        db, m["message_id"])[1] for m in members}
     for m in members:
         m["attachments"] = attachments[m["message_id"]]
         m["role"] = ("target" if target_ids
                      and m["message_id"] in target_ids else
                      "root" if m["parent_id"] is None else "context")
+        # Input identity of the extraction-layer candidates the fact stage
+        # is offered for this message: the fingerprint must change when they
+        # do, while the input generation (fixed keys only) must not.
+        m["extract_scaffold_hash"] = scaffold_hashes[m["message_id"]]
     missing_replies = max(0, (root[0]["reply_count"] or 0) - (len(rows) - 1))
     quality = "full" if not missing_replies and all(
         m["body_state"] in ("full", "deleted") for m in members) \
