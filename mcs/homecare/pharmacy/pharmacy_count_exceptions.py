@@ -1,7 +1,7 @@
 """「回数の例外: あり」の期間つきの印: 週2回かつ月8回までの例外のある患者を人が記録する。"""
 import time
 
-from homecare_store import Conflict, audit, transaction
+from homecare_store import Conflict, audit
 
 FIELDS = ("started_on", "ended_on", "note")
 
