@@ -13,7 +13,7 @@ class Element {
   after(node) {const siblings = this.parentNode.children; node.parentNode = this.parentNode; siblings.splice(siblings.indexOf(this) + 1, 0, node);}
   closest(selector) {for (let node = this; node; node = node.parentNode) if (node.matches?.(selector)) return node; return null;}
   set id(value) {nodes.set(value, this);}
-  setAttribute() {}
+  setAttribute(name, value) {this[name] = value;}
   scrollIntoView() {}
   focus() {document.activeElement = this;}
   contains(node) {for (; node; node = node.parentNode) if (node === this) return true; return false;}
@@ -807,9 +807,13 @@ async function checkScreenRegistryAndHash() {
   assert.equal(params().get("date"), "2026-12-01");
   assert.equal(document.body.dataset.view, "");
   const expectedModes = ["今日", "患者", "施設", "訪問", "事業所"];
-  assert.deepEqual(byId("hc-modes").children.filter(node => node.tagName === "button").map(node => node.textContent), expectedModes);
+  const navButtons = byId("hc-modes").children.filter(node => node.tagName === "button");
+  assert.deepEqual(navButtons.filter(node => !node.className).map(node => node.textContent), expectedModes);
+  // Module screens are their own buttons on wide pages (nav-extra) and the same screens sit under その他 on phones.
   const overflow = byId("hc-modes").children.find(node => node.tagName === "details");
-  assert.ok(!run('hcScreens.items["pharmacy.episode"]') || overflow, "module screens stay under その他");
+  const extraKeys = navButtons.filter(node => node.className === "nav-extra").map(node => node.screenKey);
+  assert.ok(!run('hcScreens.items["pharmacy.episode"]') || (overflow && extraKeys.includes("pharmacy.episode")), "module screens stay reachable");
+  if (overflow) assert.deepEqual(overflow.querySelectorAll("button").map(node => node.screenKey), extraKeys);
   assert.equal(byId("hc-patient-view").hidden, true);
 
   sandbox.location.hash = "#screen=missing";
@@ -1144,6 +1148,7 @@ async function checkFacilityRounds() {
   run('hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"; hc.staff = [{staff_id:1,name:"合成 薬剤師",active:true}]; hc.meta = {qualifications:{},roles:{},visit_kinds:{"pharmacy.home_visit":"訪問"}}');
   const sent = [];
   sandbox.api = realApi;
+  run("hc.navLoaded = false");  // the badge read after a write is checked in checkNavBadges
   const answer = data => async (url, options) => {sent.push({url, body: options?.body ? JSON.parse(options.body) : null}); return typeof data === "function" ? data(url) : data;};
   // The round card shows a child's absence and sends the version it shows; a refusal names the resident.
   sandbox.round = {round_id: 7, version: 3, status: "planned", facility_id: 2, unit_id: 5, round_date: "2026-11-24", staff_id: null, start_time: "10:00",

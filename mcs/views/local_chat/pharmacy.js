@@ -484,13 +484,13 @@ hc.modules.pharmacy = {
               // Re-entry to the right patient: both names are confirmed side by side before the draft opens.
               const row = el("div", null, "hc-inline"), picker = el("select");
               picker.append(el("option", "正しい患者を選ぶ", null, {value: ""}));
-              for (const entry of hc.patients || []) if (entry.patient_id !== patientId)
+              for (const entry of ledgerPatients()) if (entry.patient_id !== patientId)
                 picker.append(el("option", entry.name, null, {value: entry.patient_id}));
               const open = el("button", "この患者へ下書きを作る", "text-button"); open.type = "button";
               open.onclick = () => {
-                const target = (hc.patients || []).find(entry => entry.patient_id === Number(picker.value));
+                const target = ledgerPatients().find(entry => entry.patient_id === Number(picker.value));
                 if (!target) return;
-                const source = (hc.patients || []).find(entry => entry.patient_id === patientId);
+                const source = ledgerPatients().find(entry => entry.patient_id === patientId);
                 if (!confirm(`元の患者: ${source?.name || patientId}（ID ${patientId}）\n写す先の患者: ${target.name}（ID ${target.patient_id}）\nこの2人で合っていますか？`)) return;
                 box.append(rxForm(target.patient_id, {...rx, issued_on: ""}, reload, rx.prescription_id));
                 open.disabled = true;

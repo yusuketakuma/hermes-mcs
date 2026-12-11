@@ -518,9 +518,7 @@ function confirmationChips(row) {
   }
   const labels = {confirmed: "確認の記録", assigned: "担当", deferred: "まとめ", outside: "MCSの外で対応"};
   return [...latest.entries()].map(([kind, record]) => {
-    const item = chip(`${labels[kind]}: ${confirmationActor(record.actor_ref)}（${postTime(record.at)}）`, kind === "assigned" ? "info" : "muted");
-    item.title = "記録の種類: " + (record.source || "不明");
-    return item;
+    return chip(`${labels[kind]}: ${confirmationActor(record.actor_ref)}（${postTime(record.at)}）`, kind === "assigned" ? "info" : "muted");
   });
 }
 function urgencyChips(urgency) {

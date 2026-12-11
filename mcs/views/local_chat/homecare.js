@@ -1,9 +1,9 @@
 "use strict";
 // Home-care core screens (staff, patient register, visit day board, MCS links). Shares $, el, api, fail, state and the UI kit with app.js.
 // Occupation modules add their own sections; the core only reads their declared qualifications, roles and visit kinds from api/hc/meta.
-const hc = {enabled: false, notice: null, page: null, printSheet: null, routes: false, csrf: "", actor: null, resident: false, user: null, meta: {qualifications: {}, roles: {}, visit_kinds: {}}, staff: [], identityCandidates: [], patients: [], patient: null, day: null, mode: "patients", patientView: "unified", patientSection: null, request: 0, view: 0, linkRequest: 0, scope: "all", scopeResolved: null,
+const hc = {enabled: false, notice: null, page: null, printSheet: null, routes: false, csrf: "", actor: null, resident: false, user: null, meta: {qualifications: {}, roles: {}, visit_kinds: {}}, staff: [], identityCandidates: [], patients: [], people: [], patient: null, day: null, mode: "patients", patientView: "unified", patientSection: null, request: 0, view: 0, linkRequest: 0, scope: "all", scopeResolved: null,
   // Occupation modules register their own register section and visit-sheet card here (see pharmacy.js).
-  modules: {}, navCounts: {today: null, visits: null}};
+  modules: {}, navCounts: {today: null, visits: null}, navRequest: 0, navLoaded: false};
 const VISIT_STATUS = {planned: "予定", done: "実施", cancelled: "中止"};
 const CONTACTS = {patient: "本人", keyperson: "キーパーソン", facility: "施設", other: "その他"};
 const KEYPERSON_ROLES = {urgent: "急ぎの連絡先", medication: "薬の受け取り・管理", payment: "支払い", cohabiting: "同居", contract: "契約や同意の相手"};
@@ -77,6 +77,7 @@ async function hcPost(op, body, {quiet = false} = {}) {
   if (!ok) {const error = new Error(HC_ERRORS[data.error] || "保存できませんでした。"); error.fields = data.fields || []; error.code = data.error; throw error;}
   // A saved write replaces the note of the one before it; ``quiet`` callers show the warnings beside their own result.
   if (!quiet) showNotice(warningText(data.record, data.warnings || []));
+  navBadgesStale();
   return data;
 }
 // A saved write that overlaps a staff member's other plans is kept, and says so at the top of the screen: the form that
@@ -709,6 +710,10 @@ async function loadUnifiedPatients() {
   $("patient-count").textContent = String(hc.people.length);
   $("more-patients").hidden = true;
 }
+// The ledger patients the sidebar has listed: the register list, or the unified list's ledger-backed rows.
+const ledgerPatients = () => hc.patients.length ? hc.patients : hc.people.filter(person => person.patient_id != null);
+// Screens whose patient is a ledger patient: the register and unified views, and the patient-bound module screens.
+const ledgerPatientScreen = () => hc.mode.includes(".") || (hc.mode === "patients" && hc.patientView !== "mcs");
 function selectUnifiedPatient(person) {
   if (person.patient_id != null) return showHcPatient(person.patient_id);
   if (person.project_id != null) return openMcs(person.project_id);
@@ -753,10 +758,10 @@ function openNewHcPatient() {
 // A patient opens on the visit sheet (訪問時の情報); 台帳を編集 is the second tab. A new patient opens on the form.
 function showHcPatient(patientId, tab = "sheet") {
   const current = hcScreen(); hc.patient = patientId; hc.patientSection = null; closeDetail(); markPatient(patientId);
-  if ((hc.mode === "patients" && hc.patientView === "register") || hc.mode.includes(".")) writeScreenHash();
+  if (ledgerPatientScreen()) writeScreenHash();
   if (patientId == null) return newPatient(current);
   // Until this patient's record arrives the page shows only its name from the list, never the previous patient's record.
-  const name = hc.patients.find(row => row.patient_id === patientId)?.name || "患者";
+  const name = ledgerPatients().find(row => row.patient_id === patientId)?.name || "患者";
   shell.heading(name, "患者台帳"); hcMain(el("p", "読込中…", "empty"));
   return drawPatient(patientId, tab, current).catch(() => {
     if (!current()) return;
@@ -1497,6 +1502,16 @@ async function patientVisits(box, patientId, reload, current) {
   if (!current()) return;
   if (!data) {box.replaceChildren(el("p", "訪問の記録を読み込めませんでした。", "state-note")); return;}
   const {table, body} = rowTable(["訪問日", "種類", "状態", "職員", "記録・申し送り"]);
+// One beforeunload guard for every memo editor: the page asks before leaving while any editor still on screen holds unsaved text.
+const dirtyMemos = new Set();
+const memoLeaveGuard = event => {
+  for (const area of dirtyMemos) if (!area.isConnected) dirtyMemos.delete(area);
+  if (dirtyMemos.size) {event.preventDefault(); event.returnValue = "";}
+};
+function setMemoDirty(area, yes) {
+  if (yes) dirtyMemos.add(area); else dirtyMemos.delete(area);
+  if (dirtyMemos.size) window.addEventListener("beforeunload", memoLeaveGuard); else window.removeEventListener("beforeunload", memoLeaveGuard);
+}
 function memoEditor(visit, reload) {
   // One small write per save, no other read blocks it; a failed save keeps the text and the "未保存" state.
   if (visit.status === "cancelled") return el("span");
@@ -1507,12 +1522,7 @@ function memoEditor(visit, reload) {
   area.placeholder = "訪問で気づいたことを書き留める欄です。";
   area.value = visit.memo?.latest?.body || "";
   let savedText = area.value, dirty = false;
-  const guard = event => { if (dirty) { event.preventDefault(); event.returnValue = ""; } };
-  const markDirty = yes => {
-    dirty = yes;
-    if (yes && !memoEditor.guarded) { window.addEventListener("beforeunload", guard); memoEditor.guarded = true; }
-    if (!yes && memoEditor.guarded) { window.removeEventListener("beforeunload", guard); memoEditor.guarded = false; }
-  };
+  const markDirty = yes => {dirty = yes; setMemoDirty(area, yes);};
   const stateLine = () => { state.textContent = dirty ? "未保存" : (savedText ? "保存済み" : ""); };
   stateLine();
   area.addEventListener("input", () => { markDirty(area.value !== savedText); stateLine(); });
@@ -1531,7 +1541,9 @@ function memoEditor(visit, reload) {
     }
     save.disabled = false;
   };
-  box.append(el("h4", "訪問のメモ"), area, el("div", null, "hc-inline", [save, state]));
+  const actions = el("div", null, "hc-inline");
+  actions.append(save, state);
+  box.append(el("h4", "訪問のメモ"), area, actions);
   const versions = visit.memo?.versions || [];
   if (versions.length) {
     const details = el("details", null, "hc-expand");
@@ -2013,109 +2025,31 @@ function showMissingScreen(place) {
 }
 hcScreens.register("today", {label: "今日", order: 10, show: options => showToday(options), available: () => true, listKind: "none"});
 
-function projectPlace(context) {
-  if (!context) return "";
-  const residents = context.residents || [];
-  const keys = ["facility_name", "unit_name", "room_label"];
-  const parts = [];
-  for (const key of keys) {
-    const values = new Set(residents.map(row => row[key] || ""));
-    if (values.size !== 1) break;
-    const value = values.values().next().value;
-    if (value) parts.push(value);
-  }
-  const place = parts.join(" / ");
-  if (!place) return context.kind === "facility_group" ? "施設の場所は未登録" : "個人宅";
-  return residents.length > 1 ? `${place}（${residents.length}人）` : place;
-}
-
-async function loadProjectPlaces(items) {
-  if (!hc.enabled) return {};
-  const ids = [...new Set(items.map(item => item.project_id).filter(Boolean))].slice(0, 200);
-  if (!ids.length) return {};
-  try {return (await api("hc/mcs-context", {projects: ids.join(",")})).projects || {};}
-  catch {return {};}
-}
-
-function detailActionCopies(actions) {
-  return actions.map(button => {
-    const copy = el("button", button.textContent, button.className);
-    copy.type = "button"; copy.disabled = button.disabled;
-    if (button.dataset.followupAction) copy.dataset.followupAction = button.dataset.followupAction;
-    copy.onclick = button.onclick;
-    return copy;
-  });
-}
-
-function openFollowupItemDetail(item, {title, openSource, actions = []} = {}) {
-  const fallback = () => itemDetail(item, {
-    title,
-    rows: [["種類", title], ["最初に検出", postTime(item.first_seen_at)]],
-    evidence: item.body_text ? [{text: item.body_text, source: "根拠の投稿"}] : [],
-    note: item.message_id ? "根拠の本文は未取得です。元の投稿を開いて確認してください。" : "根拠の投稿は特定されていません。",
-    actions: [openSource, ...detailActionCopies(actions)]
-  });
-  openItemPanel(fallback());
-  if (!item.item_id) return;
-  const request = state.detailRequest;
-  api("item", {id: item.item_id}).then(data => {
-    if (request !== state.detailRequest || !data.item) return;
-    const detail = data.item, facts = detail.facts || {}, missing = detail.missing || [];
-    const rows = [
-      ["種類", detail.title || title], ["状態", detail.state === "closed" ? "閉じています" : "開いています"],
-      ["最初に検出", postTime(detail.first_seen_at)], ["依頼", facts.request_title], ["担当", facts.assignee],
-      ["期限", facts.due_date], ["見つかっていないこと", missing.join("、")]
-    ].filter(pair => pair[1] != null && pair[1] !== "");
-    const evidence = (detail.evidence || []).map(line => ({
-      text: line.text, source: [line.source, line.sender_name, line.posted_at != null ? postTime(line.posted_at) : ""].filter(Boolean).join(" — ")
-    }));
-    const node = itemDetail({...item, ...detail}, {
-      title: detail.title || title, rows, evidence,
-      note: missing.length ? missing.join("。") : "根拠の投稿は特定されていません。",
-      actions: [openSource, ...detailActionCopies(actions)]
-    });
-    $("detail-content").replaceChildren(node);
-  }).catch(() => {
-    if (request === state.detailRequest) $("detail-content").replaceChildren(fallback());
-  });
-}
-
-
-
 const roundStates = {confirmed: "confirmed", assigned: "assigned", deferred: "deferred_to_summary", external_done: "external_done"};
+
+const RECEIPT_WAITING = "送信待ちです。まだ確認済みではありません。記録を確認しています。";
+const receiptRejected = result => `拒否されました（${result.error || "理由不明"}）。操作は記録されていません。`;
+const SEND_FAILED_UNKNOWN = "通信結果が不明です。記録されたか確認してください。";
 
 async function submitRoundAction(item, action, button, status) {
   button.disabled = true;
   status.textContent = "";
   try {
-    const sent = await opsPost("api/ops/round.preview", {project_id: item.project_id, message_id: item.message_id, state: roundStates[action]});
-    const answer = await opsPost("api/ops/round.confirm", {payload: sent.payload, payload_hash: sent.payload_hash});
+    const run = await runOpsCommand("round", {project_id: item.project_id, message_id: item.message_id, state: roundStates[action]});
     button.textContent = `${button.textContent} — 送信待ち`;
-    status.textContent = "送信待ちです。まだ確認済みではありません。記録を確認しています。";
-    return await new Promise(resolve => pollUntil(async attempt => {
-      let receipt = {};
-      try {receipt = (await api("ops/receipt", {command_id: answer.receipt.command_id, payload_hash: answer.receipt.payload_hash})).receipt || {};} catch {}
-      if (receipt.outcome === "applied") {
-        button.textContent = button.textContent.replace(" — 送信待ち", "済み");
-        status.textContent = "記録されました。";
-        resolve({applied: true, commandId: answer.receipt.command_id});
-        return true;
-      }
-      if (receipt.outcome === "rejected") {
-        button.disabled = false;
-        status.textContent = `拒否されました（${receipt.error || "理由不明"}）。操作は記録されていません。`;
-        resolve(false);
-        return true;
-      }
-      if (attempt < 75) return false;
-      button.disabled = false;
-      status.textContent = "結果不明です。操作が記録されたか確認してから再度実行してください。";
-      resolve(false);
-      return true;
-    }));
+    status.textContent = RECEIPT_WAITING;
+    const result = await run.receipt;
+    if (result.outcome === "applied") {
+      button.textContent = button.textContent.replace(" — 送信待ち", "済み");
+      status.textContent = "記録されました。";
+      return {applied: true, commandId: run.answer.receipt.command_id};
+    }
+    button.disabled = false;
+    status.textContent = result.outcome === "rejected" ? receiptRejected(result) : "結果不明です。操作が記録されたか確認してから再度実行してください。";
+    return false;
   } catch (error) {
     button.disabled = false;
-    status.textContent = error.unknown ? "通信結果が不明です。記録されたか確認してください。" : `送信できませんでした（${error.message}）。`;
+    status.textContent = error.unknown ? SEND_FAILED_UNKNOWN : `送信できませんでした（${error.message}）。`;
     return false;
   }
 }
@@ -2131,40 +2065,27 @@ async function submitExternalDoneAction(item, button, status) {
   if (!reason.trim()) {globalThis.alert("理由は必須です。"); return false;}
   button.disabled = true;
   if (status) status.textContent = "";
-  try {
-    const preview = await opsPost("api/ops/external.preview", {item: item.item_id, channel, reason: reason.trim(), ...item.external_target});
+  const approve = preview => {
     const target = preview.payload.target_kind === "signal" ? "シグナル" : preview.payload.target_kind === "task" ? "期限のある作業" : "Loop候補";
-    if (!globalThis.confirm(`${target}をMCSの外で対応済みとして記録します。\n手段: ${channelInput.trim()}\n理由: ${reason.trim()}\n\nこの内容で送信しますか？`)) {
-      button.disabled = false;
-      return false;
-    }
-    const answer = await opsPost("api/ops/external.confirm", {payload: preview.payload, payload_hash: preview.payload_hash});
+    return globalThis.confirm(`${target}をMCSの外で対応済みとして記録します。\n手段: ${channelInput.trim()}\n理由: ${reason.trim()}\n\nこの内容で送信しますか？`);
+  };
+  try {
+    const run = await runOpsCommand("external", {item: item.item_id, channel, reason: reason.trim(), ...item.external_target}, approve);
+    if (!run) {button.disabled = false; return false;}
     button.textContent = `${button.textContent} — 送信待ち`;
-    if (status) status.textContent = "送信待ちです。まだ確認済みではありません。記録を確認しています。";
-    return await new Promise(resolve => pollUntil(async attempt => {
-      let receipt = {};
-      try {receipt = (await api("ops/receipt", {command_id: answer.receipt.command_id, payload_hash: answer.receipt.payload_hash})).receipt || {};} catch {}
-      if (receipt.outcome === "applied") {
-        button.textContent = button.textContent.replace(" — 送信待ち", "済み");
-        if (status) status.textContent = "記録されました。";
-        resolve({applied: true, commandId: answer.receipt.command_id});
-        return true;
-      }
-      if (receipt.outcome === "rejected") {
-        button.disabled = false;
-        if (status) status.textContent = `拒否されました（${receipt.error || "理由不明"}）。操作は記録されていません。`;
-        resolve(false);
-        return true;
-      }
-      if (attempt < 75) return false;
-      button.disabled = false;
-      if (status) status.textContent = "結果不明です。操作が記録されたか確認してから再度実行してください。";
-      resolve(false);
-      return true;
-    }));
+    if (status) status.textContent = RECEIPT_WAITING;
+    const result = await run.receipt;
+    if (result.outcome === "applied") {
+      button.textContent = button.textContent.replace(" — 送信待ち", "済み");
+      if (status) status.textContent = "記録されました。";
+      return {applied: true, commandId: run.answer.receipt.command_id};
+    }
+    button.disabled = false;
+    if (status) status.textContent = result.outcome === "rejected" ? receiptRejected(result) : "結果不明です。操作が記録されたか確認してから再度実行してください。";
+    return false;
   } catch (error) {
     button.disabled = false;
-    const message = error.unknown ? "通信結果が不明です。記録されたか確認してください。" : `送信できませんでした（${error.message}）。`;
+    const message = error.unknown ? SEND_FAILED_UNKNOWN : `送信できませんでした（${error.message}）。`;
     if (status) status.textContent = message;
     else fail(error);
     return false;
@@ -2174,77 +2095,51 @@ async function submitExternalDoneAction(item, button, status) {
 async function submitRoundBatch(projectId, batchItems, status) {
   status.textContent = "";
   try {
-    const sent = await opsPost("api/ops/round.preview", {project_id: projectId, item_ids: batchItems.map(item => item.item_id)});
-    const answer = await opsPost("api/ops/round.confirm", {payload: sent.payload, payload_hash: sent.payload_hash});
+    const run = await runOpsCommand("round", {project_id: projectId, item_ids: batchItems.map(item => item.item_id)});
     status.textContent = "まとめて確認は送信待ちです。まだ確認済みではありません。記録を確認しています。";
-    return await new Promise(resolve => pollUntil(async attempt => {
-      let receipt = {};
-      try {receipt = (await api("ops/receipt", {command_id: answer.receipt.command_id, payload_hash: answer.receipt.payload_hash})).receipt || {};} catch {}
-      if (receipt.outcome === "applied") {
-        status.textContent = `${batchItems.length}件をまとめて確認しました。`;
-        resolve({applied: true, entries: sent.payload.entries});
-        return true;
-      }
-      if (receipt.outcome === "rejected") {
-        status.textContent = `拒否されました（${receipt.error || "理由不明"}）。操作は記録されていません。`;
-        resolve(false);
-        return true;
-      }
-      if (attempt < 75) return false;
-      status.textContent = "結果不明です。記録を確認してください。";
-      resolve(false);
-      return true;
-    }));
+    const result = await run.receipt;
+    if (result.outcome === "applied") {
+      status.textContent = `${batchItems.length}件をまとめて確認しました。`;
+      return {applied: true, entries: run.preview.payload.entries};
+    }
+    status.textContent = result.outcome === "rejected" ? receiptRejected(result) : "結果不明です。記録を確認してください。";
+    return false;
   } catch (error) {
-    status.textContent = error.unknown ? "通信結果が不明です。記録されたか確認してください。" : `まとめて確認できませんでした（${error.message}）。`;
+    status.textContent = error.unknown ? SEND_FAILED_UNKNOWN : `まとめて確認できませんでした（${error.message}）。`;
     return false;
   }
 }
 
+// Throws when the withdrawal could not be sent; otherwise resolves to whether the server applied it.
 async function withdrawRoundAction(item, commandId, status) {
-  const sent = await opsPost("api/ops/round.preview", {project_id: item.project_id, message_id: item.message_id, confirmation_command_id: commandId});
-  const answer = await opsPost("api/ops/round.confirm", {payload: sent.payload, payload_hash: sent.payload_hash});
+  const run = await runOpsCommand("round", {project_id: item.project_id, message_id: item.message_id, confirmation_command_id: commandId});
   status.textContent = "やり直しを受理しました。記録を確認しています。";
-  return await new Promise(resolve => pollUntil(async attempt => {
-    let receipt = {};
-    try {receipt = (await api("ops/receipt", {command_id: answer.receipt.command_id, payload_hash: answer.receipt.payload_hash})).receipt || {};} catch {}
-    if (receipt.outcome === "applied") {status.textContent = "やり直しました。"; resolve(true); return true;}
-    if (receipt.outcome === "rejected") {status.textContent = `やり直せませんでした（${receipt.error || "理由不明"}）。`; resolve(false); return true;}
-    if (attempt < 75) return false;
-    status.textContent = "結果不明です。記録を確認してください。";
-    resolve(false);
-    return true;
-  }));
+  const result = await run.receipt;
+  if (result.outcome === "applied") {status.textContent = "やり直しました。"; return true;}
+  status.textContent = result.outcome === "rejected" ? `やり直せませんでした（${result.error || "理由不明"}）。` : "結果不明です。記録を確認してください。";
+  return false;
 }
 
 async function submitClosing(button, status) {
   button.disabled = true;
   status.textContent = "";
-  try {
-    const preview = await opsPost("api/ops/closing.preview", {});
+  const approve = preview => {
     const counts = preview.closing.counts || {};
     const lines = [`確認済み ${counts.confirmed || 0}件`, `担当あり ${counts.assigned || 0}件`,
       `まとめ済み ${counts.deferred || 0}件`, `MCSの外で対応済み ${counts.external_done || 0}件`,
       `未確認 ${counts.unconfirmed || 0}件`];
     if (preview.closing.uncounted_count) lines.push(`数えられなかった部屋 ${preview.closing.uncounted_count}件`);
     lines.push("締めの記録は、臨床的な対応が完了したことを意味しません。");
-    if (!globalThis.confirm(`今日を締めますか？\n${lines.join("\n")}`)) {button.disabled = false; return;}
-    const answer = await opsPost("api/ops/closing.confirm", {payload: preview.payload, payload_hash: preview.payload_hash});
+    return globalThis.confirm(`今日を締めますか？\n${lines.join("\n")}`);
+  };
+  try {
+    const run = await runOpsCommand("closing", {}, approve);
+    if (!run) {button.disabled = false; return;}
     status.textContent = "締めを受理しました。記録を確認しています。";
-    pollUntil(async attempt => {
-      let receipt = {};
-      try {receipt = (await api("ops/receipt", {command_id: answer.receipt.command_id, payload_hash: answer.receipt.payload_hash})).receipt || {};} catch {}
-      if (receipt.outcome === "applied") {status.textContent = "今日を締めました。"; return true;}
-      if (receipt.outcome === "rejected") {
-        button.disabled = false;
-        status.textContent = `締められませんでした（${receipt.error || "理由不明"}）。`;
-        return true;
-      }
-      if (attempt < 75) return false;
-      button.disabled = false;
-      status.textContent = "結果不明です。締めの履歴で確認してください。";
-      return true;
-    });
+    const result = await run.receipt;
+    if (result.outcome === "applied") {status.textContent = "今日を締めました。"; return;}
+    button.disabled = false;
+    status.textContent = result.outcome === "rejected" ? `締められませんでした（${result.error || "理由不明"}）。` : "結果不明です。締めの履歴で確認してください。";
   } catch (error) {
     button.disabled = false;
     status.textContent = error.unknown ? "通信結果が不明です。締めの履歴で確認してください。" : `締められませんでした（${error.message}）。`;
@@ -2997,7 +2892,7 @@ function currentScreenHash() {
   if (hc.scope !== "all") params.set("scope", hc.scope);
   if (hc.mode === "patients") {
     params.set("view", hc.patientView);
-    if (hc.patientView === "register" && hc.patient != null) params.set("patient", String(hc.patient));
+    if (hc.patientView !== "mcs" && hc.patient != null) params.set("patient", String(hc.patient));
     if (hc.patientView === "register" && hc.patientSection === "links") params.set("section", "links");
     if (hc.patientView === "mcs" && state.project != null) params.set("project", String(state.project));
     if (hc.patientView === "mcs") {
@@ -3050,12 +2945,16 @@ function hashScreenRequest() {
   if (!options.screen) options.screen = params.get("project") ? "patients" : defaultScreenKey();
   return screenRequest(options.screen, options);
 }
+// A badge states what the number counts and never shows one that was not read: today = open follow-ups in the caller's scope.
 function navBadge(key) {
   const count = hc.navCounts[key];
   if (!count) return null;
-  const label = key === "today" ? `未確認 ${count}` : `停車 ${count}`;
-  return el("span", label, "nav-badge");
+  const label = key === "today" ? `対応待ち ${count}` : `停車 ${count}`;
+  const badge = el("span", ` ${label}`, "nav-badge");
+  badge.setAttribute("aria-label", label);
+  return badge;
 }
+// A button for the screen. `extra` marks a module screen: shown as its own button on wide pages, under その他 on phones.
 function navButton(definition, extra = false) {
   const button = el("button", null, extra ? "nav-extra" : null);
   button.type = "button"; button.screenKey = definition.key;
@@ -3073,7 +2972,8 @@ function renderScreenNav() {
   const primary = primaryKeys.map(key => visible.find(definition => definition.key === key)).filter(Boolean);
   const extras = visible.filter(definition => !primary.includes(definition));
   for (const definition of primary) box.append(navButton(definition));
-  // Module screens stay reachable through その他 without widening the five fixed places.
+  // Module screens keep their own buttons on wide pages; on phones they fold into その他 so the bar keeps five places.
+  for (const definition of extras) box.append(navButton(definition, true));
   if (extras.length) {
     const other = el("details", null, "nav-other"), summary = el("summary", "その他");
     const list = el("div", null, "nav-other-list");
@@ -3082,14 +2982,19 @@ function renderScreenNav() {
     box.append(other);
   }
   markMode(hc.mode);
-  refreshNavBadges();
+  if (!hc.navLoaded) refreshNavBadges();
+}
+// The counts are read once and again after a write, not on every redraw of the bar.
+function navBadgesStale() {
+  if (hc.navLoaded) refreshNavBadges();
 }
 async function refreshNavBadges() {
-  const request = ++hc.request;
+  const request = ++hc.navRequest;
   const updates = {};
   try {
+    // data.counts: open follow-ups per kind, whatever the page of items holds.
     const followups = await api("followups");
-    updates.today = (followups.items || []).filter(item => !item.confirmation_state).length;
+    if (followups.counts && typeof followups.counts === "object") updates.today = Object.values(followups.counts).reduce((sum, count) => sum + count, 0);
   } catch {}
   if (hc.enabled) {
     try {
@@ -3098,7 +3003,8 @@ async function refreshNavBadges() {
       updates.visits = (today.planned || 0) + (today.done || 0);
     } catch {}
   }
-  if (request !== hc.request) return;
+  if (request !== hc.navRequest) return;
+  hc.navLoaded = true;
   Object.assign(hc.navCounts, updates);
   for (const button of ($("hc-modes")?.querySelectorAll("button") || [])) {
     button.querySelectorAll(".nav-badge").forEach(node => node.remove());
@@ -3414,37 +3320,6 @@ async function showPatientsScreen(options = {}) {
   const hint = el("div", null, "hc-start"); hint.append(el("p", "患者の一覧から選ぶと、訪問時の情報を表示します。", "hc-quiet"), open, add, bulk);
   hcMain(hint, unlinkedPatientsCard());
 }
-async function showPatientsScreen(options = {}) {
-  if (hc.patientView === "unified") {
-    if (options.patient != null) return showHcPatient(options.patient);
-    shell.heading("患者", "一覧から患者を選ぶか、登録してください");
-    const add = el("button", "＋ 患者を登録", "button button-primary"); add.type = "button"; add.onclick = () => showHcPatient(null);
-    const bulk = el("button", "MCS との対応付けをまとめて確認", "button"); bulk.type = "button"; bulk.onclick = () => setScreen("patients", {view: "register", section: "links"});
-    const open = el("button", "患者の一覧を開く", "button hc-phone-only"); open.type = "button"; open.onclick = () => shell.openList(true);
-    const hint = el("div", null, "hc-start"); hint.append(el("p", "MCS の患者と台帳の患者は1つの一覧です。片方だけの患者には印が付きます。", "hc-quiet"), open, add, bulk);
-    hcMain(hint);
-    return;
-  }
-  if (hc.patientView === "mcs") {
-    shell.heading("患者を選んでください");
-    ++state.contextRequest; ++state.mainRequest; $("patient-context").replaceChildren(); $("older").hidden = true;
-    $("timeline").replaceChildren(); $("panel-view").replaceChildren();
-    $("timeline-status").textContent = "患者を選ぶと投稿を表示します。";
-    $("panel-view").hidden = !state.panel; $("timeline").hidden = false; $("timeline-status").hidden = false;
-    if (!options.project) return showPatientBoard();
-    return;
-  }
-  if (options.newPatient) return showHcPatient(null);
-  if (options.section === "links") return showLinkReview();
-  const wanted = options.patient ?? hc.patient;
-  if (wanted != null) return showHcPatient(wanted);
-  shell.heading("患者台帳", "一覧から患者を選ぶか、登録してください");
-  const add = el("button", "＋ 患者を登録", "button button-primary"); add.type = "button"; add.onclick = () => showHcPatient(null);
-  const bulk = el("button", "MCS との対応付けをまとめて確認", "button"); bulk.type = "button"; bulk.onclick = () => setScreen("patients", {view: "register", section: "links"});
-  const open = el("button", "患者の一覧を開く", "button hc-phone-only"); open.type = "button"; open.onclick = () => shell.openList(true);
-  const hint = el("div", null, "hc-start"); hint.append(el("p", "患者の一覧から選ぶと、訪問時の情報を表示します。", "hc-quiet"), open, add, bulk);
-  hcMain(hint, unlinkedPatientsCard());
-}
 function setScreen(key, options = {}) {
   const resolved = screenRequest(key, options);
   key = resolved.screen; options = resolved.options;
@@ -3454,7 +3329,7 @@ function setScreen(key, options = {}) {
   if (key === "patients") {
     hc.patientView = ["register", "mcs", "unified"].includes(options.view) ? options.view : hc.patientView;
     hc.patientSection = options.section === "links" && hc.patientView === "register" ? "links" : null;
-    if (hc.patientView === "register" && options.patient != null) hc.patient = options.patient;
+    if (hc.patientView !== "mcs" && options.patient != null) hc.patient = options.patient;
     if (hc.patientView === "mcs") {
       if ("filter" in options && $("patient-filter")) $("patient-filter").value = options.filter || "";
       if ("station" in options && $("patient-station")) $("patient-station").value = options.station || "";
@@ -3577,7 +3452,9 @@ async function initHomecare() {
     hc.csrf = session.csrf; hc.enabled = session.homecare; hc.routes = session.routes; hc.resident = session.resident; hc.user = session.user; hc.login = session.login;
     hc.stamps = session.stamps; hc.vocabulary = session.vocabulary || {}; hc.summary = session.summary;
     if (!hc.enabled) {
-      // Without the home-care ledger the switch carries only 患者 and まとめ配信, and only when まとめ配信 is on.
+      // Without the home-care ledger only the MCS patient list exists (the unified list would ask the ledger for people).
+      hc.patientView = "mcs";
+      // The switch then carries only 患者 and まとめ配信, and only when まとめ配信 is on.
       if (!hc.summary) return;
       $("hc-actor").closest("label").hidden = true; $("hc-tools").hidden = false; renderScreenNav();
       if (hashScreenRequest().screen === "summary") setScreen("summary").catch(fail);

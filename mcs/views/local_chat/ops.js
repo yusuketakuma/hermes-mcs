@@ -342,28 +342,40 @@ async function submitRequest(request) {
   pollOpsReceipt(receipt.command_id, receipt.payload_hash, outcome, accepted);
 }
 
-function pollOpsReceipt(commandId, digest, target, accepted) {
-  const query = new URLSearchParams({command_id: commandId, payload_hash: digest});
-  pollUntil(async attempt => {
-    let receipt = {};
-    try {
-      const response = await fetch(`api/ops/receipt?${query}`, {credentials: "same-origin"});
-      receipt = (await response.json()).receipt || {};
-    } catch { /* a failed lookup is no answer: the next attempt decides */ }
-    if (receipt.outcome === "applied") {
-      target.textContent = "適用されました。一覧に反映されます。";
-      return true;
-    }
-    if (receipt.outcome === "rejected") {
-      target.textContent = `拒否されました（${requestErrors[receipt.error] || "理由を判別できません"}）。`;
-      return true;
-    }
-    // Processing can take minutes (see changes/v133-local-request-ops.json):
-    // keep polling for five minutes so a slow rejection is still reported here.
+// Waits for an accepted command's receipt, for five minutes (processing can take that long; see changes/v133-local-request-ops.json).
+// Resolves to {outcome: "applied" | "rejected" | "unknown", error, last}: `last` is the newest outcome the server reported.
+function awaitOpsReceipt(receipt) {
+  return new Promise(resolve => pollUntil(async attempt => {
+    let found = {};
+    try {found = (await api("ops/receipt", {command_id: receipt.command_id, payload_hash: receipt.payload_hash})).receipt || {};}
+    catch { /* a failed lookup is no answer: the next attempt decides */ }
+    if (found.outcome === "applied" || found.outcome === "rejected") {resolve({outcome: found.outcome, error: found.error, last: found.outcome}); return true;}
     if (attempt < 75) return false;
-    // Only an enqueue the server confirmed is 受理; otherwise the last word stays 結果不明.
-    const last = accepted ? requestOutcomes[receipt.outcome] || requestOutcomes.unknown : requestOutcomes.unknown;
-    target.textContent = `${last}。再送せず、あとで依頼一覧で確かめてください。`;
+    resolve({outcome: "unknown", last: found.outcome});
     return true;
+  }));
+}
+
+// The one preview -> confirm -> receipt path of every previewed write. `approve(preview)` may ask the person first; a "no" resolves
+// to null and nothing is sent. Otherwise resolves once the confirm is accepted, with the preview, the answer and `receipt`, a promise
+// of awaitOpsReceipt's result. A failed preview or confirm throws (`unknown` set when the confirm may have been stored).
+async function runOpsCommand(kind, body, approve = null) {
+  const preview = await opsPost(`api/ops/${kind}.preview`, body);
+  if (approve && !approve(preview)) return null;
+  const answer = await opsPost(`api/ops/${kind}.confirm`, {payload: preview.payload, payload_hash: preview.payload_hash});
+  const receipt = awaitOpsReceipt(answer.receipt);
+  receipt.then(result => {if (result.outcome === "applied") navBadgesStale();});
+  return {preview, answer, receipt};
+}
+
+function pollOpsReceipt(commandId, digest, target, accepted) {
+  awaitOpsReceipt({command_id: commandId, payload_hash: digest}).then(result => {
+    if (result.outcome === "applied") target.textContent = "適用されました。一覧に反映されます。";
+    else if (result.outcome === "rejected") target.textContent = `拒否されました（${requestErrors[result.error] || "理由を判別できません"}）。`;
+    else {
+      // Only an enqueue the server confirmed is 受理; otherwise the last word stays 結果不明.
+      const last = accepted ? requestOutcomes[result.last] || requestOutcomes.unknown : requestOutcomes.unknown;
+      target.textContent = `${last}。再送せず、あとで依頼一覧で確かめてください。`;
+    }
   });
 }

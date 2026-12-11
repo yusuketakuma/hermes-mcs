@@ -334,7 +334,7 @@ button.summary-count[aria-pressed="true"] { border-color: var(--accent); box-sha
 .patient-board thead th { position: sticky; top: 0; background: var(--bg); font-size: var(--fs-xs); color: var(--muted); }
 .patient-board td { min-width: 44px; }
 .board-quiet { opacity: .48; }
-.board-mark { display: inline-block; margin: 0 2px 2px 0; padding: 1px 5px; border: 1px solid var(--line-strong); border-radius: 8px; font-size: var(--fs-xs); font-weight: 650; }
+.board-mark { display: inline-block; min-height: 44px; margin: 0 2px 2px 0; padding: 1px 5px; border: 1px solid var(--line-strong); border-radius: 8px; font-size: var(--fs-xs); font-weight: 650; }
 .board-urgent { border-color: var(--warn); }
 .board-missing { display: inline-block; padding: 1px 5px; border-radius: 8px; background: var(--bg-hover); color: var(--muted); }
 .board-status { margin-top: 2px; color: var(--muted); font-size: var(--fs-xs); font-weight: 400; }
@@ -343,10 +343,10 @@ button.summary-count[aria-pressed="true"] { border-color: var(--accent); box-sha
 /* 下の5か所とバッジ。件数は色だけでなく語つきで示す。 */
 .nav-badge { display: block; margin-top: 1px; font-size: 10px; line-height: 1.1; color: var(--warn-ink); font-weight: 650; }
 .nav-other { display: none; position: relative; }
-.nav-other summary { list-style: none; padding: 8px 4px; color: var(--muted); font-size: var(--fs-sm); text-align: center; }
+.nav-other summary { list-style: none; display: flex; align-items: center; justify-content: center; min-height: 44px; padding: 8px 4px; color: var(--muted); font-size: var(--fs-sm); text-align: center; }
 .nav-other summary::-webkit-details-marker { display: none; }
 .nav-other-list { position: absolute; right: 0; bottom: calc(100% + 6px); min-width: 9em; padding: 6px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--bg); box-shadow: 0 6px 20px #2d243733; }
-.nav-other-list button { display: block; width: 100%; padding: 8px; text-align: left; }
+.nav-other-list button { display: block; width: 100%; min-height: 44px; padding: 8px; text-align: left; }
 @media (max-width: 699px) {
   .hc-modes > .nav-extra { display: none; }
   .hc-modes > .nav-other { display: block; flex: 1; }
