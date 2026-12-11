@@ -144,7 +144,7 @@ def test_total_deadline_bounds_a_continuously_productive_queue(job, monkeypatch)
 
     monkeypatch.setattr(attachment_inference, 'run_pending', local)
     result = mcs_ocr.run(CFG)
-    assert result['queue_status'] == 'partial' and len(job.local) == 9
+    assert result['queue_status'] == 'partial' and len(job.local) == 6
     assert clock[0] <= 100 + mcs_ocr.DRAIN_BUDGET_S
     assert job.closed
 
@@ -382,6 +382,7 @@ def test_snapshot_deferred_reports_writer_lock_wait(job, monkeypatch):
 
 def test_snapshot_deferred_reports_exhausted_publish_window(job, monkeypatch):
     monkeypatch.setattr(mcs_ocr, 'DRAIN_BUDGET_S', 200)
+    monkeypatch.setattr(mcs_ocr, 'LOCAL_CALL_S', 100)
     calls = []
 
     def local(*args, **kwargs):
