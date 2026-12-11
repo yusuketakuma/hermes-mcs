@@ -22,6 +22,7 @@ import homecare_identities
 import homecare_keypersons
 import homecare_conditions
 import homecare_notices
+import homecare_files
 import homecare_visits as visits
 from homecare_records import record_id as _id
 from homecare_store import read_snapshot
@@ -34,7 +35,7 @@ ERRORS = frozenset({"version_conflict", "already_linked", "not_linked", "already
                     "round_already_planned", "round_has_no_visits", "unit_in_use", "facility_in_use",
                     "output_unknown", "output_unencodable", "keyperson_required", "too_many_keypersons", "allergy_rows_exist", "prescription_voided", "pharmacist_required", "copy_not_allowed", "coverage_overlap", "source_merged",
                     "batch_stale", "batch_already_reverted", "batch_revert_not_allowed",
-                    "batch_nothing_to_revert", "identity_already_linked", "event_crosses_midnight"})
+                    "batch_nothing_to_revert", "identity_already_linked", "event_crosses_midnight", "bad_format", "file_too_large", "pdf_document_only", "too_many_files", "file_missing"})
 
 
 def _no_items(_ids):
@@ -49,6 +50,15 @@ def _empty_list():
 def read(db, route, params, *, registry, mcs_patients, identity_candidates=_empty_list, followup_items=_no_items):
     """GET api/hc/<route> from one ledger snapshot; ``mcs_patients`` lists the MCS rooms inside the launch scope
     and ``followup_items(ids)`` the follow-up item ids inside it."""
+    if route == "file":
+        # Serving writes the view record first; a file whose view cannot be recorded is never returned.
+        import homecare_outputs as outputs
+        from homecare_store import transaction
+        viewer = params.get("actor")
+        with transaction(db):
+            row, content = homecare_files.serve_tx(db, _id(params.get("id")), actor=int(viewer) if viewer else None)
+        return outputs.OutputPayload(content, homecare_files.MIMES[row["format"]],
+                                     (("Content-Disposition", f"inline; filename=\"file.{row['format']}\""),))
     with read_snapshot(db):
         return _read(db, route, params, registry=registry, mcs_patients=mcs_patients,
                      identity_candidates=identity_candidates, followup_items=followup_items)
@@ -149,6 +159,9 @@ def _read(db, route, params, *, registry, mcs_patients, identity_candidates, fol
     if route == "followup-marks":
         raw = params.get("items", "")
         return {"items": homecare_followups.marks(db, raw.split(",") if raw else [], known_items=followup_items)}
+    if route == "files":
+        return {"items": homecare_files.of_patient(db, _id(params.get("patient")),
+                                                   include_withdrawn=params.get("withdrawn") == "1")}
     if route == "notices":
         today = visits.site_today()
         return homecare_notices.listing(db, registry, today, include_acked=params.get("acked") == "1")
@@ -353,6 +366,8 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
     if op == "visit_memo.add":
         import homecare_memos
         return {"record": homecare_memos.add(db, _id(body.get("visit")), body.get("body") or "", actor=actor)}
+    if op == "file.withdraw":
+        return {"record": homecare_files.withdraw(db, _id(body.get("id")), actor=actor)}
     if op == "notice.ack":
         body["values"] = {**(body.get("values") or {}), "_registry": registry,
                           "today": body.get("today") or visits.site_today()}
@@ -484,6 +499,7 @@ def sheet(db, patient_id, *, registry, mcs_patients, today=None):
     # 前回から変わったこと on the sheet means since the last visit that took place.
     since = visits.started_at(recent[0]) if recent else None
     return {"patient": patient, "team": team.current(db, patient_id),
+            "files": homecare_files.of_patient(db, patient_id),
             "next_visits": visits.upcoming(db, patient_id, today or visits.site_today()),
             "recent_visits": recent,
             "modules": {module.name: module.api.sheet(db, patient_id)

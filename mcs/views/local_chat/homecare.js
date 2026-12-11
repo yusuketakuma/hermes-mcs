@@ -40,6 +40,11 @@ const HC_ERRORS = {version_conflict: "ほかの人が先に更新しました。
   visit_not_qualified: "この種類の訪問を「実施」にできるのは、必要な資格を持つ職員だけです。記録する人と訪問した職員を確かめてください。",
   event_crosses_midnight: "日付をまたぐ予定は1件では登録できません。その日の23:59までの予定と、翌日の00:00からの予定の2件に分けて登録してください。",
   actor_required: "操作者を選んでください。", invalid_fields: "入力を確認してください。", not_found: "記録が見つかりません。",
+  bad_format: "このファイルは JPEG・PNG・PDF として読めません。形式を確かめてください。",
+  file_too_large: "ファイルが大きすぎます。10MBまでにしてください。",
+  pdf_document_only: "PDFは埋め込みの情報を落とせないため、区分「書類」だけで登録できます。",
+  too_many_files: "1人に登録できるファイルは20件までです。いらないものを取り下げてください。",
+  file_missing: "ファイルの実体が見つかりません。写しから戻す必要があるかもしれません。事業所の画面で件数を確かめてください。",
   project_not_allowed: "この MCS の患者は閲覧範囲の外です。",
   bad_request: "この操作は受け付けられませんでした。画面を読み直してから、もう一度やり直してください。", bad_scope: "この範囲は選べません。",
   already_resident: "この患者はその日にほかの入居が続いています。先に退去を記録してください。",
@@ -1020,6 +1025,7 @@ function sheetView(data, current) {
   if (!data.recent_visits.length) visits.push(el("p", "実施の記録はまだありません。", "hc-quiet"));
   grid.append(card("訪問", visits));
   grid.append(card("ケアチーム", [data.team.length ? kv(data.team.map(member => [roleLabel(member.role), member.staff_name])) : el("p", "担当者はまだ登録されていません。", "hc-quiet")]));
+  grid.append(filesCard(data.patient.patient_id, data.files, current));
   for (const [name, part] of Object.entries(data.modules)) if (hc.modules[name]?.sheet) grid.append(hc.modules[name].sheet(part));
   grid.append(mcsCard(data.mcs, current));
   return grid;
@@ -1052,6 +1058,80 @@ async function sheetBrief(box, link, current) {
     }));
     const target = el("div", null, "brief-item"); show(target, section); grid.append(target);
   }
+}
+
+
+// ---------- 患者ファイル（#649） ----------
+const FILE_KINDS = {directions: "行き方", document: "書類", other: "その他"};
+// Exif orientation → the css turn that restores the picture the way it was taken.
+const FILE_TURNS = {3: "rotate(180deg)", 6: "rotate(90deg)", 8: "rotate(270deg)"};
+
+function fileOpenLink(row) {
+  const open = el("a", `${FILE_KINDS[row.kind] || row.kind}: ${row.title}`, "text-button");
+  open.href = `api/hc/file?id=${row.file_id}`;
+  open.target = "_blank";
+  open.rel = "noopener";
+  return open;
+}
+
+function filesCard(patientId, rows, current) {
+  const lines = [];
+  for (const row of rows || []) {
+    const line = el("div", null, "work-item-line");
+    line.append(fileOpenLink(row),
+      el("p", `${row.taken_on || "日付なし"}・${row.format}${FILE_TURNS[row.orientation] ? "・向きあり" : ""}`, "hc-quiet"));
+    const withdraw = el("button", "取り下げる", "text-button hc-quiet");
+    withdraw.type = "button";
+    withdraw.onclick = async () => {
+      if (!confirm(`「${row.title}」を取り下げますか。画面から外れますが記録は残ります。`)) return;
+      withdraw.disabled = true;
+      const result = await hcPost("file.withdraw", {id: row.file_id});
+      if (result.ok) {if (current()) drawPatient(patientId, "sheet", current).catch(fail);}
+      else {withdraw.disabled = false; fail(new Error(result.unknown || "取り下げられませんでした。"));}
+    };
+    line.append(withdraw);
+    lines.push(line);
+  }
+  if (!lines.length) lines.push(el("p", "登録されているファイルはありません。", "hc-quiet"));
+  lines.push(el("p", "PDFは埋め込みの情報を落とせないため「書類」だけで登録できます。スマホで撮って上げた場合、端末の写真フォルダに残るかは端末の設定によります。", "hc-quiet"));
+  const form = el("div", null, "hc-file-upload");
+  const kind = el("select");
+  for (const [code, label] of Object.entries(FILE_KINDS)) kind.append(new Option(label, code));
+  const title = el("input");
+  title.type = "text"; title.maxLength = 100; title.placeholder = "題（例: 玄関の写真）";
+  const taken = el("input");
+  taken.type = "date";
+  const input = el("input");
+  input.type = "file"; input.accept = "image/jpeg,image/png,application/pdf"; input.setAttribute("capture", "environment");
+  const up = el("button", "ファイルを登録", "button");
+  up.type = "button";
+  const status = el("span", null, "hc-quiet");
+  up.onclick = async () => {
+    if (!input.files.length) {status.textContent = "ファイルを選んでください。"; return;}
+    if (!title.value.trim()) {status.textContent = "題を入れてください。"; return;}
+    up.disabled = true; status.textContent = "登録しています…";
+    try {
+      const bytes = await input.files[0].arrayBuffer();
+      const params = new URLSearchParams({patient: String(patientId), kind: kind.value, title: title.value.trim(), taken_on: taken.value || ""});
+      const response = await fetch(`api/hc/file.upload?${params}`, {method: "POST",
+        headers: {"Content-Type": "application/octet-stream", "X-MCS-CSRF": hc.csrf}, body: bytes});
+      const result = await response.json().catch(() => ({}));
+      if (response.ok && result.ok) {
+        if (current()) drawPatient(patientId, "sheet", current).catch(fail);
+      } else {
+        status.textContent = HC_ERRORS[result.error] || "登録できませんでした。";
+        up.disabled = false;
+      }
+    } catch {
+      status.textContent = "登録できませんでした。通信を確かめてください。";
+      up.disabled = false;
+    }
+  };
+  form.append(el("h4", "ファイルを登録"),
+    el("label", "区分 ", "hc-quiet"), kind, " ",
+    el("label", "撮影・受領の日 ", "hc-quiet"), taken, " ", title, " ", input, up, status);
+  lines.push(form);
+  return card("写真・書類", lines);
 }
 
 const ABSENCE_KINDS = {hospital: "入院", overnight: "外泊", short_stay: "短期入所", pause: "休止"};

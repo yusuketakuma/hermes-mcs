@@ -27,6 +27,7 @@ from mcs_util import ProviderSettingsUnreadable, strict_json
 from mcs_view import View
 import access_log
 import local_chat_homecare as hc
+import local_chat_files
 import local_chat_requests
 import local_chat_closing
 import local_chat_rounds
@@ -556,6 +557,14 @@ class ChatHandler(BaseHTTPRequestHandler):
             local_chat_system.status(self, query)
         elif route == "api/requests":
             local_chat_requests.read(self, query)
+        elif route == "api/hc/file":
+            # files have no existence outside the resident mode: a normal launch cannot even probe them
+            if not self.server.tailnet_host:
+                self._send(404)
+            elif self.user is None:
+                self._send(403)
+            else:
+                hc.handle(self, "GET", route[7:], query)
         elif route.startswith("api/hc/"):
             hc.handle(self, "GET", route[7:], query)
         elif route.startswith("api/"):
@@ -690,6 +699,9 @@ class ChatHandler(BaseHTTPRequestHandler):
         route, _query = found
         if route not in REQUEST_OPS and not route.startswith("api/hc/"):
             self._send(404)
+            return
+        if route == "api/hc/file.upload":
+            local_chat_files.upload(self, _query)
             return
         body = self._read_json()
         if body is _NO_BODY:
