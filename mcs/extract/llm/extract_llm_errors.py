@@ -11,6 +11,7 @@ import cloud_request_guard
 import cloud_usage_record
 from clinical_chunking import PLAN_VERSION
 import local_llm
+from llm_retry import CONGESTION_RETRY_S, congestion_exemption, exemption_count_select
 import mcs_util
 from mcs_queries import (current_extract_pred,
                          json_or_null)
@@ -106,8 +107,6 @@ def _failure_observation(value):
 # A congestion-observed timeout retries soon and free of the attempt
 # ceiling only this many times per body; beyond it the failure is charged
 # like any other so a permanently slow server cannot retry forever.
-CONGESTION_EXEMPT_CAP = 5
-CONGESTION_RETRY_S = 300
 
 
 def _fail_tx(ledger, r, attempts: int, auto_retry: int = 0, *, scoped_cleanup=False, result_witness=None,
@@ -259,10 +258,9 @@ def _error_congestion_exemptions(ledger, mid: int, content_hash) -> int:
     mirroring _error_attempts."""
     safe = json_or_null("a.meta")
     return ledger.db.execute(
-        f"SELECT COALESCE(MAX(CASE WHEN json_type({safe},'$.congestion_exemptions')='integer' "
-        f"THEN json_extract({safe},'$.congestion_exemptions') ELSE 0 END),0) "
-        "FROM artifacts a JOIN messages m ON m.message_id=a.message_id "
-        "WHERE a.kind=? AND a.message_id=? "
+        exemption_count_select(
+            "FROM artifacts a JOIN messages m ON m.message_id=a.message_id ", safe)
+        + "WHERE a.kind=? AND a.message_id=? "
         + current_extract_pred("a", "m", content=False, error_check=False, inference_target=_INFERENCE_VERSION)
         + f" AND json_extract({safe},'$.error')=1 "
         f"AND COALESCE(json_extract({safe},'$.extract_version'),0)=? "
@@ -299,7 +297,11 @@ def _fail(ledger, r, attempts: int, *, lease=None, congestion_exempt: bool = Fal
         # the spent count is read for every failure, congested or not: a
         # quiet failure in the middle must not restart the free series
         exempted = _error_congestion_exemptions(ledger, r["message_id"], r["content_hash"])
-        exempt_now = congestion_exempt and exempted < CONGESTION_EXEMPT_CAP
+        # the one shared decision (llm_retry.congestion_exemption) caps the
+        # free series for extract and semantic alike; a quiet failure only
+        # carries the count, never spends it
+        exempt_now, exempt_count = (congestion_exemption(exempted)
+                                    if congestion_exempt else (False, exempted))
         _clear_error_tx(ledger, r["message_id"], r["project_id"])
         if not _source_writable(ledger.db, r):
             raise RuntimeError("extract_source_changed_during_write")
@@ -307,7 +309,7 @@ def _fail(ledger, r, attempts: int, *, lease=None, congestion_exempt: bool = Fal
         held = _fail_tx(ledger, r, max(attempts, prev), revived, scoped_cleanup=lease is not None,
                         result_witness=witness,
                         congestion_exempt=bool(exempt_now),
-                        congestion_count=(exempted + 1) if exempt_now else exempted)
+                        congestion_count=exempt_count)
         if held and lease is not None:
             _delete_checkpoint_keys_tx(ledger.db, r, r.get("_context"), identities.keys())
         if not witness:

@@ -9,7 +9,11 @@
     "混雑の判定は推測ではなく観測です。失敗した呼出しの間に/slotsでほかのスロットが処理中だった場合だけ混雑由来と記録し、静かなときのタイムアウトはこれまでどおり回数に数えます。許可台帳の記録もtransportとtransport_congestedに分かれます。",
     "混雑由来のタイムアウトは、本文ごとに5回までは再試行回数（上限5の永久停止へ進む計数）を増やしません。6回目以降は通常どおり数え、課金された行にも消化済みの回数を引き継ぐため、ずっと混雑している系でも通常と同じ永久停止へたどり着きます。途中に混雑でない失敗が挟まっても回数はリセットされません。",
     "形式probeは、すべてのスロットが処理中なら新たな負荷を足さずに先送りします（probeは呼出し回数を消費しない既存の経路）。空いているスロットがあれば小さなprobeは混雑を悪化させないためそのまま実行します。ただし5分先送りが続いたら飢餓を防ぐため混雑を待たずに実行し、実行のたびに先送り時計はリセットされます。許可（admission）で制御される経路では、許可自体が負荷を制限しているため先送りしません。",
-    "合成テストはtests/llm/test_llm_congestion.py（混雑あり/なし・飢餓上限・wire下限）とtests/extract/llm/test_extract_congestion_exemption.py（豁免・静かな課金・上限後の課金）に残しています。"
+    "合成テストはtests/llm/test_llm_congestion.py（混雑あり/なし・飢餓上限・wire下限）とtests/extract/llm/test_extract_congestion_exemption.py（豁免・静かな課金・上限後の課金）に残しています。",
+    "意味解析（semantic_drain）の再試行も同じ扱いです。判定は書き出しと意味解析が同じ関数（mcs/llm/transport/llm_retry.py の congestion_exemption）を呼ぶ1つだけの仕組みで、回数の上限・再試行間隔も共通です。回数の保管場所は、fetch_jobs の payload は世代フェンスの照合対象で書き換えるとワーカートークンが無効化され、列の追加は schema 変更になるため、いずれも使えず artifacts の記録行になりました。入力が再シードされると世代が変わるため回数は自然にリセットされます。",
+    "意味解析側の記録行は artifacts の semantic_llm_congestion です。入力（job の世代）ごとに高々1行だけが生きる折りたたみ書き込みで、件数は本文ごと5回までの豁免と同じ上限に従うため無限には溜まりません。読み書きは extract の error row と同じ形の関数（mcs/llm/transport/llm_retry.py の exemption_count_select と record_exemption）を両側から呼びます。この行は指紋・reprocess の対象選び・公開・readiness のいずれからも読まれません（grep で確認しテストで固定）。",
+    "証拠の対応付けは、job の処理中に failure-write 世代が進み、かつ最後の失敗が混雑を観測した transport 失敗である場合に限ります。成功でリセットされる最新勝ちの記録なので、静かな失敗のあとに混雑の失敗が続いた job では豁免が効きすぎる方向には働きません（効かない方向には稀に働き得ますが、その場合はこれまでどおり回数を数えるだけです）。",
+    "添削OCR（mcs/extract/attachment_ocr.py の3600秒再試行）にはこの豁免を適用していません。あの再試行は yomitoku の本地処理の失敗に対するもので、LLM の transport を一切経由しないため、混雑の観測証拠は原理的に存在し得ないからです（実装しない判断の根拠として記録します）。"
   ],
   "refs": [
     "#896",
@@ -18,6 +22,11 @@
     "mcs/extract/llm/extract_llm_runner.py",
     "mcs/extract/llm/extract_llm_provider.py",
     "tests/llm/test_llm_congestion.py",
-    "tests/extract/llm/test_extract_congestion_exemption.py"
+    "tests/extract/llm/test_extract_congestion_exemption.py",
+    "mcs/llm/transport/llm_retry.py",
+    "mcs/semantic/semantic_drain_accounting.py",
+    "mcs/semantic/semantic_drain.py",
+    "mcs/semantic/semantic_transport.py",
+    "tests/semantic/test_semantic_congestion_exemption.py"
   ]
 }

@@ -7,6 +7,7 @@ import extract_llm
 import extract_llm_runner
 from extract_llm_call_context import _CALL_NOTES
 import extract_llm_errors
+import llm_retry
 from extract_testkit import _ledger, _message
 
 
@@ -65,11 +66,11 @@ def test_exemption_cap_walks_back_to_normal_charging(tmp_path, monkeypatch):
     src = db.db.execute("SELECT content_hash, project_id FROM messages WHERE message_id=1").fetchone()
     r = {"message_id": 1, "content_hash": src["content_hash"], "project_id": src["project_id"]}
     series = []
-    for _ in range(extract_llm_errors.CONGESTION_EXEMPT_CAP + 2):
+    for _ in range(llm_retry.CONGESTION_EXEMPT_CAP + 2):
         extract_llm_errors._fail(db, dict(r), 0, congestion_exempt=True)
         meta = _error_meta(db, 1)
         series.append((meta["attempts"], meta.get("congestion_exemptions", 0)))
-    cap = extract_llm_errors.CONGESTION_EXEMPT_CAP
+    cap = llm_retry.CONGESTION_EXEMPT_CAP
     # the free retries count exemptions up, never the ceiling …
     assert series[:cap] == [(0, n) for n in range(1, cap + 1)], series
     # … and once the cap is spent the same congestion failure charges as before
