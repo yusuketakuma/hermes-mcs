@@ -614,9 +614,11 @@ def test_unconfirmed_probe_fails_with_transport_evidence(monkeypatch):
     class Down:
         def __init__(self):
             self.calls = 0
+            self.methods = []
 
         def open(self, req, timeout=None):
             self.calls += 1
+            self.methods.append(req.get_method())
             raise OSError("reset by peer")
 
     down = Down()
@@ -627,7 +629,10 @@ def test_unconfirmed_probe_fails_with_transport_evidence(monkeypatch):
     extract_llm._CALL_NOTES.transport_at = None
     assert extract_llm._llm_call(
         "prompt", deadline=time.monotonic() + 200, need_s=75) is None
-    assert down.calls == 1          # one probe send, zero body sends
+    # one probe send, zero body sends — the GET is the /slots contention
+    # observation that follows a transport failure, not a body request
+    assert down.methods.count("POST") == 1
+    assert down.calls == len(down.methods)
     assert extract_llm_provider._FMT_MODE is None
     assert extract_llm._CALL_NOTES.transport == "transport"
     assert isinstance(extract_llm._CALL_NOTES.transport_at, float)
@@ -686,9 +691,11 @@ def test_stale_cached_format_still_defers_on_unconfirmed_probe(monkeypatch):
     class Down:
         def __init__(self):
             self.calls = 0
+            self.methods = []
 
         def open(self, req, timeout=None):
             self.calls += 1
+            self.methods.append(req.get_method())
             raise OSError("reset by peer")
 
     down = Down()
@@ -699,7 +706,9 @@ def test_stale_cached_format_still_defers_on_unconfirmed_probe(monkeypatch):
     extract_llm._CALL_NOTES.transport_at = None
     assert extract_llm._llm_call(
         "prompt", deadline=time.monotonic() + 200, need_s=75) is None
-    assert down.calls == 1          # probe send only — zero body sends
+    # probe send only — zero body sends (the GET is the /slots contention
+    # observation after a transport failure, not a body request)
+    assert down.methods.count("POST") == 1
     assert extract_llm_provider._FMT_MODE == "object"   # stale, unconfirmed
     assert extract_llm._CALL_NOTES.transport == "transport"
 

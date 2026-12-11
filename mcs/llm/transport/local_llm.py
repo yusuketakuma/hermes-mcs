@@ -111,6 +111,26 @@ SLOT_WAIT_MAX_S = 10.0
 SLOT_WAIT_GRACE_S = 2.0
 SLOT_WAIT_POLL_S = 0.5
 SLOT_WAIT_IDLE_SAMPLES = 2
+# A generation is only stuck once it outlasts what its own workload needs
+# at congested rates; the wire timeout must at least cover that floor or
+# every busy period kills healthy calls mid-decode. Coefficients are
+# production-measured — the basis lives in the 1.4.3 change record.
+WIRE_GEN_TOK_S = 8.0
+WIRE_PROMPT_TOK_S = 50.0
+WIRE_CHARS_PER_TOKEN = 2.0
+WIRE_TIMEOUT_CAP = 900.0
+
+
+def wire_floor(prompt: str, max_tokens) -> float:
+    """Seconds the wire must allow for one call's own work under
+    congestion: prompt evaluation plus a full-length generation. The
+    caller's deadline still caps the wait independently; this floor only
+    keeps the socket from giving up on healthy but slow work, and the cap
+    keeps a stuck generation detectable."""
+    est_prompt_tokens = math.ceil(len(prompt) / WIRE_CHARS_PER_TOKEN)
+    gen_tokens = max_tokens if type(max_tokens) is int else MAX_TOKENS
+    return min(est_prompt_tokens / WIRE_PROMPT_TOK_S
+               + gen_tokens / WIRE_GEN_TOK_S, WIRE_TIMEOUT_CAP)
 
 
 @contextmanager
@@ -339,19 +359,28 @@ def _broker(path: str | None = None):
         return b
 
 
-def _slots_idle(endpoint: str, deadline: float | None, request=None,
-                slot: int | None = None) -> bool:
+def _slots_snapshot(endpoint: str, deadline: float | None, request=None):
+    """One parsed /slots sample, or ``None`` when the probe fails or the
+    payload is not the expected list."""
     # resolved per call: tests monkeypatch module-level bounded_request
     request = request or bounded_request
     try:
         status, _headers, raw = request(
             probe_urls(endpoint)[1], "GET", None, 2, deadline)
         if status != 200 or len(raw) > bounded_http.MAX_RESPONSE_BYTES:
-            return False
+            return None
         slots = json.loads(raw.decode("utf-8"))
     except Exception:
-        return False
+        return None
     if not isinstance(slots, list) or not slots:
+        return None
+    return slots
+
+
+def _slots_idle(endpoint: str, deadline: float | None, request=None,
+                slot: int | None = None) -> bool:
+    slots = _slots_snapshot(endpoint, deadline, request)
+    if slots is None:
         return False
     if slot is not None:
         return any(isinstance(s, dict) and s.get("id") == slot
@@ -377,9 +406,21 @@ def _wait_slot_idle(request, endpoint: str, slot: int,
     if deadline is not None:
         until = min(until, max(deadline, start + SLOT_WAIT_GRACE_S))
     idle = 0
+    congested = False
     while idle < SLOT_WAIT_IDLE_SAMPLES and time.monotonic() < until:
-        idle = idle + 1 if _slots_idle(endpoint, until, request=request,
-                                       slot=slot) else 0
+        slots = _slots_snapshot(endpoint, until, request=request)
+        if slots is None:
+            idle = 0
+        else:
+            idle = idle + 1 if any(
+                isinstance(s, dict) and s.get("id") == slot
+                and s.get("is_processing") is False for s in slots) else 0
+            # a generation spans far longer than this post-failure wait, so
+            # another slot still decoding now was already decoding while the
+            # failed call ran — the only admissible congestion evidence
+            if any(isinstance(s, dict) and s.get("id") != slot
+                   and s.get("is_processing") is True for s in slots):
+                congested = True
         if idle < SLOT_WAIT_IDLE_SAMPLES:
             if time.monotonic() + SLOT_WAIT_POLL_S >= until:
                 break
@@ -387,6 +428,8 @@ def _wait_slot_idle(request, endpoint: str, slot: int,
     if error_out is not None:
         error_out["slot_wait_ms"] = int((time.monotonic() - start) * 1000)
         error_out["slot_wait_confirmed"] = int(idle >= SLOT_WAIT_IDLE_SAMPLES)
+        if congested:
+            error_out["congested"] = 1
     return idle >= SLOT_WAIT_IDLE_SAMPLES
 
 
@@ -528,7 +571,8 @@ def _admitted_chat(client_route: str, prompt: str, *,
             broker.mark_unknown(pid, "interrupted")
         raise
     if response is None:
-        _retire_failed_send(broker, pid, err_out.get("kind"), "")
+        _retire_failed_send(broker, pid, err_out.get("kind"), "",
+                            congested=bool(err_out.get("congested")))
     else:
         broker.terminal(pid,
                         "done" if response.get("status") == 200
@@ -610,14 +654,15 @@ def _admitted_probe_format(client_route: str, endpoint: str, model: str,
     p = broker._permit(pid)
     if p is not None and p["state"] == "sent":
         if err_out.get("kind"):
-            _retire_failed_send(broker, pid, err_out["kind"], "probe_")
+            _retire_failed_send(broker, pid, err_out["kind"], "probe_",
+                                congested=bool(err_out.get("congested")))
         else:
             broker.terminal(pid, "done", proof="probe_returned")
     return mode
 
 
 def _retire_failed_send(broker, pid: int, kind: str | None,
-                        proof_prefix: str) -> None:
+                        proof_prefix: str, congested: bool = False) -> None:
     """Retire a sent permit whose request produced no usable answer.
 
     Only a refused connection proves the backend never saw the request,
@@ -631,8 +676,10 @@ def _retire_failed_send(broker, pid: int, kind: str | None,
     elif kind == "protocol":
         broker.terminal(pid, "done", proof=f"{proof_prefix}malformed_200")
     else:
-        # the backend may still be decoding — never assumed free
-        broker.mark_unknown(pid, f"{proof_prefix}transport")
+        # the backend may still be decoding — never assumed free; a
+        # congestion-observed timeout is the same unknown, only labelled
+        broker.mark_unknown(pid, f"{proof_prefix}transport_congested" if congested
+                            else f"{proof_prefix}transport")
 
 
 def _validate_wait(wait_s):
@@ -877,7 +924,8 @@ def chat(prompt: str, *, endpoint: str = ENDPOINT, model: str = MODEL,
         # The acquired turn owns the wire slot, including legacy and nested calls.
         body["id_slot"] = turn
         try:
-            status, _headers, raw = send(endpoint, "POST", body, timeout,
+            status, _headers, raw = send(endpoint, "POST", body,
+                                         max(timeout, wire_floor(prompt, max_tokens)),
                                          deadline)
         except urllib.error.HTTPError as error:
             status = error.code
@@ -1131,6 +1179,13 @@ def probe_format(endpoint: str, model: str, schema: dict | None,
 FORMAT_PROBE_RETRY_S = 600
 FORMAT_REJECT_STATUSES = (400, 404, 422)
 NEXT_FORMAT = {"schema": "object", "object": "plain"}
+# A probe is small but unforgiving: fired into a busy GPU it dies at its
+# short timeout and the caller defers anyway, so firing it never buys
+# anything under congestion. Defer unprobed while any slot is decoding —
+# but not forever: past the starvation horizon the probe goes out even
+# into a busy server rather than never learning the format again.
+PROBE_DEFER_STARVATION_S = 3600.0
+_probe_defer_since: dict = {}
 
 
 def format_key(endpoint: str, model: str) -> str:
@@ -1215,8 +1270,25 @@ def probe_format_cached(endpoint: str, model: str, schema: dict | None, *,
               slot=slot, error_out=err_out, verify=verify)
     try:
         if admission_enabled():
+            # a permit already gates the admitted probe's share of the
+            # server; deferring on top would only delay the format verdict
             mode = admitted_probe_format(client_route, endpoint, model, schema, **kw)
         else:
+            now = (clock or time.monotonic)()
+            slots = _slots_snapshot(endpoint, deadline, request_fn)
+            key = (endpoint, model)
+            if slots is not None and any(isinstance(sl, dict)
+                                         and sl.get("is_processing") is True for sl in slots):
+                since = _probe_defer_since.setdefault(key, now)
+                if now - since < PROBE_DEFER_STARVATION_S:
+                    # unobserved by choice: the caller defers exactly as it
+                    # would for a busy turn, and nothing is charged anywhere
+                    err_out["probe_deferred"] = 1
+                    return None
+            # probing at all — quiet or starved past the cap — restarts the
+            # defer clock, so one starved probe does not wave every later
+            # probe straight into the same congestion
+            _probe_defer_since.pop(key, None)
             mode = probe_format(endpoint, model, schema, **kw)
     except Exception:
         if not catch_exceptions:

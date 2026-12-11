@@ -1,0 +1,23 @@
+{
+  "category": "fixed",
+  "title": "混雑時のLLM呼出しが短すぎる待ち時間で切れて処理回数を消費する問題を修正",
+  "summary": "ローカルLLMが込み合っているとき、生成に時間がかかるだけの呼出しがタイムアウトで失敗し、書き出しの再試行回数を消費したり、形式の確認が走って余計に混んだりしていました。待ち時間を仕事量に合わせて確保し、混雑が原因のタイムアウトは回数を消費せず、形式の確認は空くまで待つようにしました。",
+  "upgrade": "追加操作は不要です。混雑由来のタイムアウトは再試行回数に数えず、本文ごと5回までに制限したうえで、再試行の間隔も最長1時間ではなく5分に短くなります。",
+  "details": [
+    "待ち時間の下限は、プロンプトの処理（50 tok/秒）と生成（8 tok/秒）の所要時間から計算します。係数は本番記録の実測（生成は混雑時8〜13 tok/秒・中央値12.8・10パーセンタイル7.0、プロンプト処理は10パーセンタイル55.1 tok/秒）から、遅い側に合わせて選んでいます。上限900秒で、止まった生成の検出とターン解放を遅らせすぎないようにしています。呼出し側の締切はこれとは別にそのまま効きます。",
+    "経路ごとのmax_tokens: 形式probe 20、書き出し既定1400（mcs/llm/transport/local_llm.py MAX_TOKENS）、semantic facts 4096・semantic summary 2048・長文上界8192（mcs/semantic/semantic_transport.py）。これらの値は変更していません。",
+    "混雑の判定は推測ではなく観測です。失敗した呼出しの間に/slotsでほかのスロットが処理中だった場合だけ混雑由来と記録し、静かなときのタイムアウトはこれまでどおり回数に数えます。許可台帳の記録もtransportとtransport_congestedに分かれます。",
+    "混雑由来のタイムアウトは、本文ごとに5回までは再試行回数（上限5の永久停止へ進む計数）を増やしません。6回目以降は通常どおり数え、課金された行にも消化済みの回数を引き継ぐため、ずっと混雑している系でも通常と同じ永久停止へたどり着きます。",
+    "形式probeは、ほかのスロットが処理中なら新たな負荷を足さずに先送りします（probeは呼出し回数を消費しない既存の経路）。ただし1時間先送りが続いたら飢餓を防ぐため混雑を待たずに実行し、成功または実行で先送り時計はリセットされます。",
+    "合成テストはtests/llm/test_llm_congestion.py（混雑あり/なし・飢餓上限・wire下限）とtests/extract/llm/test_extract_congestion_exemption.py（豁免・静かな課金・上限後の課金）に残しています。"
+  ],
+  "refs": [
+    "#896",
+    "mcs/llm/transport/local_llm.py",
+    "mcs/extract/llm/extract_llm_errors.py",
+    "mcs/extract/llm/extract_llm_runner.py",
+    "mcs/extract/llm/extract_llm_provider.py",
+    "tests/llm/test_llm_congestion.py",
+    "tests/extract/llm/test_extract_congestion_exemption.py"
+  ]
+}
