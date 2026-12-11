@@ -1,5 +1,4 @@
 """施設・ユニットごとの巡回と、そこに含まれる複数患者の訪問を1つの記録として扱う。"""
-import re
 import time
 
 import homecare_absences
@@ -10,7 +9,6 @@ import homecare_visits as visits
 
 FIELDS = ("facility_id", "unit_id", "staff_id", "round_date", "start_time", "note", "kind", "patient_ids")
 EDIT_FIELDS = ("staff_id", "start_time", "note")
-_TIME = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]")
 
 
 def _named(patient_ids):
@@ -28,7 +26,7 @@ def _optional_id(values, bad, field):
 
 def _start_time(values, bad):
     value = values.get("start_time") or None
-    if value is not None and (not isinstance(value, str) or not _TIME.fullmatch(value)):
+    if value is not None and not records.clock_time(value):
         bad.append("start_time")
     return value
 

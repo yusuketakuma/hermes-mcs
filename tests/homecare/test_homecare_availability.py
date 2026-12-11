@@ -77,3 +77,22 @@ def test_over_daily_target_and_week40_counts(db, world):
     homecare_visits.update(db, REGISTRY, visit["visit_id"], {"status": "done"}, expected_version=visit["version"], actor=actor)
     counts = pharmacy_counting.staff_week_counts(db, REGISTRY.module("pharmacy"), monday.isoformat())
     assert counts["per_staff"].get(actor) == 1 and counts["limit"] == 40
+
+
+@pytest.mark.parametrize("values, field", [
+    ({"weekdays": "03"}, "weekdays"), ({"weekdays": "0,12"}, "weekdays"), ({"weekdays": "0,"}, "weekdays"),
+    ({"start_time": "29:00"}, "start_time"), ({"end_time": "24:00"}, "start_time")])
+def test_weekdays_and_clock_times_are_checked_as_a_whole(db, world, values, field):
+    actor, _ = world
+    with pytest.raises(homecare_records.InvalidFields) as error:
+        with homecare_store.transaction(db):
+            availability.set_tx(db, actor, {"weekdays": "0,1", "start_time": "09:00", "end_time": "17:00",
+                                            "daily_target": 5, **values}, expected_version=0, actor=actor)
+    assert error.value.fields == [field]
+
+
+def test_writing_availability_needs_an_active_actor(db, world):
+    actor, _ = world
+    with pytest.raises(ValueError, match="actor_required"):
+        with homecare_store.transaction(db):
+            availability.set_tx(db, actor, dict(availability.DEFAULTS), expected_version=0, actor=None)
