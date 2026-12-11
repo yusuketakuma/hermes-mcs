@@ -69,6 +69,9 @@ def read(db, route, params, *, registry, mcs_patients, identity_candidates=_empt
 def _read(db, route, params, *, registry, mcs_patients, identity_candidates, followup_items):
     if route == "settings":
         return homecare_settings.read(db, registry, module=params.get("module") or None)
+    if route == "series":
+        import homecare_series
+        return {"items": homecare_series.of_patient(db, _id(params.get("patient"))), "rules": homecare_series.RULES}
     if route == "history/visit":
         return homecare_history.of_visit(db, _id(params.get("id")), offset=int(params.get("offset") or 0))
     if route == "history/patient":
@@ -274,6 +277,20 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
     if not isinstance(body, dict):
         raise ValueError("bad_request")
     actor = body.get("actor")
+    if op == "series.create":
+        import homecare_series
+        return {"record": homecare_series.create(db, registry, body.get("values"), actor=actor)}
+    if op == "series.update":
+        import homecare_series
+        return {"record": homecare_series.update(db, registry, _id(body.get("id")), body.get("values"),
+                                                 expected_version=body.get("expected_version"), actor=actor)}
+    if op == "series.stop":
+        import homecare_series
+        return {"record": homecare_series.stop(db, registry, _id(body.get("id")),
+                                               expected_version=body.get("expected_version"), actor=actor)}
+    if op == "series.generate":
+        import homecare_series
+        return {"record": homecare_series.generate(db, registry, _id(body.get("id")), actor=actor)}
     if op == "settings.update":
         from homecare_store import transaction
         if not isinstance(actor, int):

@@ -11,7 +11,7 @@ from site_time import JST
 import homecare_absences
 from homecare_store import Conflict, audit, transaction
 
-FIELDS = ("patient_id", "staff_id", "kind", "visit_date", "start_time", "status", "note", "round_id")
+FIELDS = ("patient_id", "staff_id", "kind", "visit_date", "start_time", "status", "note", "round_id", "series_id")
 STATUSES = ("planned", "done", "cancelled")
 # Visit dates and times are wall-clock times at the site, which is in Japan.
 SITE_TIME = JST
@@ -25,9 +25,9 @@ def _clean(db, registry, values, held_kind=None, held_staff=None):
     from being refused when they are left unchanged; a new choice must be enabled and active."""
     bad = unknown_fields(values, FIELDS)
     row = {"note": text_field(values, bad, "note", 500)}
-    for field in ("patient_id", "staff_id", "round_id"):
+    for field in ("patient_id", "staff_id", "round_id", "series_id"):
         row[field] = values.get(field)
-        if row[field] in (None, "") and field in ("staff_id", "round_id"):
+        if row[field] in (None, "") and field in ("staff_id", "round_id", "series_id"):
             row[field] = None
         elif type(row[field]) is not int or row[field] <= 0:
             bad.append(field)
@@ -58,6 +58,9 @@ def _clean(db, registry, values, held_kind=None, held_staff=None):
     if "round_id" not in bad and row["round_id"] is not None and db.execute(
             "SELECT 1 FROM visit_rounds WHERE round_id=?", (row["round_id"],)).fetchone() is None:
         bad.append("round_id")
+    if "series_id" not in bad and row.get("series_id") is not None and db.execute(
+            "SELECT 1 FROM visit_series WHERE series_id=?", (row["series_id"],)).fetchone() is None:
+        bad.append("series_id")
     if bad:
         raise InvalidFields(bad)
     return row

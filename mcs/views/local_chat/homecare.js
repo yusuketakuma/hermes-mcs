@@ -1064,6 +1064,82 @@ function historyCard(patientId, current) {
   return card("変更の履歴", [box]);
 }
 
+
+// 繰り返しの訪問 (#441): 系列の一覧・停止。生成は系列を作ったときと「生成する」ときに行う。
+const SERIES_RULES = {weekly: "毎週", biweekly: "隔週", monthly: "月1"};
+const SERIES_WEEKDAYS = ["月", "火", "水", "木", "金", "土", "日"];
+
+async function patientSeries(box, patientId, reload, current) {
+  const data = await api("hc/series", {patient: patientId}).catch(() => null);
+  if (!current() || !data) return;
+  if (!data.items.length) {box.append(el("p", "繰り返しの予定はありません。", "hc-quiet")); return;}
+  for (const row of data.items) {
+    const line = el("div", null, "hc-inline");
+    const state = row.stopped_at ? "（止めた）" : "";
+    line.append(el("span", `${SERIES_RULES[row.rule] || row.rule}・${SERIES_WEEKDAYS[row.weekday]}曜${row.start_time ? ` ${row.start_time}` : ""}・${kindLabel(row.kind)}${state} ${row.start_date}〜${row.end_date || "（続く）"}`));
+    if (!row.stopped_at) {
+      const gen = el("button", "生成する", "text-button"); gen.type = "button";
+      gen.onclick = async () => {
+        gen.disabled = true;
+        try {
+          const out = await hcPost("series.generate", {id: row.series_id});
+          if (out?.record?.created) await reload(); else {gen.disabled = false; status_text(gen, "新しく入った予定はありません");}
+        } catch (error) { fail(error); gen.disabled = false; }
+      };
+      const stop = el("button", "止める", "text-button"); stop.type = "button";
+      stop.onclick = async () => {
+        if (!confirm("この繰り返しを止めます。先の予定は取り消され、過去の実績は変わりません。よろしいですか？")) return;
+        stop.disabled = true;
+        try {
+          await hcPost("series.stop", {id: row.series_id, expected_version: row.version});
+          await reload();
+        } catch (error) { fail(error); stop.disabled = false; }
+      };
+      line.append(gen, stop);
+    }
+    box.append(line);
+  }
+}
+
+function status_text(near, text) {
+  const note = el("span", text, "hc-quiet");
+  near.after(note);
+  setTimeout(() => note.remove(), 4000);
+}
+
+function seriesForm(patientId, onSaved) {
+  const form = el("form", null, "hc-form");
+  const rule = el("select"), weekday = el("select"), kind = el("select"), staff = el("select");
+  for (const [value, label] of Object.entries(SERIES_RULES)) rule.append(el("option", label, null, {value}));
+  SERIES_WEEKDAYS.forEach((label, index) => weekday.append(el("option", `${label}曜`, null, {value: index})));
+  for (const [value, label] of Object.entries(hc.meta.visit_kinds)) kind.append(el("option", label, null, {value}));
+  staff.append(el("option", "（決めない）", null, {value: ""}));
+  for (const person of hc.staff || []) staff.append(el("option", person.name, null, {value: person.staff_id}));
+  const start = el("input", null, null, {type: "date", required: true});
+  const end = el("input", null, null, {type: "date"});
+  const timeInput = el("input", null, null, {type: "time"});
+  const exceptions = el("input", null, null, {placeholder: "例外の日（YYYY-MM-DD を空白区切り、任意）"});
+  const submit = el("button", "登録する", "primary"); submit.type = "submit";
+  const row1 = el("div", null, "hc-inline"), row2 = el("div", null, "hc-inline"), row3 = el("div", null, "hc-inline");
+  row1.append(el("label", "間隔"), rule, el("label", "曜日"), weekday, el("label", "種類"), kind);
+  row2.append(el("label", "担当"), staff, el("label", "開始"), start, el("label", "終了"), end, el("label", "時刻"), timeInput);
+  row3.append(exceptions, submit);
+  form.append(el("h4", "繰り返しの訪問"), row1, row2, row3);
+  form.onsubmit = async event => {
+    event.preventDefault();
+    submit.disabled = true;
+    const values = {patient_id: patientId, kind: kind.value, rule: rule.value, weekday: Number(weekday.value),
+                    start_date: start.value, end_date: end.value || "", start_time: timeInput.value || "",
+                    exceptions: exceptions.value.trim() ? exceptions.value.trim().split(/\s+/) : []};
+    if (staff.value) values.staff_id = Number(staff.value);
+    try {
+      await hcPost("series.create", {values});
+      await onSaved();
+    } catch (error) { fail(error); submit.disabled = false; }
+  };
+  return form;
+}
+
 function sheetView(data, current) {
   const patient = data.patient, grid = el("div", null, "cards hc-sheet");
   if (patient.caution_note) grid.append(card("注意事項", [el("p", patient.caution_note, "hc-caution")], {wide: true, tone: "warn"}));
@@ -1334,6 +1410,8 @@ function registerView(patientId, data, current) {
     {label: "＋ 入院・休止を登録する", form: added => absenceForm(patientId, added)});
   const visits = registerSection("訪問", (box, reload) => {reloadVisits = withList(reload); return patientVisits(box, patientId, reloadVisits, current);},
     {label: "＋ 訪問を予定する", form: added => recordForm("visit", visitForm(), null, withList(added), {fixed: {patient_id: patientId}})});
+  const seriesSec = registerSection("繰り返しの訪問", (box, reload) => patientSeries(box, patientId, async () => {await reload(); await reloadVisits?.();}, current),
+    {label: "＋ 繰り返しを作る", form: added => seriesForm(patientId, async () => {await added(); await reloadVisits?.();})});
   const enabled = name => hc.meta.modules.some(module => module.name === name);
   const parts = Object.entries(hc.modules).filter(([name, view]) => view.patient && enabled(name)).map(([, view]) => view.patient(patientId, current));
   const keypersonBody = el("div");
@@ -1357,7 +1435,7 @@ function registerView(patientId, data, current) {
     allergyBody.replaceChildren(allergySection(patientId, fresh.patient.allergies || {items: [], none: {}}, drawAllergies));
   };
   allergyBody.append(allergySection(patientId, data.patient.allergies || {items: [], none: {}}, drawAllergies));
-  const sections = [basic, keypersonBody, conditionBody, allergyBody, card("ケアチーム（この事業所の担当）", [teamBody], {wide: true}), absences, visits, ...parts, card("MCS の患者", [linkBody], {wide: true})];
+  const sections = [basic, keypersonBody, conditionBody, allergyBody, card("ケアチーム（この事業所の担当）", [teamBody], {wide: true}), absences, visits, seriesSec, ...parts, card("MCS の患者", [linkBody], {wide: true})];
   const jumps = el("nav", null, "hc-jumps"); jumps.setAttribute("aria-label", "台帳の節");
   for (const section of sections) {
     const go = el("button", section.querySelector("h3").textContent.replace(/（.*）$/, ""), "chip"); go.type = "button";
