@@ -27,6 +27,10 @@ CORE_SCHEMA = {
     "core.tasks.default_due_days": {
         "label": "作業の既定の期限(日)", "type": "int", "default": 7, "min": 1, "max": 90,
     },
+    "core.schedule.show_staff_names": {
+        "label": "患者・家族向けの予定表に職員の名前を出す", "type": "bool", "default": True,
+        "clinical": False, "security_sensitive": False, "resident_required": False, "admin_only": True,
+    },
     "core.schedule.generation_horizon_days": {
         "label": "繰り返し予定の生成の先読み(日)", "type": "int", "default": 28, "min": 7, "max": 180, "reload": True,
     },

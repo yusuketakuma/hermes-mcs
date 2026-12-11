@@ -69,6 +69,20 @@ def read(db, route, params, *, registry, mcs_patients, identity_candidates=_empt
 def _read(db, route, params, *, registry, mcs_patients, identity_candidates, followup_items):
     if route == "settings":
         return homecare_settings.read(db, registry, module=params.get("module") or None)
+    if route == "recipient-schedule":
+        import homecare_recipient_schedules as recipient_schedules
+        recipient_type = params.get("recipient_type") or ""
+        month = params.get("month") or ""
+        if recipient_type not in ("patient", "facility") or len(month) != 7:
+            raise ValueError("bad_request")
+        return {"schedule": homecare_recipient_schedules.rows(db, registry, recipient_type,
+                                                              _id(params.get("recipient_id")), month)}
+    if route == "recipient-schedule-stale":
+        import homecare_recipient_schedules as recipient_schedules
+        month = params.get("month") or ""
+        if len(month) != 7:
+            raise ValueError("bad_request")
+        return {"stale": homecare_recipient_schedules.stale(db, registry, month)}
     if route == "free-slots":
         import homecare_schedule
         day = params.get("day") or ""
@@ -309,6 +323,15 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
     if not isinstance(body, dict):
         raise ValueError("bad_request")
     actor = body.get("actor")
+    if op == "recipient-schedule.issue":
+        import homecare_recipient_schedules as recipient_schedules
+        recipient_type = body.get("recipient_type") or ""
+        month = body.get("month") or ""
+        if recipient_type not in ("patient", "facility") or len(month) != 7:
+            raise ValueError("bad_request")
+        import homecare_recipient_schedules
+        return {"issued": homecare_recipient_schedules.issue(
+            db, registry, recipient_type, _id(body.get("recipient_id")), month, actor=actor)}
     if op == "check.dismiss":
         import homecare_checks
         from homecare_store import transaction
