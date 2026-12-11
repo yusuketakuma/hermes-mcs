@@ -426,10 +426,11 @@ def test_deadline_interrupts_python_metric_loop_before_all_items(tmp_path, monke
                 "unreported_requests": 0}}] * 2000}))
     finally:
         db.close()
-    # the aggregation now runs inside SQLite, so the deadline is enforced
-    # by the connection's progress handler instead of a Python loop: pin
-    # that a clock jumping past the budget mid-observation still fails the
-    # whole snapshot and never returns a partial total
+    # rows stream into Python-side aggregation one at a time, and the
+    # deadline is enforced both by the per-row checkpoint and by the
+    # connection's progress handler: pin that a clock jumping past the
+    # budget mid-observation still fails the whole snapshot and never
+    # returns a partial total
     clock = [0.0]
     calls = [0]
 
@@ -470,9 +471,10 @@ def test_large_stored_json_is_rejected_before_python_parsing(tmp_path, size):
 
 def test_aggregated_totals_stay_complete_beyond_any_row_volume(tmp_path, monkeypatch):
     """Regression for observation_size_exceeded on a busy ledger: the drain
-    aggregation is computed inside SQLite, so a window with far more metric
-    rows than the item budget still returns exact complete totals — never a
-    partial total and never the size error."""
+    aggregation streams rows through the cursor and folds each one into the
+    running totals in Python, so a window with far more metric entries than
+    the item budget still returns exact complete totals — never a partial
+    total and never the size error."""
     path = str(tmp_path / "synthetic.db")
     db = Ledger(path)
     try:
