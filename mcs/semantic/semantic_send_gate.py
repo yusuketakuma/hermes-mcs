@@ -168,9 +168,57 @@ def _receipt_by_id(db, kind, project_id, message_id, artifact_id):
     return _receipt_from_row(row)
 
 
+def _pair_meta_consistent(summary_meta, audit_meta, *, fingerprint=None, policy=None,
+                          revision=None, mode=None, status=None, registry=None):
+    """Input-independent metadata requirements of a verified summary/audit pair.
+
+    One implementation backs both the full pair validation and the lazy
+    pre-check, so the pre-check cannot drift stricter than the validation and
+    silently hide a usable summary.  ``None`` constraints stay existential:
+    before the input bundle is resolved the pre-check knows neither the
+    generation (fingerprint) nor the revision, so it only requires the two
+    receipts to agree with each other.  The registry constraint mirrors the
+    adoption boundary the stacking resolver owns; the full validation leaves
+    it unset because the resolver applies it during selection."""
+    from inference_version import is_current
+    if not isinstance(summary_meta, dict) or not isinstance(audit_meta, dict):
+        return False
+    for meta in (summary_meta, audit_meta):
+        if (not is_current(meta) or not _receipt_not_invalidated(meta)
+                or meta.get("schema") != semantic_policy.SCHEMA_VERSION):
+            return False
+    agreed = ("fingerprint", "policy_fingerprint", "target_revision",
+              "publication_mode", "audit_status")
+    if any(summary_meta.get(key) != audit_meta.get(key) for key in agreed):
+        return False
+    if status is None:
+        if audit_meta.get("audit_status") not in ("PASS", "SKIPPED"):
+            return False
+    elif audit_meta.get("audit_status") != status:
+        return False
+    fixed = (("fingerprint", fingerprint), ("policy_fingerprint", policy),
+             ("target_revision", revision), ("publication_mode", mode))
+    if any(want is not None and audit_meta.get(key) != want for key, want in fixed):
+        return False
+    if registry is not None and audit_meta.get("registry", registry) != registry:
+        return False
+    return True
+
+
+def _summary_referenced_by_audit(db, project_id, message_id, summary_artifact_id) -> bool:
+    """Whether any audit row claims the given summary artifact."""
+    try:
+        row = db.execute(
+            "SELECT 1 FROM artifacts WHERE kind=? AND project_id=? AND message_id=? "
+            "AND json_extract(meta,'$.summary_artifact_id')=? LIMIT 1",
+            (semantic_policy.KIND_AUDIT, project_id, message_id, summary_artifact_id)).fetchone()
+    except sqlite3.Error:
+        return False
+    return row is not None
+
+
 def _paired_summary(db, project_id, message_id, fingerprint, policy, revision, mode, status,
                     *, audit_row=None):
-    from inference_version import is_current
     if audit_row is None:
         summary = _latest_receipt(db, semantic_policy.KIND_SUMMARY, project_id, message_id)
         audit = _latest_receipt(db, semantic_policy.KIND_AUDIT, project_id, message_id)
@@ -181,27 +229,15 @@ def _paired_summary(db, project_id, message_id, fingerprint, policy, revision, m
                    if audit is not None else None)
         latest_summary = _latest_receipt(db, semantic_policy.KIND_SUMMARY, project_id, message_id)
         if (summary is not None and latest_summary is not None
-                and latest_summary["artifact_id"] != summary["artifact_id"]):
-            try:
-                audited = db.execute(
-                    "SELECT 1 FROM artifacts WHERE kind=? AND project_id=? AND message_id=? "
-                    "AND json_extract(meta,'$.summary_artifact_id')=? LIMIT 1",
-                    (semantic_policy.KIND_AUDIT, project_id, message_id,
-                     latest_summary["artifact_id"])).fetchone()
-            except sqlite3.Error:
-                audited = None
-            if audited is None:
-                return None
+                and latest_summary["artifact_id"] != summary["artifact_id"]
+                and not _summary_referenced_by_audit(db, project_id, message_id,
+                                                     latest_summary["artifact_id"])):
+            return None
     if summary is None or audit is None:
         return None
-    for receipt in (summary, audit):
-        meta = receipt["meta"]
-        if (not is_current(meta) or not _receipt_not_invalidated(meta)
-                or meta.get("schema") != semantic_policy.SCHEMA_VERSION
-                or meta.get("fingerprint") != fingerprint or meta.get("policy_fingerprint") != policy
-                or meta.get("target_revision") != revision or meta.get("publication_mode") != mode
-                or meta.get("audit_status") != status):
-            return None
+    if not _pair_meta_consistent(summary["meta"], audit["meta"], fingerprint=fingerprint,
+                                 policy=policy, revision=revision, mode=mode, status=status):
+        return None
     # The audit is Jev's; the summary is current only while its producer is
     # accepted (a locally produced summary is pinned to its local model).
     if not semantic_store.producer_current(semantic_policy.KIND_SUMMARY, summary["model"], summary["meta"]):
@@ -490,7 +526,6 @@ def verified_skipped_summary_current(db, project_id, message_id, fingerprint, po
 
 def _lazy_pair_possible(db, project_id: int, message_id: int, policy: str) -> bool:
     """Whether artifact metadata leaves any enforce-mode verified pair possible."""
-    from inference_version import is_current
     try:
         rows = db.execute(
             "SELECT artifact_id,content,meta FROM artifacts WHERE kind=? AND project_id=? AND message_id=? "
@@ -504,18 +539,10 @@ def _lazy_pair_possible(db, project_id: int, message_id: int, policy: str) -> bo
         return False
     if not rows:
         return False
-    if latest_summary is not None:
-        try:
-            audited = db.execute(
-                "SELECT 1 FROM artifacts WHERE kind=? AND project_id=? AND message_id=? "
-                "AND json_extract(meta,'$.summary_artifact_id')=? LIMIT 1",
-                (semantic_policy.KIND_AUDIT, project_id, message_id,
-                 latest_summary["artifact_id"])).fetchone()
-        except sqlite3.Error:
-            audited = None
-        if audited is None:
-            return False
-    registry = semantic_jev.REGISTRY_VERSION
+    if (latest_summary is not None
+            and not _summary_referenced_by_audit(db, project_id, message_id,
+                                                 latest_summary["artifact_id"])):
+        return False
     first = True
     for row in rows:
         if loads_dict(row["meta"]) is None or loads_dict(row["content"]) is None:
@@ -529,14 +556,6 @@ def _lazy_pair_possible(db, project_id: int, message_id: int, policy: str) -> bo
         except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
             continue
         if not isinstance(meta, dict) or not isinstance(content, dict):
-            continue
-        status = meta.get("audit_status") or content.get("status")
-        if (status not in ("PASS", "SKIPPED") or meta.get("audit_status") != status
-                or meta.get("publication_mode") != "enforce"
-                or meta.get("policy_fingerprint") != policy
-                or meta.get("registry", registry) != registry
-                or meta.get("schema") != semantic_policy.SCHEMA_VERSION
-                or not is_current(meta) or not _receipt_not_invalidated(meta)):
             continue
         summary_id = meta.get("summary_artifact_id")
         if type(summary_id) is not int:
@@ -553,14 +572,12 @@ def _lazy_pair_possible(db, project_id: int, message_id: int, policy: str) -> bo
             smeta = strict_json(summary["meta"])
         except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
             continue
-        if (not isinstance(smeta, dict) or not is_current(smeta)
-                or not _receipt_not_invalidated(smeta)
-                or smeta.get("schema") != semantic_policy.SCHEMA_VERSION
-                or smeta.get("audit_status") != status
-                or any(smeta.get(key) != meta.get(key) for key in
-                       ("fingerprint", "policy_fingerprint", "target_revision", "publication_mode"))):
-            continue
-        return True
+        # The generation and revision stay existential here: the same shared
+        # predicate the full validation uses decides what metadata can pair,
+        # so this scan can never be stricter than the validation itself.
+        if _pair_meta_consistent(smeta, meta, policy=policy, mode="enforce",
+                                 registry=semantic_jev.REGISTRY_VERSION):
+            return True
     return False
 
 
