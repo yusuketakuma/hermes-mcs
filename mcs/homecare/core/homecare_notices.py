@@ -185,3 +185,26 @@ def unack(db, ack_id, *, actor):
     """Undo an acknowledgement; the notice shows again."""
     with transaction(db):
         return unack_tx(db, ack_id, actor=actor)
+
+
+def counts(db, registry, today, *, staff_id=None):
+    """Per-rule counts of the live notices: code, label, weight and number only — never a patient id or name.
+
+    ``staff_id`` narrows the count to the patients of that staff member's open care-team rows (#686).
+    """
+    rows = compute(db, registry, today)
+    acks = live_acks(db, today)
+    if staff_id is not None:
+        mine = {row["patient_id"] for row in db.execute(
+            "SELECT patient_id FROM care_team WHERE staff_id=? AND ended_at IS NULL", (staff_id,)).fetchall()}
+        rows = [row for row in rows if row["patient_id"] in mine]
+    out = {}
+    order = {"high": 0, "normal": 1}
+    for row in rows:
+        if row["notice_id"] in acks:
+            continue
+        rule = _rules()[row["rule"]]
+        entry = out.setdefault(row["rule"], {"rule": row["rule"], "label": rule["label"],
+                                             "priority": rule["priority"], "count": 0})
+        entry["count"] += 1
+    return sorted(out.values(), key=lambda entry: (order.get(entry["priority"], 2), entry["rule"]))

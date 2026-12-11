@@ -136,3 +136,20 @@ def test_a_module_rule_appears_without_touching_the_core(db):
         assert listed["rules"]["pharmacy.demo"]["label"] == "デモの規則"
     finally:
         notices._EXTRA_RULES.pop("pharmacy.demo", None)
+
+
+def test_counts_are_rule_aggregates_without_patients_and_follow_the_staff_scope(db):
+    actor, patient = _setup(db)
+    other = records.create(db, "patient", {"name": "合成 次郎", "phone": "000"}, actor=actor, registry=REGISTRY)["patient_id"]
+    out = notices.counts(db, REGISTRY, TODAY)
+    assert out == [{"rule": "core.no_next_visit", "label": "次の訪問が決まっていない", "priority": "high", "count": 2}]
+    assert all("patient" not in row and "patient_id" not in row for row in out)
+    # the staff scope counts only the patients of the member's open care-team rows
+    import homecare_team
+    homecare_team.assign(db, REGISTRY, patient, actor, "pharmacy.primary_pharmacist", expected_assignments=[], actor=actor)
+    mine = notices.counts(db, REGISTRY, TODAY, staff_id=actor)
+    assert mine[0]["count"] == 1
+    # an acked notice leaves the count
+    key = f"core:core.no_next_visit:patient:{patient}"
+    notices.ack(db, {"notice_id": key, "until": "2099-12-31", "_registry": REGISTRY, "today": TODAY}, actor=actor)
+    assert notices.counts(db, REGISTRY, TODAY, staff_id=actor) == []

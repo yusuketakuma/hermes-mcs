@@ -68,6 +68,7 @@ def settings(cfg) -> dict | None:
             "include_names": d.get("include_names") is True,
             "compact_with_periodic": flag("compact_with_periodic"),
             "skip_when_quiet": flag("skip_when_quiet"),
+            "homecare_notices": d.get("homecare_notices") is True,
             "scope": scope if isinstance(scope, str) else "all"}
 
 
@@ -518,6 +519,9 @@ def build(db, cfg, since: float, until: float, flt=None, *,
                     f"{sum(counts.values())}件: " + "・".join(
                         f"{_signal_ja(k)} {n}" for k, n in sorted(counts.items())))
     section("要対応", todo)
+    notice_lines = _homecare_notice_lines(cfg, flt, actor)
+    if notice_lines:
+        section("台帳のお知らせ", notice_lines, fold=True)
     section(f"緊急度高 {len(urgent)}件", [
         (f"・{room(p)} {_posted_hhmm(db, m)}" + (
             " 🚨" + structured_view.urgency_qc_suffix(db, m)
@@ -685,6 +689,44 @@ def _loop_candidate_lines(db, ok, room, archived):
             lines.append((f"・{room(pid)} Loop候補", {pid}))
     lines.sort(key=lambda line: next(iter(line[1])) in archived)
     return lines
+
+
+def _homecare_notice_lines(cfg, flt, actor):
+    """「台帳のお知らせ」节 lines: per-rule counts only, no patient or medicine names (#686).
+
+    ``None`` when the section must not appear at all (off, a narrowed scope, or no ledger file);
+    a one-line "unreadable" section when the ledger cannot be read in time, so zero never looks like unreadable.
+    """
+    s = settings(cfg) or {}
+    if s.get("homecare_notices") is not True:
+        return None
+    narrowed = flt["stations"] or flt["projects"] or flt["homecare"]
+    if narrowed:
+        return None
+    staff_id = None
+    if flt["mine"]:
+        details = _staff_details_for_actor(actor)
+        if details is None:
+            return None
+        staff_id = details[0]
+
+    def query(hc):
+        import homecare_catalog
+        import homecare_notices
+        registry = homecare_catalog.registry(homecare_catalog.configured(cfg))
+        today = datetime.now(JST).date().isoformat()
+        return homecare_notices.counts(hc, registry, today, staff_id=staff_id)
+
+    counted, state = notify_homecare.read_with_state(query)
+    if state == "missing":
+        return None  # an installation without the ledger shows nothing
+    if state != "ok" or counted is None:
+        return ["・台帳のお知らせ: 取得できませんでした"]
+    if not counted:
+        return None  # every rule at zero: no section at all
+    weight = {"high": 0, "normal": 1}
+    counted = sorted(counted, key=lambda row: (weight.get(row["priority"], 2), row["rule"]))
+    return [f"・{row['label']} {row['count']}件" for row in counted]
 
 
 def _rx_period_lines(latest, ok, room, archived, today, ahead) -> list:

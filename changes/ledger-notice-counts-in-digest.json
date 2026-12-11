@@ -1,0 +1,21 @@
+{
+  "category": "added",
+  "title": "台帳のお知らせの件数を日次一覧に載せる（既定オフ）",
+  "summary": "画面を開いていない時間にも、台帳のお知らせがたまっていることに気づけるようになります。config.json の daily_digest.homecare_notices を true にすると、日次一覧に「台帳のお知らせ」の節が出て、規則ごとの件数だけが並びます。患者の名前・ID・薬の名前は載りません。",
+  "upgrade": "常駐サービスの再起動が必要です。設定は既定オフで、有効にするには config.json の daily_digest に homecare_notices: true を足して再起動してください。台帳を使っていない導入先では何も変わりません。",
+  "details": [
+    "件数は画面の「今日」のお知らせと同じ読取りで、確認済みのものは数えません。全部の規則が0件なら節ごと出ません。",
+    "台帳が読めないときは0件ではなく「取得できませんでした」の1行が出ます。収集の処理は止まりません。台帳へは何も書きません。",
+    "範囲を絞った一覧（station:/project:/home など）では節を出しません。担当（mine）の一覧では、その職員の受け持ちの患者だけを数えます。",
+    "件数は積んだ時点の値です。設定の置き場所（daily_digest の下）と、モジュールの規則も数える対象に含めることは暫定の判断です。",
+    "取込の健全さのお知らせ（#689）は未実装のため、この節には載りません。"
+  ],
+  "refs": [
+    "#686",
+    "mcs/homecare/core/homecare_notices.py",
+    "mcs/notify/notify_digest.py",
+    "mcs/core/mcs_config.py",
+    "tests/notify/test_notify_digest.py",
+    "tests/homecare/test_homecare_notices.py"
+  ]
+}

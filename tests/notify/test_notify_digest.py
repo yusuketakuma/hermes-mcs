@@ -806,3 +806,78 @@ def test_staff_scope_uses_care_team_and_latest_confirmation_as_shift_baseline(le
     assert "職員ID" in text and "新着 1件" in text
     assert "合成 他患者" not in text
     assert "前回" not in text or "確認" in text
+
+
+def _hc_ledger(tmp_path, *, planned=False):
+    """A synthetic home-care ledger with one patient, optionally with a far-future planned visit."""
+    import homecare_catalog
+    import homecare_records
+    import homecare_store
+    import homecare_visits
+    registry = homecare_catalog.registry(["pharmacy"])
+    path = tmp_path / "homecare.db"
+    hc = homecare_store.connect(path, registry.modules)
+    actor = homecare_records.create(hc, "staff", {"name": "合成 職員"}, actor=None, registry=registry)["staff_id"]
+    patient = homecare_records.create(hc, "patient", {"name": "合成 花子", "phone": "000"},
+                                      actor=actor, registry=registry)["patient_id"]
+    if planned:
+        homecare_visits.create(hc, registry, {"patient_id": patient, "kind": "pharmacy.home_visit",
+                                              "visit_date": "2099-01-01", "start_time": "10:00"}, actor=actor)
+    hc.close()
+    return path
+
+
+def _notice_text(led, parts):
+    return notify_digest.parts_text(parts, "plain")
+
+
+def test_homecare_notice_counts_appear_in_the_daily_digest(led, tmp_path, monkeypatch):
+    import homecare_store
+    path = _hc_ledger(tmp_path)
+    monkeypatch.setattr(notify_homecare, "open_readonly",
+                        lambda: (homecare_store.connect_readonly(path), "ok"))
+    cfg = {**ON, "daily_digest": {**ON["daily_digest"], "homecare_notices": True}}
+    text = _notice_text(led, notify_digest.daily_parts(led.db, cfg, T - 86400, T))
+    assert "台帳のお知らせ" in text
+    assert "次の訪問が決まっていない 1件" in text
+    assert "合成 花子" not in text  # counts only: never a patient name
+
+
+def test_homecare_notice_section_stays_off_by_default(led, tmp_path, monkeypatch):
+    import homecare_store
+    path = _hc_ledger(tmp_path)
+    monkeypatch.setattr(notify_homecare, "open_readonly",
+                        lambda: (homecare_store.connect_readonly(path), "ok"))
+    text = _notice_text(led, notify_digest.daily_parts(led.db, ON, T - 86400, T))
+    assert "台帳のお知らせ" not in text
+
+
+def test_zero_notices_and_a_missing_ledger_show_no_section(led, tmp_path, monkeypatch):
+    import homecare_store
+    path = _hc_ledger(tmp_path, planned=True)
+    monkeypatch.setattr(notify_homecare, "open_readonly",
+                        lambda: (homecare_store.connect_readonly(path), "ok"))
+    cfg = {**ON, "daily_digest": {**ON["daily_digest"], "homecare_notices": True}}
+    text = _notice_text(led, notify_digest.daily_parts(led.db, cfg, T - 86400, T))
+    assert "台帳のお知らせ" not in text
+    monkeypatch.setattr(notify_homecare, "open_readonly", lambda: (None, "missing"))
+    text = _notice_text(led, notify_digest.daily_parts(led.db, cfg, T - 86400, T))
+    assert "台帳のお知らせ" not in text
+
+
+def test_unreadable_ledger_is_disclosed_not_zero(led, monkeypatch):
+    broken = sqlite3.connect(":memory:")
+    monkeypatch.setattr(notify_homecare, "open_readonly", lambda: (broken, "ok"))
+    cfg = {**ON, "daily_digest": {**ON["daily_digest"], "homecare_notices": True}}
+    text = _notice_text(led, notify_digest.daily_parts(led.db, cfg, T - 86400, T))
+    assert "台帳のお知らせ: 取得できませんでした" in text
+
+
+def test_narrowed_scope_hides_the_notice_section(led, tmp_path, monkeypatch):
+    import homecare_store
+    path = _hc_ledger(tmp_path)
+    monkeypatch.setattr(notify_homecare, "open_readonly",
+                        lambda: (homecare_store.connect_readonly(path), "ok"))
+    cfg = {**ON, "daily_digest": {**ON["daily_digest"], "homecare_notices": True, "scope": "project:101"}}
+    text = _notice_text(led, notify_digest.daily_parts(led.db, cfg, T - 86400, T))
+    assert "台帳のお知らせ" not in text

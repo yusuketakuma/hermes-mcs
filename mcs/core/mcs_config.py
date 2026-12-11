@@ -687,6 +687,8 @@ def validate_config(cfg: dict) -> tuple[list[str], list[str]]:
                 errors.append(f"daily_digest.hour_jst: {err}")
         if "include_names" in dd and type(dd["include_names"]) is not bool:
             errors.append("daily_digest.include_names: true（有効）かfalse（無効）を指定してください")
+        if "homecare_notices" in dd and type(dd["homecare_notices"]) is not bool:
+            errors.append("daily_digest.homecare_notices: true（有効）かfalse（無効）を指定してください")
         if "scope" in dd:
             import notify_digest
             flt = (notify_digest.parse_scope(dd["scope"])
