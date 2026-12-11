@@ -219,3 +219,70 @@ def test_fixed_snapshot_remains_available_for_same_day_pair_layout(tmp_path):
     assert plan.config["snapshot"] == fixed_source
     assert "snapshot_dir" not in plan.config
     assert not policy_path.exists()
+
+
+def _collect_cloud(tmp_path, mutate):
+    values, policy_path, *_ = _answers(tmp_path)
+    values = list(values)
+    values[0] = "2"
+    cloud = _cloud_values()
+    mutate(cloud)
+    values.extend(cloud)
+    answers = iter(values)
+    labels = []
+
+    def prompt(label):
+        labels.append(label)
+        return next(answers)
+
+    return policy_path, prompt, labels
+
+
+@pytest.mark.parametrize("index,value,message", [
+    (0, "https://cloud.example/path", "HTTPS"),
+    (0, "https://cloud.example?x=1", "HTTPS"),
+    (0, "https://user:pw@cloud.example", "HTTPS"),
+    (3, "us", "jp"),
+    (4, "bucket", "path"),
+    (9, "31", "1〜30"),
+])
+def test_cloud_endpoint_jurisdiction_style_and_timeout_are_rejected(tmp_path, index, value, message):
+    def mutate(cloud):
+        cloud[index] = value
+
+    policy_path, prompt, _ = _collect_cloud(tmp_path, mutate)
+    with pytest.raises(backup_setup.BackupSetupError, match=message):
+        backup_setup.collect_backup_plan(prompt=prompt, printout=lambda *_args: None)
+    assert not policy_path.exists()
+
+
+@pytest.mark.parametrize("secret", ["AKIAIOSFODNN7EXAMPLE", "ASIAIOSFODNN7EXAMPLE", "NOUNDERSCOREHERE"])
+def test_credential_value_shaped_names_are_rejected_without_echo(tmp_path, secret):
+    def mutate(cloud):
+        cloud[5] = secret
+
+    policy_path, prompt, _ = _collect_cloud(tmp_path, mutate)
+    with pytest.raises(backup_setup.BackupSetupError, match="名前") as raised:
+        backup_setup.collect_backup_plan(prompt=prompt, printout=lambda *_args: None)
+    assert secret not in str(raised.value)
+    assert not policy_path.exists()
+
+
+def test_cloud_field_errors_are_reported_at_collection_and_not_as_pin_errors(tmp_path):
+    def mutate(cloud):
+        cloud[1] = "Bad_Bucket"
+
+    policy_path, prompt, _ = _collect_cloud(tmp_path, mutate)
+    with pytest.raises(backup_setup.BackupSetupError, match="クラウドの項目") as raised:
+        backup_setup.collect_backup_plan(prompt=prompt, printout=lambda *_args: None)
+    assert "device/inode" not in str(raised.value)
+    assert not policy_path.exists()
+
+
+def test_object_lock_prompt_states_the_requirement_and_policy_is_private(tmp_path):
+    policy_path, prompt, labels = _collect_cloud(tmp_path, lambda cloud: None)
+    plan = backup_setup.collect_backup_plan(prompt=prompt, printout=lambda *_args: None)
+    lock = next(label for label in labels if "Object Lock" in label and "必須" in label)
+    assert "必須にしますか" not in lock
+    backup_setup.write_backup_policy(plan)
+    assert os.stat(policy_path).st_mode & 0o777 == 0o600

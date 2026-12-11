@@ -28,6 +28,9 @@ class BackupSetupPlan:
     config: dict
 
 
+_AWS_KEY_ID = re.compile(r"(?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA)[A-Z0-9]{16}")
+
+
 def _ask(prompt, label: str) -> str:
     value = prompt(label).strip()
     if not value:
@@ -87,19 +90,23 @@ def _cloud_document(prompt, printout) -> dict:
         "read専用secret keyを入れる.env変数名",
     ):
         name = _ask(prompt, label + "（大文字・数字・_。値そのものは入力しない）: ")
-        if re.fullmatch(r"[A-Z][A-Z0-9_]{2,127}", name) is None:
-            raise BackupSetupError("認証情報の変数名は大文字・数字・_で、先頭を大文字にしてください")
+        if (re.fullmatch(r"[A-Z][A-Z0-9_]{2,127}", name) is None
+                or "_" not in name or _AWS_KEY_ID.fullmatch(name)):
+            # The rejected text may be a pasted secret, so it is never echoed back.
+            raise BackupSetupError(
+                "入力したのは環境変数の「名前」として使えません。.envに登録する変数の名前"
+                "（大文字・数字・_で、_を含む）を入力してください。access keyやsecret keyの値は入力しないでください")
         env_names.append(name)
     if len(set(env_names)) != 4:
         raise BackupSetupError("write専用とread専用の4つの変数名はすべて別にしてください")
     timeout_seconds = _ask_int(prompt, "クラウド応答のtimeout_seconds（1〜30）: ")
     if timeout_seconds > 30:
         raise BackupSetupError("timeout_secondsは1〜30にしてください")
-    require_lock = _ask_confirmed(prompt, "Object LockのCOMPLIANCE保持を必須にしますか？")
+    require_lock = _ask_confirmed(prompt, "Object LockのCOMPLIANCE保持は必須です。この条件で続けますか？")
     min_retention = _ask_int(prompt, "Object Lockに要求する最小残存秒数 min_retention_seconds: ")
     printout("クラウド認証情報の値はsetupに入力せず、policyにも保存しません。"
              "write専用とread専用を分けて、0600の.envへ登録してください。")
-    return {
+    document = {
         "endpoint": endpoint,
         "bucket": bucket,
         "region": region,
@@ -113,6 +120,13 @@ def _cloud_document(prompt, printout) -> dict:
         "require_object_lock": require_lock,
         "min_retention_seconds": min_retention,
     }
+    try:
+        cloud_s3.validate_cloud_policy(backup_evidence.CloudPolicy(**document))
+    except backup_evidence.BackupError:
+        raise BackupSetupError(
+            "クラウドの項目（bucket名・region・変数名・保持秒数など）が既存の検査を通りません。"
+            "bucket名は小文字・数字・.・-、regionは国内の値にしてください。policyは保存していません") from None
+    return document
 
 
 def collect_backup_plan(*, prompt=None, printout=None) -> BackupSetupPlan:
