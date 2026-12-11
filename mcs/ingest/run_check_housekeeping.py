@@ -37,6 +37,25 @@ def housekeeping(result, *, db, deadline):
     except Exception as e:
         result["errors"].append(f"homecare_backup: {type(e).__name__}")
     try:
+        import os
+        import sqlite3
+
+        import homecare_files
+
+        if os.path.exists(local_backup.HOMECARE_DB):
+            ledger = sqlite3.connect(local_backup.HOMECARE_DB)
+            ledger.row_factory = sqlite3.Row
+            try:
+                # raw SQL only: pruning predates any module schema and must not depend on the registry
+                removed = homecare_files.prune_withdrawn(ledger, homecare_files.root_for(ledger))
+                ledger.commit()
+                if removed:
+                    result["homecare_files_pruned"] = removed
+            finally:
+                ledger.close()
+    except Exception as e:
+        result["errors"].append(f"homecare_files_prune: {type(e).__name__}")
+    try:
         import recovery_postcheck
         verified = recovery_postcheck.verify_pending()
         if verified:

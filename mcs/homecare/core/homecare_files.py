@@ -179,6 +179,8 @@ def add_tx(db, values, content, *, actor):
     digest = hashlib.sha256(cleaned).hexdigest()
     root = root_for(db)
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not enough_free(root, len(cleaned)):
+        raise ValueError("disk_full")
     path = root / digest
     if not path.exists():
         # the name is the content: write once, never rewrite
@@ -272,3 +274,42 @@ def check(db, root):
             if entry not in known:
                 orphans += 1
     return {"missing_content": missing, "size_mismatch": wrong, "orphan_content": orphans}
+
+
+def enough_free(root, needed):
+    """Whether ``root``'s device holds ``needed`` bytes plus the floor; uploads stop before saving when not."""
+    import shutil
+    floor = 500 * 1024 * 1024  # provisional floor until the owner decides (#649/#704 preparation task)
+    try:
+        return shutil.disk_usage(root).free >= needed + floor
+    except OSError:
+        return False
+
+
+def prune_withdrawn(db, root, *, days=30, now=None):
+    """Delete the content of rows withdrawn longer than ``days`` ago, unless a live row names the same content.
+
+    The ledger rows stay; only the bytes go.  Links are never followed: a planted symlink in the store
+    removes itself, not its target.  Provisional default of 30 days until the office setting (#455) exists.
+    """
+    now = time.time() if now is None else now
+    cutoff = now - days * 86400
+    rows = db.execute(
+        "SELECT sha256 FROM patient_files WHERE withdrawn_at IS NOT NULL AND withdrawn_at<?", (cutoff,)).fetchall()
+    live = {row["sha256"] for row in db.execute(
+        "SELECT sha256 FROM patient_files WHERE withdrawn_at IS NULL").fetchall()}
+    removed = 0
+    dir_fd = os.open(root, os.O_RDONLY)
+    try:
+        for row in rows:
+            digest = row["sha256"]
+            if digest in live or "/" in digest or digest in (".", ".."):
+                continue
+            try:
+                os.unlink(digest, dir_fd=dir_fd)
+                removed += 1
+            except FileNotFoundError:
+                pass
+    finally:
+        os.close(dir_fd)
+    return removed

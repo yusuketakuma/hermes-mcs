@@ -584,3 +584,34 @@ def test_round_marks_requires_since_and_scopes_the_receipt_project(env):
     env.server.allowed = {2}
     assert round_marks(env)[0] == 403
     env.server.allowed = None
+
+
+
+def test_system_status_homecare_file_counts(tmp_path, monkeypatch):
+    import hashlib
+    import homecare_catalog
+    import homecare_store
+    import local_backup
+    import local_chat_system
+
+    backups = tmp_path / "backups"
+    monkeypatch.setattr(local_backup, "BACKUP_DIR", str(backups))
+    monkeypatch.setattr(local_backup, "FILES_BACKUP_DIR", str(backups / "homecare_files"))
+    monkeypatch.setattr(local_backup, "HOMECARE_DB", str(tmp_path / "missing.db"))
+
+    handler = SimpleNamespace(server=SimpleNamespace(homecare=str(tmp_path / "missing.db")))
+    assert local_chat_system._homecare_files(handler)["available"] is False
+
+    registry = homecare_catalog.registry(["pharmacy"])
+    homecare_db = tmp_path / "homecare.db"
+    db = homecare_store.connect(homecare_db, registry.modules)
+    db.close()
+    files_root = tmp_path / "homecare_files"
+    files_root.mkdir(mode=0o700)
+    digest = hashlib.sha256(b"x").hexdigest()
+    (files_root / digest).write_bytes(b"x")  # orphan: no ledger row names it
+
+    handler = SimpleNamespace(server=SimpleNamespace(homecare=str(homecare_db)))
+    info = local_chat_system._homecare_files(handler)
+    assert info["available"] is True and info["orphan_content"] == 1
+    assert info["missing_content"] == 0 and info["last_backup"] is None

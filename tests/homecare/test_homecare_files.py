@@ -170,3 +170,45 @@ def test_api_routes_list_serve_and_withdraw(db):
     with pytest.raises(ValueError, match="not_found"):
         homecare_api.read(db, "file", {"id": str(written["file_id"]), "actor": str(actor)},
                           registry=REGISTRY, mcs_patients=[])
+
+
+def test_prune_withdrawn_removes_old_content_but_keeps_live_references(db):
+    actor, patient = _setup(db)
+    written = files.add(db, {"patient_id": patient, "kind": "other", "title": "玄関"}, _jpeg(), actor=actor)
+    root = files.root_for(db)
+    files.withdraw(db, written["file_id"], actor=actor)
+    db.execute("UPDATE patient_files SET withdrawn_at=? WHERE file_id=?", (time.time() - 31 * 86400, written["file_id"]))
+    # same content re-registered and still live: never pruned
+    again = files.add(db, {"patient_id": patient, "kind": "other", "title": "玄関2"}, _jpeg(), actor=actor)
+    assert files.prune_withdrawn(db, root, days=30) == 0
+    assert (root / written["sha256"]).exists()
+    files.withdraw(db, again["file_id"], actor=actor)
+    assert files.prune_withdrawn(db, root, days=30) == 1
+    assert not (root / written["sha256"]).exists()
+    # the rows themselves stay
+    assert len(files.of_patient(db, patient, include_withdrawn=True)) == 2
+
+
+def test_prune_withdrawn_never_follows_a_planted_symlink(db, tmp_path):
+    actor, patient = _setup(db)
+    written = files.add(db, {"patient_id": patient, "kind": "other", "title": "玄関"}, _jpeg(), actor=actor)
+    root = files.root_for(db)
+    files.withdraw(db, written["file_id"], actor=actor)
+    db.execute("UPDATE patient_files SET withdrawn_at=? WHERE file_id=?", (time.time() - 31 * 86400, written["file_id"]))
+    outside = tmp_path / "outside.txt"
+    outside.write_text("keep me")
+    link = root / written["sha256"]
+    link.unlink()
+    try:
+        link.symlink_to(outside)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    files.prune_withdrawn(db, root, days=30)
+    assert outside.read_text() == "keep me" and not link.exists()
+
+
+def test_upload_stops_when_the_disk_is_below_the_floor(db, monkeypatch):
+    actor, patient = _setup(db)
+    monkeypatch.setattr(files, "enough_free", lambda root, needed: False)
+    with pytest.raises(ValueError, match="disk_full"):
+        files.add(db, {"patient_id": patient, "kind": "other", "title": "玄関"}, _jpeg(), actor=actor)

@@ -109,6 +109,42 @@ def _source(name: str) -> Path:
     return source
 
 
+def _restore_files(db_path: Path, target: Path) -> dict:
+    """Copy the content files the restored ledger names out of the backup store into the new folder.
+
+    A missing content file never stops the restore; the count is reported and the screen
+    shows those rows as 「ファイルを取得できていない」.
+    """
+    store = Path(local_backup.FILES_BACKUP_DIR)
+    try:
+        probe = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
+        try:
+            rows = probe.execute("SELECT sha256,size FROM patient_files").fetchall()
+        finally:
+            probe.close()
+    except sqlite3.Error:
+        return {"files_restored": 0, "files_missing": 0}
+    restored = missing = 0
+    dest_dir = target / "homecare_files"
+    for row in rows:
+        sha, size = row[0], row[1]
+        source = store / sha
+        dest = dest_dir / sha
+        if dest.exists():
+            continue
+        if not source.is_file() or source.stat().st_size != size:
+            missing += 1
+            continue
+        try:
+            dest_dir.mkdir(mode=0o700, exist_ok=True)  # only a real copy creates the folder
+            shutil.copyfile(source, dest)
+            os.chmod(dest, 0o600)
+            restored += 1
+        except OSError:
+            missing += 1
+    return {"files_restored": restored, "files_missing": missing}
+
+
 def restore(name: str, *, destination: str) -> dict:
     """Verify a frozen copy of one local backup, then publish it into a NEW directory
     (held for the ledger, plain ``homecare.db`` for the home-care records)."""
@@ -129,8 +165,9 @@ def restore(name: str, *, destination: str) -> dict:
         if homecare:
             migrations = _homecare_inventory(plain)
             held_restore.publish_new(target, pinned, plain, "homecare.db", source_sha256, size)
+            files = _restore_files(plain, target)
             return {"v": 1, "sha256": source_sha256, "migrations": migrations,
-                    "database": str(target / "homecare.db")}
+                    "database": str(target / "homecare.db"), **files}
         inventory = backup_evidence.inventory_snapshot(plain)
         report = held_restore.report(source_sha256, source_sha256, inventory,
                                      restore_pending=True)

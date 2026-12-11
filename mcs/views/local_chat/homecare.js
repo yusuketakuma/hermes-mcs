@@ -45,6 +45,7 @@ const HC_ERRORS = {version_conflict: "ほかの人が先に更新しました。
   pdf_document_only: "PDFは埋め込みの情報を落とせないため、区分「書類」だけで登録できます。",
   too_many_files: "1人に登録できるファイルは20件までです。いらないものを取り下げてください。",
   file_missing: "ファイルの実体が見つかりません。写しから戻す必要があるかもしれません。事業所の画面で件数を確かめてください。",
+  disk_full: "保存する場所の空きが足りません。いらないファイルを減らしてからやり直してください。",
   project_not_allowed: "この MCS の患者は閲覧範囲の外です。",
   bad_request: "この操作は受け付けられませんでした。画面を読み直してから、もう一度やり直してください。", bad_scope: "この範囲は選べません。",
   already_resident: "この患者はその日にほかの入居が続いています。先に退去を記録してください。",
@@ -571,6 +572,16 @@ async function showClosingHistory() {
   hcMain(officePage("closing", card("直近14日の締め", [table, el("p", "締めの記録は、臨床的な対応が完了したことを意味しません。", "state-note")], {wide: true})));
 }
 
+
+function fileRows(info) {
+  if (!info || info.available !== true) return [];
+  const rows = [["ファイルの写し", info.last_backup ? `${info.last_backup.slice(0, 4)}-${info.last_backup.slice(4, 6)}-${info.last_backup.slice(6)} 以降のもの` : "まだありません"]];
+  const missing = (info.missing_content || 0) + (info.size_mismatch || 0);
+  rows.push(["ファイルを取得できていない", missing === 0 ? "なし" : `${missing}件`]);
+  if ((info.orphan_content || 0) > 0) rows.push(["台帳にない実体", `${info.orphan_content}件`]);
+  return rows;
+}
+
 async function showOfficeSystem() {
   const current = hcScreen(); closeDetail(); markPatient(null);
   shell.heading("システムの状態", "患者名を出さない動作状態");
@@ -597,6 +608,7 @@ async function showOfficeSystem() {
     ["スタンプ送信", hc.stamps === true ? "利用可" : "利用不可"],
     ["まとめ配信", hc.summary ? "有効" : "無効"],
     ["通知先の設定", hc.routes ? "あり" : "なし"],
+    ...fileRows(data?.homecare_files),
   ];
   const {table, body} = rowTable(["項目", "状態"]);
   for (const row of rows) {

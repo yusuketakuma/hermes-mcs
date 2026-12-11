@@ -260,3 +260,104 @@ def test_restore_refuses_a_copy_without_the_foundation_migration(world, capsys):
                      "--destination", str(parent / "restored"))
     assert code == 1 and out == {"error": "backup_homecare_schema_invalid"}
     assert not (parent / "restored").exists()
+
+
+def _file_row(db_path, sha, size, *, withdrawn=False):
+    import homecare_records
+    db = homecare_store.connect(db_path, MODULES)
+    try:
+        row = db.execute("SELECT count(*) AS n FROM staff").fetchone()
+        if row["n"] == 0:
+            import homecare_catalog
+            registry = homecare_catalog.registry(["pharmacy"])
+            actor = homecare_records.create(db, "staff", {"name": "合成"}, actor=None, registry=registry)["staff_id"]
+            patient = homecare_records.create(db, "patient", {"name": "合成 患者", "phone": "0"},
+                                              actor=actor, registry=registry)["patient_id"]
+        else:
+            actor = db.execute("SELECT staff_id FROM staff LIMIT 1").fetchone()["staff_id"]
+            patient = db.execute("SELECT patient_id FROM patients LIMIT 1").fetchone()["patient_id"]
+        db.execute(
+            "INSERT INTO patient_files(patient_id,kind,title,taken_on,format,size,sha256,orientation,added_by,added_at,"
+            "withdrawn_by,withdrawn_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            (patient, "other", "合成", "", "jpeg", size, sha, 1, actor, 1.0,
+             actor if withdrawn else None, 1.0 if withdrawn else None))
+        db.commit() if db.in_transaction else None
+    finally:
+        db.close()
+
+
+def _content(store_dir, sha, body=b"synthetic-image"):
+    store_dir.mkdir(mode=0o700, exist_ok=True)
+    import hashlib
+    digest = hashlib.sha256(body).hexdigest()
+    (store_dir / digest).write_bytes(body)
+    return digest, len(body)
+
+
+def test_files_backup_copies_referenced_content_and_prunes_orphans(world, monkeypatch, tmp_path):
+    homecare, backups, _ = world
+    files_live = tmp_path / "data" / "homecare_files"
+    files_backup = backups / "homecare_files"
+    monkeypatch.setattr(local_backup, "HOMECARE_FILES_DIR", str(files_live))
+    monkeypatch.setattr(local_backup, "FILES_BACKUP_DIR", str(files_backup))
+    live = _records(homecare, "合成メモ")
+    sha, size = _content(files_live, "x")
+    try:
+        _file_row(homecare, sha, size)
+        _stamp(monkeypatch, "20261101")
+        assert local_backup.daily_homecare_backup() is None
+    finally:
+        live.close()
+    assert (files_backup / sha).is_file()
+    counts = local_backup.daily_homecare_files_backup()
+    assert counts["present"] == 1 and counts["copied"] == 0
+    # pruning: a file no copy references is removed, a planted symlink's target survives
+    orphan = files_backup / ("0" * 64)
+    orphan.write_bytes(b"orphan")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("keep me")
+    link = files_backup / ("1" * 64)
+    try:
+        link.symlink_to(outside)
+    except OSError:
+        link = None
+    counts = local_backup.daily_homecare_files_backup()
+    assert not orphan.exists() and counts["pruned"] >= 1
+    if link is not None:
+        assert outside.read_text() == "keep me" and not link.exists()
+
+
+def test_files_backup_reports_missing_sources(world, monkeypatch, tmp_path):
+    homecare, backups, _ = world
+    files_live = tmp_path / "data" / "homecare_files"
+    monkeypatch.setattr(local_backup, "HOMECARE_FILES_DIR", str(files_live))
+    monkeypatch.setattr(local_backup, "FILES_BACKUP_DIR", str(backups / "homecare_files"))
+    live = _records(homecare, "合成メモ")
+    try:
+        _file_row(homecare, "f" * 64, 10)  # no content file exists for this row
+        _stamp(monkeypatch, "20261101")
+        assert local_backup.daily_homecare_backup() is None
+    finally:
+        live.close()
+    counts = local_backup.daily_homecare_files_backup()
+    assert counts["missing_source"] == 1
+
+
+def test_restore_places_content_and_counts_missing(world, monkeypatch, tmp_path):
+    homecare, backups, parent = world
+    files_live = tmp_path / "data" / "homecare_files"
+    files_backup = backups / "homecare_files"
+    monkeypatch.setattr(local_backup, "HOMECARE_FILES_DIR", str(files_live))
+    monkeypatch.setattr(local_backup, "FILES_BACKUP_DIR", str(files_backup))
+    live = _records(homecare, "合成メモ")
+    sha, size = _content(files_live, "x")
+    try:
+        _file_row(homecare, sha, size)
+        _file_row(homecare, "e" * 64, 5)  # content never backed up
+        _stamp(monkeypatch, "20261101")
+        assert local_backup.daily_homecare_backup() is None
+    finally:
+        live.close()
+    out = mcs_local_backup.restore("homecare-20261101.db", destination=str(parent / "restored"))
+    assert out["files_restored"] == 1 and out["files_missing"] == 1
+    assert (parent / "restored" / "homecare_files" / sha).is_file()
