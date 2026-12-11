@@ -45,6 +45,11 @@ def _finding(rule, target_key, rows, detail, dismissed, out):
                 "visits": [row["visit_id"] for row in rows if row.get("visit_id")], "detail": detail})
 
 
+def preferences_warnings(db, visit):
+    import homecare_preferences
+    return homecare_preferences.warnings_for_visit(db, visit)
+
+
 def run(db, registry, start, end):
     """期間 start〜end（日付の文字列）の予定を規則ごとに確かめる。戻り値は findings・undecidable・未対応の内訳。"""
     visits = _load(db, start, end)
@@ -98,7 +103,8 @@ def run(db, registry, start, end):
             key = f"event:{row['visit_id']}"
             _finding("staff_event_overlap", key, [row],
                      {"visit_id": row["visit_id"], "events": [c["event_id"] for c in conflicts]}, dismissed, findings)
-        for warning in availability.warnings_for_visit(db, row):
+        import homecare_preferences
+        for warning in availability.warnings_for_visit(db, row) + preferences_warnings(db, row):
             key = f"availability:{row['visit_id']}:{warning['code']}"
             _finding(f"availability_{warning['code']}", key, [row],
                      {"visit_id": row["visit_id"], **{k: v for k, v in warning.items() if k != "code"}},

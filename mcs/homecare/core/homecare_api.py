@@ -551,14 +551,20 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
     if op == "notice.unack":
         return {"record": homecare_notices.unack(db, _id(body.get("id")), actor=actor)}
     if op == "visit.create":
+        import homecare_availability
+        import homecare_preferences
         created = visits.create(db, registry, body.get("values"), actor=actor)
-        return {"record": created, "warnings": _event_warnings(db, registry, created)}
+        return {"record": created, "warnings": _event_warnings(db, registry, created)
+                + homecare_availability.warnings_for_visit(db, created)
+                + homecare_preferences.warnings_for_visit(db, created)}
     if op == "visit.update":
         updated = visits.update(db, registry, _id(body.get("id")), body.get("values"),
                                 expected_version=body.get("expected_version"), actor=actor)
         import homecare_availability
+        import homecare_preferences
         return {"record": updated, "warnings": _event_warnings(db, registry, updated)
-                + homecare_availability.warnings_for_visit(db, updated)}
+                + homecare_availability.warnings_for_visit(db, updated)
+                + homecare_preferences.warnings_for_visit(db, updated)}
     if op == "output":
         return homecare_outputs.output(db, registry, body, actor=actor)
     if op == "staff-event.create":
