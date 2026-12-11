@@ -121,14 +121,15 @@ def _csv(rows, columns, fieldset, encoding):
 
 
 def record_output(db, actor, report, scope, fmt, fieldset, row_count):
-    """One append-only output event inside a caller's transaction; modules use this for their own outputs."""
+    """One append-only output event inside a caller's transaction, returning its ``output_id``; modules use this
+    for their own outputs."""
     if not db.in_transaction:
         raise RuntimeError("output record outside transaction")
     records.require_actor(db, actor)
-    db.execute("INSERT INTO output_events(at,actor_staff_id,report,scope_json,format,fieldset,row_count) "
-               "VALUES(?,?,?,?,?,?,?)",
-               (time.time(), actor, report, json.dumps(scope, ensure_ascii=False, separators=(",", ":")),
-                fmt, fieldset, row_count))
+    return db.execute("INSERT INTO output_events(at,actor_staff_id,report,scope_json,format,fieldset,row_count) "
+                      "VALUES(?,?,?,?,?,?,?)",
+                      (time.time(), actor, report, json.dumps(scope, ensure_ascii=False, separators=(",", ":")),
+                       fmt, fieldset, row_count)).lastrowid
 
 
 def output(db, registry, body, *, actor):
