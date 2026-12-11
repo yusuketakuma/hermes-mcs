@@ -12,7 +12,6 @@
   ],
   "refs": [
     "mcs/semantic/semantic_scaffold.py",
-    "mcs/semantic/semantic_store.py",
     "mcs/semantic/semantic_extraction.py",
     "mcs/semantic/semantic_llm.py",
     "mcs/semantic/eval/semantic_facts_prompt_eval.py",

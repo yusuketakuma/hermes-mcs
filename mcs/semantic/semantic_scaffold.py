@@ -15,7 +15,7 @@ import json
 
 # Candidates are a hint, not the payload: cap them so a dense extraction
 # cannot inflate the prompt beyond the local context or generation budget.
-# The hash binding the fingerprint is taken after truncation.
+# The provenance hash recorded in producer_evidence is taken after truncation.
 MAX_CANDIDATES = 12
 
 
@@ -127,7 +127,9 @@ def scaffold_lines(extract_content) -> list:
 
 
 def lines_hash(lines: list) -> str:
-    """Canonical hash of the capped candidate list entering the fingerprint."""
+    """Canonical hash of the capped candidate list, recorded as provenance only."""
+    # Never an input identity: the fingerprint and input generation do not change
+    # when extraction-layer candidates do — the hash only says what was offered.
     return hashlib.sha256(json.dumps(
         lines, ensure_ascii=False, sort_keys=True,
         separators=(",", ":")).encode()).hexdigest()
@@ -138,7 +140,8 @@ def message_scaffold(db, message_id: int):
 
     (None, "none") when there is no usable extraction — no artifact, an
     unreadable one, or buckets all empty; the caller falls back to the
-    plain prompt and the fingerprint records the distinction."""
+    plain prompt. The hash is provenance for producer_evidence — never
+    part of the fingerprint or input generation."""
     from mcs_queries import current_extract_pred
     row = db.execute(
         "SELECT a.content FROM artifacts a JOIN messages m ON m.message_id=a.message_id "
