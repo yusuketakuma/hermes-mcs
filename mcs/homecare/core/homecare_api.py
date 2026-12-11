@@ -77,6 +77,12 @@ def _read(db, route, params, *, registry, mcs_patients, identity_candidates, fol
             raise ValueError("bad_request")
         return {"schedule": homecare_recipient_schedules.rows(db, registry, recipient_type,
                                                               _id(params.get("recipient_id")), month)}
+    if route == "handover-changed":
+        import homecare_handovers
+        month = params.get("month") or ""
+        if len(month) != 7:
+            raise ValueError("bad_request")
+        return {"handovers": homecare_handovers.changed_after_handover(db, registry, month)}
     if route == "recipient-schedule-stale":
         import homecare_recipient_schedules
         month = params.get("month") or ""
@@ -323,6 +329,14 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
     if not isinstance(body, dict):
         raise ValueError("bad_request")
     actor = body.get("actor")
+    if op == "handover.record":
+        import homecare_handovers
+        return {"record": homecare_handovers.record(db, registry, body.get("values"), actor=actor)}
+    if op == "handover.reverse":
+        import homecare_handovers
+        from homecare_store import transaction
+        with transaction(db):
+            return {"record": homecare_handovers.reverse_tx(db, _id(body.get("id")), actor=actor)}
     if op == "recipient-schedule.issue":
         import homecare_recipient_schedules
         recipient_type = body.get("recipient_type") or ""
