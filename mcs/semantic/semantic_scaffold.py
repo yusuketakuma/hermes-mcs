@@ -32,8 +32,6 @@ def _medline(item):
         parts.append(str(item["status"]))
     if item.get("negated"):
         parts.append("否定の文脈かもしれない")
-    if item.get("subject") and item["subject"] != "patient":
-        parts.append(f"主体は{item['subject']}かもしれない")
     return " ".join(parts)
 
 
@@ -46,8 +44,6 @@ def _symptomline(item):
         parts.append(str(item["status"]))
     if item.get("negated"):
         parts.append("否定の文脈かもしれない")
-    if item.get("subject") and item["subject"] != "patient":
-        parts.append(f"主体は{item['subject']}かもしれない")
     return " ".join(parts)
 
 
@@ -73,8 +69,6 @@ def _contextline(item):
     parts = [f"背景・経過 {text}"]
     if isinstance(cat, str) and cat:
         parts.insert(0, f"[{cat}]")
-    if item.get("subject") and item["subject"] != "patient":
-        parts.append(f"主体は{item['subject']}かもしれない")
     return " ".join(parts)
 
 
@@ -98,29 +92,34 @@ def scaffold_lines(extract_content) -> list:
     """
     if not isinstance(extract_content, dict):
         return []
+    def own(item):
+        # Non-patient subjects (a family member's medication, say) must not
+        # surface as candidate lines at all: offered to the model they leak
+        # into the patient's own facts regardless of the re-derivation rules.
+        return isinstance(item, dict) and item.get("subject") in (None, "patient")
     lines = []
     for item in extract_content.get("meds") or []:
-        if isinstance(item, dict):
+        if own(item):
             line = _medline(item)
             if line:
                 lines.append(line)
     for item in extract_content.get("symptoms") or []:
-        if isinstance(item, dict):
+        if own(item):
             line = _symptomline(item)
             if line:
                 lines.append(line)
     for item in extract_content.get("requests") or []:
-        if isinstance(item, dict):
+        if own(item):
             line = _requestline(item)
             if line:
                 lines.append(line)
     for item in extract_content.get("patient_context") or []:
-        if isinstance(item, dict):
+        if own(item):
             line = _contextline(item)
             if line:
                 lines.append(line)
     for item in extract_content.get("labs") or []:
-        if isinstance(item, dict):
+        if own(item):
             line = _labline(item)
             if line:
                 lines.append(line)

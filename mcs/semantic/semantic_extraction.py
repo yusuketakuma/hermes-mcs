@@ -528,18 +528,16 @@ def extract_facts_resumable(llm_fn, member: dict,
     failure_reason = None
     providers = {}
     scaffold = None
-    member_scaffold = member.get("extract_scaffold_hash") if isinstance(member, dict) else None
-    if ledger is not None and member_scaffold is not None:
-        lines, current_hash = scaffold_module.message_scaffold(ledger.db, message_id)
-        if current_hash != member_scaffold:
-            # The extraction the bundle's fingerprint binds has since been
-            # redone — this job's input is stale; defer rather than write
-            # facts whose scaffold does not match the fingerprint.
-            return {"facts": [], "complete": False,
-                    "producer_evidence": {"providers": [], "complete": False},
-                    **assembly.chunk_progress(specs, [], [], [s["index"] for s in specs],
-                                              "scaffold_changed", 0, source_fp)}
-        scaffold = lines
+    scaffold_hash = "none"
+    if ledger is not None:
+        # Candidates are pulled only here, at extraction time: always the
+        # newest extraction-layer facts (or none). Their hash is provenance
+        # recorded in producer_evidence — never part of the fingerprint or
+        # the input generation, so redone extractions do not chain-rebuild
+        # the thread's semantic analysis.
+        scaffold, scaffold_hash = scaffold_module.message_scaffold(ledger.db, message_id)
+        if not scaffold:
+            scaffold_hash = "none"
     for spec in specs:
         index = spec["index"]
         cached_chunk = cached.get(index)
@@ -591,7 +589,8 @@ def extract_facts_resumable(llm_fn, member: dict,
         "facts": facts,
         "complete": complete,
         "producer_evidence": {"providers": sorted(set(providers.values())),
-                              "complete": bool(specs) and len(providers) == len(specs)},
+                              "complete": bool(specs) and len(providers) == len(specs),
+                              "extract_scaffold": scaffold_hash},
         **assembly.chunk_progress(specs, completed, reused, failed,
                           failure_reason, failed_dropped, source_fp),
     }
