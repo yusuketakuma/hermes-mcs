@@ -233,7 +233,7 @@ work item の表には書き込まず、画面の入口だけを #446・#450 の
 | MP-24 | [#535](https://github.com/yusuketakuma/hermes-mcs/issues/535) | 2 締める | v1.6.0 | M | 対応状態をチームで共有し、確認の記録がない依頼・緊急を再通知する（F5） |
 | MP-25 | [#536](https://github.com/yusuketakuma/hermes-mcs/issues/536) | 2 締める | v1.6.0 | M | 全患者ボード（患者×直近7日、変化だけ色が付く）を作る（N5） |
 | MP-26 | [#537](https://github.com/yusuketakuma/hermes-mcs/issues/537) | 2 締める | v1.6.0 | M | 勤務開始時に「前回見た時点から」の差分を1通にまとめる（F7） |
-| MP-30 | [#538](https://github.com/yusuketakuma/hermes-mcs/issues/538) | 並行 施設 | v1.5.0 | M | 患者の単位（部屋か、部屋＋入居者か）を1か所で決める（N4 の前提） |
+| MP-30 | [#538](https://github.com/yusuketakuma/hermes-mcs/issues/538) | 並行 施設 | v1.13.0 | M | 患者の単位（部屋か、部屋＋入居者か）を1か所で決める（N4 の前提） |
 | MP-31 | [#539](https://github.com/yusuketakuma/hermes-mcs/issues/539) | 並行 施設 | v1.5.0 | S | 施設グループの入居者照合を完全合成データで評価する |
 | MP-32 | [#540](https://github.com/yusuketakuma/hermes-mcs/issues/540) | 並行 施設 | v1.13.0 | L | 投稿に「入居者の参照」を足す（抽出世代の改版） |
 | MP-33 | [#541](https://github.com/yusuketakuma/hermes-mcs/issues/541) | 並行 施設 | v1.13.0 | M | 施設グループと入居者の紐づけを1部屋:多患者へ広げ、仕分けを画面に影で出す |
