@@ -184,6 +184,11 @@ def _initialize(db, *, schema_version: int) -> bool:
             ON artifacts(kind, message_id);
           CREATE INDEX IF NOT EXISTS idx_artifacts_kind_created
             ON artifacts(kind, created_at);
+          CREATE INDEX IF NOT EXISTS idx_artifacts_extract_recent
+            ON artifacts(kind, artifact_id) WHERE kind='extract_llm';
+          CREATE INDEX IF NOT EXISTS idx_artifacts_extract_version
+            ON artifacts(message_id, json_extract(CASE WHEN json_valid(meta) THEN meta END,'$.extract_version'))
+            WHERE kind='extract_llm';
           CREATE INDEX IF NOT EXISTS idx_artifacts_project
             ON artifacts(project_id);
           CREATE INDEX IF NOT EXISTS idx_fetch_jobs_pending_due
