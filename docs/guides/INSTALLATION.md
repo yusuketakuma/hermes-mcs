@@ -627,8 +627,8 @@ Hermes cron、手動crontab、旧抽出LaunchAgentを同時に登録しないで
 | `semantic.extract_qc` | choice | `off` | `annotate`=抽出結果への Jev 形式の監査注記 |
 | `semantic.daily_request_budget` | int | mode省略は10000、明示modeは0 | 外部Jev APIへの日本時間の1日あたりHTTP要求数。再試行も加算。0は停止、10000超でも実効上限10000。`semantic.judge=local` のローカル推論には適用しない |
 | `semantic.job_budget_seconds` | num | 既定 | 意味解析の1ジョブの時間予算・秒（5〜1260）。バックログでは1220以上で、通信後に実行ロックを取り直す余裕540秒を全量確保 |
-| `semantic.reprocess_daily_job_limit` | int | 200 | 過去投稿の再処理が日本時間の1日に再採用する投稿の上限（0〜10000）。再採用の理由がある投稿1件を1と数える。新着投稿と1件の明示的な再実行は対象外。上限後は翌日0時（日本時間）まで待ち、同じ位置から再開。0は上限なし |
-| `semantic.reprocess_patient_daily_limit` | int | 20 | 同じ再処理が日本時間の1日に1患者で再採用する投稿の上限（0〜1000）。超えた投稿は飛ばしたことにせず、翌日にその投稿から再開。0は上限なし |
+| `semantic.reprocess_daily_job_limit` | int | 1000 | 過去投稿の再処理が日本時間の1日に再採用する投稿の上限（0〜10000）。再採用の理由がある投稿1件を1と数える。新着投稿と1件の明示的な再実行は対象外。上限後は翌日0時（日本時間）まで待ち、同じ位置から再開。0は上限なし |
+| `semantic.reprocess_patient_daily_limit` | int | 50 | 同じ再処理が日本時間の1日に1患者で再採用する投稿の上限（0〜1000）。超えた投稿は飛ばしたことにせず、翌日にその投稿から再開。0は上限なし |
 | `update.mode` | choice | `off`（版の既定に従う） | `off`/`notify`/`auto` — 自己更新ポリシー。更新の所有者状態があるMac（`mcs update` の自動更新で管理している場合）では自動の適用はその状態に従い、ウィザードでは `auto` を選べない（止めるときは `mcs update auto-disable`） |
 | `update.auto_delay_h` | num | — | auto 時の適用遅延（0=検出次第即適用） |
 | `update.include_prerelease` | bool | `false` | プレリリースを更新対象に含める |

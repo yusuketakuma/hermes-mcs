@@ -90,6 +90,7 @@ def test_malformed_bookmark_is_held_without_reset(runtime):
 
 
 def test_partial_pass_never_reports_complete(runtime, monkeypatch):
+    monkeypatch.setattr(refresh_selection, '_CANDIDATE_LIMIT', 8)
     led, _, _ = runtime
     for pid in range(1, 14):
         seed(led, mid=pid, pid=pid)
@@ -265,6 +266,7 @@ def test_scan_bookmark_failure_counts_as_an_interrupt(runtime, monkeypatch):
 
 
 def test_finite_slice_incompletion_is_not_an_interrupt(runtime, monkeypatch):
+    monkeypatch.setattr(refresh_selection, '_CANDIDATE_LIMIT', 8)
     led, _, _ = runtime
     for pid in range(1, 14):
         seed(led, mid=pid, pid=pid)
@@ -473,6 +475,7 @@ def test_select_scan_refusal_separates_lock_waits_from_read_faults(runtime, monk
 
 
 def test_select_scan_refusal_absent_on_finite_completion(runtime, monkeypatch):
+    monkeypatch.setattr(refresh_selection, '_CANDIDATE_LIMIT', 8)
     led, _, _ = runtime
     for pid in range(1, 14):
         seed(led, mid=pid, pid=pid)
@@ -626,6 +629,7 @@ def test_a_full_rotation_with_nothing_due_backs_off(runtime, monkeypatch):
 
 
 def test_a_partial_slice_with_nothing_due_does_not_back_off(runtime, monkeypatch):
+    monkeypatch.setattr(refresh_selection, '_CANDIDATE_LIMIT', 8)
     """Nine patients, 8 candidate slots, none due: unvisited patients may be due, so the next slice is not delayed.
 
     The fair turn re-yields already-checked patients within one pass, so 2 of the 8
@@ -649,3 +653,20 @@ def test_a_partial_slice_with_nothing_due_does_not_back_off(runtime, monkeypatch
     assert (result['status'], result['reason']) == ('deferred', 'patient_context_scan_incomplete'), result
     assert result['scanned'] == 6 and not result['covered'] and not result['waiting']
     assert cloud_backlog_codes._context_retry_delay(result) == 5
+
+
+def test_extraction_waiting_patients_do_not_hide_a_progressable_patient(runtime, monkeypatch):
+    led, _, _ = runtime
+    for pid in range(1, 22):
+        seed(led, mid=pid, pid=pid)
+    original = patient_context_refresh_readiness._eligible_source_keys
+
+    def eligible(reader, pid, cfg, snapshot, **kwargs):
+        if pid < 21:
+            return ()
+        return original(reader, pid, cfg, snapshot, **kwargs)
+
+    monkeypatch.setattr(patient_context_refresh_readiness, '_eligible_source_keys', eligible)
+    result = step(runtime)
+    assert result['status'] == 'progressed', result
+    assert result['wait_no_eligible_sources'] == 20

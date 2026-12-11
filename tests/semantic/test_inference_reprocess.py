@@ -158,6 +158,65 @@ def test_missing_target_reseed_records_reason(store):
     assert 'target_missing' in after['reprocess_reasons']
 
 
+def test_active_stale_done_job_is_reseeded_before_corpus_order(store):
+    _patient(store, 2)
+    _save(store, 1, 1)
+    _save(store, 100, 2)
+    store.semantic_seed(1, [1], {'source': 'synthetic-old'})
+    store.semantic_seed(2, [100], {'source': 'synthetic-old'})
+    with store.db:
+        store.db.execute('UPDATE messages SET posted_at_ts=100 WHERE project_id=1')
+        store.db.execute('UPDATE messages SET posted_at_ts=200 WHERE project_id=2')
+        for row in store.db.execute("SELECT job_id,payload FROM fetch_jobs WHERE kind='semantic'").fetchall():
+            payload = json.loads(row['payload'])
+            payload['source_generation'] = 'synthetic-stale-source'
+            store.db.execute("UPDATE fetch_jobs SET state='done',payload=? WHERE job_id=?",
+                             (json.dumps(payload), row['job_id']))
+
+    result = _replay(store, _cfg(loop_mode='off', project_ids=[2]), limit=1)
+
+    active = _job(store, 100, 2)
+    old = _job(store, 1, 1)
+    assert active['state'] == 'pending' and old['state'] == 'done'
+    payload = json.loads(active['payload'])
+    assert payload['reprocess_reasons'] == ['stale_source_generation']
+    assert result['priority_reprocess']['targets_adopted'] == 1
+
+
+def test_priority_reseed_skips_a_held_root(store):
+    import semantic_intake_hold as hold
+    _save(store)
+    store.semantic_seed(1, [1], {'source': 'synthetic-old'})
+    payload = json.loads(_job(store)['payload'])
+    payload['source_generation'] = 'synthetic-stale-source'
+    with store.db:
+        store.db.execute("UPDATE fetch_jobs SET state='done',payload=? WHERE kind='semantic'",
+                         (json.dumps(payload),))
+        hold.hold_tx(store, 1, 1, [1],
+                     {'source': 'history_import', 'notification_free': True},
+                     source_generation=store._semantic_source_generation(1, 1))
+
+    result = _replay(store, limit=1)
+
+    assert _job(store)['state'] == 'done'
+    assert result['priority_reprocess']['targets_adopted'] == 0
+
+
+def test_priority_adoption_is_not_counted_again_in_the_same_slice(store):
+    _save(store)
+    store.semantic_seed(1, [1], {'source': 'synthetic-old'})
+    payload = json.loads(_job(store)['payload'])
+    payload['source_generation'] = 'synthetic-stale-source'
+    store.db.execute("UPDATE fetch_jobs SET state='done',payload=? WHERE kind='semantic'",
+                     (json.dumps(payload),))
+    store.db.commit()
+
+    result = _replay(store, limit=1)
+
+    assert _job(store)['state'] == 'pending'
+    assert result['cap_total'] == 1
+
+
 def test_stale_source_reseed_records_reason(store):
     _save(store)
     _wait_bulk(store)
@@ -2298,8 +2357,8 @@ def test_implementation_only_prompt_edit_gives_no_new_attempt_budget(store, monk
 
 def test_reprocess_cap_config_is_validated():
     scfg, errors = semantic_policy.runtime_config(_cfg(loop_mode='off'))
-    assert not errors and scfg['reprocess_daily_job_limit'] == 200
-    assert scfg['reprocess_patient_daily_limit'] == 20
+    assert not errors and scfg['reprocess_daily_job_limit'] == 1000
+    assert scfg['reprocess_patient_daily_limit'] == 50
     for key, value in (('reprocess_daily_job_limit', -1), ('reprocess_patient_daily_limit', 1001),
                        ('reprocess_daily_job_limit', 1.5)):
         _scfg, errors = semantic_policy.runtime_config(_cfg(loop_mode='off', **{key: value}))

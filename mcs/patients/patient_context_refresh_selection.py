@@ -182,6 +182,9 @@ _WAIT_COUNTER_KEYS = (
 # Patients of the other worker role, and patients passed over while their unit waits for a
 # context child or are paced after a paid-history conflict, do not use the pass's candidate budget, up to this many.
 _ROLE_SKIP_LIMIT = 64
+# Waiting patients dominate a backlog pass. The scan may look past enough of them
+# to reach a progressable patient, while the read deadline remains the hard stop.
+_CANDIDATE_LIMIT = 64
 _SCAN_COUNTER_KEYS = _WAIT_COUNTER_KEYS + ('skip_patient_invalid',)
 _DENIAL_KEYS = ('generation_reason', 'unverified_records')
 _GENERATION_UNVERIFIED = 'patient_context_generation_unverified'
@@ -333,10 +336,10 @@ def _select_patient(ledger, cfg, now, deadline, admit, complete, *, observed_out
 
 
 def _scan_candidates(sel):
-    """Reserve and evaluate up to eight candidates, each reserved under the selection lock,
+    """Reserve and evaluate a bounded set of candidates, each reserved under the selection lock,
     until one is selected or the scan covers every patient."""
     candidates = 0
-    while candidates < 8 and not sel.covered and sel.role_skips < _ROLE_SKIP_LIMIT:
+    while candidates < _CANDIDATE_LIMIT and not sel.covered and sel.role_skips < _ROLE_SKIP_LIMIT:
         fd, reason = _wait_selection_lock(sel.ledger.db, sel.deadline)
         if fd is None:
             if not candidates and not sel.role_skips:

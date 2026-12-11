@@ -6,8 +6,8 @@ v1.4.0では、再処理が新着処理やcloud枠を長時間使わないよう
 
 | 設定 | 既定値 | 単位 | 0の意味 |
 | --- | ---: | --- | --- |
-| `semantic.reprocess_daily_job_limit` | 200 | 日本時間の1日に再採用する投稿の件数（0〜10000） | 上限なし |
-| `semantic.reprocess_patient_daily_limit` | 20 | 日本時間の1日・1患者に再採用する投稿の件数（0〜1000） | 上限なし |
+| `semantic.reprocess_daily_job_limit` | 1000 | 日本時間の1日に再採用する投稿の件数（0〜10000） | 上限なし |
+| `semantic.reprocess_patient_daily_limit` | 50 | 日本時間の1日・1患者に再採用する投稿の件数（0〜1000） | 上限なし |
 
 数える単位は、再処理パスが再採用の理由（`initial_adoption`・`stale_*`・`legacy_registry`・`target_missing`）を見つけて `semantic_seed_tx` へ渡した投稿1件である。同じスレッドの返信が2件あれば、jobは1つでも2と数える。推論request数やjobの実行回数ではない。
 

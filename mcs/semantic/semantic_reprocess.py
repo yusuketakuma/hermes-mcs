@@ -3,6 +3,7 @@ from __future__ import annotations
 import mcs_util
 import semantic_store
 import copy
+import json
 import math
 import sqlite3
 import time
@@ -13,6 +14,7 @@ import semantic_runtime as runtime
 from semantic_policy import (JOB_KIND, primary_verdicts_consumed, runtime_config)
 import semantic_notice
 import semantic_transport
+import patient_priority
 
 from semantic_scheduler_state import (
     _reservation_sched,
@@ -177,6 +179,123 @@ def _job_identity_same(token, current):
 # Target states the bulk pass may replay; current/current_skipped and
 # every unlisted judgment are never re-seeded by repair.
 _REPAIR_REPLAY_STATES = frozenset({'pending', 'repair_required', 'held', 'failed'})
+
+
+_PRIORITY_SCAN_LIMIT = 32
+_PRIORITY_SCAN_BUDGET_S = 1.5
+
+
+def _priority_done_jobs(ledger, limit):
+    """Recently active patients' completed semantic jobs, before the corpus-order scan reaches them."""
+    latest = patient_priority.latest_activity_sql('p.project_id')
+    patients = ledger.db.execute(
+        'SELECT p.project_id FROM patients p WHERE p.project_id>0 AND COALESCE(p.is_archived,0)=0 '
+        f'ORDER BY {latest} DESC, p.project_id ASC').fetchall()
+    jobs = []
+    for patient in patients:
+        remaining = limit - len(jobs)
+        if remaining <= 0:
+            break
+        jobs.extend(ledger.db.execute(
+            'SELECT job_id,project_id,message_id,state,substr(payload,1,?) AS payload '
+            'FROM fetch_jobs WHERE kind=? AND state=? AND project_id=? '
+            'ORDER BY message_id ASC LIMIT ?',
+            (_REPROCESS_JOB_MAX_BYTES + 1, JOB_KIND, 'done', patient['project_id'], remaining)).fetchall())
+    return jobs
+
+
+def _priority_target_rows(ledger, project_id, target_ids):
+    """Rows of one job's stored targets in the same shape the corpus scan classifies."""
+    return ledger.db.execute(
+        'SELECT m.message_id,m.project_id,m.parent_id,m.body_state,m.body_text,'
+        'p.project_id AS patient_id,p.fetch_reason FROM messages m '
+        'LEFT JOIN patients p ON p.project_id=m.project_id '
+        'WHERE m.project_id=? AND m.message_id IN (SELECT value FROM json_each(?)) '
+        'ORDER BY m.message_id',
+        (project_id, json.dumps(target_ids))).fetchall()
+
+
+def _priority_reprocess_plans(ledger, scfg, cfg, generation, cap_state, *, limit, deadline, now):
+    """Plan reseeds of active patients' stale completed jobs ahead of corpus order.
+
+    The finite scan is still the completeness proof. This side channel only moves
+    work that the scan would eventually reseed, so a prompt or interpretation
+    change reaches currently used patients before old history.
+    """
+    import semantic_intake_hold
+    semantic_intake_hold.validate_indexes(ledger.db)
+    candidates = _priority_done_jobs(ledger, min(limit, _PRIORITY_SCAN_LIMIT))
+    roots_by_project = {}
+    for job in candidates:
+        roots_by_project.setdefault(job['project_id'], set()).add(job['message_id'])
+    generations = {}
+    for project_id, roots in roots_by_project.items():
+        for root, source_generation in ledger._semantic_source_generations(project_id, roots).items():
+            generations[(project_id, root)] = source_generation
+    plans = []
+    stats = {'jobs_scanned': 0, 'targets_adopted': 0, 'jobs_deferred_cap': 0}
+    adopted_targets = 0
+    cap_waiting = False
+    daily_limit = scfg.get('reprocess_daily_job_limit', 0)
+    patient_limit = scfg.get('reprocess_patient_daily_limit', 0)
+    extra = {'deadline': deadline} if scfg['summary_mode'] == 'off' and scfg['loop_mode'] != 'off' else {}
+    for job in candidates:
+        if deadline is not None and time.monotonic() >= deadline:
+            break
+        if adopted_targets >= _PRIORITY_SCAN_LIMIT:
+            break
+        stats['jobs_scanned'] += 1
+        pid, root = job['project_id'], job['message_id']
+        pl = semantic_store._reprocess_job_payload(ledger, job, pid, root)
+        if pl is None or semantic_intake_hold.has_held_root(ledger.db, pid, root):
+            continue
+        targets = pl.get('targets')
+        if not isinstance(targets, list) or not targets:
+            targets = [root]
+        targets = sorted({mid for mid in targets if type(mid) is int and 0 < mid < 2**63})
+        if not targets:
+            continue
+        source_generation = generations.get((pid, root))
+        if source_generation is None:
+            continue
+        ids, reasons, patient_capped = [], [], False
+        for row in _priority_target_rows(ledger, pid, targets):
+            if deadline is not None and time.monotonic() >= deadline:
+                break
+            if adopted_targets + len(ids) >= _PRIORITY_SCAN_LIMIT:
+                break
+            if daily_limit and cap_state['cap_total'] >= daily_limit:
+                cap_state['cap_wait_until'] = _reprocess_next_day(now)
+                cap_waiting = True
+                break
+            patient_count = cap_state['cap_patients'].get(pid, 0)
+            if patient_limit and patient_count >= patient_limit:
+                patient_capped = True
+                break
+            state = semantic_store.reprocess_target_state(ledger, row, scfg, cfg=cfg, **extra)
+            if state not in _REPAIR_REPLAY_STATES:
+                continue
+            target_reasons = _reprocess_reasons(pl, generation, source_generation, row, had_job=True)
+            if _reprocess_unbound_done(ledger, row, state, pl):
+                target_reasons = [reason for reason in _REPROCESS_REASON_ORDER
+                                  if reason in set(target_reasons) | {'legacy_registry'}]
+            if not target_reasons:
+                continue
+            ids.append(row['message_id'])
+            for reason in target_reasons:
+                if reason not in reasons:
+                    reasons.append(reason)
+            cap_state['cap_total'] += 1
+            cap_state['cap_patients'][pid] = patient_count + 1
+        if patient_capped:
+            stats['jobs_deferred_cap'] += 1
+        if ids:
+            adopted_targets += len(ids)
+            stats['targets_adopted'] += len(ids)
+            plans.append((pid, ids, source_generation, reasons))
+        if cap_waiting:
+            break
+    return plans, stats, cap_waiting
 
 
 def _reprocess_arrival_event(db, project_id, message_ids, state, pl):
@@ -541,6 +660,21 @@ def reprocess_step(ledger, cfg, *, limit=32, deadline=None):
     if type(wait_until) in (int, float) and now >= wait_until:
         cap_state['cap_wait_until'] = None
 
+    adopt = primary_verdicts_consumed(scfg)
+    priority_planned, priority_stats, priority_cap_waiting = [], {}, False
+    if adopt:
+        priority_deadline = deadline
+        if deadline is not None:
+            # Active-patient repair is a side channel, not a replacement for the
+            # completeness walk. Give it a short share of the caller's slice so
+            # a large stale backlog cannot starve cursor progress.
+            priority_deadline = time.monotonic() + min(
+                _PRIORITY_SCAN_BUDGET_S, max(0.0, (deadline - time.monotonic()) / 2))
+        priority_planned, priority_stats, priority_cap_waiting = _priority_reprocess_plans(
+            ledger, scfg, cfg, generation, cap_state, limit=limit, deadline=priority_deadline, now=now)
+
+    priority_adopted = {(pid, mid) for pid, target_ids, _source_generation, _reasons in priority_planned
+                        for mid in target_ids}
     rows = ledger.db.execute(
         'SELECT m.message_id,m.project_id,m.parent_id,m.body_state,m.body_text,'
         'p.project_id AS patient_id,p.fetch_reason FROM messages m '
@@ -548,11 +682,10 @@ def reprocess_step(ledger, cfg, *, limit=32, deadline=None):
         'WHERE m.message_id>? AND m.message_id<=? ORDER BY m.message_id LIMIT ?',
         (progress['cursor'], progress['upper'], limit)).fetchall()
     planned, sources = [], {}
-    cap_stopped = False
+    cap_stopped = priority_cap_waiting
     # Without a reader of the job results the pass still observes coverage
     # but queues nothing; enabling one changes the proof generation and the
     # next round seeds what it then finds outdated.
-    adopt = primary_verdicts_consumed(scfg)
     for row in rows:
         if deadline is not None and time.monotonic() >= deadline:
             break
@@ -585,6 +718,8 @@ def reprocess_step(ledger, cfg, *, limit=32, deadline=None):
             if _reprocess_unbound_done(ledger, row, state, pl):
                 reasons = [reason for reason in _REPROCESS_REASON_ORDER
                            if reason in set(reasons) | {'legacy_registry'}]
+            if (row['project_id'], row['message_id']) in priority_adopted:
+                reasons = []
             if reasons:
                 daily_limit = scfg.get('reprocess_daily_job_limit', 0)
                 patient_limit = scfg.get('reprocess_patient_daily_limit', 0)
@@ -608,6 +743,9 @@ def reprocess_step(ledger, cfg, *, limit=32, deadline=None):
         if not _reprocess_adoption_fences(ledger, sched, old_progress=old_progress,
                                           epochs=epochs, version=version, changes=changes):
             return {'status': 'source_changed', 'complete': False, 'processed': 0}
+        for pid, target_ids, source_generation, reasons in priority_planned:
+            _reprocess_adopt(ledger, pid, target_ids, generation, None,
+                             source_generation, reasons)
         for row, state, replay in planned:
             if replay is not None:
                 _reprocess_adopt(ledger, row['project_id'], [row['message_id']],
@@ -639,7 +777,10 @@ def reprocess_step(ledger, cfg, *, limit=32, deadline=None):
         progress['tail_pending'] = progress['future_upper'] > progress['seed_cursor']
         progress['remaining_stages'] = ['patient_context', 'rollup', 'karte']
         sched['inference_reprocess'] = progress
-    return {'status': progress['phase'], 'processed': len(planned), **progress}
+    result = {'status': progress['phase'], 'processed': len(planned), **progress}
+    if priority_stats.get('jobs_scanned'):
+        result['priority_reprocess'] = priority_stats
+    return result
 
 
 @semantic_transport.with_local_model_scope
