@@ -69,6 +69,9 @@ def read(db, route, params, *, registry, mcs_patients, identity_candidates=_empt
 def _read(db, route, params, *, registry, mcs_patients, identity_candidates, followup_items):
     if route == "settings":
         return homecare_settings.read(db, registry, module=params.get("module") or None)
+    if route == "availability":
+        import homecare_availability
+        return {"items": homecare_availability.all_staff(db)}
     if route == "series":
         import homecare_series
         return {"items": homecare_series.of_patient(db, _id(params.get("patient"))), "rules": homecare_series.RULES}
@@ -277,6 +280,13 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
     if not isinstance(body, dict):
         raise ValueError("bad_request")
     actor = body.get("actor")
+    if op == "availability.update":
+        import homecare_availability
+        from homecare_store import transaction
+        with transaction(db):
+            homecare_availability.set_tx(db, _id(body.get("staff_id")), body.get("values"),
+                                         expected_version=body.get("expected_version"), actor=actor)
+        return {"record": {"staff_id": _id(body.get("staff_id"))}}
     if op == "series.create":
         import homecare_series
         return {"record": homecare_series.create(db, registry, body.get("values"), actor=actor)}
@@ -425,7 +435,9 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
     if op == "visit.update":
         updated = visits.update(db, registry, _id(body.get("id")), body.get("values"),
                                 expected_version=body.get("expected_version"), actor=actor)
-        return {"record": updated, "warnings": _event_warnings(db, registry, updated)}
+        import homecare_availability
+        return {"record": updated, "warnings": _event_warnings(db, registry, updated)
+                + homecare_availability.warnings_for_visit(db, updated)}
     if op == "output":
         return homecare_outputs.output(db, registry, body, actor=actor)
     if op == "staff-event.create":

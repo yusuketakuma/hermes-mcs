@@ -186,7 +186,7 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
                                      mcs_patients=lambda: mcs_patients(server.snapshot, server.allowed),
                                      identity_candidates=lambda: identity_candidates_for(db, server.snapshot, actor),
                                      followup_items=items)
-        resident = bool(server.tailnet_host and session_member is not None)
+        resident = bool(getattr(server, "tailnet_host", None) and session_member is not None)
         return homecare_api.write(db, route, body, registry=registry, allowed=server.allowed,
                                   mcs_patients=lambda: mcs_patients(server.snapshot, server.allowed),
                                   route_settings=server.route_settings, followup_items=items,

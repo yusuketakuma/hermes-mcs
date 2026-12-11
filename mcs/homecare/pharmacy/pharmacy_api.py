@@ -29,6 +29,12 @@ def read(db, route, params):
                 "kinds": coverages.KINDS, "methods": coverages.METHODS, "care_levels": list(coverages.CARE_LEVELS)}
     if route == "coverage-on":
         return {"coverage": coverages.on_day(db, _id(params.get("patient")), params.get("date"))}
+    if route == "staff-week-counts":
+        import pharmacy_module
+        week = params.get("week") or ""
+        if len(week) != 10:
+            raise ValueError("bad_request")
+        return {"counts": counting.staff_week_counts(db, pharmacy_module.MODULE, week)}
     if route == "count-exceptions":
         return {"items": count_exceptions.for_patient(db, _id(params.get("patient")))}
     if route == "period-end":
