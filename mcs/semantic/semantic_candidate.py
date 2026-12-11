@@ -16,7 +16,7 @@ from mcs_util import payload_hash, valid_hash
 
 # Capture loaded source once; an on-disk update cannot bless an old worker.
 _MODULES = ('inference_version', 'inference_dependency_loss', 'patient_context_artifacts', 'clinical_events', 'patient_context_projection', 'rollup', 'measurement_sources', 'measurement_timeline', 'intervention_schedule', 'cloud_client', 'anthropic_client', 'openai_client', 'cloud_policy', 'cloud_backlog', 'cloud_inference', 'cloud_send_admission', 'llm_retry', 'mcs_config', 'mcs_util', 'bounded_http', 'patient_context_refresh', 'initial_import_state', 'history_walk', 'semantic_extraction', 'semantic_facts', 'semantic_audit',
-            'semantic_relations', 'semantic_render', 'semantic_notice', 'semantic_send_gate', 'semantic_llm', 'semantic_jev', 'semantic_local_jev',
+            'semantic_relations', 'semantic_render', 'semantic_notice', 'semantic_send_gate', 'semantic_llm', 'semantic_jev', 'semantic_local_jev', 'semantic_scaffold',
             'semantic', 'semantic_drain', 'semantic_transport', 'semantic_assessment', 'semantic_loops', 'semantic_projection', 'semantic_policy',
             'semantic_acceptance', 'structured_view', 'clinical_display',
             'extract_schema', 'extract_validation', 'extract_quality', 'semantic_usage_receipts',
@@ -109,6 +109,7 @@ _MODULES += (
 _RUNTIME_STATE = {'semantic_transport': frozenset({'_FMT_MODE', '_FMT_TS', '_FMT_CACHE', '_FMT_MIRROR', '_SUMMARY_FMT_CACHE', '_LONG_UNSAVED',
                                        '_LONG_MARK_FAILURES', '_LLM_FAILURE'}),
                   'semantic_drain': frozenset({'_BACKLOG_TURN'}),
+                  'semantic_send_gate': frozenset({'_ANY'}),
                   'writer_lock': frozenset({'_MCS_ROOT', 'RUN_LOCK'}),
                   'cloud_policy': frozenset({'_CURRENT_PRICE'}),
                   'cloud_inference': frozenset({'_EVENT_LOG_LOCK', '_EVENT_LOG_STATE'}),

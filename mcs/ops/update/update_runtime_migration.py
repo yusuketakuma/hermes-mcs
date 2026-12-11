@@ -420,12 +420,15 @@ def _ledger_prepare_write_open() -> None:
     The stat gates are the same as postcheck's, and every failure aborts
     the apply on the existing post-merge failure path before any service
     restart. Re-running after an interruption is harmless: the schema
-    initialize uses IF NOT EXISTS throughout."""
+    initialize uses IF NOT EXISTS throughout. A missing ledger has no
+    indexes to build; postcheck owns whether that absence is a failure."""
     from update_execution import _live_ledger_compatible
     from update_lifecycle_context import LEDGER
     errors = []
     try:
         stat_result = os.stat(LEDGER)
+    except FileNotFoundError:
+        return
     except OSError:
         errors.append("ledger_missing")
     else:

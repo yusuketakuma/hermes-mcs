@@ -11,7 +11,7 @@ import semantic_extraction
 import semantic_assembly as assembly
 
 EXAMPLE_RE = re.compile(
-    r"例(\d)（[^）]*）:\n本文:\n<<<\n(.*?)\n>>>\nJSON:(\{.*?)(?=\n\n例|\n\n本文:)", re.S)
+    r"例(\d)（[^）]*）:\n例の本文:\n【例の本文】\n(.*?)\n【例の本文終わり】\nJSON:(\{.*?)(?=\n\n例|\n\n本文:)", re.S)
 
 
 def _examples():
@@ -61,6 +61,7 @@ def test_scaffold_section_inserted_after_body_intact():
     json_pos = prompt.rfind("JSON:")
     assert piece_pos != -1, "the body piece must survive verbatim"
     assert piece_pos < scaffold_pos < json_pos, "body → candidates → JSON: ordering broken"
+    assert prompt.count("<<<\n") == 1, "only the target body may use the target delimiter"
     assert "合成薬A 5mg" in prompt
     # the whole piece is present, not just its head
     assert spec["text"] in prompt

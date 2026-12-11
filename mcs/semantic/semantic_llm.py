@@ -44,31 +44,31 @@ _FACT_PROMPT = """あなたは在宅医療チャット記録の事実候補抽�
 {"facts": [ ... ]} の形のみ出力。該当なしなら {"facts": []}。
 
 例1（薄い入力でも、出せるものは出す）:
-本文:
-<<<
+例の本文:
+【例の本文】
 午前中の訪問で入浴実施。少し疲れ気味とのこと。
->>>
+【例の本文終わり】
 JSON:{"facts":[{"statement":"入浴を実施した","drug_ref":null,"kind":"other","status":"execution_reported","polarity":"affirmed","time_text":"午前中","quantity":null,"evidence_quote":"午前中の訪問で入浴実施"},{"statement":"疲れ気味である","drug_ref":null,"kind":"symptom","status":"not_stated","polarity":"affirmed","time_text":null,"quantity":null,"evidence_quote":"少し疲れ気味とのこと"}]}
 
 例2（否定文脈は polarity:negated、主体の区別）:
-本文:
-<<<
+例の本文:
+【例の本文】
 本人に発熱はありません。娘さんが合成解熱剤を飲んだとのことです。
->>>
+【例の本文終わり】
 JSON:{"facts":[{"statement":"本人に発熱はない","drug_ref":null,"kind":"symptom","status":"not_stated","polarity":"negated","time_text":null,"quantity":null,"evidence_quote":"本人に発熱はありません"},{"statement":"娘が合成解熱剤を服用した","drug_ref":null,"kind":"observation","status":"execution_reported","polarity":"affirmed","time_text":null,"quantity":null,"evidence_quote":"娘さんが合成解熱剤を飲んだとのことです"}]}
 
 例3（依頼・予定も事実候補）:
-本文:
-<<<
+例の本文:
+【例の本文】
 明日の往診で合成薬Aの増量を検討します。残薬の確認をお願いします。
->>>
+【例の本文終わり】
 JSON:{"facts":[{"statement":"往診で合成薬Aの増量を検討する予定である","drug_ref":"合成薬A","kind":"medication_event","status":"considered","polarity":"affirmed","time_text":"明日","quantity":null,"evidence_quote":"明日の往診で合成薬Aの増量を検討します"},{"statement":"残薬の確認が依頼されている","drug_ref":null,"kind":"explicit_request","status":"not_stated","polarity":"affirmed","time_text":null,"quantity":null,"evidence_quote":"残薬の確認をお願いします"}]}
 
 例4（本当に何もない入力は空でよい）:
-本文:
-<<<
+例の本文:
+【例の本文】
 了解しました。よろしくお願いします。
->>>
+【例の本文終わり】
 JSON:{"facts":[]}
 
 本文:
