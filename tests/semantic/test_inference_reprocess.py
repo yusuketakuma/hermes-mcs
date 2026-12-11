@@ -183,6 +183,23 @@ def test_active_stale_done_job_is_reseeded_before_corpus_order(store):
     assert result['priority_reprocess']['targets_adopted'] == 1
 
 
+def test_priority_reseed_prefers_the_active_patients_newest_done_job(store):
+    _save(store, 1)
+    _save(store, 2)
+    store.semantic_seed(1, [1], {'source': 'synthetic-old'})
+    store.semantic_seed(1, [2], {'source': 'synthetic-old'})
+    with store.db:
+        for row in store.db.execute("SELECT job_id,payload FROM fetch_jobs WHERE kind='semantic'").fetchall():
+            payload = json.loads(row['payload'])
+            payload['source_generation'] = 'synthetic-stale-source'
+            store.db.execute("UPDATE fetch_jobs SET state='done',payload=? WHERE job_id=?",
+                             (json.dumps(payload), row['job_id']))
+
+    _replay(store, limit=1)
+
+    assert _job(store, 2)['state'] == 'pending'
+
+
 def test_priority_reseed_skips_a_held_root(store):
     import semantic_intake_hold as hold
     _save(store)

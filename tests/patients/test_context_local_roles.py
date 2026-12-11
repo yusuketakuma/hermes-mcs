@@ -716,9 +716,9 @@ def test_skipped_patients_write_no_bookmark_and_admission_runs_outside_the_write
     monkeypatch.setattr(refresh_selection, '_advance_patient_scan', counted)
     first = refresh.run_due(ledger, cfg, deadline=clock.mono + 600, admit=admit, role='cloud')
     assert 8 < first['wait_other_role'] <= refresh._ROLE_SKIP_LIMIT, first
-    # The wider scan may spend writes on fair-turn repeats, but still never one per skipped patient.
+    # Batched skip scans must not write once per patient, even when fair turns repeat candidates.
     assert writes, 'bookmark write spy was not called'
-    assert len(writes) < first['wait_other_role'], (len(writes), first)
+    assert len(writes) <= 10 and len(writes) < first['wait_other_role'], (len(writes), first)
     assert admitted and not any(admitted), admitted
 
 

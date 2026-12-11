@@ -199,7 +199,7 @@ def _priority_done_jobs(ledger, limit):
         jobs.extend(ledger.db.execute(
             'SELECT job_id,project_id,message_id,state,substr(payload,1,?) AS payload '
             'FROM fetch_jobs WHERE kind=? AND state=? AND project_id=? '
-            'ORDER BY message_id ASC LIMIT ?',
+            'ORDER BY message_id DESC LIMIT ?',
             (_REPROCESS_JOB_MAX_BYTES + 1, JOB_KIND, 'done', patient['project_id'], remaining)).fetchall())
     return jobs
 
