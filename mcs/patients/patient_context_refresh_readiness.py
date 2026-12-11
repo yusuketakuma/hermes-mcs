@@ -941,7 +941,11 @@ def pending_estimate(db, pid, cfg, *, now=None, route=None):
         saved = scans.get(context_plan.source_key(source), {})
         if _needs_cloud_scan(saved, cloud_scan):
             saved = {}
-        if saved.get("complete") or not _ready(saved, now, cfg):
+        if saved.get("complete"):
+            if _ready(saved, now, cfg) and not patient_context_refresh_sources._scan_ready(saved):
+                totals["input_chars"] += size
+            continue
+        if not _ready(saved, now, cfg):
             continue
         split = saved.get("split", 0)
         split = split if type(split) is int and 0 <= split <= context_plan.MAX_SCAN_SPLIT else 0

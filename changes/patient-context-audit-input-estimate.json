@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "患者コンテキストの品質確認待ちで入力文字数が0になる見積もりを修正",
+  "summary": "患者コンテキストの見積もりで、保存済みの走査の品質確認だけが残っている場合に、対象入力の文字数が0と出ることがあったのを修正します。再実行の必要がない走査のsource数とchunk数は0のままです。",
+  "upgrade": "追加操作は不要です。次回の見積もりから反映されます。",
+  "details": [
+    "品質確認が残っている完了済み走査について、その原文の文字数を入力量の見積もりへ含めます。完了済み走査そのものは作り直しません。"
+  ],
+  "refs": [
+    "mcs/patients/patient_context_refresh_readiness.py",
+    "tests/patients/test_context_pending_cloud_coverage.py"
+  ]
+}
