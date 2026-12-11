@@ -18,6 +18,7 @@ import homecare_schedule
 import homecare_outputs
 import homecare_scope
 import homecare_identities
+import homecare_keypersons
 import homecare_visits as visits
 from homecare_records import record_id as _id
 from homecare_store import read_snapshot
@@ -28,7 +29,8 @@ ERRORS = frozenset({"version_conflict", "already_linked", "not_linked", "already
                     "project_not_allowed", "route_unavailable", "route_failed",
                     "too_many_stops", "bad_request", "bad_scope", "already_resident", "already_absent", "round_not_planned", "round_has_done_visits",
                     "round_already_planned", "round_has_no_visits", "unit_in_use", "facility_in_use",
-                    "output_unknown", "output_unencodable", "batch_stale", "batch_already_reverted", "batch_revert_not_allowed",
+                    "output_unknown", "output_unencodable", "keyperson_required", "too_many_keypersons",
+                    "batch_stale", "batch_already_reverted", "batch_revert_not_allowed",
                     "batch_nothing_to_revert", "identity_already_linked", "event_crosses_midnight"})
 
 
@@ -134,6 +136,7 @@ def _read(db, route, params, *, registry, mcs_patients, identity_candidates, fol
         link = links.link_of(db, patient_id)
         project = link and link["project_id"]
         row = {**row, "current_residency": homecare_facilities.residencies_on(db, [patient_id], visits.site_today()).get(patient_id)}
+        row["keypersons"] = homecare_keypersons.for_patient(db, patient_id)
         return {"patient": row,
                 "mcs": {"project_id": project, "patient_name": scope[project]["patient_name"] if project in scope else None,
                         **_link_shape(db, link)},
@@ -276,6 +279,16 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
     if op == "followup.mark":
         return {"mark": homecare_followups.mark(db, body.get("item"), body.get("action"), actor=actor,
                                                  known_items=followup_items, note=body.get("note", ""))}
+    if op == "keyperson.create":
+        return {"record": homecare_keypersons.create(db, _id(body.get("patient")), body.get("values"), actor=actor)}
+    if op == "keyperson.update":
+        return {"record": homecare_keypersons.update(db, _id(body.get("id")), body.get("values"),
+                                                     expected_version=body.get("expected_version"), actor=actor)}
+    if op == "keyperson.reorder":
+        return {"record": homecare_keypersons.reorder(db, _id(body.get("patient")), body.get("keypersons"), actor=actor)}
+    if op == "keyperson.deactivate":
+        return {"record": homecare_keypersons.deactivate(db, _id(body.get("id")),
+                                                         expected_version=body.get("expected_version"), actor=actor)}
     if op == "visit.create":
         created = visits.create(db, registry, body.get("values"), actor=actor)
         return {"record": created, "warnings": _event_warnings(db, registry, created)}
@@ -390,7 +403,8 @@ def sheet(db, patient_id, *, registry, mcs_patients, today=None):
     the linked MCS room when it is inside the launch scope."""
     patient = records.get(db, "patient", patient_id)
     today = today or visits.site_today()
-    patient = {**patient, "current_residency": homecare_facilities.residencies_on(db, [patient_id], today).get(patient_id)}
+    patient = {**patient, "current_residency": homecare_facilities.residencies_on(db, [patient_id], today).get(patient_id),
+               "keypersons": homecare_keypersons.for_patient(db, patient_id)}
     link = links.link_of(db, patient_id)
     project = link and link["project_id"]
     scope = {row["project_id"]: row for row in mcs_patients()}

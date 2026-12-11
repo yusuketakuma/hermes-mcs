@@ -1865,11 +1865,47 @@ async function checkFacilityKindForm() {
   assert.equal(answer.value, "", "a hidden answer is cleared");
   assert.equal(detail.value, "", "a hidden detail is cleared");
 }
+
+async function checkKeypersonContacts() {
+  const run = code => vm.runInContext(code, sandbox);
+  // The first person is the contact of record; several people fold into a details that lists everyone in order.
+  const one = run(`contactPairs({preferred_contact: "keyperson", phone: "", contact_note: "", keypersons: [
+    {keyperson_id: 1, active: 1, contact_order: 1, name: "合成 一夫", relation: "夫", phone: "111-1111", roles: ["urgent"]},
+    {keyperson_id: 2, active: 1, contact_order: 2, name: "合成 長女", relation: "長女", phone: "222-2222", roles: []}]});`);
+  assert.equal(typeof one, "object");
+  const text = node => [node.textContent, ...node.children.map(text)].join("\n");
+  const pairs = one.filter(([, value]) => value);
+  const keyperson = pairs.find(([label]) => label === "優先連絡先");
+  assert.ok(keyperson, "the preferred contact row is present");
+  assert.match(keyperson[1].textContent + keyperson[1].children.map(text).join(""), /合成 一夫/);
+  const detail = keyperson[1].tagName === "details" ? keyperson[1] : keyperson[1].querySelector?.("details");
+  assert.ok(detail, "several key persons fold into a details");
+  const full = text(detail);
+  assert.ok(full.indexOf("合成 一夫") < full.indexOf("合成 長女"), "the contact order is kept");
+  assert.match(full, /急ぎの連絡先/);
+  const single = run(`contactPairs({preferred_contact: "patient", phone: "000", keypersons: [
+    {keyperson_id: 1, active: 1, contact_order: 1, name: "合成 一夫", relation: "夫", phone: "111", roles: []}]});`);
+  const row = single.find(([label]) => label === "キーパーソン");
+  assert.ok(row && !row[1].querySelector?.("details"), "one person needs no details");
+  // The patient registration form carries the add-row keyperson editor.
+  const editor = run("keypersonsEditor()");
+  assert.ok(editor.collect, "the editor collects rows");
+  const form = document.createElement("form");
+  form.append(editor.node);
+  const values = {};
+  editor.collect(form, values);
+  assert.equal(values.keypersons, undefined, "empty rows are not sent");
+  editor.node.querySelectorAll('[name="kp-name"]')[0].value = "合成 一夫";
+  editor.node.querySelectorAll('[name="kp-phone"]')[0].value = "111";
+  editor.collect(form, values);
+  assert.deepEqual(values.keypersons.length, 1);
+  assert.deepEqual([values.keypersons[0].name, values.keypersons[0].phone], ["合成 一夫", "111"]);
+}
 async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkFacilityRounds();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkOpenMcsMissingKeepsTarget(); await checkSummaryScreen(); await checkTodayScreen();
   await checkGroupLinkScreens();
-  await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientBoard(); await checkModulePatientTab(); await checkFacilityKindForm();
+  await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientBoard(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts();
   assert.deepEqual(storageUses, [], "browser storage used");
   console.log("local chat DOM contracts passed");}
 main().catch(error => {console.error(error); process.exitCode = 1;});

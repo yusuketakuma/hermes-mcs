@@ -13,10 +13,10 @@ _PHONE = re.compile(r"^[0-9+\-() ]*$")
 _POSTAL = re.compile(r"^(\d{3}-?\d{4})?$")
 
 STAFF_FIELDS = ("name", "kana", "tailscale_login", "admin", "active", "qualifications")
+# The legacy keyperson_* columns stay in the table unread; key persons live in patient_keypersons now.
 PATIENT_FIELDS = {
     "name": 60, "kana": 60, "birth_date": None, "postal_code": 8, "address": 200, "residence": 100,
-    "phone": 20, "keyperson_name": 60, "keyperson_relation": 20, "keyperson_phone": 20,
-    "preferred_contact": None, "contact_phone": 20, "contact_note": 200, "access_note": 500,
+    "phone": 20, "preferred_contact": None, "contact_phone": 20, "contact_note": 200, "access_note": 500,
     "caution_note": 500, "status": None}
 CONTACTS = ("patient", "keyperson", "facility", "other")
 STATUSES = ("active", "suspended", "ended")
@@ -86,7 +86,7 @@ def _clean_patient(values):
     bad = unknown_fields(values, PATIENT_FIELDS)
     row = {field: text_field(values, bad, field, limit, required=field == "name")
            for field, limit in PATIENT_FIELDS.items() if limit}
-    for field in ("phone", "keyperson_phone", "contact_phone"):
+    for field in ("phone", "contact_phone"):
         if not _PHONE.match(row[field]):
             bad.append(field)
     if not _POSTAL.match(row["postal_code"]):
@@ -99,9 +99,10 @@ def _clean_patient(values):
     if row["preferred_contact"] not in CONTACTS:
         bad.append("preferred_contact")
     else:
-        # The preferred contact must be reachable by phone (same rule as the pharmacy board it replaces).
-        required = {"patient": ("phone",), "keyperson": ("keyperson_name", "keyperson_relation", "keyperson_phone")}
-        bad.extend(field for field in required.get(row["preferred_contact"], ("contact_phone",))
+        # The preferred contact must be reachable by phone. For keyperson this means the first active row of
+        # patient_keypersons, which a pure field cleaning cannot see; create_tx/update_tx check it on the ledger.
+        required = {"patient": ("phone",), "facility": ("contact_phone",), "other": ("contact_phone",)}
+        bad.extend(field for field in required.get(row["preferred_contact"], ())
                    if not row[field] or field.endswith("phone") and not any(c.isdigit() for c in row[field]))
     row["status"] = values.get("status", "active")
     if row["status"] not in STATUSES:
@@ -163,6 +164,15 @@ def get(db, kind, record_id):
     row = dict(row)
     if kind == "staff":
         row["qualifications"] = qualifications(db, record_id)
+    else:
+        strip_legacy_keyperson(row)
+    return row
+
+
+def strip_legacy_keyperson(row):
+    """Drop the legacy keyperson_* columns in place: key persons are read from patient_keypersons only."""
+    for field in ("keyperson_name", "keyperson_relation", "keyperson_phone"):
+        row.pop(field, None)
     return row
 
 
@@ -188,7 +198,23 @@ def create_tx(db, kind, values, *, actor, registry):
         created_id = _insert(db, "staff", row, now)
         _set_qualifications(db, created_id, codes)
     else:
-        created_id = _insert(db, "patients", _clean_patient(values), now)
+        values = dict(values)
+        keypersons = values.pop("keypersons", None)
+        if keypersons is not None and not isinstance(keypersons, list):
+            raise InvalidFields(["keypersons"])
+        row = _clean_patient(values)
+        if keypersons is not None and len(keypersons) > 10:
+            raise InvalidFields(["keypersons"])
+        created_id = _insert(db, "patients", row, now)
+        import homecare_keypersons
+        if keypersons is not None:
+            if any(not isinstance(entry, dict) for entry in keypersons):
+                raise InvalidFields(["keypersons"])
+            for entry in keypersons:
+                homecare_keypersons.create_tx(db, created_id, entry, actor=actor)
+        if row["preferred_contact"] == "keyperson" \
+                and not homecare_keypersons.contact_invariant_holds(homecare_keypersons.active_ordered(db, created_id)):
+            raise InvalidFields(["preferred_contact"])
     created = get(db, kind, created_id)
     audit(db, created_id if first else actor, f"{kind}.create", created_id, None, created)
     return created
@@ -229,6 +255,10 @@ def update_tx(db, kind, record_id, values, *, expected_version, actor, registry)
     else:
         row = _clean_patient({field: before[field] for field in PATIENT_FIELDS} | values)
         table, key = "patients", "patient_id"
+        if row["preferred_contact"] == "keyperson":
+            import homecare_keypersons
+            if not homecare_keypersons.contact_invariant_holds(homecare_keypersons.active_ordered(db, record_id)):
+                raise InvalidFields(["preferred_contact"])
     db.execute(f"UPDATE {table} SET {','.join(f'{field}=?' for field in row)},version=version+1,updated_at=? "
                f"WHERE {key}=? AND version=?", (*row.values(), time.time(), record_id, expected_version))
     if kind == "staff":
@@ -283,6 +313,6 @@ def patient_list(db, *, query=""):
         raise ValueError("bad_query")
     rows = db.execute("SELECT * FROM patients ORDER BY status='ended', kana, name, patient_id").fetchall()
     terms = [search_fold(term) for term in query.split()]
-    return [dict(row) for row in rows
+    return [strip_legacy_keyperson(dict(row)) for row in rows
             if all(term in search_fold(row["name"] + " " + row["kana"]) or term == str(row["patient_id"])
                    for term in terms)]

@@ -6,6 +6,9 @@ const hc = {enabled: false, notice: null, page: null, printSheet: null, routes: 
   modules: {}, navCounts: {today: null, visits: null}};
 const VISIT_STATUS = {planned: "予定", done: "実施", cancelled: "中止"};
 const CONTACTS = {patient: "本人", keyperson: "キーパーソン", facility: "施設", other: "その他"};
+const KEYPERSON_ROLES = {urgent: "急ぎの連絡先", medication: "薬の受け取り・管理", payment: "支払い", cohabiting: "同居", contract: "契約や同意の相手"};
+const KEYPERSON_FORM = [["name", "氏名（必須）"], ["relation", "続柄"], ["phone", "電話", "tel"],
+  ["roles", "役割（複数選べます）", "keyperson-roles"], ["note", "連絡しやすい時間など"]];
 const PATIENT_STATUS = {active: "利用中", suspended: "休止", ended: "終了"};
 const visitForm = () => [["visit_date", "訪問日（必須）", "date"], ["start_time", "開始時刻", "time"],
   ["kind", "種類", "select", hc.meta.visit_kinds], ["staff_id", "訪問する職員", "staff"],
@@ -14,8 +17,7 @@ const visitForm = () => [["visit_date", "訪問日（必須）", "date"], ["star
 const PATIENT_GROUPS = [
   ["本人", [["name", "氏名（必須）"], ["kana", "フリガナ"], ["birth_date", "生年月日", "date"]]],
   ["連絡先", [["phone", "本人電話", "tel"], ["preferred_contact", "優先連絡先", "select", CONTACTS],
-    ["contact_phone", "優先連絡先の電話（施設・その他）", "tel"], ["keyperson_name", "キーパーソン氏名"], ["keyperson_relation", "続柄"],
-    ["keyperson_phone", "キーパーソン電話", "tel"], ["contact_note", "連絡しやすい時間など"]]],
+    ["contact_phone", "優先連絡先の電話（施設・その他）", "tel"], ["contact_note", "連絡しやすい時間など"]]],
   ["訪問先", [["postal_code", "郵便番号"], ["address", "住所"], ["residence", "施設・部屋"],
     ["access_note", "訪問先へのアクセス", "textarea"], ["caution_note", "注意事項", "textarea"]]],
   ["利用状態", [["status", "利用状態", "select", PATIENT_STATUS]]]];
@@ -47,6 +49,8 @@ const HC_ERRORS = {version_conflict: "ほかの人が先に更新しました。
   batch_nothing_to_revert: "元に戻せる訪問予定が残っていません。読み直して確かめてください。",
   route_unavailable: "訪問ルートは設定されていません。", route_failed: "地図サービスからルートを受け取れませんでした。時間をおいてやり直してください。",
   too_many_stops: "1日の訪問が多すぎてルートを作れません。職員ごとに分けてください。",
+  keyperson_required: "優先連絡先がキーパーソンの患者では、連絡の順が1番の人に電話番号が要ります。先にキーパーソンを登録するか、優先連絡先を変えてください。",
+  too_many_keypersons: "キーパーソンは1人の患者につき10人までです。",
   output_unknown: "この帳票・形式・項目の組は出力できません。", output_unencodable: "選んだ文字コードでは表せない字があります。UTF-8を選ぶか、字を確かめてください。"};
 // A write whose outcome csrfPost cannot know is outcome_unknown: it may have been stored.
 async function hcPost(op, body, {quiet = false} = {}) {
@@ -121,6 +125,15 @@ const personText = (name, relation) => name ? `${name}${relation ? `（${relatio
 
 // ---------- Forms ----------
 function field([key, label, type, option], value, form) {
+  if (type === "keyperson-roles") {
+    const set = el("fieldset", null, "hc-field hc-checks"), held = value || [];
+    set.name = key; set.append(el("legend", label));
+    for (const [code, text] of Object.entries(KEYPERSON_ROLES)) {
+      const item = el("label"), box = el("input"); box.type = "checkbox"; box.name = "keyperson-role"; box.value = code; box.checked = held.includes(code);
+      item.append(box, el("span", text)); set.append(item);
+    }
+    return set;
+  }
   if (type === "qualifications") {
     const set = el("fieldset", null, "hc-field hc-checks"), held = value || [];
     set.name = key; set.append(el("legend", label));
@@ -151,12 +164,13 @@ function formValues(form, spec) {
   const values = {};
   for (const [key, , type] of spec) {
     if (type === "qualifications") {values[key] = [...form.querySelectorAll('[name="qualification"]')].filter(box => box.checked).map(box => box.value); continue;}
+    if (type === "keyperson-roles") {values[key] = [...form.querySelectorAll('[name="keyperson-role"]')].filter(box => box.checked).map(box => box.value); continue;}
     const input = form.querySelector(`[name="${key}"]`);
     values[key] = type === "checkbox" ? input.checked : type === "staff" ? (input.value ? Number(input.value) : null) : input.value;
   }
   return values;
 }
-function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idField = null} = {}) {
+function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idField = null, extra = null, collect = null} = {}) {
   const form = el("form", null, groups ? "hc-form hc-form-grouped" : "hc-form"), message = el("p", null, "state-note");
   if (groups) for (const [title, fields] of groups) {
     const set = el("fieldset", null, "hc-group"), grid = el("div", null, "hc-group-fields");
@@ -164,6 +178,7 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
     form.append(set);
   }
   else for (const item of spec) form.append(field(item, record?.[item[0]], kind));
+  if (extra) form.append(extra);
   const save = el("button", record ? "保存" : "登録", "button button-primary");
   form.append(save, message);
   let current = record;
@@ -173,6 +188,7 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
     let data;
     try {
       const values = {...formValues(form, spec), ...(current ? {} : fixed)};
+      if (collect) collect(form, values);
       data = current ? await hcPost(`${kind}.update`, {id: current[idField || `${kind}_id`], values, expected_version: current.version})
                      : await hcPost(`${kind}.create`, {values});
     } catch (error) {
@@ -736,18 +752,126 @@ async function drawPatient(patientId, tab, current) {
 }
 function newPatient(current) {
   shell.heading("新しい患者", "患者台帳");
+  const keypersons = keypersonsEditor();
   hcMain(card("患者の登録", [recordForm("patient", PATIENT_FORM, null, async saved => {
     if (!current()) return;
     hc.patient = saved.patient_id; writeScreenHash(); await loadHcPatients();
     if (current()) await drawPatient(saved.patient_id, "edit", current);
-  }, {groups: PATIENT_GROUPS})], {wide: true}));
+  }, {groups: PATIENT_GROUPS, extra: keypersons.node, collect: keypersons.collect})], {wide: true}));
+}
+
+// ---------- キーパーソン ----------
+// The active key persons in contact order; the ledger keeps ended rows but the screens order by actives.
+function keypersonEntries(patient) {
+  return (patient.keypersons || []).filter(row => row.active).sort((a, b) => a.contact_order - b.contact_order);
+}
+function keypersonNode(row) {
+  return withPhone(personText(row.name, row.relation) || "キーパーソン（氏名未登録）", row.phone);
+}
+// The first person is the contact; when there are several, opening the entry lists everyone in order.
+function keypersonContact(patient) {
+  const entries = keypersonEntries(patient);
+  if (!entries.length) return null;
+  if (entries.length === 1) return keypersonNode(entries[0]);
+  const detail = el("details", null, "hc-keypersons"), summary = el("summary");
+  summary.append(keypersonNode(entries[0]));
+  detail.append(summary);
+  entries.forEach((row, index) => {
+    const line = el("p", null, "hc-keyperson-line");
+    line.append(el("span", `${index + 1}番 `, "hc-quiet"), keypersonNode(row));
+    const roles = (row.roles || []).map(code => KEYPERSON_ROLES[code] || code);
+    if (roles.length) line.append(el("span", `（${roles.join("・")}）`, "hc-quiet"));
+    detail.append(line);
+  });
+  return detail;
+}
+// Rows you can add to inside the patient registration form; collect() reads the filled rows in order.
+// Inputs are prefixed so they never collide with the patient's own fields.
+function keypersonsEditor() {
+  const box = el("fieldset", null, "hc-group hc-keyperson-editor"), grid = el("div");
+  box.append(el("legend", "キーパーソン（連絡の順に並べてください）"), grid);
+  const addRow = () => {
+    const line = el("div", null, "hc-keyperson-row");
+    for (const item of KEYPERSON_FORM) {
+      const node = field(item, null, "keyperson");
+      const input = node.querySelector("input") || node.querySelector("textarea");
+      if (input && item[3] !== "keyperson-roles" && item[2] !== "keyperson-roles") input.name = `kp-${item[0]}`;
+      line.append(node);
+    }
+    const drop = el("button", "この行を外す", "text-button"); drop.type = "button";
+    drop.onclick = () => line.remove();
+    line.append(drop);
+    grid.append(line);
+  };
+  const add = el("button", "＋ キーパーソンの行を足す", "button"); add.type = "button";
+  add.onclick = addRow;
+  box.append(el("p", "優先連絡先にキーパーソンを選ぶときは、1番の人に電話番号が要ります。", "hc-quiet"), add);
+  addRow();
+  const collect = (form, values) => {
+    const entries = grid.children.map(line => {
+      const entry = {};
+      for (const [key, , type] of KEYPERSON_FORM) {
+        entry[key] = type === "keyperson-roles"
+          ? [...line.querySelectorAll('[name="keyperson-role"]')].filter(node => node.checked).map(node => node.value)
+          : line.querySelector(`[name="kp-${key}"]`)?.value || "";
+      }
+      return entry;
+    }).filter(entry => entry.name || entry.relation || entry.phone);
+    if (entries.length) values.keypersons = entries;
+  };
+  return {node: box, collect};
+}
+// One patient's key persons on the ledger tab: add rows, edit, reorder by one step, deactivate. No row is deleted.
+function keypersonSection(patientId, keypersons, reload) {
+  const body = el("div");
+  const entries = keypersons.filter(row => row.active).sort((a, b) => a.contact_order - b.contact_order);
+  const ended = keypersons.filter(row => !row.active);
+  if (!entries.length && !ended.length) body.append(el("p", "キーパーソンはまだ登録されていません。", "hc-quiet"));
+  entries.forEach((row, index) => {
+    const item = el("details", null, "keyperson-item");
+    const roles = (row.roles || []).map(code => KEYPERSON_ROLES[code] || code);
+    const summary = el("summary");
+    summary.append(el("span", `${index + 1}番: ${personText(row.name, row.relation) || "氏名未登録"}${row.phone ? ` ${row.phone}` : ""}${roles.length ? `（${roles.join("・")}）` : ""}`));
+    item.append(summary);
+    item.append(recordForm("keyperson", KEYPERSON_FORM, row, async () => {await reload();}, {idField: "keyperson_id"}));
+    const tools = el("div", null, "hc-keyperson-tools");
+    const move = (direction, label) => {
+      const button = el("button", label, "text-button"); button.type = "button";
+      button.onclick = async () => {
+        const order = entries.map(entry => entry.keyperson_id);
+        const other = index + direction;
+        [order[index], order[other]] = [order[other], order[index]];
+        try {await hcPost("keyperson.reorder", {patient: patientId, keypersons: order}); await reload();}
+        catch (error) {fail(error);}
+      };
+      return button;
+    };
+    if (index > 0) tools.append(move(-1, "ひとつ前へ"));
+    if (index < entries.length - 1) tools.append(move(1, "ひとつ後へ"));
+    const drop = el("button", "登録を終える", "text-button"); drop.type = "button";
+    drop.onclick = async () => {
+      if (!globalThis.confirm(`${row.name || "このキーパーソン"}の登録を終えます。一覧から外れますが、記録は残ります。`)) return;
+      try {await hcPost("keyperson.deactivate", {id: row.keyperson_id, expected_version: row.version}); await reload();}
+      catch (error) {fail(error);}
+    };
+    tools.append(drop);
+    item.append(tools);
+    body.append(item);
+  });
+  if (ended.length) {
+    const note = el("p", `登録を終えた人: ${ended.map(row => row.name || "氏名未登録").join("、")}`, "hc-quiet");
+    body.append(note);
+  }
+  const adder2 = adder("＋ キーパーソンを登録する",
+    () => recordForm("keyperson", KEYPERSON_FORM, null, async () => {adder2.close(); await reload();}));
+  body.append(adder2.button, adder2.area);
+  return card("キーパーソン", [body], {wide: true});
 }
 
 // ---------- 訪問時の情報 ----------
 function contactPairs(patient) {
   const preferred = patient.preferred_contact;
-  const keyperson = patient.keyperson_name || patient.keyperson_phone
-    ? withPhone(personText(patient.keyperson_name, patient.keyperson_relation) || "キーパーソン（氏名未登録）", patient.keyperson_phone) : null;
+  const keyperson = keypersonContact(patient);
   // The preferred contact is the entry it names, never another entry's number: 施設・その他 alone use contact_phone.
   const reach = preferred === "patient" ? withPhone("本人", patient.phone)
     : preferred === "keyperson" ? keyperson || el("span", "キーパーソン 未登録", "hc-quiet")
@@ -959,7 +1083,14 @@ function registerView(patientId, data, current) {
     {label: "＋ 訪問を予定する", form: added => recordForm("visit", visitForm(), null, withList(added), {fixed: {patient_id: patientId}})});
   const enabled = name => hc.meta.modules.some(module => module.name === name);
   const parts = Object.entries(hc.modules).filter(([name, view]) => view.patient && enabled(name)).map(([, view]) => view.patient(patientId, current));
-  const sections = [basic, card("ケアチーム（この事業所の担当）", [teamBody], {wide: true}), absences, visits, ...parts, card("MCS の患者", [linkBody], {wide: true})];
+  const keypersonBody = el("div");
+  const drawKeypersons = async () => {
+    const fresh = await api("hc/patient", {patient: patientId});
+    if (!current()) return;
+    keypersonBody.replaceChildren(keypersonSection(patientId, fresh.patient.keypersons || [], drawKeypersons));
+  };
+  keypersonBody.append(keypersonSection(patientId, data.patient.keypersons || [], drawKeypersons));
+  const sections = [basic, keypersonBody, card("ケアチーム（この事業所の担当）", [teamBody], {wide: true}), absences, visits, ...parts, card("MCS の患者", [linkBody], {wide: true})];
   const jumps = el("nav", null, "hc-jumps"); jumps.setAttribute("aria-label", "台帳の節");
   for (const section of sections) {
     const go = el("button", section.querySelector("h3").textContent.replace(/（.*）$/, ""), "chip"); go.type = "button";

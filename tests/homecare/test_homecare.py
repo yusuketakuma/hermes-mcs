@@ -139,7 +139,7 @@ def test_database_is_private_migrated_per_module_and_reopenable(tmp_path):
     assert path.stat().st_mode & 0o777 == 0o600 and path.parent.stat().st_mode & 0o777 == 0o700
     again = homecare_store.connect(path, REGISTRY.modules)
     assert [tuple(row) for row in again.execute("SELECT module, number FROM schema_migrations")] == [
-        ("core", 1), ("core", 2), ("core", 3), ("core", 4), ("core", 5), ("core", 6), ("core", 7), ("core", 8), ("core", 9), ("core", 10), ("core", 11), ("core", 12), ("core", 13), ("core", 14), ("core", 15),
+        ("core", 1), ("core", 2), ("core", 3), ("core", 4), ("core", 5), ("core", 6), ("core", 7), ("core", 8), ("core", 9), ("core", 10), ("core", 11), ("core", 12), ("core", 13), ("core", 14), ("core", 15), ("core", 16),
         ("pharmacy", 1), ("pharmacy", 2)]
     again.close()
 
@@ -294,7 +294,7 @@ def test_qualifications_of_a_disabled_module_survive_an_update(tmp_path):
     ({"postal_code": "1234"}, ["postal_code"]),
     ({"birth_date": "2026/01/01"}, ["birth_date"]),
     ({"birth_date": "2026-02-31"}, ["birth_date"]),
-    ({"preferred_contact": "keyperson"}, ["keyperson_name", "keyperson_phone", "keyperson_relation"]),
+    ({"preferred_contact": "keyperson"}, ["preferred_contact"]),
     ({"preferred_contact": "facility"}, ["contact_phone"]),
     ({"phone": "", "preferred_contact": "patient"}, ["phone"]),
     ({"phone": "-", "preferred_contact": "patient"}, ["phone"]),
