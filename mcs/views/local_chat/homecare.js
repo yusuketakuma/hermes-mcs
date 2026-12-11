@@ -667,7 +667,7 @@ async function showScheduleChecks() {
     }
     lines.push(card(CHECK_RULES[rule] || rule, rows));
   }
-  lines.push(el("p", "数の根拠を一次資料で確かめるまで、薬局の規則は目安として出します。所要時間が決まるまでは同じ60分の枠を重なりとみなします。", "hc-quiet"));
+  lines.push(el("p", "数の根拠を一次資料で確かめるまで、職種ごとの規則は目安として出します。所要時間が決まるまでは同じ60分の枠を重なりとみなします。", "hc-quiet"));
   hcMain(officePage("checks", ...lines));
 }
 
