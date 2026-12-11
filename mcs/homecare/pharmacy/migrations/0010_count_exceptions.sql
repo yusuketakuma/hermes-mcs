@@ -9,3 +9,5 @@ CREATE TABLE pharmacy_count_exceptions (
     version INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX pharmacy_count_exceptions_patient ON pharmacy_count_exceptions(patient_id, started_on);
+-- Only one open period per patient, enforced by the ledger itself (as pharmacy_patient_coverages_open does).
+CREATE UNIQUE INDEX pharmacy_count_exceptions_open ON pharmacy_count_exceptions(patient_id) WHERE ended_on='';
