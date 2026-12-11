@@ -32,8 +32,9 @@ _FACT_PROMPT = """あなたは在宅医療チャット記録の事実候補抽�
 
 各候補のキー:
 - "statement": 対象・値・否定・時制を省略せず簡潔に（報告としての表現）
-- "drug_ref": 原文に明示された対象薬剤名そのまま、特定不能ならnull
+- "drug_ref": 原文に明示された対象薬剤名そのまま、特定不能ならnull（本人以外の服用・薬剤には付けない）
 - "kind": medication_event|symptom|explicit_request|pending_item|schedule|preference|observation|other
+  medication_event は本人の薬剤の出来事だけ。本人以外（家族など）の服用・薬剤は observation とし、主体を statement に明記する
 - "status": considered|planned|order_reported|execution_reported|cancelled|not_stated|conflicting
 - "polarity": affirmed|negated|uncertain
 - "time_text": 時間表現またはnull
@@ -54,7 +55,7 @@ JSON:{"facts":[{"statement":"入浴を実施した","drug_ref":null,"kind":"othe
 <<<
 本人に発熱はありません。娘さんが合成解熱剤を飲んだとのことです。
 >>>
-JSON:{"facts":[{"statement":"本人に発熱はない","drug_ref":null,"kind":"symptom","status":"not_stated","polarity":"negated","time_text":null,"quantity":null,"evidence_quote":"本人に発熱はありません"},{"statement":"娘が合成解熱剤を服用した","drug_ref":"合成解熱剤","kind":"medication_event","status":"execution_reported","polarity":"affirmed","time_text":null,"quantity":null,"evidence_quote":"娘さんが合成解熱剤を飲んだとのことです"}]}
+JSON:{"facts":[{"statement":"本人に発熱はない","drug_ref":null,"kind":"symptom","status":"not_stated","polarity":"negated","time_text":null,"quantity":null,"evidence_quote":"本人に発熱はありません"},{"statement":"娘が合成解熱剤を服用した","drug_ref":null,"kind":"observation","status":"execution_reported","polarity":"affirmed","time_text":null,"quantity":null,"evidence_quote":"娘さんが合成解熱剤を飲んだとのことです"}]}
 
 例3（依頼・予定も事実候補）:
 本文:
