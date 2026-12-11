@@ -435,6 +435,34 @@ def test_unrecorded_registry_legacy_pair_is_not_adopted_after_a_registry_bump(wo
     assert summary is None
 
 
+@pytest.mark.parametrize("fact_source", ["legacy", "shadow", "canonical"])
+def test_candidate_fingerprint_is_part_of_the_policy_only_outside_legacy(fact_source):
+    # The policy is the adoption boundary of an earlier generation's passed
+    # pair. Outside fact_source=legacy it carries the candidate fingerprint
+    # (the hash of the semantic code and constants), so a release that changes
+    # that code also changes the policy.
+    scfg = semantic_policy.runtime_config(_cfg("enforce"))[0]
+    policies = {semantic_policy.policy_fingerprint(
+        {**scfg, "fact_source": fact_source, "candidate_fingerprint": candidate})
+        for candidate in ("a" * 64, "b" * 64)}
+    assert len(policies) == (1 if fact_source == "legacy" else 2)
+
+
+def test_shadow_adopts_an_earlier_generation_only_under_the_same_candidate(world):
+    db, _, _, bundle, ids = world
+    scfg = semantic_policy.runtime_config(_cfg("enforce"))[0]
+
+    def policy_for(candidate):
+        return semantic_policy.policy_fingerprint(
+            {**scfg, "fact_source": "shadow", "candidate_fingerprint": candidate})
+
+    old_policy, new_policy = policy_for("a" * 64), policy_for("b" * 64)
+    copied = _copy_generation(db, bundle, ids, "0" * 64, old_policy)
+    assert gate.current_summary(db.db, 1, 1, bundle, new_policy, fact_source="shadow") is None
+    same = gate.current_summary(db.db, 1, 1, bundle, old_policy, fact_source="shadow")
+    assert same is not None and same["artifact_id"] == copied["summary"]
+
+
 def test_legacy_generation_does_not_survive_a_real_source_edit(world):
     db, _, payload, bundle, ids = world
     _copy_generation(db, bundle, ids, "0" * 64, payload["policy_fingerprint"])
