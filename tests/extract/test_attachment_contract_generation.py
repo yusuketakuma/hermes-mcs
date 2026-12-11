@@ -128,9 +128,9 @@ REVIEWED = {
 # downgrade order), the parse of its answer, the rule hints put into the prompt and the chunk size.
 # An edit of one is classified like an edit of a bound source.
 PINNED = {
-    ('local_llm', 'chat'): 'b9091da6506a2566dc6adb7a78632c592fbde7fe5ed31d595905f31847924b27',
+    ('local_llm', 'chat'): 'aae358d9adfb0222812f0373d30cd76b4c1ecd8890239d70734f150a2ac2618f',
     ('local_llm', 'probe_format'): '889e153234c0d11258997e1bb90e343645c35a78625eb30370ac27c4807c1e4e',
-    ('extract_llm_provider', '_llm_call'): '94c6f01999933f00cf1681567577882821a638d0c82a80797faf75e1a60bf614',
+    ('extract_llm_provider', '_llm_call'): '4a8c6bfea0487a80811108dd4b68450060cc337efdcc26684bda9f177117d5bb',
     ('extract_llm_provider', '_probe_format'): '3f5d79fe514eda2b2c5f2fb287d4a52ce235bfdbf333bac8c72902f060194a55',
     ('mcs_util', 'json_object'): '47c9893fcfc1df06d2d1c77b5a4ca166f1eaf0b6d753b9de5417a3ccfcc379c6',
     ('extract_llm_source_contract', '_rule_hints'): 'b54446d3f1d322a060e236f42c4918b83c58469a53b054ca5bfed82cd3ac3354',

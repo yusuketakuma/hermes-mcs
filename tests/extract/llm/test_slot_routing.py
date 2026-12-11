@@ -48,8 +48,11 @@ def _capture_bodies():
     bodies = []
 
     def send(endpoint, method, body, timeout, deadline=None):
-        bodies.append(body)
-        probe = (body.get("response_format") or {}).get("json_schema", {})
+        if body is not None:
+            # GET observations (the /slots congestion probe since #896) carry no
+            # body — only the wire calls below do
+            bodies.append(body)
+        probe = (body.get("response_format") or {}).get("json_schema", {}) if body else {}
         content = ('{"probe":"schema"}'
                    if probe.get("name") == "mcs_format_probe"
                    else '{"ok": true}')
