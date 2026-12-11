@@ -176,7 +176,7 @@ def _job_identity_same(token, current):
 
 # Target states the bulk pass may replay; current/current_skipped and
 # every unlisted judgment are never re-seeded by repair.
-_REPAIR_REPLAY_STATES = frozenset({'pending', 'repair_required', 'held', 'failed'})
+_REPAIR_REPLAY_STATES = frozenset({'pending', 'repair_required', 'held', 'failed', 'legacy_passed', 'legacy_skipped'})
 
 
 def _reprocess_arrival_event(db, project_id, message_ids, state, pl):
@@ -260,7 +260,7 @@ def _reprocess_row_plan(ledger, row, scfg, cfg, generation, sources, adopt, dead
     state = semantic_store.reprocess_target_state(ledger, row, scfg, cfg=cfg, **extra)
     replay = None
     reasons = []
-    if adopt and state in ('current', 'current_skipped', 'pending', 'repair_required', 'held', 'failed'):
+    if adopt and state in ('current', 'current_skipped', 'legacy_passed', 'legacy_skipped', 'pending', 'repair_required', 'held', 'failed'):
         root = row['parent_id'] or row['message_id']
         key = (row['project_id'], root)
         old = ledger.db.execute('SELECT substr(payload,1,?) AS payload,state FROM fetch_jobs WHERE kind=? '
@@ -398,7 +398,8 @@ def reprocess_step(ledger, cfg, *, limit=32, deadline=None):
                     'scope_generation': scope_generation, **epochs,
                     'upper': live_upper,
                     'cursor': 0, 'seed_cursor': 0, 'phase': 'seed', 'counts': {}}
-    counters = {'current', 'current_skipped', 'pending', 'repair_required', 'held', 'failed', 'permission',
+    counters = {'current', 'current_skipped', 'legacy_passed', 'legacy_skipped', 'pending',
+                'repair_required', 'held', 'failed', 'permission',
                 'scope', 'paused', 'deleted', 'body_unavailable', 'empty_body', 'cap_deferred'}
     if (progress.get('phase') not in ('seed', 'verify', 'verify_patients', 'waiting', 'complete')
             or any(type(progress.get(key)) is not int or not 0 <= progress[key] < 2**63
@@ -562,7 +563,7 @@ def reprocess_step(ledger, cfg, *, limit=32, deadline=None):
                 messages = progress.get('coverage', {}).get('counts', {})
                 blocked_messages = {key: value for key, value in messages.items()
                     if value and key in ('pending', 'repair_required', 'held', 'failed', 'paused',
-                                         'body_unavailable', 'empty_body')}
+                                         'body_unavailable', 'empty_body', 'legacy_passed', 'legacy_skipped')}
                 blocked_patients = {key: value for key, value in counts.items() if value and key not in ('current', 'excluded')}
                 upper = ledger.db.execute('SELECT COALESCE(MAX(message_id),0) FROM messages').fetchone()[0]
                 tail = upper > progress['seed_cursor']
