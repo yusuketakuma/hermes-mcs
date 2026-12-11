@@ -69,6 +69,17 @@ def read(db, route, params, *, registry, mcs_patients, identity_candidates=_empt
 def _read(db, route, params, *, registry, mcs_patients, identity_candidates, followup_items):
     if route == "settings":
         return homecare_settings.read(db, registry, module=params.get("module") or None)
+    if route == "free-slots":
+        import homecare_schedule
+        day = params.get("day") or ""
+        try:
+            minutes = int(params.get("minutes") or 30)
+        except ValueError:
+            raise ValueError("bad_request") from None
+        if len(day) != 10 or not 5 <= minutes <= 600:
+            raise ValueError("bad_request")
+        kind = params.get("kind") or None
+        return {"slots": homecare_schedule.free_slots(db, registry, day, minutes, kind=kind)}
     if route == "schedule-checks":
         import datetime
         import homecare_checks
