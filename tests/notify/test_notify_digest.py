@@ -766,7 +766,8 @@ def test_private_digest_view_keeps_new_posts_when_compact(led):
     assert "新着（患者別" in private and "新着（患者別" not in public
 
 
-def test_staff_scope_uses_care_team_and_latest_confirmation_as_shift_baseline(led, tmp_path, monkeypatch):
+def _staff_world(led, tmp_path, monkeypatch):
+    """A synthetic ledger where one staff member holds project 2 only; returns the staff id."""
     import homecare_catalog
     import homecare_records
     import homecare_store
@@ -792,20 +793,53 @@ def test_staff_scope_uses_care_team_and_latest_confirmation_as_shift_baseline(le
     _seen(led, 100, T - 7200, pid=2)
     _seen(led, 101, T - 1800, pid=2)
     _seen(led, 102, T - 1800, pid=3)
+    return admin["staff_id"]
+
+
+def test_staff_scope_uses_care_team_and_latest_confirmation_as_shift_baseline(led, tmp_path, monkeypatch):
+    staff_id = _staff_world(led, tmp_path, monkeypatch)
     led.db.execute(
         """INSERT INTO round_confirmations(message_id,project_id,actor,state,command_id,at)
            VALUES(100,2,?,?,?,?)""",
-        (f"homecare:{admin['staff_id']}", "confirmed", "shift-test", T - 3600))
+        (f"homecare:{staff_id}", "confirmed", "shift-test", T - 3600))
     led.db.commit()
-    flt = notify_digest.parse_scope(f"staff:{admin['staff_id']}")
-    assert flt["staff"] == admin["staff_id"]
+    flt = notify_digest.parse_scope(f"staff:{staff_id}")
+    assert flt["staff"] == staff_id
     assert notify_digest.scope_projects(led.db, flt) == {2}
-    got = notify_digest.view(led.db, {}, f"staff:{admin['staff_id']}", now=T)
+    got = notify_digest.view(led.db, {}, f"staff:{staff_id}", now=T)
     assert "error" not in got
     text = notify_digest.parts_text(got["parts"], "plain")
     assert "職員ID" in text and "新着 1件" in text
     assert "合成 他患者" not in text
-    assert "前回" not in text or "確認" in text
+    # the window starts at the staff member's last confirmation (T - 3600)
+    assert "10-01 07:05〜10-01 08:05" in text
+    assert "前回の確認時刻を読み取れなかった" not in text
+
+
+def test_staff_shift_baseline_is_bounded_to_max_days(led, tmp_path, monkeypatch):
+    staff_id = _staff_world(led, tmp_path, monkeypatch)
+    led.db.execute(
+        """INSERT INTO round_confirmations(message_id,project_id,actor,state,command_id,at)
+           VALUES(100,2,?,?,?,?)""",
+        (f"homecare:{staff_id}", "confirmed", "shift-old", T - 30 * 86400))
+    led.db.commit()
+    text = notify_digest.parts_text(
+        notify_digest.view(led.db, {}, f"staff:{staff_id}", now=T)["parts"], "plain")
+    assert f"直近{notify_digest.MAX_DAYS}日" in text
+
+
+def test_unreadable_shift_baseline_falls_back_to_one_day_and_says_so(led, tmp_path, monkeypatch):
+    staff_id = _staff_world(led, tmp_path, monkeypatch)
+    led.db.execute(
+        """INSERT INTO round_confirmations(message_id,project_id,actor,state,command_id,at)
+           VALUES(100,2,?,?,?,?)""",
+        (f"homecare:{staff_id}", "confirmed", "shift-test", T - 3600))
+    led.db.execute("DROP TABLE daily_closings")
+    led.db.commit()
+    text = notify_digest.parts_text(
+        notify_digest.view(led.db, {}, f"staff:{staff_id}", now=T)["parts"], "plain")
+    assert "09-30 08:05〜10-01 08:05" in text
+    assert "前回の確認時刻を読み取れなかったため、直近24時間を表示" in text
 
 
 def _hc_ledger(tmp_path, *, planned=False):
@@ -873,11 +907,12 @@ def test_unreadable_ledger_is_disclosed_not_zero(led, monkeypatch):
     assert "台帳のお知らせ: 取得できませんでした" in text
 
 
-def test_narrowed_scope_hides_the_notice_section(led, tmp_path, monkeypatch):
+@pytest.mark.parametrize("scope", ["project:101", "staff:1"])
+def test_narrowed_scope_hides_the_notice_section(led, tmp_path, monkeypatch, scope):
     import homecare_store
     path = _hc_ledger(tmp_path)
     monkeypatch.setattr(notify_homecare, "open_readonly",
                         lambda: (homecare_store.connect_readonly(path), "ok"))
-    cfg = {**ON, "daily_digest": {**ON["daily_digest"], "homecare_notices": True, "scope": "project:101"}}
+    cfg = {**ON, "daily_digest": {**ON["daily_digest"], "homecare_notices": True, "scope": scope}}
     text = _notice_text(led, notify_digest.daily_parts(led.db, cfg, T - 86400, T))
     assert "台帳のお知らせ" not in text

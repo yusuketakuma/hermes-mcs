@@ -386,12 +386,13 @@ def build(db, cfg, since: float, until: float, flt=None, *,
           names: bool = False, name: str | None = None,
           allowed=None, private: bool = False, shown: set | None = None,
           scope_state: dict | None = None, actor=None, snapshot_data=None,
-          previous_metrics=None) -> dict:
+          previous_metrics=None, window_note: str | None = None) -> dict:
     """The summary display model for [since, until). ``flt`` is a
     parse_scope dict (None = all); ``names`` shows patient names next to
     project ids; ``allowed`` is the caller's project scope; ``shown``
     collects the projects whose source rows survive into the final model, for
-    the access record (rows cut by the list or size limits are not shown)."""
+    the access record (rows cut by the list or size limits are not shown);
+    ``window_note`` is a footer line explaining how the window was chosen."""
     import notify_task_views
     import notify_patient_summary
     flt = flt or parse_scope("")
@@ -654,7 +655,7 @@ def build(db, cfg, since: float, until: float, flt=None, *,
     if held:
         cov.append(f"・送信保留の通知（全体）: {held}件")
     text_container(["■ 取得状況", *cov])
-    footer = []
+    footer = [window_note] if window_note else []
     if flt["mine"]:
         footer.append("※ 担当: 在宅台帳の受け持ち患者" if scope_meta.get("mine_authoritative")
                       else "※ 担当: 担当者欄が入力名と一致する未完了タスク")
@@ -700,7 +701,7 @@ def _homecare_notice_lines(cfg, flt, actor):
     s = settings(cfg) or {}
     if s.get("homecare_notices") is not True:
         return None
-    narrowed = flt["stations"] or flt["projects"] or flt["homecare"]
+    narrowed = flt["stations"] or flt["projects"] or flt["homecare"] or flt.get("staff")
     if narrowed:
         return None
     staff_id = None
@@ -812,10 +813,14 @@ def _actor_refs_for_staff(staff_id):
 
 
 def _shift_since(db, staff_id, now):
-    """The newest attributable confirmation or office closing before ``now``; absent records use one day."""
+    """``(since, readable)``: the newest attributable confirmation or office closing, at most MAX_DAYS back.
+
+    Absent records use one day; an unreadable source also uses one day but reports ``readable=False``.
+    """
     refs = _actor_refs_for_staff(staff_id)
     marks = ",".join("?" for _ in refs)
     latest = 0.0
+    readable = True
     for sql, column in (
             ("SELECT max(at) FROM round_confirmations WHERE withdrawn_at IS NULL AND actor IN (" + marks + ")", None),
             ("SELECT max(at) FROM daily_closings WHERE actor IN (" + marks + ")", None),
@@ -824,10 +829,13 @@ def _shift_since(db, staff_id, now):
         try:
             row = db.execute(sql, refs).fetchone()
         except sqlite3.OperationalError:
+            readable = False
             continue
         if row and isinstance(row[0], (int, float)) and 0 < row[0] < now:
             latest = max(latest, row[0])
-    return latest or now - DAY_S
+    if not readable:
+        return now - DAY_S, False
+    return (max(latest, now - MAX_DAYS * DAY_S) if latest else now - DAY_S), True
 
 
 def view(db, cfg, scope_text, *, name=None, allowed=None, now=None,
@@ -844,10 +852,13 @@ def view(db, cfg, scope_text, *, name=None, allowed=None, now=None,
         return {"error": "担当絞込みには名前が必要。"}
     now = time.time() if now is None else now
     shown: set = set()
-    since = (_shift_since(db, flt["staff"], now) if flt.get("staff")
-             else now - flt["days"] * DAY_S)
-    parts = build(db, cfg, since, now, flt, names=names,
-                  name=effective_name, allowed=allowed, private=True, shown=shown, actor=actor)
+    since, window_note = now - flt["days"] * DAY_S, None
+    if flt.get("staff"):
+        since, readable = _shift_since(db, flt["staff"], now)
+        if not readable:
+            window_note = "※ 前回の確認時刻を読み取れなかったため、直近24時間を表示"
+    parts = build(db, cfg, since, now, flt, names=names, name=effective_name, allowed=allowed,
+                  private=True, shown=shown, actor=actor, window_note=window_note)
     return {"parts": parts, "project_ids": sorted(shown)}
 
 
