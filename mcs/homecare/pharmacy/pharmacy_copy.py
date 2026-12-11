@@ -8,8 +8,10 @@ import homecare_outputs
 import pharmacy_prescriptions as prescriptions
 
 FORMATS = {"full": "処方の全体", "diff": "前回との違い", "line": "1行だけ"}
-_VOID_KINDS = {"wrong_patient": "患者の取り違え", "entry_error": "入力の誤り", "reissued": "出し直しで不要",
-               "duplicate": "二重の登録", "other": "その他"}
+
+
+def _voided_head(rx):
+    return f"取消し済み（{prescriptions.VOID_KINDS.get(rx['void_kind'], rx['void_kind'])}）"
 
 
 def _line_text(line):
@@ -26,7 +28,7 @@ def full_text(rx):
     """The whole prescription as copyable text; a voided one says so first. Names and birthdates stay out."""
     lines = []
     if rx["voided_at"] is not None:
-        lines.append(f"取消し済み（{_VOID_KINDS.get(rx['void_kind'], rx['void_kind'])}）")
+        lines.append(_voided_head(rx))
     lines.append(f"処方日 {rx['issued_on']}")
     source = "　".join(part for part in (rx["institution"], rx["department"], rx["prescriber"]) if part)
     if source:
@@ -39,52 +41,63 @@ def full_text(rx):
 
 
 def line_text(rx, position):
-    """One drug line of the prescription as copyable text."""
-    for line in rx["lines"]:
-        if line.get("position") == position or rx["lines"].index(line) + 1 == position:
-            return _line_text(line)
-    raise ValueError("not_found")
+    """One drug line of the prescription as copyable text; ``position`` counts the lines from 1."""
+    if type(position) is not int or not 1 <= position <= len(rx["lines"]):
+        raise ValueError("not_found")
+    return _line_text(rx["lines"][position - 1])
+
+
+def _by_drug(lines):
+    """Lines keyed by drug name and its occurrence, so two lines of the same drug stay two lines."""
+    keyed, seen = {}, {}
+    for line in lines:
+        occurrence = seen.get(line["drug_name"], 0)
+        seen[line["drug_name"]] = occurrence + 1
+        keyed[(line["drug_name"], occurrence)] = line
+    return keyed
+
+
+def _shown(value):
+    return value if value not in (None, "") else "（空）"
 
 
 def compare_lines(previous, current):
     """Line-level difference by drug name: added / not written this time / changed (before → after)."""
-    before = {line["drug_name"]: line for line in previous}
-    after = {line["drug_name"]: line for line in current}
+    before, after = _by_drug(previous), _by_drug(current)
     out = []
-    for name, line in after.items():
-        if name not in before:
+    for key, line in after.items():
+        if key not in before:
             out.append(f"追加 {_line_text(line)}")
-        else:
-            old = before[name]
-            changes = []
-            for field, label in (("dose", "用量"), ("usage", "用法"), ("days", "日数")):
-                if (old[field] or "") != (line[field] or "") and (field != "days" or old[field] != line[field]):
-                    changes.append(f"{label} {old[field] if old[field] not in (None, '') else '（空）'} → {line[field] if line[field] not in (None, '') else '（空）'}")
-            if changes:
-                out.append(f"変更 {name}（{'、'.join(changes)}）")
-    for name, line in before.items():
-        if name not in after:
+            continue
+        old = before[key]
+        changes = [f"{label} {_shown(old[field])} → {_shown(line[field])}"
+                   for field, label in (("dose", "用量"), ("usage", "用法"), ("days", "日数"))
+                   if _shown(old[field]) != _shown(line[field])]
+        if changes:
+            out.append(f"変更 {key[0]}（{'、'.join(changes)}）")
+    for key, line in before.items():
+        if key not in after:
             out.append(f"今回の処方に記載なし {_line_text(line)}")
     return out
 
 
+def _previous(db, rx, *, same_source):
+    """The effective prescription issued just before this one, of the same source when asked."""
+    source = " AND source_id=?" if same_source else ""
+    return db.execute(
+        f"SELECT prescription_id FROM pharmacy_prescriptions WHERE patient_id=? AND {prescriptions.EFFECTIVE} "
+        f"AND prescription_id<>? AND (issued_on<? OR (issued_on=? AND prescription_id<?)){source} "
+        "ORDER BY issued_on DESC, prescription_id DESC LIMIT 1",
+        (rx["patient_id"], rx["prescription_id"], rx["issued_on"], rx["issued_on"], rx["prescription_id"],
+         *((rx["source_id"],) if same_source else ()))).fetchone()
+
+
 def diff_text(db, rx):
     """The difference from the previous effective prescription of the same source (or patient) as copyable text."""
-    query = db.execute(
-        "SELECT prescription_id FROM pharmacy_prescriptions WHERE patient_id=? AND voided_at IS NULL "
-        "AND prescription_id<>? AND (issued_on<? OR (issued_on=? AND prescription_id<?)) "
-        "AND (? IS NULL OR source_id=?) ORDER BY issued_on DESC, prescription_id DESC LIMIT 1",
-        (rx["patient_id"], rx["prescription_id"], rx["issued_on"], rx["issued_on"], rx["prescription_id"],
-         rx["source_id"], rx["source_id"])).fetchone() if rx["source_id"] else None
-    if query is None:
-        query = db.execute(
-            "SELECT prescription_id FROM pharmacy_prescriptions WHERE patient_id=? AND voided_at IS NULL "
-            "AND prescription_id<>? AND (issued_on<? OR (issued_on=? AND prescription_id<?)) "
-            "ORDER BY issued_on DESC, prescription_id DESC LIMIT 1",
-            (rx["patient_id"], rx["prescription_id"], rx["issued_on"], rx["issued_on"], rx["prescription_id"])).fetchone()
+    query = (_previous(db, rx, same_source=True) if rx["source_id"] else None) or _previous(db, rx, same_source=False)
     head = []
     if rx["voided_at"] is not None:
-        head.append(f"取消し済み（{_VOID_KINDS.get(rx['void_kind'], rx['void_kind'])}）")
+        head.append(_voided_head(rx))
     head.append(f"処方日 {rx['issued_on']} の前回との違い")
     if query is None:
         return "\n".join(head + ["比べる前回の処方はありません。"])
@@ -107,7 +120,8 @@ def copy_text_tx(db, prescription_id, fmt, position=None, *, actor):
         text = line_text(rx, position or 1)
     else:
         text = diff_text(db, rx)
-    # The record writes the patient, prescription, format, actor and time; the text itself is not kept.
+    # The record writes the patient, prescription, copy format (as the fieldset), actor and time; the text itself
+    # is not kept. The output format column only knows print and csv: a copy is a print-like output.
     homecare_outputs.record_output(db, actor, "pharmacy.prescription.copy-text",
                                    {"patient_id": rx["patient_id"], "prescription_id": prescription_id, "copy_format": fmt},
                                    "print", fmt, len(rx["lines"]))

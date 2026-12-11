@@ -54,3 +54,21 @@ def test_no_lines_no_expectation(world):
     db, actor, pid = world
     assert expected.expected_next(db, pid) is None
     assert expected.variance(db, pid) is None
+
+
+def test_only_daily_lines_set_the_expectation(world):
+    db, actor, pid = world
+    line = {"drug_name": "合成薬", "dose": "", "usage": "", "started_on": "2026-01-01", "timings": []}
+    prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-01-01", "institution": "合成医院",
+                              "lines": [{**line, "days": 14, "line_kind": "regular"},
+                                        {**line, "drug_name": "合成頓用薬", "days": 60, "line_kind": "prn"},
+                                        {**line, "drug_name": "合成外用薬", "days": 90, "line_kind": "topical"},
+                                        {**line, "drug_name": "合成注射薬", "days": 90, "line_kind": "injection"}]},
+                         actor=actor)
+    assert expected.expected_next(db, pid) == "2026-01-15"
+    # 区分の記録がない行は従来どおり数える
+    prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-01-10", "institution": "合成医院",
+                              "lines": [{**line, "started_on": "2026-01-10", "days": 28},
+                                        {**line, "drug_name": "合成頓用薬", "started_on": "2026-01-10", "days": 90,
+                                         "line_kind": "prn"}]}, actor=actor)
+    assert expected.expected_next(db, pid) == "2026-02-07"
