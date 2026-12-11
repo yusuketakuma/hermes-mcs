@@ -7,7 +7,8 @@ import time
 import semantic_drain
 import semantic_fact_stages as stages
 from semantic_policy import KIND_FACTS
-from semantic_testkit import facts_llm, _ledger, _cfg, _patient, _message, _FakeJev  # noqa: F401  (path bootstrap)
+from semantic_testkit import (facts_llm, _ledger, _cfg, _patient, _message, _FakeJev,  # noqa: F401  (path bootstrap)
+                              _summary_from_facts)
 
 LONG_BODY = "本日の訪問で入浴を実施しました。途中で気分不良の訴えがあり中断し、バイタル測定を行いました。血圧は135/82、脈拍78でした。"
 
@@ -115,20 +116,32 @@ def _seed_thread(db, count=6):
 
 
 def test_first_empty_fact_holds_each_target_without_spending_a_job_attempt(tmp_path):
-    """A first empty extraction is a target-local pending state: every other
-    target of the same thread still gets its one extraction, and the job row
-    does not walk toward the six-attempt failure ceiling while the stored
-    per-target empty row controls the single retry."""
+    """Reproduce the job-budget regression with six substantive targets: the
+    first empty extraction of every target is a target-local pending state,
+    the rest of the same pass still runs, and the retry pass completes without
+    the job row walking toward the six-attempt failure ceiling."""
     db = _ledger(tmp_path)
     job_id = _seed_thread(db)
-    calls = []
+    extraction_calls = []
 
-    def empty_llm(prompt):
-        calls.append(prompt)
-        return json.dumps({"facts": [], "category_presence": {}}, ensure_ascii=False)
+    def first_empty_then_fact_llm(prompt):
+        if "事実候補抽出器" in prompt:
+            extraction_calls.append(prompt)
+            if len(extraction_calls) <= 6:
+                return json.dumps({"facts": [], "category_presence": {}}, ensure_ascii=False)
+            return json.dumps({"facts": [{
+                "statement": "気分不良のため入浴を中断した",
+                "kind": "observation",
+                "status": "execution_reported",
+                "polarity": "affirmed",
+                "evidence_quote": "気分不良の訴えがあり中断し",
+            }], "category_presence": {}}, ensure_ascii=False)
+        if "要約器" in prompt:
+            return _summary_from_facts(prompt)
+        raise AssertionError("unexpected llm prompt")
 
     out = semantic_drain.run_due(db, _cfg("shadow"), {"errors": []}, time.monotonic() + 300,
-                                 jev_client=_FakeJev(), llm_fn=empty_llm, max_jobs=1)
+                                 jev_client=_FakeJev(), llm_fn=first_empty_then_fact_llm, max_jobs=1)
     row = db.db.execute(
         "SELECT state, attempts, reason_code FROM fetch_jobs WHERE job_id=?", (job_id,)).fetchone()
     facts = db.db.execute(
@@ -138,4 +151,16 @@ def test_first_empty_fact_holds_each_target_without_spending_a_job_attempt(tmp_p
     assert row["state"] == "pending" and row["attempts"] == 0
     assert row["reason_code"] is None
     assert facts == 6
-    assert len(calls) == 6
+    assert len(extraction_calls) == 6
+
+    db.db.execute("UPDATE fetch_jobs SET next_try=0 WHERE job_id=?", (job_id,))
+    db.db.commit()
+    out2 = semantic_drain.run_due(db, _cfg("shadow"), {"errors": []}, time.monotonic() + 300,
+                                  jev_client=_FakeJev(), llm_fn=first_empty_then_fact_llm, max_jobs=1)
+    row = db.db.execute(
+        "SELECT state, attempts, reason_code FROM fetch_jobs WHERE job_id=?", (job_id,)).fetchone()
+    assert out2["done"] == 1
+    assert row["state"] == "done" and row["attempts"] == 0
+    assert row["reason_code"] is None
+    assert len(extraction_calls) == 12
+    db.close()
