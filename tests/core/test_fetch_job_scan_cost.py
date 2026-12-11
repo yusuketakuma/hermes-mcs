@@ -40,6 +40,18 @@ def test_pending_job_index_on_reopen_and_state_changes(tmp_path):
         ledger.close()
 
 
+def test_done_job_lookup_uses_the_project_index(tmp_path):
+    ledger = Ledger(str(tmp_path / "ledger.db"))
+    try:
+        plan = ledger.db.execute(
+            "EXPLAIN QUERY PLAN SELECT job_id,project_id,message_id,state,substr(payload,1,1024) "
+            "FROM fetch_jobs WHERE kind='semantic' AND state='done' AND project_id=? "
+            "ORDER BY message_id ASC LIMIT 32", (1,)).fetchall()
+        assert any('idx_fetch_jobs_done_kind_project' in row[3] for row in plan)
+    finally:
+        ledger.close()
+
+
 def test_pending_attachment_outbox_and_recent_notification_scan_cost(tmp_path):
     path = str(tmp_path / "ledger.db")
     ledger = Ledger(path)

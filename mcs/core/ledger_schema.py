@@ -188,8 +188,8 @@ def _initialize(db, *, schema_version: int) -> bool:
             ON artifacts(project_id);
           CREATE INDEX IF NOT EXISTS idx_fetch_jobs_pending_due
             ON fetch_jobs(kind, next_try) WHERE state='pending';
-          CREATE INDEX IF NOT EXISTS idx_fetch_jobs_kind_state_project
-            ON fetch_jobs(kind, state, project_id, message_id);
+          CREATE INDEX IF NOT EXISTS idx_fetch_jobs_done_kind_project
+            ON fetch_jobs(kind, project_id, message_id) WHERE state='done';
           CREATE UNIQUE INDEX IF NOT EXISTS uq_semantic_intake_hold
             ON artifacts(kind, project_id, model, meta)
             WHERE kind='semantic_intake_hold_v1';
