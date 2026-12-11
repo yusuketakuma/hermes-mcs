@@ -35,6 +35,17 @@ def read(db, route, params):
                 "kinds": coverages.KINDS, "methods": coverages.METHODS, "care_levels": list(coverages.CARE_LEVELS)}
     if route == "coverage-on":
         return {"coverage": coverages.on_day(db, _id(params.get("patient")), params.get("date"))}
+    if route == "care-plans":
+        import pharmacy_care_plans as care_plans
+        patient_id = params.get("patient_id")
+        if not patient_id:
+            raise ValueError("bad_request")
+        pid = int(patient_id)
+        return {"plans": care_plans.of_patient(db, pid), "current": care_plans.current(db, pid),
+                "review": care_plans.review_status(db, pid)}
+    if route == "care-plan-revisions":
+        import pharmacy_care_plans as care_plans
+        return {"revisions": care_plans.revisions(db, int(params.get("id") or 0))}
     if route == "staff-week-counts":
         import pharmacy_module
         week = params.get("week") or ""
@@ -77,6 +88,29 @@ def read(db, route, params):
 
 
 def write(db, op, body, *, actor, registry=None):
+    if op == "care-plan.create":
+        import pharmacy_care_plans as care_plans
+        from homecare_store import transaction
+        with transaction(db):
+            return {"record": care_plans.create_tx(db, body.get("values"), actor=actor)}
+    if op == "care-plan.update":
+        import pharmacy_care_plans as care_plans
+        from homecare_store import transaction
+        with transaction(db):
+            return {"record": care_plans.update_tx(db, _id(body.get("id")), body.get("values"),
+                                                   expected_version=body.get("expected_version"), actor=actor)}
+    if op == "care-plan.confirm":
+        import pharmacy_care_plans as care_plans
+        from homecare_store import transaction
+        with transaction(db):
+            return {"record": care_plans.confirm_tx(db, registry, _id(body.get("id")),
+                                                    expected_version=body.get("expected_version"), actor=actor)}
+    if op == "care-plan.revise":
+        import pharmacy_care_plans as care_plans
+        from homecare_store import transaction
+        with transaction(db):
+            return {"record": care_plans.revise_tx(db, _id(body.get("id")), body.get("values"),
+                                                   expected_version=body.get("expected_version"), actor=actor)}
     if op == "prescription.create":
         return {"record": prescriptions.create(db, body.get("values"), actor=actor)}
     if op == "prescription.update":

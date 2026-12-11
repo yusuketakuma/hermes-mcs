@@ -1,0 +1,71 @@
+"""薬学的管理指導の計画: 下書き・確定の権限・版の履歴・見直しの期限 — 完全合成。"""
+import pytest
+
+import homecare_catalog
+import homecare_records
+import homecare_store
+import pharmacy_care_plans as care_plans
+
+REGISTRY = homecare_catalog.registry(["pharmacy"])
+
+
+@pytest.fixture
+def world(tmp_path):
+    db = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
+    pharmacist = homecare_records.create(db, "staff", {"name": "合成 薬剤師", "qualifications": ["pharmacy.pharmacist"]},
+                                         actor=None, registry=REGISTRY)["staff_id"]
+    clerical = homecare_records.create(db, "staff", {"name": "合成 事務", "qualifications": []},
+                                       actor=pharmacist, registry=REGISTRY)["staff_id"]
+    pid = homecare_records.create(db, "patient", {"name": "合成 患者", "phone": "0"}, actor=pharmacist, registry=REGISTRY)["patient_id"]
+    yield db, pharmacist, clerical, pid
+    db.close()
+
+
+def test_draft_confirm_and_revisions(world):
+    db, pharmacist, clerical, pid = world
+    # 下書きは事務も入力できる
+    with homecare_store.transaction(db):
+        plan = care_plans.create_tx(db, {"patient_id": pid, "disease": "合成の病", "management": "一包化",
+                                         "frequency": "週1回"}, actor=clerical)
+    assert care_plans.review_status(db, pid)["state"] == "draft_open"
+    # 確定は薬剤師だけ
+    with pytest.raises(homecare_records.InvalidFields):
+        with homecare_store.transaction(db):
+            care_plans.confirm_tx(db, REGISTRY, plan["plan_id"], expected_version=plan["version"], actor=clerical)
+    with homecare_store.transaction(db):
+        confirmed = care_plans.confirm_tx(db, REGISTRY, plan["plan_id"], expected_version=plan["version"], actor=pharmacist)
+    assert confirmed["status"] == "confirmed" and confirmed["confirmed_by"] == pharmacist
+    assert len(care_plans.revisions(db, plan["plan_id"])) == 1
+    status = care_plans.review_status(db, pid)
+    assert status["state"] == "current" and status["deadline"]
+
+
+def test_confirmed_plan_needs_revise(world):
+    db, pharmacist, clerical, pid = world
+    with homecare_store.transaction(db):
+        plan = care_plans.create_tx(db, {"patient_id": pid}, actor=pharmacist)
+    with homecare_store.transaction(db):
+        confirmed = care_plans.confirm_tx(db, REGISTRY, plan["plan_id"], expected_version=plan["version"], actor=pharmacist)
+    # 確定済みを直接 update しようとすると拒まれる
+    with pytest.raises(homecare_store.Conflict):
+        with homecare_store.transaction(db):
+            care_plans.update_tx(db, plan["plan_id"], {"disease": "別の病"},
+                                 expected_version=confirmed["version"], actor=pharmacist)
+    # revise は下書きに戻し、再確定で版が積まれる
+    with homecare_store.transaction(db):
+        revised = care_plans.revise_tx(db, plan["plan_id"], {"disease": "別の病"}, expected_version=confirmed["version"],
+                                       actor=clerical)
+    assert revised["status"] == "draft"
+    with homecare_store.transaction(db):
+        care_plans.confirm_tx(db, REGISTRY, plan["plan_id"], expected_version=revised["version"], actor=pharmacist)
+    versions = care_plans.revisions(db, plan["plan_id"])
+    assert len(versions) == 2
+    # 履歴は消せない（append-only）
+    with pytest.raises(Exception):
+        db.execute("DELETE FROM pharmacy_care_plan_revisions WHERE plan_id=?", (plan["plan_id"],))
+
+
+def test_missing_plan_is_confirmation_needed(world):
+    db, pharmacist, clerical, pid = world
+    status = care_plans.review_status(db, pid)
+    assert status["state"] == "missing" and status["label"] == "確認が必要"
