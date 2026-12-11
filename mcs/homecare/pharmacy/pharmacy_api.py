@@ -53,6 +53,24 @@ def read(db, route, params, *, registry=None):
         if not patient_id:
             raise ValueError("bad_request")
         return {"expected": pharmacy_expected.expected_with_width(db, int(patient_id))}
+    if route == "visit-records":
+        import pharmacy_records_reports as records_reports
+        patient_id = params.get("patient_id")
+        if not patient_id:
+            raise ValueError("bad_request")
+        return {"records": records_reports.of_patient(db, int(patient_id))}
+    if route == "visit-record-revisions":
+        import pharmacy_records_reports as records_reports
+        return {"revisions": records_reports.revisions(db, int(params.get("id") or 0))}
+    if route == "reports":
+        import pharmacy_records_reports as records_reports
+        patient_id = params.get("patient_id")
+        if not patient_id:
+            raise ValueError("bad_request")
+        return {"reports": records_reports.reports_of_patient(db, int(patient_id))}
+    if route == "report-document":
+        import pharmacy_records_reports as records_reports
+        return {"document": records_reports.render_report_html(db, int(params.get("id") or 0))}
     if route == "care-plan-document":
         import pharmacy_plan_document as plan_document
         patient_id = params.get("patient_id")
@@ -113,6 +131,42 @@ def read(db, route, params, *, registry=None):
 
 
 def write(db, op, body, *, actor, registry=None):
+    if op == "visit-record.create":
+        import pharmacy_records_reports as records_reports
+        with transaction(db):
+            return {"record": records_reports.create_tx(db, body.get("values"), actor=actor)}
+    if op == "visit-record.update":
+        import pharmacy_records_reports as records_reports
+        with transaction(db):
+            return {"record": records_reports.update_tx(db, _id(body.get("id")), body.get("values"),
+                                                        expected_version=body.get("expected_version"), actor=actor)}
+    if op == "visit-record.confirm":
+        import pharmacy_records_reports as records_reports
+        with transaction(db):
+            return {"record": records_reports.confirm_tx(db, registry, _id(body.get("id")),
+                                                         expected_version=body.get("expected_version"), actor=actor)}
+    if op == "visit-record.correct":
+        import pharmacy_records_reports as records_reports
+        with transaction(db):
+            return {"record": records_reports.correct_tx(db, _id(body.get("id")), body.get("values"),
+                                                         reason=body.get("reason") or "",
+                                                         expected_version=body.get("expected_version"), actor=actor)}
+    if op == "report.draft":
+        import pharmacy_records_reports as records_reports
+        with transaction(db):
+            return {"record": records_reports.draft_report_tx(db, registry, _id(body.get("record_id")),
+                                                              body.get("recipient_kind") or "",
+                                                              recipient=body.get("recipient") or "", actor=actor)}
+    if op == "report.confirm":
+        import pharmacy_records_reports as records_reports
+        with transaction(db):
+            return {"record": records_reports.confirm_report_tx(db, registry, _id(body.get("id")),
+                                                                expected_version=body.get("expected_version"), actor=actor)}
+    if op == "report.provided":
+        import pharmacy_records_reports as records_reports
+        with transaction(db):
+            return {"record": records_reports.record_provided_tx(db, _id(body.get("id")), body.get("values"),
+                                                                 expected_version=body.get("expected_version"), actor=actor)}
     if op == "care-plan-document.issue":
         import pharmacy_plan_document as plan_document
         return {"document": plan_document.issue(db, registry, _id(body.get("patient")), actor=actor,
