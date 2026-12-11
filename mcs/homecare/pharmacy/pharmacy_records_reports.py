@@ -9,7 +9,7 @@ import json
 import time
 
 import homecare_records as records
-from homecare_store import Conflict, audit, transaction
+from homecare_store import Conflict, audit
 
 RECORD_FIELDS = ("adherence", "storage", "leftover", "concurrent", "condition_change", "interactions",
                  "support", "guidance", "consultation", "points", "patient_specific")
