@@ -100,3 +100,16 @@ def test_sheet_shows_todays_coverage_or_unregistered(db):
     sheet = pharmacy_api.sheet(db, patient)
     assert sheet["coverage"]["kind"] == "care"
     assert sheet["coverage_on"] == today
+
+
+def test_malformed_input_is_invalid_fields_not_a_crash(db):
+    actor, patient = _setup(db)
+    for broken in ({"started_on": None, "ended_on": "2026-12-31"}, {"started_on": "x", "ended_on": "2026-12-31"},
+                   {"kind": ["care"]}, {"confirmed_method": {"card": 1}}, {"note": 5}, {"care_level": ["要介護1"]}):
+        with pytest.raises(records.InvalidFields):
+            coverages.create(db, {**_values(patient), **broken}, actor=actor)
+    with pytest.raises(records.InvalidFields):
+        coverages.create(db, ["not", "a", "dict"], actor=actor)
+    created = coverages.create(db, _values(patient), actor=actor)
+    with pytest.raises(records.InvalidFields):
+        coverages.update(db, created["coverage_id"], ["not", "a", "dict"], expected_version=created["version"], actor=actor)

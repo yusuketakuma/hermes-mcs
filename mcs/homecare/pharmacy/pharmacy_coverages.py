@@ -17,10 +17,10 @@ def _clean(values):
     if type(row["patient_id"]) is not int:
         bad.append("patient_id")
     row["kind"] = values.get("kind")
-    if row["kind"] not in KINDS:
+    if not isinstance(row["kind"], str) or row["kind"] not in KINDS:
         bad.append("kind")
     row["care_level"] = values.get("care_level") or ""
-    if row["care_level"] not in CARE_LEVELS or (row["care_level"] and row.get("kind") == "medical"):
+    if not isinstance(row["care_level"], str) or row["care_level"] not in CARE_LEVELS or (row["care_level"] and row.get("kind") == "medical"):
         # A care level belongs to care insurance only.
         bad.append("care_level")
     for field in ("started_on", "confirmed_on"):
@@ -31,13 +31,13 @@ def _clean(values):
         row[field] = values.get(field) or ""
         if row[field] and not calendar_date(row[field]):
             bad.append(field)
-    if row.get("ended_on") and row["ended_on"] < row["started_on"]:
+    if "started_on" not in bad and "ended_on" not in bad and row["ended_on"] and row["ended_on"] < row["started_on"]:
         bad.append("ended_on")
     row["confirmed_method"] = values.get("confirmed_method")
-    if row["confirmed_method"] not in METHODS:
+    if not isinstance(row["confirmed_method"], str) or row["confirmed_method"] not in METHODS:
         bad.append("confirmed_method")
     row["note"] = values.get("note") or ""
-    if len(row["note"]) > 200:
+    if not isinstance(row["note"], str) or len(row["note"]) > 200:
         bad.append("note")
     if bad:
         raise InvalidFields(sorted(set(bad)))
@@ -112,7 +112,7 @@ def update_tx(db, coverage_id, values, *, expected_version, actor):
     if not db.in_transaction:
         raise RuntimeError("coverage write outside transaction")
     require_actor(db, actor)
-    if type(expected_version) is not int:
+    if not isinstance(values, dict) or type(expected_version) is not int:
         raise InvalidFields(["values"])
     before = coverage(db, coverage_id)
     row = _clean({**before, **{key: value for key, value in values.items() if key != "patient_id"}})
