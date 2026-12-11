@@ -1,0 +1,17 @@
+{
+  "category": "changed",
+  "title": "独立接続のSDKとCIのアクションを更新",
+  "summary": "runtime_mode=standalone で使う固定版を slack-bolt 1.30.0→1.31.0、slack-sdk 3.48.0→3.49.0、idna 3.20→3.21 へ更新しました。次回の install.sh / 更新経路の実行で新しい版が入り、それまで既存環境は従来の版のまま動作します。Hermes 接続の利用者には影響しません。",
+  "upgrade": "runtime_mode=standalone の環境が対象です。依存環境の更新とスタンドアロン常駐処理の再起動は、先頭の更新時の注意の reinstall 経路と再起動の確認に含めます。通知先・人承認・通信・再試行の条件は変更しません。",
+  "details": [
+    "deployment/requirements-standalone.txt の3つの pin を更新し、deployment/requirements-standalone.lock の sha256 を uv pip compile の生成結果で記録しました。ほかの10個の依存の版とハッシュは変えていません。",
+    "GitHub Actions の astral-sh/setup-uv を v10.4.2、anthropics/claude-code-action を v1.0.295 のコミットへ固定し直しました。どちらも公開タグが指すコミットと一致することを確認しています。",
+    "Dependabot の PR #908〜#912 を1つにまとめたものです。"
+  ],
+  "refs": [
+    "deployment/requirements-standalone.txt",
+    "deployment/requirements-standalone.lock",
+    "tests/meta/test_standalone_sdk_hashes.py",
+    "tests/meta/test_stab_ci_workflows.py"
+  ]
+}
