@@ -5,10 +5,17 @@
 「このままでよい」は規則と対象の指紋つきで記録し、対象が変われば再び出る。"""
 import datetime
 import hashlib
+import re
+import time
 
 import homecare_availability as availability
+import homecare_records as records
 import homecare_schedule as schedule
+import homecare_store
 
+_RULE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+_TARGET = re.compile(r"[a-z][a-z_-]{0,31}(:[A-Za-z0-9_.-]{1,32}){1,3}")
+_PRINT = re.compile(r"([0-9a-f]{16})?")
 OVERLAP_MINUTES = 60  # 所要時間は #639 が決めるまでの目安: 同じ時間枠は重なりとみなす幅
 
 
@@ -145,20 +152,43 @@ def run(db, registry, start, end):
             "dismissed_count": len(dismissed)}
 
 
+def _clean_target(rule, target_key, fingerprint=""):
+    """A finding's rule, target key and fingerprint as ``run`` (or a module's checks) writes them."""
+    bad = [field for field, ok in (("rule", isinstance(rule, str) and _RULE.fullmatch(rule)),
+                                   ("target_key", isinstance(target_key, str) and _TARGET.fullmatch(target_key)),
+                                   # module findings carry no fingerprint yet, so an empty one is kept
+                                   ("fingerprint", isinstance(fingerprint, str) and _PRINT.fullmatch(fingerprint)))
+           if not ok]
+    if bad:
+        raise records.InvalidFields(bad)
+
+
+def _entity(target_key):
+    last = target_key.rsplit(":", 1)[-1]
+    return int(last) if last.isdigit() else 0
+
+
 def dismiss(db, rule, target_key, fingerprint, *, note, actor):
-    import time
+    """Record 「このままでよい」 for one finding at the fingerprint the member saw."""
+    records.require_actor(db, actor)
+    _clean_target(rule, target_key, fingerprint)
+    bad = []
+    note = records.text_field({"note": note}, bad, "note", 200)
+    if bad:
+        raise records.InvalidFields(bad)
     db.execute(
         "INSERT INTO schedule_check_dismissals(rule,target_key,fingerprint,note,actor,created_at) VALUES(?,?,?,?,?,?) "
         "ON CONFLICT(rule,target_key) DO UPDATE SET fingerprint=excluded.fingerprint,note=excluded.note,"
         "actor=excluded.actor,created_at=excluded.created_at",
-        (rule, target_key, fingerprint, note or "", actor, time.time()))
-    import homecare_store
-    entity = int(target_key.rsplit(":", 1)[-1]) if target_key.rsplit(":", 1)[-1].isdigit() else 0
-    homecare_store.audit(db, actor, "check.dismiss", entity, None, {"rule": rule, "target_key": target_key})
+        (rule, target_key, fingerprint, note, actor, time.time()))
+    homecare_store.audit(db, actor, "check.dismiss", _entity(target_key), None, {"rule": rule, "target_key": target_key})
 
 
 def restore(db, rule, target_key, *, actor):
-    db.execute("DELETE FROM schedule_check_dismissals WHERE rule=? AND target_key=?", (rule, target_key))
-    import homecare_store
-    entity = int(target_key.rsplit(":", 1)[-1]) if target_key.rsplit(":", 1)[-1].isdigit() else 0
-    homecare_store.audit(db, actor, "check.restore", entity, None, {"rule": rule, "target_key": target_key})
+    """Take back a 「このままでよい」 so the finding is listed again."""
+    records.require_actor(db, actor)
+    _clean_target(rule, target_key)
+    if not db.execute("DELETE FROM schedule_check_dismissals WHERE rule=? AND target_key=?",
+                      (rule, target_key)).rowcount:
+        raise ValueError("not_found")
+    homecare_store.audit(db, actor, "check.restore", _entity(target_key), None, {"rule": rule, "target_key": target_key})

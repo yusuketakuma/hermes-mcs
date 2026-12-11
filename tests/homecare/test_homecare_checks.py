@@ -118,3 +118,24 @@ def test_pharmacy_spacing_and_weekly_limit(db, world):
     # 週41件で週の回数の目安が出る
     findings2 = pharmacy_checks.run(db, REGISTRY, start, end)
     assert isinstance(findings2, list)
+
+
+@pytest.mark.parametrize("rule, target_key, fingerprint, fields", [
+    ("Bad Rule", "staff:1:2026-06-01", "0" * 16, ["rule"]), ("unassigned", "", "0" * 16, ["target_key"]),
+    ("unassigned", "unassigned", "0" * 16, ["target_key"]), ("unassigned", "unassigned:1", "xyz", ["fingerprint"]),
+    (5, None, None, ["fingerprint", "rule", "target_key"])])
+def test_dismissals_check_the_shape_of_the_finding(db, world, rule, target_key, fingerprint, fields):
+    actor, _ = world
+    with pytest.raises(homecare_records.InvalidFields) as error:
+        homecare_checks.dismiss(db, rule, target_key, fingerprint, note="", actor=actor)
+    assert error.value.fields == fields
+
+
+def test_dismiss_and_restore_need_an_actor_and_restore_needs_a_dismissal(db, world):
+    actor, _ = world
+    with pytest.raises(ValueError, match="actor_required"):
+        homecare_checks.dismiss(db, "unassigned", "unassigned:1", "0" * 16, note="", actor=None)
+    with pytest.raises(ValueError, match="actor_required"):
+        homecare_checks.restore(db, "unassigned", "unassigned:1", actor=None)
+    with pytest.raises(ValueError, match="not_found"):
+        homecare_checks.restore(db, "unassigned", "unassigned:1", actor=actor)
