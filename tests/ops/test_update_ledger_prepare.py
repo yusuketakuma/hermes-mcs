@@ -6,14 +6,22 @@ import json
 
 import pytest
 
+import update_journal
 import update_runtime_migration
+from mcs_update_testkit import updater as updater
 from update_lifecycle_context import UpdateError
+
+# Every test runs under the shared updater fixture: the journal, ledger,
+# locks and data directory point at tmp_path, so the post-merge pass's own
+# save_state never reaches the shared test HOME's data/update_state.json.
+pytestmark = pytest.mark.usefixtures("updater")
 
 
 def _state(tmp_path):
-    return {"stages": [], "applied": [],
-            "applying": {"sha": "0" * 40, "tag": "v9.9.9", "prev_sha": "1" * 40,
-                         "backup_path": None}}
+    state = update_journal.default_state()
+    state["applying"] = {"sha": "0" * 40, "tag": "v9.9.9", "prev_sha": "1" * 40,
+                         "backup_path": None}
+    return state
 
 
 def _stub_pipeline(monkeypatch, tmp_path, calls):
@@ -26,6 +34,8 @@ def _stub_pipeline(monkeypatch, tmp_path, calls):
                         "migrate_cloud_budget_defaults", lambda home: None)
     monkeypatch.setattr(update_runtime_migration, "restart_agents",
                         lambda: calls.append("restart_agents") or [])
+    monkeypatch.setattr(update_runtime_migration, "_enqueue_notice",
+                        lambda *args, **kwargs: calls.append("notice"))
     stages = []
 
     def fake_journal(state, stage):
@@ -62,12 +72,29 @@ def test_ledger_prepare_gate_failure_never_restarts(tmp_path, monkeypatch):
     calls = []
     _stub_pipeline(monkeypatch, tmp_path, calls)
     import update_lifecycle_context
-    # gate mismatch: the ledger path does not exist at all
-    monkeypatch.setattr(update_lifecycle_context, "LEDGER", str(tmp_path / "missing.db"))
-    with pytest.raises(UpdateError, match="ledger_prepare_failed"):
+    # gate failure: a zero-byte file is what a failed creation leaves behind
+    invalid = tmp_path / "invalid.db"
+    invalid.write_bytes(b"")
+    monkeypatch.setattr(update_lifecycle_context, "LEDGER", str(invalid))
+    with pytest.raises(UpdateError, match="ledger_prepare_failed: ledger_invalid"):
         update_runtime_migration._post_merge(_state(tmp_path))
     assert "restart_agents" not in calls
     assert "journal:restart" not in calls
+
+
+def test_a_missing_ledger_leaves_the_verdict_to_postcheck(tmp_path, monkeypatch):
+    """No ledger yet is not a prepare failure: the pass goes on to restart
+    and postcheck, and postcheck owns the ledger_missing verdict
+    (tests/ops/test_update_postcheck_ledger.py)."""
+    calls = []
+    _stub_pipeline(monkeypatch, tmp_path, calls)
+    import update_lifecycle_context
+    monkeypatch.setattr(update_lifecycle_context, "LEDGER", str(tmp_path / "missing.db"))
+    update_runtime_migration._post_merge(_state(tmp_path))
+    order = [c.split(":", 1)[-1] for c in calls if c.startswith("journal:")]
+    assert order == ["services", "ledger_prepare", "restart", "postcheck"], order
+    assert "restart_agents" in calls
+    assert not (tmp_path / "missing.db").exists()
 
 
 def test_ledger_prepare_open_failure_never_restarts(tmp_path, monkeypatch):

@@ -355,7 +355,8 @@ def test_legacy_entry_reinstall_journals_then_migrates_before_services(legacy_en
                                  'use-migrated-runtime', 'quiesce:hermes', 'services', 'restart']
     journal = update_journal.load_state(legacy_entry['data'] / 'update_state.json')
     assert [item['stage'] for item in journal['stages']] == [
-        'post_merge', 'runtime_migration', 'reinstall', 'services', 'restart', 'postcheck', 'done']
+        'post_merge', 'runtime_migration', 'reinstall', 'services', 'ledger_prepare', 'restart', 'postcheck',
+        'done']
     assert journal['applying'] is None and journal['applied'][-1]['reinstall_done'] is True
     assert (legacy_entry['data'] / '.provider-settings-authority.json').is_file()
 
