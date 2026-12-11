@@ -446,6 +446,7 @@
 - 根拠: mcs/notify/notify_morning_brief.py、mcs/notify/notify_digest.py、mcs/notify/notify_periodic_summary.py、mcs/core/summary_schedule.py、mcs/ingest/run_check.py、mcs/ops/settings_cli.py、mcs/ops/setup/setup_wizard.py、mcs/ops/mcs_setup.py、docs/guides/SETTINGS.md、docs/guides/USER_GUIDE.md
 
 </details>
+
 ## [1.4.2] — 2026-12-10
 
 **患者コンテキストの停滞を解消し、ローカル確認と通知・定期処理の安定性を強化**
