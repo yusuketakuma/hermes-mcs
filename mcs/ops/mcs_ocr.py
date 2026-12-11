@@ -164,10 +164,12 @@ def _drain_stages(ledger, cfg, generation, deadline, reasons, observed, *, live_
                                      and not raw.get('deferred') and raw.get('reason') is None)
                     if raw.get('complete') and not local_blocked:
                         active['local'] = True
-            except Exception:
+            except Exception as stage_error:
                 result['reason'] = 'local_processing_failed'
                 key = 'local_deferred' if stage == 'local' else 'failed'
                 result[key] = result.get(key, 0) + 1
+                types = result.setdefault('stage_error_types', {})
+                types[stage] = type(stage_error).__name__
                 active[stage] = False
                 if stage == 'local':
                     local_blocked = True
@@ -184,10 +186,11 @@ _NOT_STARTED = ("busy", "gateway_restart_pending", "writer_busy", "restart_yield
 
 def _status_text(result, at):
     """Serialize the status record; the optional deferral breakdowns yield to the reader's size limit."""
-    data = json.dumps({"at": at, **result})
+    visible = {k: v for k, v in result.items() if k != "stage_error_types"}
+    data = json.dumps({"at": at, **visible})
     shed = {"local_deferred_reasons", "local_llm_defer_reasons"}
     if len(data.encode()) > STATUS_LIMIT and shed & result.keys():
-        data = json.dumps({"at": at, **{k: v for k, v in result.items() if k not in shed}})
+        data = json.dumps({"at": at, **{k: v for k, v in visible.items() if k not in shed}})
     return data
 
 

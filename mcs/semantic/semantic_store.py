@@ -949,6 +949,10 @@ def _loop_only_state(ledger, row, scfg, cfg, bundle, fp, policy, deadline=None):
         return 'held'
 
 
+# permission first, then scope, then paused — the stored-source observer's order
+_REPROCESS_GATE_ORDER = ("permission", "scope", "paused")
+
+
 def reprocess_target_state(ledger, row, scfg, *, cfg=None, deadline=None, observe_paused=False):
     """Observe one stored source without mistaking job completion for coverage.
 
@@ -958,15 +962,19 @@ def reprocess_target_state(ledger, row, scfg, *, cfg=None, deadline=None, observ
     from mcs_queries import current_v4_id, paused
     import semantic_publication as v4
     pid, mid = row['project_id'], row['message_id']
-    if row['fetch_reason'] in ('forbidden', 'permission_denied', 'access_revoked'):
-        return 'permission'
-    if pid is None or row['patient_id'] is None:
-        return 'scope'
-    if scfg['project_ids'] is not None and pid not in scfg['project_ids']:
-        return 'scope'
-    # Display-only observations may inspect existing proofs; scheduling keeps the pause gate.
-    if not observe_paused and paused(ledger.db, pid):
-        return 'paused'
+    import semantic_patient_gate
+    in_scope = (pid is not None and row['patient_id'] is not None
+                and (scfg['project_ids'] is None or pid in scfg['project_ids']))
+    denied = row['fetch_reason'] in ('forbidden', 'permission_denied', 'access_revoked')
+    gate = semantic_patient_gate.patient_gate(
+        _REPROCESS_GATE_ORDER,
+        permission_denied=denied,
+        in_scope=in_scope,
+        # the pause read stays lazy: a denied or out-of-scope row never reaches
+        # it, and display-only observations (observe_paused) never take it
+        paused=(not observe_paused and not denied and in_scope and paused(ledger.db, pid)))
+    if gate is not None:
+        return gate
     if row['body_state'] == 'deleted':
         return 'deleted'
     if row['body_state'] == 'full' and row['body_text'] == '':

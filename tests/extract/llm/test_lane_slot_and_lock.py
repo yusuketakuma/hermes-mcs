@@ -451,7 +451,7 @@ def _resident_jev_harness(monkeypatch, events, now, settle):
     monkeypatch.setattr(extract_llm.sys, "argv", [
         "extract_llm", "--all", "--lane", "2", "--stop-after", "5000", "--semantic"])
     monkeypatch.setattr(extract_llm, "Ledger",
-                        lambda *a: type("DB", (), {"close": lambda self: None})())
+                        lambda *a: type("DB", (), {"db": None, "close": lambda self: None})())
     monkeypatch.setattr(extract_llm_resident, 'Ledger', extract_llm.Ledger)
     monkeypatch.setattr(extract_llm_resident, '_jev_only_semantic', lambda cfg: True)
     monkeypatch.delenv("MCS_LLM_SLOT", raising=False)
@@ -500,6 +500,46 @@ def test_resident_never_starts_a_jev_pass_while_a_carry_remains(monkeypatch, cap
     # again: the drain span here crosses the lease the renewal grants
     first_run = kinds.index("run_pending")
     assert "semantic" not in kinds[first_run:]
+
+
+def test_lane2_extraction_floor_defers_opening_jev_pass(monkeypatch):
+    """The lane-2 floor covers the opening Jev-only semantic pass too."""
+    now = [0.0]
+    events = []
+
+    def settle(led, carry, **kw):
+        events.append(("settle", list(carry), kw.get("final"), kw.get("write")))
+        committed = len(carry)
+        carry.clear()
+        return {"done": committed}, committed, set()
+
+    _resident_jev_harness(monkeypatch, events, now, settle)
+    monkeypatch.setattr(extract_llm_resident, "_extraction_pending", lambda *a, **kw: True)
+    monkeypatch.setattr(extract_llm_resident, "circuit_open_s", lambda db: 0.0)
+    monkeypatch.setattr(extract_llm_resident, "disk_free_mb", lambda db: None)
+    assert extract_llm.main() == 0
+    kinds = [event[0] for event in events]
+    assert kinds[0] == "run_pending"
+    assert "semantic" in kinds
+    assert kinds.index("semantic") > kinds.index("run_pending")
+
+
+def test_lane2_extraction_floor_does_not_starve_semantic_during_circuit_open(monkeypatch):
+    """A closed LLM lane cannot raise the extraction share, so semantic is not held behind it."""
+    now = [0.0]
+    events = []
+
+    def settle(led, carry, **kw):
+        committed = len(carry)
+        carry.clear()
+        return {"done": committed}, committed, set()
+
+    _resident_jev_harness(monkeypatch, events, now, settle)
+    monkeypatch.setattr(extract_llm_resident, "_extraction_pending", lambda *a, **kw: True)
+    monkeypatch.setattr(extract_llm_resident, "circuit_open_s", lambda db: 120.0)
+    monkeypatch.setattr(extract_llm_resident, "disk_free_mb", lambda db: None)
+    assert extract_llm.main() == 0
+    assert [event[0] for event in events][0] == "semantic"
 
 
 def test_resident_runs_the_jev_pass_once_the_settle_empties_the_carry(monkeypatch, capsys):

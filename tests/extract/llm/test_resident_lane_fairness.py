@@ -23,7 +23,8 @@ def _run_context_lane(monkeypatch, tmp_path, lane, extracted, *, context_result=
     monkeypatch.setattr(module, "time", clock)
     monkeypatch.setattr(module, "HOME", str(tmp_path))
     monkeypatch.setattr(module, "_writer_current", lambda **kw: True)
-    monkeypatch.setattr(module, "_open_resident_ledger", lambda _: SimpleNamespace(close=lambda: None))
+    monkeypatch.setattr(module, "_open_resident_ledger",
+                        lambda _: SimpleNamespace(db=None, close=lambda: None))
     monkeypatch.setattr(module, "load_config", lambda: {})
     monkeypatch.setattr(module, "legacy_admissions", lambda *a: None)
     monkeypatch.setattr(module, "_recent_arrivals", lambda _: set())
@@ -91,6 +92,201 @@ def test_incomplete_context_scan_continues_to_next_unit_until_cycle_bound(
     bound = extract_llm_resident._CONTEXT_SCAN_CYCLE_MAX
     assert events[:bound] == ["context"] * bound
     assert events[bound:bound + 2] == ["extract", "semantic"]
+
+
+def _prime_extraction_floor(module, monkeypatch, meter_holder):
+    """Make lane 2 start one ten-second extraction pass below the rolling-half floor."""
+    real_meter = module._ContextScanShare
+
+    def meter_factory(started, **kwargs):
+        meter = real_meter(started, **kwargs)
+        if kwargs.get("cap") == module._EXTRACTION_SHARE_FLOOR:
+            meter.started -= meter.window_s
+            meter.periods.append((-1780.0, 0.0))
+            meter_holder.append(meter)
+        return meter
+
+    monkeypatch.setattr(module, "circuit_open_s", lambda db: 0.0)
+    monkeypatch.setattr(module, "disk_free_mb", lambda db: None)
+    monkeypatch.setattr(module, "_ContextScanShare", meter_factory)
+
+
+def test_lane2_defers_semantic_until_extraction_share_floor(monkeypatch, tmp_path):
+    """Lane 2 serves no semantic pass while its rolling extraction share is below half."""
+    order = []
+    meter_holder = []
+
+    def prepare(module):
+        import llm_slot_schedule
+        monkeypatch.setattr(llm_slot_schedule, "night", lambda: False)
+        monkeypatch.setattr(module, "_extraction_pending", lambda led, **kw: True)
+        _prime_extraction_floor(module, monkeypatch, meter_holder)
+
+        def extract(*args, **kwargs):
+            order.append("extract")
+            module.time.sleep(10)
+            return {"done": 1, "failed": 0, "left": 1, "selected": 1, "carry": []}
+
+        def semantic(*args, **kwargs):
+            order.append("semantic")
+            meter_holder[0].periods.clear()
+            return {"errors": [], "progressed": 1,
+                    "job_metrics": [{"kind": "semantic", "status": "done"}]}
+
+        monkeypatch.setattr(module, "run_pending", extract)
+        monkeypatch.setattr(module, "_background_semantic", semantic)
+
+    _run_context_lane(monkeypatch, tmp_path, "2", BUSY, prepare=prepare)
+    assert order[:3] == ["extract", "extract", "semantic"]
+
+
+def test_lane2_extraction_floor_bypasses_empty_recent_window(monkeypatch, tmp_path):
+    """Below the floor lane 2 does not narrow selection to an empty recent-arrival window."""
+    admitted = []
+    meter_holder = []
+
+    def prepare(module):
+        import llm_slot_schedule
+        monkeypatch.setattr(llm_slot_schedule, "night", lambda: False)
+        monkeypatch.setattr(module, "_extraction_pending",
+                            lambda led, **kw: not kw.get("recent_only", False))
+        _prime_extraction_floor(module, monkeypatch, meter_holder)
+
+        def extract(*args, **kwargs):
+            admitted.append(kwargs.get("admitted_ids"))
+            module.time.sleep(10)
+            return {"done": 1, "failed": 0, "left": 1, "selected": 1, "carry": []}
+
+        def semantic(*args, **kwargs):
+            meter_holder[0].periods.clear()
+            return {"errors": [], "progressed": 1,
+                    "job_metrics": [{"kind": "semantic", "status": "done"}]}
+
+        monkeypatch.setattr(module, "run_pending", extract)
+        monkeypatch.setattr(module, "_background_semantic", semantic)
+
+    _run_context_lane(monkeypatch, tmp_path, "2", BUSY, prepare=prepare)
+    assert len(admitted) >= 3
+    assert admitted[-1] is None
+
+
+def test_lane2_extraction_floor_keeps_live_recent_priority(monkeypatch, tmp_path):
+    """The backfill bypass opens only when the recent window has no selectable work."""
+    admitted = []
+    meter_holder = []
+
+    def prepare(module):
+        import llm_slot_schedule
+        monkeypatch.setattr(llm_slot_schedule, "night", lambda: False)
+        monkeypatch.setattr(module, "_extraction_pending", lambda led, **kw: True)
+        monkeypatch.setattr(module, "_recent_arrivals", lambda led: {123})
+        _prime_extraction_floor(module, monkeypatch, meter_holder)
+
+        def extract(*args, **kwargs):
+            admitted.append(kwargs.get("admitted_ids"))
+            module.time.sleep(10)
+            return {"done": 1, "failed": 0, "left": 1, "selected": 1, "carry": []}
+
+        def semantic(*args, **kwargs):
+            meter_holder[0].periods.clear()
+            return {"errors": [], "progressed": 1,
+                    "job_metrics": [{"kind": "semantic", "status": "done"}]}
+
+        monkeypatch.setattr(module, "run_pending", extract)
+        monkeypatch.setattr(module, "_background_semantic", semantic)
+
+    _run_context_lane(monkeypatch, tmp_path, "2", BUSY, prepare=prepare)
+    assert len(admitted) >= 3
+    assert admitted[-1] == {123}
+
+
+def test_arrival_during_context_scan_keeps_the_live_recent_window(monkeypatch, tmp_path):
+    """An arrival found only after the scan started is re-probed before lane 2 chooses
+    its extraction window: the pre-scan answer must not decide that pass boundary."""
+    admitted = []
+    state = {"arrived": False}
+
+    def prepare(module):
+        def pending(led, **kw):
+            return state["arrived"]
+
+        monkeypatch.setattr(module, "_extraction_pending", pending)
+        monkeypatch.setattr(module, "_recent_arrivals", lambda led: {123})
+        scan = module._background_context_refresh
+
+        def scan_with_arrival(*args, **kwargs):
+            state["arrived"] = True
+            return scan(*args, **kwargs)
+
+        def extract(*args, **kwargs):
+            admitted.append(kwargs.get("admitted_ids"))
+            return {"done": 1, "failed": 0, "left": 1, "selected": 1, "carry": []}
+
+        monkeypatch.setattr(module, "_background_context_refresh", scan_with_arrival)
+        monkeypatch.setattr(module, "run_pending", extract)
+        monkeypatch.setattr(module, "_background_semantic", lambda *args, **kwargs: {
+            "errors": [], "progressed": 1,
+            "job_metrics": [{"kind": "semantic", "status": "done"}]})
+
+    _run_context_lane(monkeypatch, tmp_path, "2", BUSY,
+                      context_result={"status": "complete", "done": 0}, prepare=prepare)
+    assert len(admitted) >= 2
+    assert admitted[1] == {123}
+
+
+def test_context_scan_rechecks_fresh_extraction_before_the_next_unit(monkeypatch, tmp_path):
+    """The continuation probe after a long context scan must see extraction that arrived
+    during that scan instead of reusing the scan's pre-start answer."""
+    state = {"arrived": False}
+
+    def prepare(module):
+        monkeypatch.setattr(module, "_extraction_pending",
+                            lambda led, **kw: state["arrived"] and kw.get("recent_only"))
+        monkeypatch.setattr(module, "_semantic_pending", lambda led, *, due_only: False)
+        scan = module._background_context_refresh
+
+        def scan_with_arrival(*args, **kwargs):
+            state["arrived"] = True
+            return scan(*args, **kwargs)
+
+        monkeypatch.setattr(module, "_background_context_refresh", scan_with_arrival)
+
+    failed = {"status": "failed", "done": 0, "lane": "B"}
+    events = [name for name, _, _ in _run_context_lane(
+        monkeypatch, tmp_path, "3", BUSY, context_result=failed, prepare=prepare)]
+    assert events[:2] == ["context", "extract"]
+
+
+def test_lane2_extraction_floor_rechecks_availability_after_the_last_item(monkeypatch, tmp_path):
+    """When the extraction pass drains the last selectable row, the post-pass probe must
+    see that and let semantic run instead of carrying the pre-pass 'work remains' answer."""
+    order = []
+    state = {"pending": True}
+    meter_holder = []
+
+    def prepare(module):
+        import llm_slot_schedule
+        monkeypatch.setattr(llm_slot_schedule, "night", lambda: False)
+        monkeypatch.setattr(module, "_extraction_pending",
+                            lambda led, **kw: state["pending"])
+        _prime_extraction_floor(module, monkeypatch, meter_holder)
+
+        def extract(*args, **kwargs):
+            order.append("extract")
+            state["pending"] = False
+            module.time.sleep(10)
+            return {"done": 1, "failed": 0, "left": 0, "selected": 1, "carry": []}
+
+        def semantic(*args, **kwargs):
+            order.append("semantic")
+            return {"errors": [], "progressed": 1,
+                    "job_metrics": [{"kind": "semantic", "status": "done"}]}
+
+        monkeypatch.setattr(module, "run_pending", extract)
+        monkeypatch.setattr(module, "_background_semantic", semantic)
+
+    _run_context_lane(monkeypatch, tmp_path, "2", BUSY, prepare=prepare)
+    assert order[:2] == ["extract", "semantic"]
 
 
 def test_run_lock_context_deferral_keeps_extraction_turn(monkeypatch, tmp_path):
@@ -170,6 +366,26 @@ def test_context_scan_share_cap_blocks_another_scan():
     assert not meter.allow_scan(100.0)
     obs = meter.observation(100.0)
     assert obs["scan_s"] == 70.0 and obs["lane_s"] == 100.0
+
+
+def test_scan_end_prunes_periods_outside_the_rolling_window():
+    """Repeated lane passes must not keep every ended scan for the process lifetime."""
+    meter = extract_llm_resident._ContextScanShare(0.0, window_s=100.0, cap=0.70)
+    for index in range(20):
+        started = index * 200.0
+        meter.begin_scan(started)
+        meter.end_scan(started + 10.0)
+    assert list(meter.periods) == [(3800.0, 3810.0)]
+
+
+def test_scan_end_clips_only_the_part_inside_the_rolling_window():
+    """The lane-2 share meter keeps window history while discarding only expired time."""
+    meter = extract_llm_resident._ContextScanShare(0.0, window_s=100.0, cap=0.70)
+    meter.periods.append((0.0, 150.0))
+    meter.begin_scan(150.0)
+    meter.end_scan(160.0)
+    assert list(meter.periods) == [(60.0, 150.0), (150.0, 160.0)]
+    assert meter.scan_seconds(160.0) == 100.0
 
 
 @pytest.mark.parametrize("night,expected", [(True, True), (False, False)])

@@ -268,6 +268,22 @@ def signal_dismiss(actor: str, context: dict, signal_key: str,
     return env
 
 
+def handled_outside(actor: str, context: dict, signal_key: str,
+                    channel: str, reason: str, note: str | None = None,
+                    command_id: str | None = None) -> dict:
+    """A signal closed as handled outside MCS, pinned to the artifact the card showed."""
+    sig = context["signals"][signal_key]
+    env = {"version": 1, "cmd": "ops.handled_outside",
+           "command_id": command_id or str(uuid.uuid4()),
+           "actor": actor, "human_confirmed": True,
+           "project_id": sig["project_id"], "target_kind": "signal",
+           "signal_key": signal_key, "expected_signal_artifact_id": sig["artifact_id"],
+           "channel": channel, "reason": reason}
+    if note:
+        env["note"] = note
+    return env
+
+
 def mcs_reaction(actor: str, form: dict, attrs: dict,
                  command_id: str | None = None):
     """ops.mcs_reaction from the runner form shown to this actor — the
@@ -335,6 +351,15 @@ def human_payload(action: str, actor: str, context: dict, params: dict,
                 or key not in (context.get("signals") or {}):
             return "対象シグナルを特定できません。"
         return signal_dismiss(actor, context, key, *got)
+    if action == "handled_outside":
+        got = forms.handled_outside_attrs(fields)
+        if isinstance(got, str):
+            return got
+        key = params.get("signal_key")
+        if params.get("target_kind") != "signal" or not isinstance(key, str) \
+                or key not in (context.get("signals") or {}):
+            return "対象を特定できません。"
+        return handled_outside(actor, context, key, *got)
     # request.create — the runner-stored project_id wins over the spec
     # context; source pinning stays render-side
     context = {**context, "project_id": params.get("project_id")

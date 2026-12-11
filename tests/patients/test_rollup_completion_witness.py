@@ -88,6 +88,20 @@ def test_matched_saved_rollup_is_current_without_any_write(saved):
     assert _rows(db) == before
 
 
+def test_completion_read_preserves_the_original_error_after_auto_rollback(saved, monkeypatch):
+    ledger, cfg, _, _ = saved
+    error = RuntimeError("synthetic read failure")
+
+    def fail(db, *_args, **_kwargs):
+        db.rollback()  # Simulate SQLite discarding the whole transaction and savepoint.
+        raise error
+
+    monkeypatch.setattr(rollup_coverage, "_completion_coverage_snapshot", fail)
+    with pytest.raises(RuntimeError) as caught:
+        rollup_coverage.completion_coverage(ledger.db, 1, cfg)
+    assert caught.value is error
+
+
 @pytest.mark.parametrize("cfg", [None, [], "unavailable"])
 def test_missing_configuration_cannot_certify_a_current_stamp(saved, cfg):
     ledger, _, _, _ = saved
@@ -523,3 +537,13 @@ def test_future_reply_rejects_old_proof_then_normal_scan_repairs_it(saved):
     assert after['recent_requests'][0]['reply_state'] == 'done'
     assert rollup_scan.scan_dirty_projects(ledger, cfg=cfg).dirty == ()
     assert rollup_coverage.completion_coverage(ledger.db, 1, cfg)['current']
+
+def test_completion_read_write_returns_unverified(saved, monkeypatch):
+    ledger, cfg, _, _ = saved
+    def write(db, *_args, **_kwargs):
+        db.execute("UPDATE patients SET patient_name='合成の変更' WHERE project_id=1")
+        return {}
+    monkeypatch.setattr(rollup_coverage, "_completion_coverage_snapshot", write)
+    result = rollup_coverage.completion_coverage(ledger.db, 1, cfg)
+    assert result["current"] is False and result["status"] == "unverified"
+

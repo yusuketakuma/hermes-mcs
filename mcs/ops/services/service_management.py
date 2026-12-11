@@ -251,7 +251,11 @@ def _sources_digest(digest, checkout, dirs) -> None:
                 path = os.path.join(base, name)
                 digest.update(os.path.relpath(path, checkout).encode() + b'\0')
                 try:
-                    digest.update(Path(path).read_bytes())
+                    limit = 16 * 1024 * 1024
+                    raw = safe_io.read_regular_nofollow(path, limit, OSError)
+                    if len(raw) > limit:
+                        raise OSError('source_file_too_large')
+                    digest.update(raw)
                 except OSError:
                     digest.update(b'\0unreadable')
 

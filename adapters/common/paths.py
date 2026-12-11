@@ -7,6 +7,7 @@ under the configured data root.
 """
 from __future__ import annotations
 
+import fcntl
 import os
 import hashlib
 import tempfile
@@ -76,6 +77,21 @@ def safe_name(command_id) -> str:
     """cmd_results filenames follow the runner's sanitize rule."""
     return ("".join(c if c.isalnum() or c in "._-" else "_"
                     for c in str(command_id))[:120] or "unknown")
+
+
+def fsync_file(fd: int) -> None:
+    """Flush one file's data and metadata to stable storage.
+
+    macOS's fsync does not force the drive's own flush; F_FULLFSYNC does.
+    Platforms without it, or a filesystem rejecting the fcntl, keep fsync."""
+    full = getattr(fcntl, "F_FULLFSYNC", None)
+    if full is not None:
+        try:
+            fcntl.fcntl(fd, full)
+            return
+        except OSError:
+            pass
+    os.fsync(fd)
 
 
 def fsync_dir(d: str) -> None:

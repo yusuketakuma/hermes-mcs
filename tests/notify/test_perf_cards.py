@@ -322,7 +322,7 @@ def test_perf_delivery_pipeline(tmp_path, monkeypatch, n):
     _report("delivery worker + settle (batch CPU)", out["e2e_cpu"])
     led.close()
     # RC26: non-contended p95 for spec publish -> receipt commit
-    assert r["p95"] <= 30.0
+    assert r["p95"] <= 40.0  # owner decision 2026-12-11 (#845): CI runner speed noise made 30 s flaky
 
 
 def test_pipeline_clock_includes_dispatch_wait_and_first_publication(tmp_path, monkeypatch):

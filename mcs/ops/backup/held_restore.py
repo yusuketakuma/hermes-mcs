@@ -7,6 +7,8 @@ linked exclusively: no existing ledger is ever replaced or removed. Adoption
 is ``mcs_restore plan -> approve -> resume``; delivery stays held. A home-care
 records copy (``mcs_local_backup restore``) is placed the same way without a
 hold, since nothing is delivered from it; adopting it is a manual file move.
+Grouped encrypted restores place ``homecare.db`` beside the held ledger; the
+group evidence is durable before either database appears.
 """
 from __future__ import annotations
 
@@ -16,10 +18,10 @@ from pathlib import Path
 import shutil
 import stat
 import time
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 import backup_evidence
-from mcs_util import file_sha256
+from mcs_util import canonical, file_sha256
 import notify_spool
 from safe_io import atomic_write, create_exclusive, fdopen_owned, fsync_dir
 
@@ -34,6 +36,7 @@ class Verification(TypedDict):
     inventory: backup_evidence.Inventory
     restore_pending: bool
     attachment_payloads_included: bool
+    backup_format: NotRequired[int]
 
 
 def report(source_sha256: str, plain_sha256: str, inventory: backup_evidence.Inventory, *,
@@ -91,35 +94,77 @@ def place(target: Path, pinned: os.stat_result, plain: Path, verification: Verif
 
 def publish_new(target: Path, pinned: os.stat_result, plain: Path, name: str,
                 plain_sha256: str, limit: int, *, before=None) -> None:
+    """Create the NEW ``target`` and publish one verified member."""
+    publish_new_members(target, pinned, [(plain, name, plain_sha256)], limit, before=before)
+
+
+def publish_new_members(target: Path, pinned: os.stat_result,
+                        members: list[tuple[Path, str, str]], limit: int, *,
+                        before=None) -> None:
     """Create the NEW ``target`` in its pinned private parent, run ``before``
-    (durable markers), then link a verified copy of ``plain`` as ``name``."""
+    (durable markers), then link verified copies of each ``members`` entry.
+    Neither os.replace nor a cross-device move can overwrite a database."""
     parent = target.parent
     backup_evidence.require_private_directory(parent)
     current = parent.stat()
     if (current.st_dev, current.st_ino) != (pinned.st_dev, pinned.st_ino):
         raise backup_evidence.BackupError("backup_restore_parent_changed")
     target.mkdir(mode=0o700)
-    published = False
-    staging = target / (".restore-" + os.urandom(16).hex())
+    published = set()
+    staging = None
     try:
         if before is not None:
             before()
-        # Copy within the NEW destination filesystem, then link exclusively:
-        # neither os.replace nor a cross-device move can overwrite a database.
-        copy_private(plain, staging, limit)
-        with staging.open("rb") as stream:
-            os.fsync(stream.fileno())
-        if file_sha256(staging) != plain_sha256:
-            raise backup_evidence.BackupError("backup_restore_copy_mismatch")
-        os.link(staging, target / name)
-        published = True
-        staging.unlink()
+        for plain, name, plain_sha256 in members:
+            relative = Path(name)
+            if (relative.is_absolute() or ".." in relative.parts
+                    or name in ("", ".", "..") or len(relative.parts) > 2):
+                raise backup_evidence.BackupError("backup_format_invalid")
+            staging = target / (".restore-" + os.urandom(16).hex())
+            copy_private(plain, staging, limit)
+            with staging.open("rb") as stream:
+                os.fsync(stream.fileno())
+            if file_sha256(staging) != plain_sha256:
+                raise backup_evidence.BackupError("backup_restore_copy_mismatch")
+            if name == "ledger.db" and len(members) > 1:
+                # Commit prior paired members before the consent/adoption commit point.
+                fsync_dir(target)
+            destination = target / relative
+            if destination.parent != target:
+                destination.parent.mkdir(mode=0o700, exist_ok=True)
+            os.link(staging, destination)
+            published.add(name)
+            staging.unlink()
+            staging = None
+            if destination.parent != target:
+                fsync_dir(destination.parent)
         fsync_dir(target)
     except (OSError, backup_evidence.BackupError):
         # A concurrent collision belongs to somebody else. Keep both it
         # and any consent hold; never delete it as our cleanup.
-        if not published and os.path.lexists(target / name):
+        foreign = any(os.path.lexists(target / name) and name not in published
+                      for _plain, name, _sha in members)
+        if staging is not None:
             staging.unlink(missing_ok=True)
-        else:
+        if not foreign:
             shutil.rmtree(target)
         raise
+
+
+def place_group(target: Path, pinned: os.stat_result,
+                members: list[tuple[Path, str, str]], verification: Verification,
+                limit: int, *, group_evidence: dict | None = None) -> Verification:
+    """Publish a verified ledger+home-care group behind the ledger consent hold."""
+    def hold():
+        notify_spool.mark_restored(
+            str(target), by="mcs_backup_restore", phase="awaiting_consent",
+            report_id=verification["sha256"])
+        atomic_write(str(target / "restore.json"),
+                     lambda stream: json.dump(verification, stream, sort_keys=True),
+                     mode=0o600)
+        if group_evidence is not None:
+            atomic_write(str(target / "bundle_members.json"),
+                         lambda stream: stream.write(canonical(group_evidence)),
+                         mode=0o600, binary=True)
+    publish_new_members(target, pinned, members, limit, before=hold)
+    return verification

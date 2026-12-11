@@ -1,0 +1,16 @@
+{
+  "category": "added",
+  "title": "暗号化外部バックアップのpolicyをsetupで対話作成",
+  "summary": "外付けSSDなどのローカル媒体を使う暗号化外部バックアップについて、mcs setup backupからpolicy JSONとconfig.json.backupを対話で作成できます。保存先の権限・symlink・device/inode pinは従来の検査で確認し、保持数・削除方針・時刻・鮮度は所有者が明示入力します。",
+  "upgrade": "利用する場合は、保存方針を決めた本人が非共有の対話端末で ~/.local/bin/mcs setup backup を実行し、その後 mcs setup services で定期実行へ反映してください。既存ディレクトリの権限は自動変更されません。対話setupが作るのはローカル媒体のpolicyです。クラウド保存を使う場合は、施設の契約と承認を確認した本人がendpoint・bucket・認証情報変数名などのcloud項目をpolicy JSONへ明示してください。",
+  "details": [
+    "policyは新しい0600の私有JSONとして保存し、scheduled:trueを明示します。",
+    "config.json.backupには従来の契約どおりsnapshotまたはsnapshot_dir、schedule、verify_interval_s、drill_interval_sを保存します。homecare台帳がある環境で固定snapshotを選んだ場合は、同日ペアを証明できない定期実行がfail-closedになります。",
+    "鍵生成を選んだ場合だけ既存のkeygenが対話端末へ鍵を表示し、紙への控えとescrow訓練を案内します。"
+  ],
+  "refs": [
+    "mcs/ops/setup/backup_setup.py",
+    "mcs/ops/mcs_setup.py",
+    "docs/guides/BACKUP.md"
+  ]
+}

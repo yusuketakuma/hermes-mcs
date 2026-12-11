@@ -8,6 +8,7 @@ import re
 from backup_config import validate_backup_config as _backup_config
 import bounded_http
 import chat_destination
+import health_heartbeat
 import install_options_contract
 from mcs_util import REPO
 from stats_math import finite_number
@@ -546,7 +547,8 @@ def _validate_health(h: dict) -> list[str]:
     """Subkey checks for the health block consumed by health_watch:
     tick_interval_s is the producer's check cadence, max_missed_runs
     the missed-tick grace window before staleness is declared (the
-    schedule settings require an int in [0,100])."""
+    schedule settings require an int in [0,100]). heartbeat_url is
+    validated here but never copied into the error text."""
     errors = []
     if "tick_interval_s" in h:
         v = h["tick_interval_s"]
@@ -562,6 +564,15 @@ def _validate_health(h: dict) -> list[str]:
         err = _int_range(1, 3650)(h["attachment_ocr_retained_warn_days"])
         if err:
             errors.append(f"health.attachment_ocr_retained_warn_days: {err}")
+    if "heartbeat_url" in h and h["heartbeat_url"] is not None:
+        problem = health_heartbeat.heartbeat_url_problem(h["heartbeat_url"])
+        if problem:
+            errors.append(
+                "health.heartbeat_url: 2048バイト以内のASCIIのhttps URLを指定してください"
+                "（127.0.0.1・localhost・::1へのhttpのみ例外的に可）。"
+                "前後の空白・URL埋込みの認証情報・#以降は使えません。"
+                "省略またはnullなら送信しません"
+                f"（問題: {problem}）")
     return errors
 
 

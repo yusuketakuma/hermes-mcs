@@ -40,9 +40,10 @@ from mcs_util import valid_hash
 _RECEIPT_OPS = ("transport_receipt", "thread_receipt", "part_receipt")
 TRANSPORT_OPS = ("transport_begin",) + _RECEIPT_OPS
 NOTIFY_OPS = ("notification", "refresh")
-HUMAN_CMDS = ("request.create", "ops.signal_dismiss", "ops.extract_feedback", "ops.mcs_reaction",
+HUMAN_CMDS = ("request.create", "ops.signal_dismiss", "ops.extract_feedback", "ops.handled_outside", "ops.mcs_reaction",
               "ops.mcs_reaction_local", "ops.round_confirmation", "ops.round_confirmation_batch",
-              "ops.round_confirmation_withdraw")
+               "ops.round_confirmation_withdraw")
+
 LOCAL_SCREEN_CMDS = ("ops.mcs_reaction_local", "ops.round_confirmation",
                      "ops.round_confirmation_batch", "ops.round_confirmation_withdraw")
 _VALID_OPS = frozenset(TRANSPORT_OPS) | frozenset(NOTIFY_OPS)
@@ -428,7 +429,7 @@ def dispatch(ledger, req, cfg, root, now=None):
 def _human_cmd_check(req) -> str | None:
     """Card-UX human commands tighten the existing gate: a reason is
     mandatory and a dismissal must pin the artifact it acted on."""
-    if req.get("cmd") == "ops.signal_dismiss":
+    if req.get("cmd") in ("ops.signal_dismiss", "ops.handled_outside"):
         if not valid_text(req.get("reason"), 2000):
             return "reason_required"
         if not positive(req.get("expected_signal_artifact_id")):

@@ -1,7 +1,7 @@
 # Slackの画面例ギャラリー
 
 READMEの推奨通知先はSlack。先頭の全体像と、確認・担当、操作メニュー、
-タスク入力、タスク確定、タスク一覧、患者の記録まとめ、再確認通知の画面と、旧版で届いた初回履歴まとめの画面を掲載する。
+タスク入力、タスク確定、タスク一覧、患者の記録まとめ、再確認通知、初回履歴まとめに加え、朝ブリーフ、定期まとめ、患者コンテキスト詳細、検索結果、スタンプ操作の画面を掲載する。
 架空の名前・投稿・数値を使った説明図で、実画面のキャプチャではない。
 実データ・実投稿の匿名化例は使用しない。
 
@@ -33,6 +33,11 @@ PNGは日本語フォントやSVGの描画差に左右されず表示できるRE
 | [7. 患者の記録まとめ](07-patient-summary.png) | 取得範囲と未取得を読み、記録がないことを対応なしと断定しない |
 | [8. 原文の根拠を確認](08-urgent-notice.png) | 再確認候補は原文の人物・時点・出典とともに読む |
 | [9. 旧版で届いた初回履歴のまとめ](09-initial-history.png) | 更新前に配信されたカードの例。現在は初回履歴の通知を送らない |
+| [10. 朝ブリーフ](10-morning-brief.png) | 要対応と新着を朝の1通で読み、静かな朝は送らない |
+| [11. 定期まとめ](11-periodic-summary.png) | 昼・夕のまとめで臨床区分と未取得を区別する |
+| [12. 患者コンテキスト詳細](12-patient-context-detail.png) | 背景・進捗・取得範囲と原資料への導線を確認する |
+| [13. 検索結果](13-search-results.png) | 患者と語句を絞り、原資料へ戻る |
+| [14. 既読・スタンプ操作](14-stamp-actions.png) | 観測済みスタンプと送信・取消を区別する |
 
 ### 配送保留を読む文章シナリオ
 
@@ -54,9 +59,14 @@ PNGは日本語フォントやSVGの描画差に左右されず表示できるRE
 | `07-patient-summary` | `mcs/notify/notify_patient_summary.py`の`patient_summary_text`（本人向けの未完了タスク・背景抜粋・取得範囲）、`notify_action_views._context_navigation`（患者情報から最初の5節へ進む操作）、`mcs/views/patient_search.py`・`notify_task_views.patient_search_view`・`notify_action_views._patient_search`（同じ患者の別スレッド・添付OCRを検索し、原資料・続きを検索・条件変更へ進む本人向け表示） |
 | `08-urgent-notice` | `mcs/notify/alert_view.py`の`render_parts`を完全合成のメモリDBで実行（患者本人／対象未確認、同投稿の一意な原文引用、投稿日時と緊急度の判定時刻、原本確認、未対応を断定しない記録表示）。`notify_urgent.py`の配送前検証と既存通知スレッドへの追加配送は別の安全条件。 |
 | `09-initial-history` | `mcs/notify/notify_history.py`の`content`・`actions`を完全合成のメモリDBと件数で実行。旧版のカードに、履歴の保存完了と、解析中・保留・解析状況未取得の件数が表示された例。本文・添付・スタンプの送信は描かず、現行抽出で緊急度が高い投稿と添付は件数とMCSへの案内を表示する。[新しく認識した患者の履歴](../../guides/USER_GUIDE.md#新しく認識した患者の履歴)に対応する。 |
+| `10-morning-brief` | `mcs/notify/notify_periodic_summary.py`の`render_text`が描く朝ブリーフの行構造、`mcs/notify/notify_morning_brief.py`の要対応・本日訪問・静かな朝の集約、`mcs/notify/notify_digest.py`のまとめ配信への集約と抑制 |
+| `11-periodic-summary` | `mcs/notify/notify_periodic_summary.py`の`collect`・`render_text`（前回までの新着、臨床区分、添付のみ・本文未取得・24時間より前の対象外）、`mcs/core/summary_schedule.py`の時刻設定 |
+| `12-patient-context-detail` | `mcs/notify/notify_action_views.py`の患者コンテキスト案内と検索導線、`mcs/notify/notify_patient_summary.py`、`mcs/views/local_chat`の背景・進捗・原資料確認の構成 |
+| `13-search-results` | `mcs/views/patient_search.py`、`mcs/notify/notify_task_views.py`の`patient_search_view`、`mcs/notify/notify_action_views.py`の`_patient_search`（患者・語句で絞り、原資料・続きを検索・条件変更へ進む本人向け表示） |
+| `14-stamp-actions` | `mcs/notify/notify_card_renders.py`の`_stamp_target`・`_action_rows`、`adapters/slack/cards.py`、`mcs/stamps/stamp_format.py`（観測済みスタンプ、送信メニュー、自分のスタンプの✓（取消）、送信条件） |
 
 表示例では絵文字や一部の長い行を読みやすく簡略化する。
-`03-actions`だけは操作者1人とMCSアカウントを設定し、スタンプ送信が有効な例。01・02・04〜08はスタンプ送信を設定していない例で、スタンプの読取り表示は維持する。09の初回履歴まとめにはスタンプを表示しない。
+`03-actions`と`14-stamp-actions`は操作者1人とMCSアカウントを設定し、スタンプ送信が有効な例。01・02・04〜08はスタンプ送信を設定していない例で、スタンプの読取り表示は維持する。09の初回履歴まとめにはスタンプを表示しない。
 スタンプの並びは`👀見ました`・`🙆承知`・`🙏感謝`・`👍いいね`・`✅完了`。この画面では自分の`🙆承知`に`✓`を付けている。送信用メニューと展開した選択肢を並べた説明図で、実端末の配置はSlackに従う。[適用前の確認事項](../../specs/stamp-management.md#画面から受付まで)を参照する。
 両方の本人情報を設定すると送信は既定で有効になり、`stamps.enabled=false`で無効にできる。画像の生成器は設定を読み込まず、この違いを説明用の例として描く。
 ダッシュボードや患者管理画面は描かない。Slackの`/mcs`コマンドは本文と導入ガイドで説明し、このカード操作の画面例には含めない。

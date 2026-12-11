@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "まとめ配信の保留が100件を超えると対象を見落とす問題を修正",
+  "summary": "まとめ配信の保留が100件を超えても、既存のまとめへ正しく合流し、保留中の投稿が通常カードへ早く漏れず、緊急化やまとめ配信の停止による即時解除も遅れないようにしました。",
+  "upgrade": "追加操作は不要です。通知の設定や保存形式の移行もありません。flush結果には、まとめ配信の走査に要したページ数を示す batch_scan_pages が含まれることがあります。",
+  "details": [
+    "既存のまとめ配信は、保存されたgroupとlegacyなpatient単位の保存形をSQLで候補絞り込みし、最終判定は従来のPython側契約で行います。不正なJSONや不正なgroupは安全側に扱います。",
+    "保留中の投稿IDの収集でも100件上限を外し、facility/unitのまとめに含まれる対象projectを取りこぼさないようにしました。",
+    "即時解除は100件ごとのkeysetページで全件を1回のflush内に走査します。走査ページ数はテストとflush結果で確認できます。",
+    "合成テストはtests/notify/test_notify_batch.pyに残しています。"
+  ],
+  "refs": [
+    "mcs/notify/notify_batch.py",
+    "mcs/notify/notify_flush.py",
+    "tests/notify/test_notify_batch.py"
+  ]
+}

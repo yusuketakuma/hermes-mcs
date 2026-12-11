@@ -26,30 +26,48 @@ FD入力だけの旧記録は保持しますが、独立保管の証拠がない
 
 `status` の `bundle_age_seconds` は保存bundle作成からの経過、`snapshot_data_lag_seconds` は
 bundle作成とDB最終正常runの差です。過去bundleの検証は最新offsiteの鮮度を変更しません。
-`max_rpo_seconds` は復元時点でも検証されます。端末交換所要時間を含む上限を事前に決めてください。
-上限を超えた場合は復元できません。新しい方針を承認なしに書き換えて
-期限検査を回避しないでください。期限超過は復元失敗として扱い、利用可能な別の復旧点を確認します。
+`max_rpo_seconds` は通常の verify / drill / restore でも検証されます。端末交換所要時間を含む上限を事前に決めてください。
+期限を超えた世代を例外復旧する場合だけ、対象bundleと独立 receipt を明示し、
+`--allow-expired-generation --confirm-human --reason "<理由>"` を付けます。`--confirm-human`・理由・
+receipt条件が揃わない場合は、復元せずに構造化JSONの `expired_generation_preview` で作成時刻・最終正常run・
+現在との経過・通常RPO・最終正常run以降が欠ける可能性のある範囲を示して拒否し、destinationも作りません。
+承認後の結果 `expired_generation_override` にも同じ境界を残します。理由本文は保存せずSHA-256だけを記録し、
+承認なしのbypassやpolicy書換えによる回避はありません。
 
 ## 1. 保存物と保証範囲
 
 | 保存物 | 内容と用途 | 限界 |
 |---|---|---|
 | ローカル日次 backup | [daily_backup](../../mcs/core/local_backup.py) が静的な `ledger-YYYYMMDD.db` を検証して保存。MCS 訪問薬剤管理の台帳 `data/homecare.db` があれば `homecare-YYYYMMDD.db` も同様に保存。現行 `BACKUP_KEEP=3`。一覧・検査・保留付き復元は[ローカル日次 backup の確認と復元](#local) | 同じ端末の平文 DB。端末喪失の対策ではない |
-| 暗号化 offsite | 静的 DB を gzip、固定 `/usr/bin/openssl`、encrypt-then-MAC で `.mcsb` へ。公開前の復号検証と公開後の SHA 照合を実施 | 明示したディレクトリへ書くのみ。mount・同期先への転送完了・媒体の存続は別確認 |
-| SHA receipt | `bundle`、全ファイル `sha256`、時刻、`policy_id`、最後の正常 run 時刻 | 暗号化媒体と独立に保管しなければ、媒体ごとの置換や古い正当な世代への差替えを検出できない |
+| 暗号化 offsite | 静的な ledger DB を gzip、固定 `/usr/bin/openssl`、encrypt-then-MAC で `.mcsb` へ。新規作成は v3。homecare 利用がある場合は同じ日付の `homecare-YYYYMMDD.db` を ledger と同じ grouped payload に入れ、現行保存形式の添付本体も入れる。公開前の復号検証と公開後の SHA 照合を実施 | 明示したディレクトリへ書くのみ。mount・同期先への転送完了・媒体の存続は別確認 |
+| SHA receipt | `bundle`、全ファイル `sha256`、時刻、`policy_id`、最後の正常 run 時刻。v3 の stdout receipt では format、世代（あれば）、ledger/homecare/添付各 member の SHA も入る | 暗号化媒体と独立に保管しなければ、媒体ごとの置換や古い正当な世代への差替えを検出できない |
 | 鍵 escrow | `keygen` が人の明示操作で表示する 64 桁の小文字 hex（32 バイト） | Keychain は端末と共に失われる。外部保管者・回復手段が必要 |
-| ローカル運用記録 | `backup_state.json`、`drills/*.json`、`key_escrow.json` | 鍵値は保存しない。このディレクトリだけに receipt を置くと、端末喪失時に receipt も失う |
+| ローカル運用記録 | `backup_state.json`、`drills/*.json`、`key_escrow.json`、世代証拠 `generation_receipts/*.json`、クラウド証拠 `cloud_objects/*.json` | 鍵値は保存しない。このディレクトリだけに receipt を置くと、端末喪失時に receipt も失う |
 
-暗号化するのは DB の内容。bundle の認証対象ヘッダーにはサイズ・hash・
-件数・時刻等が含まれる。鍵保持者は正当な MAC を作れるため、MAC だけで
-作成者の独立した本人確認はできない。端末・OS・ローカルアカウントの侵害、
-未収集データ、失われた鍵・receipt・媒体は、この機能では回復できない。
+暗号化対象は DB と現行形式の添付本体。format v1 は ledger だけを持つ既存互換形式で、
+grouped形式は修正後の format v3 に一本化しました（このPR内の中間 v2 は読みません）。
+format v3 は固定 magic・uint32長・canonical inner JSON manifest の後、manifest 順に `ledger.db`、必要なら
+`homecare.db`、`attachments/<attachment_id>` を連結し、全体をgzip・暗号化します。`generation` は、同じ日付の
+ローカル日次コピー同士を組にしたことを示す運用上の世代であり、2つのDBをまたぐ単一のSQLite取引や
+同時刻スナップショットではない。復元後に ledger・homecare 間の業務上の突合が必要かは別途確認する。
+平文outer headerには format/version、suite、MAC salt、作成時刻、opaque policy id、暗号文SHA/サイズだけを置き、
+件数・最終時刻・attachment id/size/hash・local path・member manifest・平文payload hashは置きません。
+inner manifestは暗号化payload内にあり、2 MiB 上限を超える場合は暗号化前に `backup_inner_manifest_too_large` で失敗します。
+この上限は添付1万件のmember metadataを許容しつつ、復号後のSQLite openやmember展開前にメタデータ量を束縛するためです。
+鍵保持者は正当な MAC を作れるため、MAC だけで作成者の独立した本人確認はできない。
+端末・OS・ローカルアカウントの侵害、未収集データ、失われた鍵・receipt・媒体は、
+この機能では回復できない。
 
-DB の添付行と保存済み hash は復元対象だが、添付のファイル本体は含まれない
-（`attachment_payloads_included:false`）。認証情報、`config.json`、`.env`、
-Keychain、ブラウザ profile、配送 journal、サービス設定も bundle の収集対象外。
-それぞれ別の回復手段を決める。暗号化媒体・鍵・独立 SHA receipt の
-保管先、アクセス権、回復責任は三者それぞれについて確認する。
+添付本体は、DB行が `state='downloaded'` で、現行の実在する保存形 `data/attachments/<attachment_id>` を
+canonical 絶対パスで指し、記録された bytes・SHA-256と実ファイルが一致し、コピー前後で変わらない場合だけ含める
+（`attachment_payloads_included:true`, `attachment_payload_scope:"downloaded_current_payloads"`）。
+上限は `max_snapshot_bytes` と10,000件。形・hash・サイズが合わない行を黙って抜かず、backupを失敗させる。
+homecare の記録DBは含まれるが、`data/homecare_files/` は #649/#704 側の実装がまだないため、
+v3 でも本体は含めない。manifest と復元証拠には `homecare_files_included:false` と
+`homecare_files_status:"unsupported_format_absent"` を記録する。
+認証情報、`config.json`、`.env`、Keychain、ブラウザ profile、配送 journal、
+サービス設定も bundle の収集対象外。それぞれ別の回復手段を決める。暗号化媒体・鍵・
+独立 SHA receipt の保管先、アクセス権、回復責任は三者それぞれについて確認する。
 
 暗号化 backup の成功は、[DB 整合監査](../../mcs/core/ledger_audit.py)、
 取得完全性や臨床判断の正しさの証明ではない。「記録が見つからない」を
@@ -163,7 +181,7 @@ CLI の `--policy` はアプリの `config.json` とは別の、明示した JSO
 | `max_snapshots` | 1 以上の整数 | 保存数の容量上限。自動削除する保持数ではない |
 | `deletion` | `"manual"` | 削除は人が範囲を承認して実施 |
 | `max_rpo_seconds` | 1 以上の整数 | bundle 作成時刻と最後の正常 run 時刻の鮮度上限 |
-| `max_snapshot_bytes` | 1 以上の整数 | 元 DB と復号 DB に許可する最大サイズ |
+| `max_snapshot_bytes` | 1 以上の整数 | 元DB・復号DB・添付本体に許可する最大サイズ。v3ではledger・homecare・添付本体を加えた平文合計 |
 
 共通の `load_policy(path)` は `(BackupPolicy, scheduled_bool)` を返す。
 追加の `scheduled` は boolean に限定し、省略は `false`、定期実行の許可は
@@ -186,6 +204,36 @@ JSON の `true` だけ。文字列・整数・`null` などは拒否する。`of
 ディレクトリへ置く配置、媒体・scratchとの重複は拒否する。
 媒体の identity が変わった場合も拒否するため、エラー回避だけを目的に
 pin を書き換えず、対象の確認と方針の再承認を行う。
+
+### setupからpolicyを対話で作る
+
+外付けSSDなどのローカル媒体を使う場合は、上記の保存方針を決めた本人が
+非共有の対話端末で次を実行できる。
+
+```bash
+~/.local/bin/mcs setup backup
+```
+
+setupは保存先・scratch・policy親ディレクトリを既存の検査と同じ条件で確認し、
+現在の `device` / `inode` をpolicyへ固定して、新しいpolicy JSONを `0600` で作る。
+保持数・RPO・DBサイズ上限・cron時刻・verify / drill の鮮度、削除方針の
+`manual` は画面で本人が入力する。setupが値を推測して補うことはなく、
+既存ディレクトリの権限も変更しない。権限 `0700` でない、symlinkを経由する、
+pinが一致しない場合はpolicyも `config.json.backup` も保存しない。
+homecare台帳がある環境で固定ファイルを選ぶときは、同日の `ledger-YYYYMMDD.db` /
+`homecare-YYYYMMDD.db` として世代を証明できる形にする。証明できない固定ファイルは
+定期実行がfail-closedになるため、通常は日次backupディレクトリを選ぶ。
+
+作成後の `config.json.backup` では `enabled:true`・policyパス・backup元・
+`schedule`・verify / drill の鮮度を保存し、policy側は `scheduled:true` とする。
+これは定期実行の許可と描画用の設定だけで、launchd / cron への登録は
+従来どおり `mcs setup services` が行う。鍵の生成をその場で選んだ場合は、
+既存の `keygen` が対話端末へ一度だけ鍵を表示し、紙への控えと外部escrow訓練を案内する。
+鍵を生成しない場合は、後から下記のCLI手順を使える。
+
+対話setupはローカル媒体のpolicyだけを作り、クラウドのendpoint・bucket・認証情報変数名は設定しません。
+クラウド保存を使う場合は、施設の契約と承認を確認した本人が後述の `cloud` 項目をpolicy JSONへ明示し、
+`.env`（0600）へwrite専用・read専用の値を分けて登録します。
 
 ### アプリ側の接続設定
 
@@ -216,6 +264,13 @@ health は `run_check.HOME/data` の記録、描画 wrapper は `DATA` の記録
 手動 CLI で別の `--state-dir` を選んでも、health の読取り先が自動で変わるわけではない。
 `last_drill_at` や health の正常判定だけでは、外部 escrow 鍵を人が取り出した
 証明にはならない。実施方法も非機密の証拠として確認する。
+
+policy JSON の任意項目 `independent_escrow_interval_seconds` は独立した保管先から
+鍵を取り出す訓練の証拠に許す経過秒数です。正の整数を明示した場合だけ、
+`last_escrow_drill_at` が無い・古いことを `backup_escrow_drill_overdue` として
+健康監視の degraded 理由にします。規程ひな形の例は年1回ですが、コードに既定値はなく、
+間隔と実施判断は施設の規程で決めます。未設定なら期限切れ判定はしません。
+通知・記録へ出るのは理由コードと非機密の時刻・間隔だけで、鍵の値は保存・通知しません。
 間隔の既定値、grace、登録済み job の存在はこの設定契約から推定しない。
 `verify_interval_s` / `drill_interval_s` は証拠の鮮度条件であり、
 それだけで別の verify / drill job を登録するものではない。
@@ -267,15 +322,63 @@ WAL / SHM / journal の sidecar があるファイル、symlink、容量超過�
   --snapshot-dir "$SNAPSHOT_DIR"
 ```
 
-`--snapshot-dir` は日付名の降順で valid な静的日次 DB を選ぶ。
+`--snapshot-dir` は日付名の降順で valid な静的日次 ledger DB を選ぶ。
 特定世代を選ぶ場合はこれを `--snapshot "$STATIC_SNAPSHOT"` に替える。
 両方は指定しない。保存上限に達すると失敗し、旧世代を自動で消さない。
 
-成功の receipt は stdout と `backup_state.json` に保存される。
+ledger が `ledger-YYYYMMDD.db` で、同じ backup ディレクトリに homecare の
+日次 backup があるか、その親の data ディレクトリに live DB が見える場合は、
+同じ日付の `homecare-YYYYMMDD.db` を必須の pair として v3 bundle に入れる。
+同じ日付のものがない、日付が違う、homecare DB の検証に失敗する場合は、
+ledger だけの新しい backup を作らず失敗する。
+無関係な世代を黙って組み合わせない。明示するときは `--homecare-snapshot` を使えるが、
+名前と日付は `homecare-YYYYMMDD.db` で ledger と一致している必要がある。
+定期実行では `--state-dir` が data ディレクトリなので、そこに live `homecare.db` が
+ある限り、日付名を持たない固定 `--snapshot` では世代を証明できず失敗する。
+homecare を使う環境では `--snapshot-dir` の日次backup形を使う。
+v3 では ledger・homecare・添付本体の平文サイズ合計を `max_snapshot_bytes` に対して検査する。
+
+成功の receipt は stdout と `backup_state.json` に保存される。stdout receipt には member ごとの SHA が入るが、
+`backup_state.json` と drill の運用記録は読取り上限内に保つため member 一覧や member ごとの SHA を複写しない。
+member 証拠は暗号化 bundle の inner manifest と、復元・訓練先の `bundle_members.json` が持つ。
+世代ごとの検証済み `sha256` とクラウド HEAD の証拠は、それぞれ1世代ずつ `generation_receipts/`・`cloud_objects/`
+の小さなJSONへ分け、読めない・一致しないものは世代数の証拠にしない。
+過去の証拠1件が壊れていても新しい保存やクラウド送信の成功記録は止めないが、
+世代数や間引きは証拠を読めない状態として fail closed になり、健康監視は `backup_generation_evidence_invalid` を返す。backup CLI は通知先へ
+直接送信せず、保存ごとの控えだけを私有の `backup_receipt_notices/` へ原子的に残す。
+この控えを私有記録へ残せない場合は、backup を成功として記録しない。
+定期実行では `--state-dir` が data ディレクトリなので、通知処理はこの控えを既存の
+通知 outbox へ登録し、運用の通知先（`notify_system_target`）へ bundle 名・SHA-256・
+作成日時・`policy_id` だけを送る。患者名・件数・ローカルパスは含めない。
+手動で data ディレクトリ以外の `--state-dir` を使った場合、通知処理はその控えを
+読まない。通知へ乗せる手動実行でも、稼働中の data ディレクトリを `--state-dir` に
+指定する。
+同じSHAの控えが同日に重複したときだけ運用通知の日次まとめに乗り、重複分は省略され得る。
+SHAが違う保存は別の復旧証拠なので、同日でも控えを送る。通知処理へ登録された日ではなく、
+receipt の作成日時で保存日を分ける。復元後の配送保留が残る間は、復元DBに残った控えを
+承認なしに再送しない。通知が欠けていないか確認するときは私有の `backup_state.json` か、
+承認済みの独立した保管先を使う。
+
 媒体側の `.mcsb` と照合できる SHA と世代情報を、承認済みの独立した保管先へ
 退避し、その保管が読めることを本人が確認する。鍵と receipt を暗号化媒体だけに
 同居させない。転送・同期を使う場合、その権限と移送完了確認は別工程。
 receipt の hash は検証時に媒体上のファイルから作り直して代用しない。
+
+通知に届いた控えは、`verify --sha256` へ渡す値の写しとして使える。
+通知の bundle 名・作成日時・`policy_id` が対象の保存に一致することを確認し、
+`SHA-256:` の64桁の小文字 hex を `TRUSTED_SHA256` へ写して次を実行する。
+
+```bash
+"$PY" "$REPO/mcs/ops/mcs_backup.py" verify \
+  --policy "$POLICY" --state-dir "$STATE_DIR" --keychain \
+  --bundle "$BUNDLE" --sha256 "$TRUSTED_SHA256"
+```
+
+ただし、この通知先を SHA の控えの正式な独立保管先として認めるかは
+オーナーの運用決定である。通知は控えの写しであり、MCS はその通知先を
+オーナー承認済みの独立保管先とはみなさない。認めない運用では、通知の値だけを
+正式な trusted receipt にせず、別の承認済み保管先へ退避した値と一致するかを
+確認してから使う。
 
 ```bash
 "$PY" "$REPO/mcs/ops/mcs_backup.py" status \
@@ -304,7 +407,9 @@ receipt の hash は検証時に媒体上のファイルから作り直して代
 
 全ファイル SHA と HMAC を復号前に検査し、復号・展開後に平文 SHA、
 `valid_mcs_db`、`integrity_check`、`foreign_key_check`、schema と inventory の
-一致を確認する。Keychain の鍵で成功しても、外部 escrow から回復できる証明にはならない。
+一致を確認する。v3 では ledger・homecare それぞれの member SHA と完全性、添付本体の member SHA も確認し、
+homecare は適用済み migration の連番・hash と固定対象テーブル件数の inventory 一致も確認する。
+Keychain の鍵で成功しても、外部 escrow から回復できる証明にはならない。
 通常 verify の一時平文は終了時に掃除するが、クラッシュ・電源断後の残留と
 安全消去は別の owner policy が必要。
 
@@ -343,7 +448,8 @@ backup_with_escrow drill \
 ```
 
 `NEW_DRILL_DIR` はまだ存在せず、policy の `scratch_dir` の直下に置く。
-結果は `ledger.db`、`drill.json`、同意待ちマーカーを保持し、
+結果は `ledger.db`、`drill.json`、同意待ちマーカーを保持し、v3 では
+`homecare.db`（pairがある場合）と grouped member の証拠 `bundle_members.json` も保持し、添付本体を `attachments/` に保持する。
 `STATE_DIR/drills/*.json` と `backup_state.json` にも記録する。
 訓練用 DB を原本や稼働対象へ流用しない。
 
@@ -352,20 +458,85 @@ backup_with_escrow drill \
 成功 inventory には schema、テーブル件数、状態別件数、取得・返信の集計、
 最後の正常 run 時刻が入る。schema・hash・件数の一致と所要時間を記録し、
 `requests` と `command_receipts` の件数は担当者が必ず確認する。
-原本側の未取得・未保存情報まで復元できたとは記録しない。
+v3 の `bundle_members.json` には generation、pairing、各 member の file・SHA・sizeに加え、
+DB memberのinventory（homecare は migration・固定対象テーブル件数）と、添付ごとの attachment_id が入る。
+これは一般の command receipt ではなくbackup member evidenceなので、2 MiB+4 KiB の独立上限を持ち、
+canonical JSONでなければ採用ゲートが拒否する。原本側の未取得・未保存情報まで復元できたとは記録しない。
 
 共有する手書き証拠は件数・hash・時刻・所要時間だけにする。患者名、本文、
 添付内容、鍵、認証情報、PHI を含むパス・自由記述・実投稿の匿名化例を
 repo や共有ログへ入れない。運用 JSON は私有ローカル記録のまま保管する。
 
-暗号化世代の自動 prune はない。削除前に対象世代、残す復旧点、独立 receipt、
-配送 journal の保持との整合を確認し、人が範囲を承認して実施する。
-日次 DB の自動 3 世代保持を、offsite の保持承認に流用しない。
+外付けSSDの自動間引きは既定OFFです。policy に次のような `ssd_prune` を明示した場合だけ、
+offsite 成功後に日次・ISO週次・月次の残す世代数へ間引きます。世代順と日/週/月の判定には、媒体側で書き換え可能なmtimeではなく、
+厳密に形を検証したgeneration receiptの `created_at` を使います。最新receiptの世代は常に残し、媒体上の全 `.mcsb` に
+作成時の検証記録があり、現在 bytes のSHA-256が一致することを確認できなければ1件も消しません。
+失敗はローカル保存の成功を取り消さず、クラウド側のObject Lock・ライフサイクルにも触れません。
+
+```json
+"ssd_prune": {"enabled": true, "daily": 30, "weekly": 12, "monthly": 12}
+```
+
+この値は設定例ではなく所有者決定の推奨世代です。policyに書かなければ判定も削除もしません。
 
 scratch 内の一時作業ディレクトリと保持された訓練 DB は平文である。
 クラッシュ残留、訓練コピー、移送中の平文を対象別に確認し、オーナー指定の
 期限・保管先・削除方式で cleanup する。一律の `rm -rf` や無断の自動清掃は行わない。
 unlink は安全消去の証明ではなく、ファイル暗号化・媒体暗号化と保管管理が必要。
+
+## 6.5 S3互換クラウド保存（policy opt-in）
+
+クラウドへ出すのは Mac 上で暗号化・認証済みの `.mcsb` だけです。平文DB、平文添付、
+患者情報を含む未暗号化メタデータ、独立receipt、鍵は送りません。オブジェクト名は
+既存の `snapshot-<32hex>.mcsb` のままです。保存先は施設の自前契約で、provider固有の
+endpoint・bucket・アカウントをコードや既定値へ書きません。
+
+policy に次の形を明示した場合だけアップロードします。`region_jurisdiction` は `jp`、
+region は東京・大阪等の国内リージョンを明示し、国外リージョンは拒否します。
+`endpoint` は HTTPS（loopback HTTP は合成検証専用）で、redirectは追わず、OS/環境変数のproxyは使いません。
+`write_*` と `read_*` は別々の `.env`（0600）変数名です。write-only鍵をrestoreに使わず、
+read-only鍵をuploadに使いません。値はログ・receipt・healthへ出しません。
+
+```json
+"cloud": {
+  "endpoint": "https://<施設が契約したendpoint>",
+  "bucket": "<施設が契約したbucket>",
+  "region": "ap-northeast-1",
+  "region_jurisdiction": "jp",
+  "url_style": "path",
+  "write_access_key_env": "MCS_CLOUD_WRITE_ACCESS_KEY",
+  "write_secret_key_env": "MCS_CLOUD_WRITE_SECRET_KEY",
+  "read_access_key_env": "MCS_CLOUD_READ_ACCESS_KEY",
+  "read_secret_key_env": "MCS_CLOUD_READ_SECRET_KEY",
+  "timeout_seconds": 10,
+  "require_object_lock": true,
+  "min_retention_seconds": 3024000
+}
+```
+
+送信は SigV4 の PUT で、Content-MD5 と SHA-256 checksum を付けます。bundle は symlinkを辿らず、regular fileかつ
+policyのbundle上限以内のものだけを開き、checksumとupload bodyの読取りも同じ上限で止めます。offsiteで確定したreceipt SHAと同じ開いたファイルを
+checksumとuploadに使い、PUT後にも同一ファイルのSHA・サイズ・metadataを再照合して、checksum後・upload前後の置換や書換えを
+成功証拠にしません。送信後に read-only 資格情報の HEAD で size・checksum・Object Lock保持期限を確認し、
+`x-amz-object-lock-mode` が `COMPLIANCE` でない応答（missingまたは `GOVERNANCE` を含む）は immutable evidence として扱わず失敗にします。
+この失敗は既に完了したローカルoffsite成功を取り消しません。PUT後のHEADや通信が失敗した場合、
+クラウド側にオブジェクトが残っているか不明なことがありますが、MCS はクラウド側を削除しません。
+保持は Object Lock と事業者側ライフサイクルに任せ、推奨は日次35日・月次13か月です。
+事業者、account、bucket名、契約書面、ライフサイクル設定、MFAは運用上の未決値として施設が決めます。
+
+`status` と健康監視の `backup.methods` には、同一Mac・外付けSSD・クラウドごとの最新日時、
+世代数、書き換え不可世代数、日/週/月の世代数を出します。`generation_retention` を
+policyへ明示した場合だけ不足を判定します。値を補いません。クラウドの世代数は
+status 実行時にLISTせず、アップロード成功を独立記録したローカル証拠に基づくため、
+`evidence_basis:"successful_upload_records_not_remote_listing"` を表示します。外付けSSD側は
+`strict_receipt_created_at_and_file_existence_not_byte_revalidation` で、厳密なgeneration receiptとファイル存在だけを
+保持・棚卸しの証拠にします。proofの無いファイルは世代に数えず、scan失敗や証拠不明は健康監視を `ok` にしません。
+これは毎tickのbyte-level再検証ではないため、復元可能性は verify/drill が担い、pruneは削除前にhashを再照合します。
+クラウドの実在性はクラウド復元訓練とHEAD確認で個別に検証してください。
+
+```json
+"generation_retention": {"daily": 30, "weekly": 12, "monthly": 12}
+```
 
 <a id="lost-terminal"></a>
 ## 7. 端末喪失後の鍵回復と held restore
@@ -396,18 +567,33 @@ backup_with_escrow restore \
 ```
 
 6. 成功時は `restore.json` と `awaiting_consent` のマーカーを DB 配置より先に
-   永続化し、新規ディレクトリにだけ `ledger.db` を配置する。
-   `restore_pending:true`、plain SHA・inventory の一致、私有権限を確認する。
-   配置競合が起きても既存 ledger を置換せず、競合ファイルと hold を保持する。
-   サービス起動・配送照合・通知・原本へのコピーはこの CLI は行わない。
+   永続化し、新規ディレクトリにだけ `ledger.db` を配置する。v3 では
+   `bundle_members.json` も先に永続化し、pairがある場合は `homecare.db` を同じ新規ディレクトリへ配置し、
+   現行形式の添付本体を `attachments/<attachment_id>` に配置する。
+   新しい暗号化bundleの `restore.json` は version 2 で `backup_format` を持ち、member 内訳は
+   `bundle_members.json` と stdout で確認する。`restore_pending:true`、plain SHA・
+   inventory の一致、私有権限を確認する。配置競合が起きても既存 ledger を置換せず、
+   競合ファイルと hold を保持する。サービス起動・配送照合・通知・原本へのコピーは
+   この CLI は行わない。`mcs_restore` のplan/approve/初回resumeは ledger に加え、grouped bundleでは
+   `homecare.db` のSHA・inventoryと添付全件のSHA・size・欠落を `bundle_members.json` と照合し、
+   認証されたmemberに無い `homecare.db`・添付・中間 `attachments/` symlinkもfail closedにします。
+   採用後のwriters_resumed・重複resumeでは、正当なlive DB書込みでconsentを取り消さないようDB本体を再照合しません。
+   添付は欠落している場合だけ通常pruneとして許し、存在する添付はmember evidenceのSHA・sizeに一致することを確認します。
+   ledgerに加えてhomecareもinode/deviceで束縛し、削除・別DBへの置換は拒否します。添付にはpruneを許すためinode/device束縛を付けません。
 7. [同意・稼働再開の境界](#consent)で停止する。成功した復号・配置を
    通知再開や原本上書きの許可として扱わない。
 
-`max_rpo_seconds` は offsite 作成だけでなく verify / drill / restore にも適用される。
-端末喪失から時間が経った世代や最後の正常 run が古い世代は、
-`backup_rpo_exceeded_or_unknown` で拒否され得る。自動 bypass はない。
-保存する世代と通常 RPO を決める際にこの制約を確認し、例外復旧が必要なら
-オーナーが方針と鮮度・配送リスクを再評価する。値を勝手に増やして通さない。
+既存の v1 bundle は引き続き verify・drill・restore できるが、ledger だけであり、
+homecare を含まない。v1 から復元した場合の homecare 台帳は別の検証済み復旧手段で
+確認し、ledger の復元承認を homecare の復元承認に流用しない。homecare 利用がある
+環境で新しく作る offsite は、同じ世代の pair が揃わなければ失敗する。
+
+`max_rpo_seconds` は offsite 作成だけでなく通常の verify / drill / restore にも適用される。
+端末喪失から時間が経った世代や最後の正常 run が古い世代は、通常経路では
+`backup_rpo_exceeded_or_unknown` で拒否され得る。例外復旧は、対象世代を `--bundle` と
+独立receiptで指定し、失われる範囲の表示を確認したうえで
+`--allow-expired-generation --confirm-human --reason` を付ける場合だけ許可される。
+承認なしのbypassはなく、値を勝手に増やして通さない。
 
 <a id="consent"></a>
 ## 8. 同意・稼働再開の境界
@@ -506,21 +692,25 @@ receiptと一致させる。別の配置先や古い承認の値を流用しな�
   "max_steps": 100000000,
   "max_seconds": 120,
   "max_records": 24,
-  "retain_plaintext": true
+  "retain_plaintext": true,
+  "source": "offsite"
 }
 ```
 
 `offsite --scheduled` の保存成功後、期限が来ていれば、その保存の独立したローカルreceiptを
 固定して既存の復号・DB検証・同意待ち配置を実行します。媒体側の隣接receiptへは切り替えません。
+`source:"cloud"` を明示した場合は read-only 資格情報で同名オブジェクトを取得し、
+独立receiptのSHA-256と一致した場合だけ復号・検査・隔離配置へ進みます。receiptと違う取得物は使いません。
 `max_steps` はSQLite検査ごとの上限、`max_seconds` は暗号処理と検査で共有する期限です。
 停止したファイルシステムI/Oまで厳密な時間内に中断できる保証はありません。
 
 保持先は `scratch_dir/periodic-drill` の1枠です。`held/` に同意待ちの復元DBを置き、
-`work/` に認証済み束・復号途中の作業ファイルを保持します。中断・失敗もこの枠に含め、
-自動削除も別枠の追加も行いません。容量確認には束上限の3倍と平文上限を用い、
-ファイルシステム管理領域や他の処理の消費は別途余裕を見込んでください。
-実サービスの起動・通知・本番DBへの復元は行いません。添付ファイル本体や認証情報の復旧、
-独立保管鍵による復旧を証明する訓練とは分けます。
+v3 では `homecare.db`（pairがある場合）と `bundle_members.json`、`attachments/` も置きます。`work/` に認証済み束・
+復号途中の作業ファイルを保持します（v3 の展開前 payload は `payload.gz`）。
+中断・失敗もこの枠に含め、自動削除も別枠の追加も行いません。容量確認には束上限の3倍と
+平文上限を用い、ファイルシステム管理領域や他の処理の消費は別途余裕を見込んでください。
+実サービスの起動・通知・本番DBへの復元は行いません。添付本体はv3 bundleにある範囲で隔離配置まで検証しますが、
+認証情報・配送journal・`data/homecare_files/` の復旧、独立保管鍵による復旧を証明する訓練とは分けます。
 
 `status` の `periodic_drill_due` と `periodic_drill_status` で、期限と枠の占有を別々に確認します。
 前回の枠が残っていれば期限超過のまま停止します。更新・復元の保留中も新しい訓練は行いません。

@@ -15,7 +15,9 @@ caller's budget.
 This module owns the MECHANISM only — which endpoints a credential may
 be sent to is the caller's policy, passed in as ``allowed_endpoints``
 (and re-declared to the worker through the stdin envelope). An
-``api_key=None`` request is pinned to an unauthenticated loopback URL.
+``api_key=None`` request is pinned to an unauthenticated loopback URL unless
+the caller explicitly sets ``allow_unauthenticated`` and repeats the exact
+endpoint in ``allowed_endpoints``.
 """
 from __future__ import annotations
 
@@ -66,10 +68,23 @@ def loopback_endpoint_allowed(endpoint: str) -> bool:
             and not parts.fragment)
 
 
-def _worker_endpoint_allowed(endpoint: str, allowed) -> bool:
-    """Worker-side check: the caller-declared allowlist (already
-    enforced parent-side) plus unauthenticated loopback."""
-    return endpoint in allowed or loopback_endpoint_allowed(endpoint)
+def _unauthenticated_external_allowed(endpoint: str, method: str, body) -> bool:
+    """Unauthenticated non-loopback transport is read-only HTTPS only."""
+    try:
+        scheme = urlsplit(endpoint).scheme
+    except ValueError:
+        return False
+    return scheme == "https" and method == "GET" and body is None
+
+
+def _worker_endpoint_allowed(endpoint: str, allowed, api_key,
+                             allow_unauthenticated=False) -> bool:
+    """Worker-side check mirroring the parent-side endpoint policy."""
+    if api_key is not None:
+        return endpoint in allowed
+    if loopback_endpoint_allowed(endpoint):
+        return True
+    return bool(allow_unauthenticated) and endpoint in allowed
 
 
 def _worker_headers(headers) -> dict:
@@ -98,11 +113,17 @@ def _http_worker_main() -> int:
         auth = envelope.get("auth", "bearer")
         reservation_day = envelope.get("reservation_day")
         max_bytes = envelope.get("max_bytes", MAX_RESPONSE_BYTES)
+        allow_unauthenticated = envelope.get("allow_unauthenticated", False)
         if (not isinstance(endpoint, str)
                 or not _valid_max_bytes(max_bytes)
                 or not isinstance(allowed, list)
                 or not all(isinstance(e, str) for e in allowed)
-                or not _worker_endpoint_allowed(endpoint, allowed)
+                or not isinstance(allow_unauthenticated, bool)
+                or (allow_unauthenticated and api_key is not None)
+                or (api_key is None and not loopback_endpoint_allowed(endpoint)
+                    and not _unauthenticated_external_allowed(endpoint, method, body))
+                or not _worker_endpoint_allowed(endpoint, allowed, api_key,
+                                                allow_unauthenticated)
                 or method not in ("GET", "POST")
                 or not isinstance(timeout, (int, float))
                 or isinstance(timeout, bool) or not math.isfinite(timeout)
@@ -111,8 +132,7 @@ def _http_worker_main() -> int:
                 or auth not in ("bearer", "anthropic")
                 or (auth == "anthropic" and (endpoint != ANTHROPIC_ENDPOINT
                     or method != "POST" or not api_key))
-                or (reservation_day is not None and not _valid_reservation_day(reservation_day))
-                or (api_key is None and not loopback_endpoint_allowed(endpoint))):
+                or (reservation_day is not None and not _valid_reservation_day(reservation_day))):
             raise ValueError("request_invalid")
         raw = None if body is None else json.dumps(
             body, ensure_ascii=False, allow_nan=False).encode("utf-8")
@@ -195,13 +215,16 @@ def bounded_http_request(endpoint: str, method: str, body,
                          timeout: float, api_key: str | None = None,
                          deadline: float | None = None,
                          allowed_endpoints=(), auth="bearer",
-                         reservation_day=None, max_bytes=MAX_RESPONSE_BYTES):
+                         reservation_day=None, max_bytes=MAX_RESPONSE_BYTES,
+                         allow_unauthenticated=False):
     """Make one bounded request through a short-lived, reaped worker.
 
     An ``api_key`` request must target ``allowed_endpoints`` — the
     caller's own allowlist (semantic_jev passes its fixed Jev set).  An
     ``api_key=None`` request is restricted to an unauthenticated
-    loopback URL. Request bodies
+    loopback URL unless the caller explicitly sets
+    ``allow_unauthenticated`` and repeats the exact endpoint in
+    ``allowed_endpoints``. Request bodies
     and credentials are sent through stdin only; the worker follows neither proxies nor redirects and returns
     at most ``max_bytes + 1`` bytes (``MAX_RESPONSE_BYTES`` unless the caller
     raises it, up to ``MAX_RESPONSE_BYTES_CEILING``) so callers can reject an
@@ -215,11 +238,15 @@ def bounded_http_request(endpoint: str, method: str, body,
         raise ValueError("max_bytes_invalid")
     allowed = {e for e in allowed_endpoints if isinstance(e, str)}
     if (auth not in ("bearer", "anthropic")
+            or not isinstance(allow_unauthenticated, bool)
+            or (allow_unauthenticated and api_key is not None)
             or (auth == "anthropic" and (endpoint != ANTHROPIC_ENDPOINT
                 or method != "POST" or not api_key))):
         raise ValueError("auth_endpoint_not_allowed")
     if api_key is None:
-        if not loopback_endpoint_allowed(endpoint):
+        if not loopback_endpoint_allowed(endpoint) and (
+                not allow_unauthenticated or endpoint not in allowed
+                or not _unauthenticated_external_allowed(endpoint, method, body)):
             raise ValueError("local_endpoint_not_allowed")
     elif not isinstance(api_key, str) or endpoint not in allowed:
         raise ValueError("endpoint_not_allowed")
@@ -248,6 +275,7 @@ def bounded_http_request(endpoint: str, method: str, body,
         "auth": auth,
         "reservation_day": reservation_day,
         "max_bytes": max_bytes,
+        "allow_unauthenticated": allow_unauthenticated,
     }
     payload = json.dumps(envelope, ensure_ascii=False,
                          allow_nan=False).encode("utf-8")

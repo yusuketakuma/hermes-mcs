@@ -34,7 +34,7 @@ from bisect import bisect_left
 from collections.abc import Mapping
 from itertools import islice
 
-from .paths import atomic_write, fsync_dir
+from .paths import atomic_write, fsync_dir, fsync_file
 
 PHASES = ("claimed", "begin", "granted", "denied",
           "started", "result", "receipt")
@@ -125,7 +125,7 @@ def append(state_dir: str, worker_id: str, record: dict, *,
             data = b"\n" + data
         handle.write(data)
         handle.flush()
-        os.fsync(handle.fileno())
+        fsync_file(handle.fileno())
     if created:
         # A file fsync alone does not make its new directory entry durable.
         # Losing the journal name must not turn a sent attempt into not_sent.

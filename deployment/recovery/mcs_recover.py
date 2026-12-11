@@ -1132,7 +1132,10 @@ def _recover_legacy(if_stale=False):
                 if applied else None
             if cid:
                 state.setdefault("executed", {})[cid] = {
-                    "result": "applied", "at": time.time()}
+                    "result": "applied", "at": time.time(),
+                    # verified later by the main tree's daily check (the
+                    # recovery tool itself stays verification-free on purpose)
+                    "postcheck": "pending"}
             state["stages"] = []
             mcs_recovery_core._save_state(state)
             mcs_recovery_core._remove_marker()

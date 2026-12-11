@@ -168,12 +168,15 @@ def _process_job(ledger, scfg, job, jev_client, llm_fn, deadline,
                 if cloud_only and cloud is None:
                     raise runtime.LLMNotSent("cloud_scope_or_budget")
                 if cloud is not None:
-                    def cloud_call(prompt, timeout=None):
+                    def cloud_call(prompt, timeout=None, max_tokens=None):
                         started = time.perf_counter()
                         before = llm_timing["s"] if llm_timing is not None else 0.0
                         unsent = False
                         try:
-                            return cloud(prompt, timeout=timeout)
+                            kwargs = {"timeout": timeout}
+                            if max_tokens is not None and runtime.accepts_keyword(cloud, "max_tokens"):
+                                kwargs["max_tokens"] = max_tokens
+                            return cloud(prompt, **kwargs)
                         except runtime.LLMNotSent as error:
                             unsent = (getattr(error, "stage", None) in UNSENT_HOLD_STAGES
                                       or getattr(error, "unsent", False) is True)

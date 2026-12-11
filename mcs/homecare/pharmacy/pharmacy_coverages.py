@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from homecare_records import InvalidFields, calendar_date, require_actor
-from homecare_store import audit, transaction
+from homecare_store import Conflict, audit, transaction
 
 KINDS = {"medical": "医療保険", "care": "介護保険"}
 CARE_LEVELS = ("", "要支援1", "要支援2", "要介護1", "要介護2", "要介護3", "要介護4", "要介護5")
@@ -126,7 +126,7 @@ def update_tx(db, coverage_id, values, *, expected_version, actor):
         (row["kind"], row["care_level"], row["started_on"], row["ended_on"], row["cert_valid_until"],
          row["confirmed_on"], row["confirmed_method"], row["note"], coverage_id, expected_version)).rowcount
     if not changed:
-        raise ValueError("version_conflict")
+        raise Conflict("version_conflict")
     audit(db, actor, "pharmacy.coverage.update", coverage_id, before, row)
     return coverage(db, coverage_id)
 

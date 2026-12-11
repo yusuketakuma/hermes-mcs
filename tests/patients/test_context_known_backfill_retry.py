@@ -103,6 +103,7 @@ def test_verified_local_scan_does_not_rearm_overview_retry_when_cloud_returns(
         result = step(runtime, cfg=cfg)
         assert (result['status'], result['lane'], result['reason']) == ('failed', 'A', 'patient_context_length_stop')
         assert document(led, state.PROGRESS)['attempts'] == index + 1
+        assert document(led, state.PROGRESS)['failure_breakdown'] == {'length_stop': index + 1}
     before = document(led, state.PROGRESS)
     assert before['source_scope'] == [1] and before['source_sig'] == snapshot['source_sig']
     assert before['next_try'] > clock.wall and before['failure'] == 'patient_context_length_stop'
@@ -127,3 +128,53 @@ def test_verified_local_scan_does_not_rearm_overview_retry_when_cloud_returns(
     assert {name: after[name] for name in retry_fields} == {name: before[name] for name in retry_fields}
     assert sources._snapshot(led.db, 1, cfg, source_keys=[1])['source_sig'] == snapshot['source_sig']
     assert json.dumps(cfg, sort_keys=True) == configured and not led.db.in_transaction
+
+def test_lane_b_scan_failure_breakdown_counts_and_clears(runtime, real_cloud, monkeypatch):
+    """A lane B scan failure records failure_breakdown on the scan row beside
+    attempts; a later success replaces the row without the breakdown."""
+    led, clock, local_calls = runtime
+    cfg, posts = real_cloud
+    monkeypatch.setattr(cloud_policy, 'api_key', lambda *_args: None)
+    monkeypatch.setattr(cloud_policy, 'provider_key', lambda *_args: None)
+    monkeypatch.setattr(worker, '_cloud_mode', _REAL_MODE)
+    monkeypatch.setattr(extract_llm_prepare, '_cloud_mode', _REAL_MODE)
+    monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings', _REAL_SETTINGS)
+    seed(led, body='生活環境: 合成の居住記録。')
+    assert worker._cloud_mode(led, cfg, 'patient_context', 1) == 'off'
+    failing = [True]
+
+    def local(_owner, prompt, **kwargs):
+        payload = json.loads(prompt)
+        local_calls.append(payload)
+        if 'reports' in payload or not failing[0]:
+            return {'status': 200, 'finish_reason': 'stop',
+                    'text': json.dumps({'patient_context': [
+                        {'category': 'living', 'text': '合成の居住記録。',
+                         'evidence': '生活環境: 合成の居住記録。'}]})}
+        return {'status': 200, 'finish_reason': 'length', 'text': '{}'}
+
+    monkeypatch.setattr(refresh.local_llm, 'admitted_chat', local)
+    result = step(runtime, cfg=cfg)
+    assert (result['status'], result['lane']) == ('failed', 'B'), result
+    assert result['reason'] == 'patient_context_length_stop', result
+    snapshot = sources._snapshot(led.db, 1, cfg, source_keys=[1])
+    scans = sources._current_scans(led.db, 1, snapshot['sources'], snapshot['route'], cfg=cfg)
+    row = scans[1]
+    assert row['failure'] == 'patient_context_length_stop' and row['attempts'] == 1
+    assert row['failure_breakdown'] == {'length_stop': 1}
+    clock.wall = row['next_try'] + 1
+    result = step(runtime, cfg=cfg)
+    assert (result['status'], result['lane']) == ('failed', 'B'), result
+    scans = sources._current_scans(led.db, 1, snapshot['sources'], snapshot['route'], cfg=cfg)
+    row = scans[1]
+    assert row['attempts'] == 2 and row['failure_breakdown'] == {'length_stop': 2}
+    failing[0] = False
+    clock.wall = row['next_try'] + 1
+    for _ in range(40):
+        scans = sources._current_scans(led.db, 1, snapshot['sources'], snapshot['route'], cfg=cfg)
+        if sources._scan_ready(scans.get(1, {})):
+            break
+        step(runtime, cfg=cfg)
+    scans = sources._current_scans(led.db, 1, snapshot['sources'], snapshot['route'], cfg=cfg)
+    assert not scans[1].get('failure_breakdown') and not scans[1].get('failure')
+

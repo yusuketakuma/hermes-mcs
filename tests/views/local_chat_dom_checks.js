@@ -1203,7 +1203,7 @@ async function checkFacilityRounds() {
   sandbox.fetch = answer({ok: false, status: 503, json: async () => ({error: "storage_unavailable"})});
   unitPick.listeners.change(); await tick();
   assert.match(content(form), /入居者を読み込めませんでした/);
-  assert.equal(form.querySelectorAll("button").find(node => node.textContent === "この単位の巡回を登録").disabled, true);
+  assert.equal(form.querySelectorAll("button").find(node => node.textContent === "このユニットの巡回を登録").disabled, true);
   // The facility card counts absent residents, names who is away today, and tells same-name residents apart.
   sandbox.fetch = answer({ok: true, status: 200, json: async () => ({items: []})});
   const box = run("facilityCard(facility, [])");
@@ -1213,7 +1213,7 @@ async function checkFacilityRounds() {
   assert.match(text, /今日不在: 合成 花子（1940\/01\/02）（入院中）/);
   assert.match(text, /合成 花子（1942\/03\/04）/);
   assert.match(text, /施設の情報を編集/);
-  assert.ok(box.querySelectorAll("button").some(node => node.textContent === "単位を終える"));
+  assert.ok(box.querySelectorAll("button").some(node => node.textContent === "ユニットを終える"));
   const leave = box.querySelectorAll("form").find(node => node.querySelectorAll("button").some(button => button.textContent === "退去を記録"));
   sandbox.fetch = answer({ok: false, status: 409, json: async () => ({error: "version_conflict"})});
   await leave.onsubmit({preventDefault() {}});

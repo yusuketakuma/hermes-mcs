@@ -1965,3 +1965,6 @@ def test_owns_member_request_identity_verdicts(cloud, identity, owned):
     assert cloud_request_guard.owns_member_request(
         led.db, route='semantic_backlog', project_id=1, target_id=3,
         identity=identity) is owned
+
+def test_unreferenced_configured_contract_helper_is_not_exported():
+    assert not hasattr(cloud_profile_contract, "configured_contract")

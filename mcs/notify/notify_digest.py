@@ -572,6 +572,9 @@ def build(db, cfg, since: float, until: float, flt=None, *,
     section(f"処方期限の記録（{ahead}日以内・期限後）", _rx_period_lines(
         latest if signals_on else {}, ok, room, archived, end.date(), ahead), fold=True)
 
+    loop_lines = _loop_candidate_lines(db, ok, room, archived)
+    section(f"採用を確認するLoop候補 {len(loop_lines)}件", loop_lines, fold=True)
+
     reacted, reaction_counts = _self_reaction_count(db, since, until, keep)
     # an observed zero is omitted; unfetched stamps are counted in 取得状況
     section(f"MCS 本人スタンプ: {reacted}投稿", [
@@ -661,6 +664,27 @@ def build(db, cfg, since: float, until: float, flt=None, *,
                 shown.update(pid for pid in refs[n] if type(pid) is int)
     return model
 
+
+
+def _loop_candidate_lines(db, ok, room, archived):
+    """Adoption-eligible Loop candidates, using the same effective-state read as the inbox."""
+    try:
+        import followup_items
+        from request_loops import effective_loop_states
+        rows = db.execute(
+            "SELECT artifact_id,project_id,message_id,content,meta,created_at FROM artifacts "
+            "WHERE kind='loop_candidate' ORDER BY artifact_id DESC LIMIT 500").fetchall()
+        candidates = effective_loop_states(db, rows, eligible_only=True)
+        handled_loops = followup_items.external_handled_targets(db)[1]
+    except (sqlite3.Error, ValueError, TypeError, KeyError):
+        return []
+    lines = []
+    for candidate in candidates:
+        pid = candidate["project_id"]
+        if ok(pid) and candidate["artifact_id"] not in handled_loops:
+            lines.append((f"・{room(pid)} Loop候補", {pid}))
+    lines.sort(key=lambda line: next(iter(line[1])) in archived)
+    return lines
 
 
 def _rx_period_lines(latest, ok, room, archived, today, ahead) -> list:

@@ -30,7 +30,12 @@ import pharmacy_prescriptions as prescriptions
 import local_chat_homecare as hc
 import mcs_local_chat as chat
 
-REGISTRY = homecare_catalog.registry(["pharmacy"])
+import homecare_testkit
+
+REGISTRY = homecare_testkit.REGISTRY
+first_staff = homecare_testkit.first_staff
+staff = homecare_testkit.staff
+patient = homecare_testkit.patient
 
 
 @pytest.fixture
@@ -38,21 +43,6 @@ def db(tmp_path):
     connection = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
     yield connection
     connection.close()
-
-
-def first_staff(db, **values):
-    return records.create(db, "staff", {"name": "合成 薬剤師", "qualifications": ["pharmacy.pharmacist"], **values},
-                          actor=None, registry=REGISTRY)
-
-
-def staff(db, actor, name="合成 事務", codes=("core.clerk",), **values):
-    return records.create(db, "staff", {"name": name, "qualifications": list(codes), **values},
-                          actor=actor, registry=REGISTRY)
-
-
-def patient(db, actor, **values):
-    return records.create(db, "patient", {"name": "合成 花子", "kana": "ゴウセイ ハナコ", "phone": "000-0000-0000", **values},
-                          actor=actor, registry=REGISTRY)
 
 
 def test_modules_declare_only_their_own_namespace_and_unknown_modules_are_refused():
@@ -64,9 +54,11 @@ def test_modules_declare_only_their_own_namespace_and_unknown_modules_are_refuse
     assert REGISTRY.describe()["roles"]["pharmacy.primary_pharmacist"]["requires"] == ["pharmacy.pharmacist"]
 
 
-def test_module_contract_carries_feature_declaration_slots_without_core_changes():
+def test_module_contract_carries_feature_declaration_slots_without_core_changes(db):
     nursing = homecare_modules.Module(
         "nursing", "訪問看護",
+        outlook_kinds={"nursing.order_expiry": "指示書の期限"},
+        api=SimpleNamespace(read=lambda db, route, params: {"items": []}, write=lambda db, op, body, *, actor: {}),
         notices={"nursing.order_expiry": "指示書の期限"},
         schedule_checks={"nursing.visit_frequency": "訪問回数"},
         importers={"nursing.claims": "請求データ"},
@@ -77,11 +69,18 @@ def test_module_contract_carries_feature_declaration_slots_without_core_changes(
         system_actors={"nursing.import": homecare_modules.SystemActor("取込", ("visit.",))})
     registry = homecare_modules.Registry([nursing])
     described = registry.describe()
+    assert described["outlook_kinds"] == {"nursing.order_expiry": "指示書の期限"}
     assert described["notices"] == {"nursing.order_expiry": "指示書の期限"}
     assert described["event_kinds"] == {"nursing.office_work": "所内業務", **{code: label for code, label in homecare_modules.CORE.event_kinds.items()}}
     assert registry.system_actor("nursing.import", "visit.create") == "取込"
+    actor = first_staff(db)["staff_id"]
+    row = patient(db, actor)
+    sheet = homecare_api.sheet(db, row["patient_id"], registry=registry, mcs_patients=list)
+    assert sheet["modules"] == {}  # sheet/outlook/tasks may be omitted until a feature issue implements them
     with pytest.raises(ValueError, match="namespace"):
         homecare_modules.Module("nursing", "訪問看護", notices={"core.notice": "coreの符号"})
+    with pytest.raises(ValueError, match="namespace"):
+        homecare_modules.Module("nursing", "訪問看護", outlook_kinds={"pharmacy.next_prescription": "次回処方"})
 
 
 def test_system_audit_names_a_declared_actor_and_never_a_staff_member(db):
@@ -479,6 +478,12 @@ def test_bulk_link_audit_subject_reads_the_ui_project_key():
     import local_chat_homecare as hc
     body = {"rows": [{"patient": 1, "project": 11}, {"patient": 2, "project": "12"}]}
     assert hc.mcs_subject("POST", "link.bulk", None, body, None) == (None, [11, 12])
+
+
+def test_mcs_context_audit_subject_reads_the_returned_project_keys():
+    import local_chat_homecare as hc
+    result = {"projects": {"11": {"kind": "patient_room"}, 12: {"kind": "facility_group"}, "bad": {}}}
+    assert hc.mcs_subject("GET", "mcs-context", None, None, result) == (None, [11, 12])
 
 
 def test_bulk_link_audit_records_every_row_room_not_the_top_level_project(server, tmp_path, monkeypatch):
@@ -1105,6 +1110,19 @@ def test_patient_list_shows_each_patients_next_planned_visit_from_today(db, monk
         busy["patient_id"]: {"visit_date": "2026-11-24", "start_time": "15:00"},
         idle["patient_id"]: None, lapsed["patient_id"]: None}
     assert len([q for q in queries if "FROM visits" in q]) == 1  # one query for every patient
+
+
+def test_api_lists_patients_not_participating_in_mcs(db):
+    me = first_staff(db)
+    linked_row = patient(db, me["staff_id"], name="合成 連携済み")
+    unlinked_row = patient(db, me["staff_id"], name="合成 未連携")
+    scope = lambda: [{"project_id": 11, "patient_name": "合成 連携済み"}]  # noqa: E731
+    homecare_api.write(db, "link", {"patient": linked_row["patient_id"], "project": 11, "actor": me["staff_id"]},
+                       registry=REGISTRY, allowed={11}, mcs_patients=scope)
+    rows = homecare_api.read(db, "patients", {"link": "unlinked"}, registry=REGISTRY, mcs_patients=scope)["items"]
+    ids = {row["patient_id"] for row in rows}
+    assert unlinked_row["patient_id"] in ids and linked_row["patient_id"] not in ids
+    assert all(row["project_id"] is None for row in rows)
 
 
 def test_a_days_visits_carry_the_patients_caution_note(db):

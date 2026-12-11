@@ -65,3 +65,39 @@ def test_duplicate_phase_cannot_hide_a_started_send_after_restore(world):
     assert world.holds() and world.card()["delivery_state"] == "delivery_unknown"
     assert notify_spool.restore_pending(str(world.data)) is not None
     assert path.read_bytes() == before
+
+
+def test_scan_state_fixed_vocabulary(tmp_path):
+    """The shared observation helper names exactly one fixed state per read."""
+    import json
+    import notify_journal
+    from notify_scope import SUPPORTED_TRANSPORTS
+    dirs = {}
+    for t in SUPPORTED_TRANSPORTS:
+        state = tmp_path / (t + "_state")
+        state.mkdir()
+        dirs[t + "_state"] = str(state)
+    state, attempts = notify_journal.scan_state(dirs)
+    assert state == "clean" and attempts == {}
+    row = {"v": 1, "worker_id": "w", "ts": 1.0, "attempt_id": "a1",
+           "delivery_id": "d1", "phase": "result", "result": "failed"}
+    (tmp_path / "discord_state" / "journal-w.jsonl").write_text(json.dumps(row) + "\n")
+    state, attempts = notify_journal.scan_state(dirs)
+    assert state == "clean" and "a1" in attempts
+    with open(tmp_path / "discord_state" / "journal-w.jsonl", "ab") as fh:
+        fh.write(b'{"attempt_id":"a2","phase":"star')
+    state, _ = notify_journal.scan_state(dirs)
+    assert state == "incomplete"
+    state, _ = notify_journal.scan_state(dirs, max_bytes=1)
+    assert state == "read_limited"
+
+
+def test_scan_state_absent_only_with_missing_ok(tmp_path):
+    """absent is reserved for observers that explicitly tolerate missing dirs."""
+    import notify_journal
+    from notify_scope import SUPPORTED_TRANSPORTS
+    dirs = {t + "_state": str(tmp_path / (t + "_state")) for t in SUPPORTED_TRANSPORTS}
+    state, _ = notify_journal.scan_state(dirs, missing_ok=True)
+    assert state == "absent"
+    state, _ = notify_journal.scan_state(dirs)
+    assert state == "unreadable"

@@ -5,6 +5,7 @@
 Object.assign(HC_ERRORS, {
   pharmacist_required: "服用期間の確定は薬剤師が行います。薬剤師の資格のある職員でやり直してください。",
   prescription_voided: "取り消し済みの処方は直せません。先に取消しを戻してください。",
+  source_merged: "この処方元はすでに別の処方元にまとめられています。まとめ先を選んでください。",
 });
 const RX_LINE = [["drug_name", "薬剤名（必須）"], ["dose", "用量"], ["usage", "用法"], ["days", "日数", "number"], ["started_on", "服用開始日", "date"], ["ended_on", "服用終了日", "date"]];
 const RX_LINE_KINDS = {regular: "毎日使う薬", prn: "頓用", topical: "外用", injection: "注射", other: "その他"};
@@ -347,7 +348,6 @@ function rxDraftFrom(rx, patientId, refresh) {
   box.append(go);
   return box;
 }
-hc.modules.pharmacy = {
 const COVERAGE_METHODS = {card: "被保険者証", online: "オンラインの資格確認", hearing: "本人や家族から聞いた", facility: "施設からの情報", other: "その他"};
 function coverageForm(patientId, onSaved) {
   // Clerk-level staff register it; the kind and period decide the insurance of each day, never an assumption.
@@ -422,6 +422,7 @@ async function coverageBlock(patientId, reload, current) {
   return box;
 }
 
+hc.modules.pharmacy = {
   // The register section: prescriptions as rows that open to their edit form, newest first.
   patient(patientId, current) {
     return registerSection("処方", async (box, reload) => {

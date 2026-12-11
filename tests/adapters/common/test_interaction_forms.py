@@ -80,6 +80,19 @@ def test_dismiss_reasons_match_the_runner_vocabulary():
 def test_dismiss_attrs(fields, expect):
     assert forms.dismiss_attrs(fields) == expect
 
+def test_handled_outside_form_vocabulary_and_attrs():
+    import operation_contract
+    assert tuple(v for v, _ in forms.HANDLED_OUTSIDE_CHANNELS) == operation_contract.HANDLED_OUTSIDE_CHANNELS
+    fields = forms.modal_fields("handled_outside")
+    assert [f["id"] for f in fields] == ["channel", "reason", "note"]
+    assert forms.handled_outside_attrs({"channel": "phone", "reason": " 電話で確認 ", "note": " メモ "}) == \
+        ("phone", "電話で確認", "メモ")
+    assert forms.handled_outside_attrs({"channel": "phone", "reason": " 電話で確認 "}) == \
+        ("phone", "電話で確認", None)
+    assert forms.handled_outside_attrs({"channel": "visit", "reason": "確認"}) == "対応手段を選択してください。"
+    assert forms.handled_outside_attrs({"channel": "phone", "reason": ""}) == "対応内容と理由の入力が必要です。"
+
+
 def test_search_query_normalizes():
     assert forms.search_query({"query": "  発熱　 咳 "}) == "発熱 咳"
     assert forms.search_query({"query": "  "}) is None

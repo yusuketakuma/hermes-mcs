@@ -26,7 +26,7 @@ PATIENT_CONTEXT_CARRY_S = 3 * COVERAGE_COUNT_S
 DEFAULT_OCR_RETAINED_WARN_DAYS = 30
 # Why an unfinished run stopped, as runs.error of a 'crashed' row. Only a
 # reason its evidence proves is written; anything else reads as 'unknown'.
-INTERRUPT_REASONS = ("watchdog_exit", "update_preempted", "host_restart", "unknown")
+INTERRUPT_REASONS = ("watchdog_exit", "update_preempted", "run_lock_lost", "host_restart", "unknown")
 
 
 def _tick_settings(cfg: dict) -> tuple[float, float]:

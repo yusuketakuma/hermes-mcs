@@ -94,20 +94,28 @@ def _batch_payload(row) -> dict | None:
     return payload
 
 
-def _unsealed_batches(db, limit=100):
-    """Unsealed scheduled batch rows in the caller transaction, newest-first
-    and bounded at ``limit`` rows; rows past the bound are invisible to the
-    active-batch lookup, the pending-id exclusion and the immediate release
-    (a windowed batch is rare enough that the bound is not expected to be
-    reached in practice)."""
-    return db.execute(
-        """SELECT event_id,project_id,payload,next_try FROM notify_outbox o
+_UNSEALED_BATCH_SQL = """SELECT event_id,project_id,payload,next_try FROM notify_outbox o
            WHERE kind='new_messages' AND route='interactive'
              AND state IN ('pending','failed')
              AND o.payload LIKE '%_patient_batch%'
              AND NOT EXISTS(SELECT 1 FROM notification_intent_batches b
                             WHERE b.event_id=o.event_id)
-           ORDER BY event_id DESC LIMIT ?""", (limit,)).fetchall()
+"""
+
+
+def _unsealed_batches(db, predicate="", params=()):
+    """Unsealed scheduled batch rows in the caller transaction, newest-first.
+    ``predicate`` may prefilter rows, but must not exclude anything the exact
+    Python check would accept."""
+    return db.execute(
+        _UNSEALED_BATCH_SQL + predicate + " ORDER BY event_id DESC", params).fetchall()
+
+
+def _unsealed_batch_page(db, after: int, limit=100):
+    """One keyset page of unsealed scheduled batches, oldest-first."""
+    return db.execute(
+        _UNSEALED_BATCH_SQL + " AND o.event_id>? ORDER BY o.event_id LIMIT ?",
+        (after, limit)).fetchall()
 
 
 def payload_groups(payload: dict, project_id: int) -> dict[int, list[int]]:
@@ -138,7 +146,20 @@ def payload_group_key(payload: dict, project_id: int) -> tuple[str, int]:
 
 def _active_batch(db, group_key: tuple[str, int]):
     """Latest unsealed scheduled batch for one grouping key in the caller transaction."""
-    for row in _unsealed_batches(db):
+    rows = _unsealed_batches(
+        db,
+        """AND CASE WHEN json_valid(o.payload) THEN
+             CASE WHEN json_type(o.payload,'$.group')='array'
+                   AND json_array_length(o.payload,'$.group')=2
+                   AND json_extract(o.payload,'$.group[0]') IN ('patient','facility','unit')
+                   AND json_type(o.payload,'$.group[1]')='integer'
+                   AND json_extract(o.payload,'$.group[1]')>0
+               THEN json_extract(o.payload,'$.group[0]')=?
+                    AND json_extract(o.payload,'$.group[1]')=?
+               ELSE ?='patient' AND o.project_id=? END
+             ELSE 0 END""",
+        (group_key[0], group_key[1], group_key[0], group_key[1]))
+    for row in rows:
         payload = _batch_payload(row)
         if payload is not None and payload_group_key(payload, row["project_id"]) == group_key:
             return row, payload
@@ -213,64 +234,78 @@ def pending_message_ids(db, project_id: int) -> set[int]:
     ids = set()
     if not project_id:
         return ids
-    for row in _unsealed_batches(db):
+    rows = _unsealed_batches(
+        db,
+        """AND (o.project_id=? OR CASE WHEN json_valid(o.payload) THEN EXISTS(
+             SELECT 1 FROM json_each(o.payload,'$.groups') g
+             WHERE g.key=?
+                OR CAST(g.key AS INTEGER)<=0
+                OR g.key != CAST(CAST(g.key AS INTEGER) AS TEXT)
+           ) ELSE 0 END)""",
+        (project_id, str(project_id)))
+    for row in rows:
         payload = _batch_payload(row)
         if payload is not None:
             ids.update(payload_groups(payload, row["project_id"]).get(project_id, []))
     return ids
 
-def release_immediate(ledger, cfg, now: float) -> int:
+def release_immediate(ledger, cfg, now: float, *, telemetry=None) -> int:
     """Move posts that became immediate out of every unsealed scheduled batch.
 
-    Reclassification and level changes are rare, so one bounded sweep at the
-    start of a flush is enough; removal and the immediate replacement event
-    land in one transaction, keeping exclusion atomic. With batching turned
-    off, every post still waiting in a batch is released at once instead of
-    staying hidden from ordinary cards until its window ends.
+    Removal and the immediate replacement event land in one transaction, keeping
+    exclusion atomic. The keyset scan covers every unsealed batch in one sweep;
+    ``telemetry['scan_pages']`` records how many non-empty pages that took.
+    With batching turned off, every post still waiting in a batch is released at
+    once instead of staying hidden from ordinary cards until its window ends.
     """
     db = ledger.db
     off = settings(cfg) is None
-    if off and not _unsealed_batches(db, limit=1):
+    if off and not _unsealed_batch_page(db, 0, limit=1):
+        if telemetry is not None:
+            telemetry["scan_pages"] = 0
         return 0
     released = 0
+    scan_pages = 0
     with db:
         db.execute("BEGIN IMMEDIATE")
-        rows = db.execute(
-            """SELECT o.event_id,o.project_id,o.payload FROM notify_outbox o
-               WHERE o.kind='new_messages' AND o.route='interactive'
-                 AND o.state IN ('pending','failed')
-                 AND NOT EXISTS(SELECT 1 FROM notification_intent_batches b
-                                WHERE b.event_id=o.event_id)
-               ORDER BY o.event_id LIMIT 100""").fetchall()
-        for row in rows:
-            payload = _batch_payload(row)
-            if payload is None:
-                continue
-            groups = payload_groups(payload, row["project_id"])
-            immediate_by_pid, batchable_groups = {}, {}
-            for pid, gids in groups.items():
-                immediate, batchable = (gids, []) if off else split_immediate(db, pid, gids, cfg)
-                if immediate:
-                    immediate_by_pid[pid] = sorted(immediate)
-                if batchable:
-                    batchable_groups[pid] = sorted(batchable)
-            if not immediate_by_pid:
-                continue
-            refs = []
-            for pid, imids in sorted(immediate_by_pid.items()):
-                refs.append(str(ledger.outbox_add_tx(
-                    "new_messages", pid, {"message_ids": imids},
-                    next_try=now, route="interactive")))
-                released += len(imids)
-            if batchable_groups:
-                payload["message_ids"] = sorted({m for gids in batchable_groups.values() for m in gids})
-                payload["groups"] = {str(pid): gids for pid, gids in sorted(batchable_groups.items())}
-                db.execute("UPDATE notify_outbox SET payload=?,updated_at=? WHERE event_id=?",
-                           (json.dumps(payload, ensure_ascii=False), now, row["event_id"]))
-            else:
-                db.execute("""UPDATE notify_outbox SET state='accepted',next_try=NULL,
-                              accepted_ref=?,updated_at=? WHERE event_id=?""",
-                           (f"patient_batch_release:{','.join(refs)}", now, row["event_id"]))
+        after = 0
+        while True:
+            rows = _unsealed_batch_page(db, after)
+            if not rows:
+                break
+            scan_pages += 1
+            after = rows[-1]["event_id"]
+            for row in rows:
+                payload = _batch_payload(row)
+                if payload is None:
+                    continue
+                groups = payload_groups(payload, row["project_id"])
+                immediate_by_pid, batchable_groups = {}, {}
+                for pid, gids in groups.items():
+                    immediate, batchable = (gids, []) if off else split_immediate(db, pid, gids, cfg)
+                    if immediate:
+                        immediate_by_pid[pid] = sorted(immediate)
+                    if batchable:
+                        batchable_groups[pid] = sorted(batchable)
+                if not immediate_by_pid:
+                    continue
+                refs = []
+                for pid, imids in sorted(immediate_by_pid.items()):
+                    refs.append(str(ledger.outbox_add_tx(
+                        "new_messages", pid, {"message_ids": imids},
+                        next_try=now, route="interactive")))
+                    released += len(imids)
+                if batchable_groups:
+                    payload["message_ids"] = sorted({m for gids in batchable_groups.values() for m in gids})
+                    payload["groups"] = {str(pid): gids for pid, gids in sorted(batchable_groups.items())}
+                    db.execute("UPDATE notify_outbox SET payload=?,updated_at=? WHERE event_id=?",
+                               (json.dumps(payload, ensure_ascii=False), now, row["event_id"]))
+                else:
+                    db.execute("""UPDATE notify_outbox SET state='accepted',next_try=NULL,
+                                  accepted_ref=?,updated_at=? WHERE event_id=?""",
+                               (f"patient_batch_release:{','.join(refs)}", now, row["event_id"]))
+    if telemetry is not None:
+        telemetry["scan_pages"] = scan_pages
     return released
 
 def apply(ledger, db, row, frozen: dict, cfg, now: float):

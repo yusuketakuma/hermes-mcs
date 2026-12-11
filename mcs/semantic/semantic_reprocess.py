@@ -21,18 +21,30 @@ from semantic_scheduler_state import (
 )
 from semantic_store import _REPROCESS_JOB_MAX_BYTES as _REPROCESS_JOB_MAX_BYTES
 
+# scope, then permission (both read as 'excluded'), then paused — the
+# patient-state observer's order
+_REPROCESS_PATIENT_GATE_ORDER = ("scope", "permission", "paused")
+
+
 def _reprocess_patient_state(ledger, row, cfg, scfg, witness=None):
     """Inspect patient proofs without replacing a rollup whose freshness is unproved."""
     import patient_context_refresh
     from mcs_queries import paused
     pid = row['project_id']
-    if (scfg['project_ids'] is not None and pid not in scfg['project_ids']
-            or row['fetch_reason'] in ('forbidden', 'permission_denied', 'access_revoked')):
+    import semantic_patient_gate
+    # scope and permission collapse into the one 'excluded' outcome here, in
+    # the scope-first order the combined condition always evaluated
+    if semantic_patient_gate.patient_gate(
+            _REPROCESS_PATIENT_GATE_ORDER,
+            in_scope=scfg['project_ids'] is None or pid in scfg['project_ids'],
+            permission_denied=row['fetch_reason'] in (
+                'forbidden', 'permission_denied', 'access_revoked')) is not None:
         return 'excluded'
     import semantic_intake_unstored
     if semantic_intake_unstored.has_unstored(ledger.db, pid):
         return 'held'
-    if paused(ledger.db, pid):
+    if semantic_patient_gate.patient_gate(
+            _REPROCESS_PATIENT_GATE_ORDER, paused=paused(ledger.db, pid)) == "paused":
         return 'paused'
     proof = patient_context_refresh.inference_coverage(ledger.db, pid, cfg)
     if not is_current(proof):

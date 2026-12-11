@@ -213,6 +213,20 @@ def test_known_backup_failure_reaches_operator_alert(tmp_path, capsys, code, mea
     assert "コード: degraded backup_not_verified" in out
 
 
+def test_escrow_drill_overdue_reaches_health_watch_alert(tmp_path, capsys):
+    _health_file(tmp_path, {"overall": "degraded", "at": 990,
+                           "state_reasons": ["backup_not_verified"],
+                           "backup": {"state": "degraded",
+                                      "reasons": ["backup_escrow_drill_overdue"],
+                                      "independent_escrow_interval_seconds": 31536000,
+                                      "independent_escrow_overdue": True}})
+    assert health_watch.main(["--home", str(tmp_path), "--now", "1000",
+                              "--config", str(tmp_path / "none.json")]) == 0
+    out = capsys.readouterr().out
+    assert "バックアップの完了を確認できません" in out
+    assert "コード: degraded backup_not_verified" in out
+
+
 @pytest.mark.parametrize("code", [None, [], {}, True, "PRIVATE_CODE_CANARY"])
 def test_unknown_backup_failure_code_is_not_relayed(tmp_path, code):
     p = _health_file(tmp_path, {"overall": "degraded", "at": 990,

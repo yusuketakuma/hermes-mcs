@@ -91,6 +91,7 @@ def test_raw_failure_does_not_stop_remaining_saved_local_pages(job, monkeypatch)
     result = mcs_ocr.run(CFG)
     assert result['local_done'] == 4 and result['failed'] == 1
     assert result['reason'] == 'local_processing_failed' and job.snapshots == 1
+    assert result['stage_error_types'] == {'ocr': 'OSError'}
 
 
 def test_local_failure_does_not_stop_raw_ocr(job, monkeypatch):
@@ -103,6 +104,7 @@ def test_local_failure_does_not_stop_raw_ocr(job, monkeypatch):
     result = mcs_ocr.run(CFG)
     assert result['local_deferred'] == 1 and result['complete'] == 1
     assert result['reason'] == 'local_processing_failed' and job.snapshots == 1
+    assert result['stage_error_types'] == {'local': 'ValueError'}
 
 
 def test_idle_and_busy_stages_end_without_repeating_calls(job, monkeypatch):

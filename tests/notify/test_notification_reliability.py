@@ -79,6 +79,29 @@ def test_direct_transport_and_reservation_refuse_low_budget(text_world, argv):
     assert _row(w.led, eid)["progress"] is None
 
 
+def test_legacy_json_retry_budget_defers_without_attempt(text_world, monkeypatch):
+    """A budget stop in the old-Hermes retry is a deferral, never a consumed failure."""
+    w = text_world
+    monkeypatch.setattr(notify_sender, "send_argv",
+                        lambda *args, kind=None: ["hermes", "send", "--json"])
+    monkeypatch.setattr(notify_sender.time, "monotonic", lambda: w.clock[0])
+    eid = w.led.outbox_add("run_failed", None, {})
+
+    def child(argv, **kwargs):
+        w.calls.append((argv, kwargs))
+        w.clock[0] = 100.2
+        return SimpleNamespace(returncode=2, stdout="",
+                               stderr="usage: x\nerror: unrecognized arguments: --json")
+
+    monkeypatch.setattr(notify_sender.subprocess, "run", child)
+    result = notify_flush.flush(w.led, deadline=130)
+    row = _row(w.led, eid)
+    assert len(w.calls) == 1
+    assert result["send_budget_insufficient"] == 1
+    assert row["attempts"] == 0 and row["state"] == "pending"
+    assert json.loads(row["progress"])["sending"] is None
+
+
 def test_budget_expiring_after_reservation_is_proven_not_sent(text_world, monkeypatch):
     w = text_world
     eid = w.led.outbox_add("run_failed", None, {})
@@ -206,11 +229,11 @@ def test_restore_marker_holds_content_but_allows_existing_alerts(text_world, mon
     else:
         notify_spool.mark_restored(str(w.data), phase=phase)
     result = notify_flush.flush(w.led, limit=20)
-    # run_failed is the only system alert that no longer bypasses the
-    # restore gate — a pre-restore operational alert cannot prove it was
-    # never delivered, so it defers like ordinary content.
+    # run_failed and backup_receipt do not bypass the restore gate —
+    # pre-restore operational evidence cannot prove it was never delivered,
+    # so it defers like ordinary content.
     assert len(w.calls) == len(notify_sender.RESTORE_BYPASS_ALERT_KINDS)
-    assert result["restore_pending"] == 6
+    assert result["restore_pending"] == 7
     for kind, eid in ids.items():
         row = _row(w.led, eid)
         assert row["state"] == (
@@ -223,8 +246,8 @@ def test_restore_marker_holds_content_but_allows_existing_alerts(text_world, mon
                         lambda: 1_790_000_000.0 + notify_flush.RERENDER_RETRY_S)
     # Patient signal stays private-thread pending; the four other synthetic
     # content kinds retain their existing text route, and the deferred
-    # run_failed alert also sends once the marker is gone.
-    assert notify_flush.flush(w.led, limit=20)["sent"] == 5
+    # run_failed and backup_receipt alerts also send once the marker is gone.
+    assert notify_flush.flush(w.led, limit=20)["sent"] == 6
 
 
 def test_reconcile_retains_unverifiable_text_after_marker_clears(text_world):

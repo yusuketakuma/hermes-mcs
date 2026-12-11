@@ -339,3 +339,33 @@ def test_check_reads_without_writes(stored, tmp_path):
     notify_delivery_health.health_cards(stored, SLACK)
     assert [tuple(row) for row in stored.execute('SELECT * FROM notification_render_parts')] == before
     assert stored.total_changes == changes and stored.in_transaction == in_transaction
+
+
+def test_preflight_reason_is_read_and_validated(stored, tmp_path):
+    _card, delivery = _render(stored, [('body_part', 'unknown', 'timeouterror')])
+    _attempts(stored, delivery)
+    root = _live_data_dir(tmp_path)
+    base = {'attempt_id': 'synthetic-attempt', 'delivery_id': delivery,
+            'part_id': 'part-0', 'phase': 'result', 'result': 'unknown',
+            'error_code': 'edit_target_unverified'}
+
+    def check(rows):
+        _journal(root, 'slack_state', 'journal-w1.jsonl', [json.dumps(row) for row in rows])
+        return notify_recovery.card_part_check(stored, str(root), delivery, 'part-0')
+
+    result = check([{**base, 'preflight_reason': 'edit_target_missing'}])
+    assert result['journal']['preflight_reason'] == 'edit_target_missing'
+    # no key at all reads as null
+    result = check([base])
+    assert result['journal']['preflight_reason'] is None
+    # a value outside the fixed vocabulary is invalid, never echoed
+    result = check([{**base, 'preflight_reason': 'injected-arbitrary-text'}])
+    assert result['journal']['preflight_reason'] is None
+    # two differing valid reasons contradict each other: null, never a guess
+    result = check([{**base, 'preflight_reason': 'edit_target_missing'},
+                    {**base, 'preflight_reason': 'edit_target_ambiguous'}])
+    assert result['journal']['preflight_reason'] is None
+    # the same valid reason repeated still reads as that one fact
+    result = check([{**base, 'preflight_reason': 'edit_target_missing'},
+                    {**base, 'preflight_reason': 'edit_target_missing'}])
+    assert result['journal']['preflight_reason'] == 'edit_target_missing'

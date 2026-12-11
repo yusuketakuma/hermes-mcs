@@ -736,7 +736,10 @@ class _ApplyRun:
         try:
             return self._bail(reason)
         except BaseException as error:
-            if not isinstance(error, Exception):
+            if isinstance(error, Exception):
+                if self.abort_error is None:
+                    self.abort_error = error
+            else:
                 self.interrupted = True
                 if self.quiesced and not self.terminal:
                     _hold_after_interrupt(error)

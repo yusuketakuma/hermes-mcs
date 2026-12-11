@@ -38,6 +38,7 @@ def sample(tmp_path, *, report=None, witness=None, previous=None, since=SINCE, n
     ('run_deadline_exceeded', ('scheduler', 'run', 'TIMEOUT', 'error')),
     ('collection_incomplete', ('scheduler', 'receive', 'UNKNOWN', 'warning')),
     ('session_expired', ('connectivity', 'receive', 'REJECTED', 'warning')),
+    ('heartbeat_failed', ('connectivity', 'send', 'UNKNOWN', 'warning')),
     ('notification_failed', ('notification', 'send', 'UNKNOWN', 'error')),
     ('notification_deferred', ('notification', 'send', 'UNKNOWN', 'info')),
     ('notification_parked', ('notification', 'send', 'UNKNOWN', 'warning')),
@@ -63,6 +64,12 @@ def test_one_row_counts_one_classified_observation_not_patients_failures_or_reas
     assert result['events'] == [{'component': 'notification', 'stage': 'send', 'code': 'UNKNOWN',
                                 'severity': 'warning', 'bucket_start': NOW, 'count': 1}]
     assert CANARY not in json.dumps(result)
+
+
+def test_sent_heartbeat_marks_connectivity_observed_without_an_event(tmp_path):
+    result = sample(tmp_path, report=health(heartbeat={'state': 'sent', 'at': NOW / 1000}))
+    assert result['events'] == []
+    assert result['source_marks']['connectivity']['observed_at'] == NOW
 
 
 def test_fixed_backup_invalid_is_config_evidence_not_generic_health_failure(tmp_path):

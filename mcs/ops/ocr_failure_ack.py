@@ -213,7 +213,7 @@ def list_failures(root, after_attachment_id=0):
                 if not current_failure:
                     continue
                 pending += 1
-                if prior['state'] != 'failed' or not ack.exhausted_overlap(prior):
+                if prior['state'] != 'failed' or not ack.exhausted_acknowledgeable(prior):
                     continue
                 try:
                     current = ack.target(db, prior['artifact_id'])

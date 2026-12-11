@@ -17,6 +17,7 @@ import homecare_rounds
 import homecare_schedule
 import homecare_outputs
 import homecare_scope
+import homecare_mcs_context
 import homecare_identities
 import homecare_keypersons
 import homecare_conditions
@@ -30,7 +31,7 @@ ERRORS = frozenset({"version_conflict", "already_linked", "not_linked", "already
                     "project_not_allowed", "route_unavailable", "route_failed",
                     "too_many_stops", "bad_request", "bad_scope", "already_resident", "already_absent", "round_not_planned", "round_has_done_visits",
                     "round_already_planned", "round_has_no_visits", "unit_in_use", "facility_in_use",
-                    "output_unknown", "output_unencodable", "keyperson_required", "too_many_keypersons", "allergy_rows_exist", "prescription_voided", "pharmacist_required", "copy_not_allowed", "coverage_overlap",
+                    "output_unknown", "output_unencodable", "keyperson_required", "too_many_keypersons", "allergy_rows_exist", "prescription_voided", "pharmacist_required", "copy_not_allowed", "coverage_overlap", "source_merged",
                     "batch_stale", "batch_already_reverted", "batch_revert_not_allowed",
                     "batch_nothing_to_revert", "identity_already_linked", "event_crosses_midnight"})
 
@@ -136,13 +137,24 @@ def _read(db, route, params, *, registry, mcs_patients, identity_candidates, fol
                                                  actor=None if actor in (None, "") else _id(actor))
         return {"scope": scope, "projects": sorted(resolved["projects"]), "patients": sorted(resolved["patients"]),
                 "unlinked": resolved["unlinked"], "unlinked_mcs": resolved["unlinked_mcs"], "as_of": resolved["as_of"]}
+    if route == "mcs-context":
+        raw = params.get("projects", "")
+        visible = {row["project_id"] for row in mcs_patients() if row.get("project_id") is not None}
+        ids = []
+        for value in raw.split(",")[:200]:
+            if value.isascii() and value.isdigit() and int(value) in visible:
+                ids.append(int(value))
+        return {"projects": homecare_mcs_context.projects(db, ids, on_date=visits.site_today())}
     if route == "followup-marks":
         raw = params.get("items", "")
         return {"items": homecare_followups.marks(db, raw.split(",") if raw else [], known_items=followup_items)}
     if route == "patients":
         linked, upcoming = links.current(db), visits.next_planned(db, visits.site_today())
+        rows = records.patient_list(db, query=params.get("q", ""))
+        if params.get("link") == "unlinked":
+            rows = [row for row in rows if row["patient_id"] not in linked]
         return {"items": [{**row, "project_id": linked.get(row["patient_id"]), "next_visit": upcoming.get(row["patient_id"])}
-                          for row in records.patient_list(db, query=params.get("q", ""))]}
+                          for row in rows]}
     if route == "patient":
         patient_id = _id(params.get("patient"))
         row = records.get(db, "patient", patient_id)

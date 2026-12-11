@@ -74,6 +74,7 @@ SIGNAL_TYPES = (
     "request_overdue", "request_aging", "med_change_no_followup",
     "comm_concentration", "rx_period_expiry", "rx_period_lapsed",
     "transition_reconciliation", "pharmacist_request_unanswered",
+    "posting_silence",
     "rx_request_visibility", "adherence_concern", "discharge_notice",
     "symptom_after_med_change", "pharmacist_inquiry_unanswered")
 STAT_PRESETS = ("operational", "pharmacy", "extraction_audit")

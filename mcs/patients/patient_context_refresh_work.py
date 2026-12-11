@@ -79,11 +79,11 @@ def _work_overview(u):
         facts, total, projected = patient_context_refresh_sources._all_facts(
             ledger.db, pid, snapshot, workday_id, projected=True, cfg=cfg)
         u.summary_input_key = None
-    u.quality_required = patient_context_quality_receipts._summary_quality_required(
-        ledger.db, pid, snapshot, u.summary_input_key)
-    quality_required = u.quality_required
     u.facts = facts
     old, old_meta = patient_context_refresh_state._latest(ledger.db, patient_context_refresh_state.KIND, pid)
+    overview_bound = patient_context_refresh_readiness._overview_input_matches(ledger.db, pid, cfg, old_meta, snapshot)
+    route_consistent = False
+    reuse_route = None
     changed = patient_context_refresh_state._facts_sig(facts)
     if generation_plan is None or generation_plan['input_key'] != _generation_input(snapshot, facts):
         raise patient_context_refresh_state.Deferred('patient_context_source_changed')
@@ -93,15 +93,42 @@ def _work_overview(u):
     same_backend = (not facts or u.mode != "on" or old_meta.get("local_fallback") is True
                     or old_meta.get("provider") == snapshot["route"]["provider"]
                     or not cloud_sources_ready and not old_meta.get("provider"))
-    same = (old.get("facts_sig") == changed and old_meta.get("source_sig") == snapshot["source_sig"]
-            and patient_context_refresh_state.route_accepts(snapshot["route"], old_meta)
-            and same_backend)
-    if (same_backend and old_meta.get("quality_audit_key") and old_meta.get("source_sig") == snapshot["source_sig"]
+    if old and overview_bound and same_backend:
+        route_consistent = patient_context_refresh_readiness._overview_route_consistent(
+            ledger.db, pid, cfg, old_meta)
+        if route_consistent:
+            reuse_route = patient_context_refresh_readiness._snapshot_reuse_route(cfg, old_meta, snapshot)
+    same = old.get("facts_sig") == changed and overview_bound and route_consistent and reuse_route is not None and same_backend
+    if (same_backend and old_meta.get("quality_audit_key") and overview_bound and route_consistent
             and old_meta.get("scan_sig") == u.frozen_scan_sig
-            and patient_context_refresh_state.route_accepts(snapshot["route"], old_meta)
+            and reuse_route is not None
             and patient_context_refresh_sources._summary_valid(
                 ledger.db, pid, old, {context_plan.source_key(s): s for s in snapshot["sources"]}, allow_historical=True)):
         same = True
+    quality_snapshot = patient_context_refresh_readiness._overview_quality_snapshot(cfg, old_meta, snapshot, same)
+    reused_input_key = None
+    if quality_snapshot is not snapshot and patient_context_quality_receipts._summary_quality_failure_recorded(ledger.db, pid):
+        borrowed = ledger.db.in_transaction
+        if not borrowed:
+            ledger.db.execute("BEGIN")
+        try:
+            _, _, _, reused_input_key = patient_context_refresh_sources._summary_quality_input_keys(
+                ledger.db, pid, cfg, quality_snapshot, workday_id)
+        finally:
+            if not borrowed:
+                ledger.db.rollback()
+    if (same and old_meta.get("provider") is not None and snapshot["route"].get("provider") is None
+            and reused_input_key is not None
+            and patient_context_quality_receipts._summary_prior_quality_failure(
+                ledger.db, pid, reused_input_key)):
+        # A mode switch does not reuse an unaudited cloud overview whose own input failed: grow it locally instead.
+        same = False
+        quality_snapshot = snapshot
+    elif reused_input_key is not None:
+        u.summary_input_key = reused_input_key
+    u.quality_required = patient_context_quality_receipts._summary_quality_required(
+        ledger.db, pid, quality_snapshot, u.summary_input_key)
+    quality_required = u.quality_required
     if same:
         if old_meta.get('local_fallback') is True:
             payload, _, _, _ = context_selection.summary_input(facts, snapshot['source_sig'])
@@ -109,6 +136,7 @@ def _work_overview(u):
             kept = u.cloud_stop(("pre_send", "local_pinned"), False, u.cloud_history('summary', None, None))
             u.guard_local_input('summary', None, json.dumps(payload, ensure_ascii=False), allow=kept[2])
         u.saved_route(old_meta)
+        meta["source_sig"] = quality_snapshot["source_sig"]
         for key in ("quality_repair_ref", "cloud_receipts"):
             if key in old_meta:
                 meta[key] = old_meta[key]
@@ -120,8 +148,10 @@ def _work_overview(u):
     if same and quality_required:
         u.generation_quality = True
         try:
+            u.quality_route = quality_snapshot["route"]
             quality_status, quality_result = u.quality_step(
-                ledger, pid, cfg, workday_id, old, u.deadline, u.generation_admit, base_meta=old_meta)
+                ledger, pid, cfg, workday_id, old, u.deadline, u.generation_admit, base_meta=old_meta,
+                quality_route=u.quality_route)
             repaired = None
             if quality_status == "candidate":
                 if quality_result.get("repair_ref") is not None:
@@ -137,7 +167,8 @@ def _work_overview(u):
                     "facts_total": len(quality_result["facts"]),
                     "truncated": len(quality_result["facts"]) > len(selected_facts)}
                 quality_status, quality_result = u.quality_step(
-                    ledger, pid, cfg, workday_id, repaired, u.deadline, u.generation_admit, base_doc=old, base_meta=old_meta)
+                    ledger, pid, cfg, workday_id, repaired, u.deadline, u.generation_admit, base_doc=old, base_meta=old_meta,
+                    quality_route=u.quality_route)
         except (patient_context_refresh_state.Deferred, ValueError, RuntimeError) as exc:
             raise patient_context_refresh_state.Deferred(
                 "summary_quality_unavailable:" + (_quality_unavailable_detail(exc) or type(exc).__name__)) from None
@@ -183,7 +214,7 @@ def _work_overview(u):
                 "temporal_view": {key: projected[key] for key in ("groups", "relations")},
                 "facts_total": total, "truncated": total > len(facts),
                 "as_of": now, "generated_at": old.get("generated_at", now) if same else now,
-                "source_sig": snapshot["source_sig"],
+                "source_sig": quality_snapshot["source_sig"] if same else snapshot["source_sig"],
                 "coverage": patient_context_refresh_sources._coverage(
                     ledger.db, pid, snapshot["sources"], snapshot["route"], facts, cfg=cfg)}
 
@@ -217,12 +248,18 @@ def _work_sources(u):
         ordinary = ready and ((lane == "B" and (not stored.get("complete") or cloud_pending)) or
                               (lane == "C" and stored.get("complete") and not stored.get("audited")))
         reopened = bool(stored.get("failure") and patient_context_refresh_readiness._retry_signal_changed(stored, cfg))
+        if lane != 'B':
+            source_order = index
+        elif candidate.get('source') == 'karte_summary':
+            source_order = (1, 0, index)
+        else:
+            source_order = (0, -(candidate.get('parent_message_id') or candidate.get('message_id') or 0), index)
         if ordinary:
-            entries.append((0 if reopened else 1, index, candidate, stored, None))
+            entries.append((0 if reopened else 1, source_order, candidate, stored, None))
             continue
         due = rescan_targets.get(key)
         if due is not None and due["lane"] == lane:
-            entries.append((2, index, candidate, stored, due))
+            entries.append((2, source_order, candidate, stored, due))
     for _, _, candidate, stored, due in sorted(entries):
         meta["source_sig"] = context_plan.source_signature(candidate)
         meta["original_source_sig"] = context_plan.original_source_signature(candidate)

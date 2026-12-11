@@ -1,66 +1,67 @@
 {
-  "version": "1.4.2",
+  "version": "1.4.3",
   "sections": {
     "features": {
-      "notes": "1.4.2の58件の変更記録をREADMEの機能説明と照合しました。中心は患者コンテキスト・抽出・意味解析の停滞解消と、クラウドの鍵がない環境でのローカル置換です。READMEの処理表は既に「患者コンテキストの作成・更新はローカルで進め、クラウドLLMは設定したとき対象の患者の作成・更新にも使用」と説明しており、今回のローカル優先と矛盾しません。新しい選択肢のローカルJev形式判定器はデータ行き先の表へ既に追加済みで、既定ではないことと実モデル未確認も明記されています。通知の件数・文言・運用通知の集約は、既存の通知機能の説明の範囲で、できること表へ新しい行を足す変更ではありません。",
+      "notes": "READMEを利用者向けの入口として再構成し、収集・通知・患者の記録・タスク・添付OCR・運用診断・訪問薬剤管理を目的別の短い表に集約しました。朝のまとめや即時通知の境界は機能表に残し、内部実装の詳細はガイドへ逃がしています。v1.4.3の変更と矛盾する機能説明はありません。",
       "sources": [
         "README.md",
         "CHANGELOG.md",
-        "changes/archive/1.4.2/lp4-cloud-loss-ending.json",
-        "changes/archive/1.4.2/lp5-qc-second-local.json",
-        "changes/archive/1.4.2/lp6-semantic-default.json",
-        "changes/archive/1.4.2/lp7-local-jev.json",
-        "changes/archive/1.4.2/rescan-dropped-scan-866.json"
+        "docs/guides/USER_GUIDE.md",
+        "docs/guides/SETTINGS.md",
+        "changes/archive/1.4.3/v150-morning-delivery-consolidated.json"
       ]
     },
     "demos": {
-      "notes": "通知カードの構成や操作導線の変更ではありませんが、簡潔な通知文言と状態表示の修正に合わせてSlackの01/02とLINE WORKSの01が生成器から作り直されています。今回のリリース説明図 fixes-overview-v142 は合成の説明図で、実画面の例ではありません。READMEが参照する画面例はすべて架空データで、表示条件や権限の説明と矛盾しないことを確認しました。",
+      "notes": "所有者の指示に合わせて画像を増やし、Slack 9枚、Discord 2枚、LINE WORKS 2枚、訪問薬剤管理 7枚、signals-cli、view-statusを機能ごと・操作段階ごとに並べました。画像はすべて完全合成で、実患者・実投稿・秘密値を含みません。R8の画像8枚を実リンクへ差し替え、画像とキャプションの間は空行で区切り、旧版の初回履歴画像はSlack節の最後へ置いています。",
       "sources": [
+        "README.md",
         "docs/screenshots/slack-gallery/README.md",
-        "docs/screenshots/lineworks-gallery/README.md",
         "docs/screenshots/slack-gallery/assets.json",
+        "docs/screenshots/lineworks-gallery/README.md",
         "docs/screenshots/lineworks-gallery/assets.json",
-        "docs/releases/v1.4.2/visual-source.json",
-        "changes/archive/1.4.2/concise-notification-wording.json",
-        "changes/archive/1.4.2/concise-semantic-wording.json"
+        "docs/screenshots/discord-card.svg",
+        "docs/screenshots/discord-thread.svg",
+        "docs/screenshots/signals-cli.svg",
+        "docs/screenshots/view-status.svg"
       ]
     },
     "quickstart": {
-      "notes": "導入手順・更新コマンド・初期設定の流れに変更はありません。更新後はHermes gatewayとworker、standaloneでは通知プロセスの再起動で有効になります。意味解析候補をshadow/canonicalで承認している環境では、一部の抽出・意味解析実装の変更により候補指紋と承認証拠の再確認が必要ですが、これはCHANGELOGの更新時の注意に記載しました。READMEのAIエージェント向け導入分岐と更新ガイドへの誘導は現行のまま使えます。",
+      "notes": "導入手順は必要なもの・4コマンド・3段階に短縮し、詳細はEASY_SETUPとINSTALLATIONへ逃がしました。AIエージェント向けの分岐と依頼文はdocs/guides/AGENT_START.mdへ移し、README冒頭には相対リンクとraw URLだけを残しています。参照元のAGENTS.md、CLAUDE.md、SETUP_AGENT.md、EASY_SETUP.md、LOCAL_AGENT_INSTALL.md、docs/README.mdを新しい導線へ合わせました。",
       "sources": [
         "README.md",
-        "docs/guides/UPGRADE_AGENT.md",
+        "docs/guides/AGENT_START.md",
+        "docs/guides/EASY_SETUP.md",
+        "docs/guides/INSTALLATION.md",
         "docs/guides/SETUP_AGENT.md",
-        "docs/guides/CLOUD_LLM.md",
-        "changes/archive/1.4.2/extract-contract-hold-epoch-2.json",
-        "changes/archive/1.4.2/semantic-candidate-cloud-mode-875.json",
-        "changes/archive/1.4.2/update-notice-restart.json"
+        "docs/guides/UPGRADE_AGENT.md",
+        "docs/guides/LOCAL_AGENT_INSTALL.md",
+        "AGENTS.md",
+        "CLAUDE.md",
+        "docs/README.md"
       ]
     },
     "safety": {
-      "notes": "クラウドの鍵がない環境では、結果不明の有料要求だけを残してローカル処理へ置き換え、後から届いた回答を二重に採用しません。バッチ抽出で金融ガードを通らない経路を外し、DiscordではURL直後のMarkdown記号を装飾として解釈しないようにし、Slackでは公開・外部共有・種別未確認のチャンネルを診断で警告します。人承認操作の台帳複製に7日の保存期限を付け、復旧通知が患者向けチャンネルへ混ざる経路も修正しています。READMEの外部送信表と安全境界の説明はこれらの変更と矛盾せず、ローカルJevをopt-inとして区別しています。",
+      "notes": "データの行き先と安全は折りたたまず本文へ残し、Macへの保存、通知先とロック画面への患者情報表示、外部AIが任意で匿名化なしであること、人承認、暫定集約、保存完了後の既読化を短く示しました。詳細はSECURITY.md、CLOUD_LLM.md、COMPLIANCE.mdへリンクしています。",
       "sources": [
         "README.md",
         "SECURITY.md",
-        "changes/archive/1.4.2/lp4-cloud-loss-ending.json",
-        "changes/archive/1.4.2/dc3-batch-superseded-guard.json",
-        "changes/archive/1.4.2/discord-md-url-escape-20261209.json",
-        "changes/archive/1.4.2/slack-channel-diagnostics-20261208.json",
-        "changes/archive/1.4.2/871-operation-backup-retention.json",
-        "changes/archive/1.4.2/recovery-summary-channel-separation.json"
+        "docs/guides/CLOUD_LLM.md",
+        "docs/guides/COMPLIANCE.md",
+        "docs/guides/USER_GUIDE.md",
+        "changes/archive/1.4.3/v150-morning-delivery-consolidated.json",
+        "changes/archive/1.4.3/v143-summary-output-bounded.json"
       ]
     },
     "docs": {
-      "notes": "READMEの対象版は生成器でv1.4.2へ更新され、CHANGELOGへ比較表と合成の説明図を追加しました。GitHub Releaseのタイトルと本文は同じCHANGELOGからexportし、docs/releases/v1.4.2へ保存しました。医薬品マスターは公式download menuと固定URLのZIPを再照合し、20261203版のままで更新がないことをofficial-drug-master.mdとresources/drug-masterへ記録しました。画像はtag公開前なのでRelease添付URLの到達とGitHub上の表示は未確認です。",
+      "notes": "READMEのドキュメント表を利用者向けの目的別リンクへ再構成し、AIエージェント向け資料はAGENT_STARTを入口に追加しました。README_MAINTENANCE.mdも新しい構成・画像方針・AGENT_START分離に合わせて更新しました。ローカルリンクとアンカーはreadme_release.pyとoperator docs consistency testで確認します。",
       "sources": [
         "README.md",
-        "CHANGELOG.md",
-        "docs/releases/v1.4.2/changelog-1.4.2.md",
-        "docs/releases/v1.4.2/release-notes-1.4.2.md",
-        "docs/releases/v1.4.2/visual-source.json",
-        "docs/specs/official-drug-master.md",
-        "resources/drug-master/README.md",
-        "resources/drug-master/20261203/manifest.json"
+        "docs/README.md",
+        "docs/development/README_MAINTENANCE.md",
+        "docs/development/readme-review.json",
+        "docs/guides/AGENT_START.md",
+        "tests/meta/test_operator_docs_consistency.py",
+        "scripts/development/readme_release.py"
       ]
     }
   }

@@ -90,6 +90,13 @@ def test_secret_like_or_runtime_keys_are_not_accepted(conf, tmp_path):
     db.close()
 
 
+def test_heartbeat_url_is_not_accepted_into_settings_receipts():
+    assert settings_ops.validate_changes(
+        {"health.heartbeat_url": "https://monitor.example/synthetic-secret"}) == "settings_key_forbidden"
+    assert settings_ops.validate_changes(
+        {"health": {"heartbeat_url": "https://monitor.example/synthetic-secret"}}) == "settings_key_forbidden"
+
+
 def test_stale_expected_config_is_rejected_without_writing(conf, tmp_path):
     db = Ledger(str(tmp_path / "ledger.db"))
     cfg = json.loads(conf.read_text())

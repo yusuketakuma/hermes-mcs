@@ -35,7 +35,8 @@ def test_local_completed_scan_is_reused_under_cloud_route_and_stays_readable(run
     assert readiness.context_view_input(led.db, 1, cfg=cfg)
     estimate = readiness.pending_estimate(led.db, 1, cfg)
     assert estimate['targets'] == 1 and estimate['scan_sources'] == 0
-    assert estimate['scan_chunks_estimate'] == 0 and estimate['input_chars'] >= 1
+    assert estimate['summary_units'] == 0
+    assert estimate['scan_chunks_estimate'] == 0 and estimate['input_chars'] == 0
     assert readiness.status(led.db, cfg)['history_pending'] == 0
     # The same saved local work is still complete when cloud scanning is disabled.
     local_cfg = {**CFG, 'cloud_llm': {'mode': 'off', 'provider': 'anthropic'}}

@@ -19,7 +19,7 @@ def _journal_dirs(dirs: dict) -> list:
     return [dirs[t + "_state"] for t in SUPPORTED_TRANSPORTS]
 
 
-def scan_journals(dirs: dict, *, deadline=None, max_bytes=None, max_rows=None) -> tuple[dict, bool]:
+def scan_journals(dirs: dict, *, deadline=None, max_bytes=None, max_rows=None, missing_ok=False) -> tuple[dict, bool]:
     """attempt_id -> {"rows": [...], "tainted": bool}, across every
     per-worker journal file in all transport state dirs.
 
@@ -41,7 +41,7 @@ def scan_journals(dirs: dict, *, deadline=None, max_bytes=None, max_rows=None) -
     out: dict[str, dict] = {}
     incomplete = False
     for _path, file_rows, tainted in _journal_files(
-            dirs, check_deadline, max_bytes, max_rows):
+            dirs, check_deadline, max_bytes, max_rows, missing_ok=missing_ok):
         incomplete = incomplete or tainted
         for aid, rows in file_rows.items():
             rec = out.setdefault(aid, {"rows": [], "tainted": False})
@@ -81,8 +81,14 @@ def _journal_files(dirs, check_deadline, max_bytes, max_rows, *, missing_ok=Fals
             file_rows: dict[str, list] = {}
             tainted = False
             # an OSError propagates: an inaccessible journal can contain an
-            # effect lost by the restored DB, so the global restore hold stays
-            with open(os.path.join(state_dir, name), "rb") as fh:
+            # effect lost by the restored DB, so the global restore hold stays.
+            # A file compacted away between listdir and open is skipped instead:
+            # its effects were already merged before the unlink.
+            try:
+                fh = open(os.path.join(state_dir, name), "rb")
+            except FileNotFoundError:
+                continue
+            with fh:
                 while True:
                     check_deadline()
                     raw = fh.readline() if max_bytes is None else fh.readline(max_bytes - bytes_read + 1)
@@ -115,3 +121,27 @@ def _journal_files(dirs, check_deadline, max_bytes, max_rows, *, missing_ok=Fals
                     else:
                         tainted = True
             yield os.path.join(state_dir, name), file_rows, tainted
+
+
+def scan_state(dirs: dict, *, deadline=None, max_bytes=None, max_rows=None,
+               missing_ok=False) -> tuple[str, dict]:
+    """One journal observation as (state, attempts).
+
+    State is ``clean`` or ``incomplete`` for a successful scan, ``read_limited``
+    when the byte/row/time budget cut it short, ``unreadable`` on an I/O error,
+    and ``absent`` when no transport state dir exists at all — the last only
+    with ``missing_ok``, for observers (health) that may run before the data
+    dir is provisioned; evidence readers (card_part_check) never pass it, so
+    a missing dir stays ``unreadable`` for them.
+    """
+    if missing_ok and not any(os.path.isdir(dirs[t + "_state"]) for t in SUPPORTED_TRANSPORTS):
+        return "absent", {}
+    try:
+        attempts, incomplete = scan_journals(
+            dirs, deadline=deadline, max_bytes=max_bytes, max_rows=max_rows,
+            missing_ok=missing_ok)
+    except JournalReadLimit:
+        return "read_limited", {}
+    except OSError:
+        return "unreadable", {}
+    return ("incomplete" if incomplete else "clean"), attempts
