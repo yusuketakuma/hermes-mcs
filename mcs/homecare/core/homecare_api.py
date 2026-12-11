@@ -77,6 +77,17 @@ def _read(db, route, params, *, registry, mcs_patients, identity_candidates, fol
             raise ValueError("bad_request")
         return {"schedule": homecare_recipient_schedules.rows(db, registry, recipient_type,
                                                               _id(params.get("recipient_id")), month)}
+    if route == "organizations":
+        import homecare_organizations
+        return {"items": homecare_organizations.list_all(db)}
+    if route == "organization":
+        import homecare_organizations
+        org_id = _id(params.get("id"))
+        return {"contacts": homecare_organizations.contacts_of(db, org_id),
+                "patients": homecare_organizations.patients_of(db, org_id)}
+    if route == "patient-organizations":
+        import homecare_organizations
+        return {"items": homecare_organizations.of_patient(db, _id(params.get("patient")))}
     if route == "monthly-review":
         import homecare_monthly
         month = params.get("month") or ""
@@ -335,6 +346,26 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
     if not isinstance(body, dict):
         raise ValueError("bad_request")
     actor = body.get("actor")
+    if op == "organization.create":
+        import homecare_organizations
+        return {"record": homecare_organizations.create(db, body.get("values"), actor=actor)}
+    if op == "organization-contact.create":
+        import homecare_organizations
+        from homecare_store import transaction
+        with transaction(db):
+            return {"record": homecare_organizations.add_contact_tx(db, body.get("values"), actor=actor)}
+    if op == "patient-organization.link":
+        import homecare_organizations
+        from homecare_store import transaction
+        with transaction(db):
+            return {"record": homecare_organizations.link_tx(db, body.get("values"), actor=actor)}
+    if op == "patient-organization.end":
+        import homecare_organizations
+        from homecare_store import transaction
+        with transaction(db):
+            homecare_organizations.end_link_tx(db, _id(body.get("id")), body.get("ended_on") or "",
+                                               expected_version=body.get("expected_version"), actor=actor)
+        return {"done": True}
     if op == "monthly-review.mark":
         import homecare_monthly
         from homecare_store import transaction
