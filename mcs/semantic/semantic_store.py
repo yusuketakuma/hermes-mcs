@@ -7,6 +7,7 @@ from __future__ import annotations
 import semantic_llm
 import semantic_transport
 
+import hashlib
 import json
 import math
 import sqlite3
@@ -18,7 +19,7 @@ from mcs_util import payload_hash
 from mcs_util import load_config, loads_dict, strict_json
 from inference_version import CURRENT_VERSION, LEGACY_VERSION, VERSION_KEY, is_current, read_version
 import semantic_jev as jev
-from semantic_policy import (JOB_KIND, KIND_ASSESS, KIND_AUDIT, KIND_FACT_AUDIT, KIND_FACTS,
+from semantic_policy import (JOB_KIND, KIND_ASSESS, KIND_AUDIT, KIND_BUNDLE, KIND_FACT_AUDIT, KIND_FACTS,
                              KIND_FACTS_V2, KIND_LOOP, KIND_LOOP_EVENT, KIND_SUMMARY, KIND_USAGE,
                              LOCAL_MODEL_GATED_KINDS, POLICY_VERSION, SCHEMA_VERSION, policy_fingerprint,
                              primary_verdicts_consumed)
@@ -81,6 +82,160 @@ def bundle_fingerprint(members: list, model: str = jev.JEV_MODEL) -> str:
         "policy": POLICY_VERSION,
         "chunk_plan": PLAN_VERSION,
     })
+
+
+def semantic_input_generation_from_members(members: list) -> str | None:
+    """Input-only generation of a recorded or current semantic bundle.
+
+    This intentionally matches ledger._semantic_source_generation's persisted
+    job contract.  The mixed ``source_fingerprint`` remains unchanged; this
+    digest is the separate input identity used to decide whether an older
+    processing generation still describes the same stored source."""
+    if not isinstance(members, list):
+        return None
+    rows = []
+    try:
+        for member in members:
+            if not isinstance(member, dict):
+                return None
+            body = member.get("body_original") or ""
+            sender = member.get("sender") if isinstance(member.get("sender"), dict) else {}
+            source = member.get("source_metadata") if isinstance(member.get("source_metadata"), dict) else {}
+            attachments = member.get("attachments")
+            if not isinstance(attachments, list):
+                return None
+            rows.append({
+                "message_id": member.get("message_id"),
+                "parent_id": member.get("parent_id"),
+                "revision": member.get("revision") or hashlib.sha256(body.encode()).hexdigest(),
+                "body_digest": hashlib.sha256(body.encode()).hexdigest(),
+                "source_occurrence": member.get("source_occurrence") or 1,
+                "body_state": member.get("body_state") or "unknown",
+                "reply_count": member.get("reply_count") or 0,
+                "sender_id": sender.get("id"),
+                "sender_name": source.get("sender_name") or "",
+                "sender_type": sender.get("type") or "",
+                "profession": sender.get("profession") or "",
+                "organization": source.get("organization") or "",
+                "posted_at": member.get("posted_at") or "",
+                "attachments": attachments,
+            })
+        return hashlib.sha256(json.dumps(
+            rows, ensure_ascii=False, sort_keys=True,
+            separators=(",", ":")).encode()).hexdigest()
+    except (TypeError, ValueError, AttributeError):
+        return None
+
+
+def _stored_bundle_input_generation(db, project_id: int, fingerprint: str):
+    """Input generation proven by the newest stored bundle of one processing fingerprint."""
+    try:
+        row = db.execute(
+            "SELECT content FROM artifacts WHERE kind=? AND project_id=? "
+            "AND json_extract(meta,'$.fingerprint')=? ORDER BY artifact_id DESC LIMIT 1",
+            (KIND_BUNDLE, project_id, fingerprint)).fetchone()
+    except sqlite3.Error:
+        return None
+    if row is None:
+        return None
+    content = loads_dict(row["content"])
+    if not isinstance(content, dict):
+        return None
+    return semantic_input_generation_from_members(content.get("members"))
+
+
+def fingerprint_input_matches(db, project_id: int, bundle: dict, fingerprint: str, *, cache=None) -> bool:
+    """Whether ``fingerprint`` was produced from the same stored input as ``bundle``.
+
+    Exact current fingerprints need no stored-bundle lookup (important for
+    synthetic minimal stores).  Older processing fingerprints are accepted
+    only when their recorded semantic_bundle proves the same input generation."""
+    if not isinstance(bundle, dict):
+        return False
+    if fingerprint == bundle.get("source_fingerprint"):
+        return True
+    if not valid_fingerprint(fingerprint):
+        return False
+    current = semantic_input_generation_from_members(bundle.get("members"))
+    if current is None:
+        return False
+    key = (project_id, fingerprint)
+    if cache is not None and key in cache:
+        stored = cache[key]
+    else:
+        stored = _stored_bundle_input_generation(db, project_id, fingerprint)
+        if cache is not None:
+            cache[key] = stored
+    return stored == current
+
+
+def valid_fingerprint(value) -> bool:
+    return type(value) is str and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+
+
+def usable_summary_pair(db, project_id: int, message_id: int, bundle: dict, revision: str,
+                        mode: str, verify_pair, *, status: str | None = None):
+    """Newest input-current, quality-passing summary/audit pair.
+
+    This resolver owns the stacking rule: a newer NEEDS_REVIEW removes only
+    the exact summary artifact it audited, while a failed audit of a newer
+    different summary does not hide an older passing summary.  ``verify_pair``
+    performs the caller's cryptographic pair/content validation for one
+    candidate audit row; this function owns input-generation and supersession
+    selection."""
+    if not isinstance(bundle, dict):
+        return None
+    try:
+        rows = db.execute(
+            "SELECT * FROM artifacts WHERE kind=? AND project_id=? AND message_id=? "
+            "ORDER BY artifact_id DESC", (KIND_AUDIT, project_id, message_id)).fetchall()
+    except sqlite3.Error:
+        return None
+    rejected_summaries = set()
+    input_cache = {}
+    first = True
+    for row in rows:
+        meta = loads_dict(row["meta"])
+        content = loads_dict(row["content"])
+        if not isinstance(meta, dict) or not isinstance(content, dict):
+            if first:
+                return None
+            continue
+        fp = meta.get("fingerprint")
+        audit_status = meta.get("audit_status") or content.get("status")
+        input_matches = fingerprint_input_matches(db, project_id, bundle, fp, cache=input_cache)
+        if first and not input_matches and audit_status in ("PASS", "SKIPPED"):
+            return None
+        first = False
+        if not input_matches:
+            continue
+        summary_id = meta.get("summary_artifact_id")
+        if (audit_status == "NEEDS_REVIEW" and type(summary_id) is int
+                and meta.get("target_revision") == revision
+                and meta.get("publication_mode") == mode):
+            rejected_summaries.add(summary_id)
+            continue
+        if (audit_status == "PENDING" and meta.get("target_revision") == revision
+                and meta.get("publication_mode") == mode):
+            return None
+        if status is not None and audit_status != status:
+            continue
+        if status is None and audit_status not in ("PASS", "SKIPPED"):
+            continue
+        if type(summary_id) is not int or summary_id in rejected_summaries:
+            if audit_status in ("PASS", "SKIPPED"):
+                return None
+            continue
+        pair = verify_pair(fp, meta.get("policy_fingerprint"), revision, mode,
+                           audit_status, row)
+        if pair is not None:
+            return pair
+        # A newer input-current row that claims a terminal positive result but
+        # cannot be verified is unknown evidence. Fail closed instead of
+        # reviving an older row behind it. Only a well-formed NEEDS_REVIEW of
+        # a different summary is allowed to pass through above.
+        return None
+    return None
 
 
 def thread_bundle(db, project_id: int, root_id: int,
@@ -992,11 +1147,46 @@ def reprocess_target_state(ledger, row, scfg, *, cfg=None, deadline=None, observ
     if scfg['summary_mode'] == 'off':
         return _loop_only_state(ledger, row, scfg, cfg if cfg is not None else load_config(),
                                 bundle, fp, policy, deadline=deadline)
+    member = next((item for item in bundle['members'] if item['message_id'] == mid), None)
+
+    def legacy_usable_state():
+        """Input-current PASS/SKIPPED evidence from an older processing generation."""
+        if member is None:
+            return None
+        import semantic_send_gate
+        pair = semantic_send_gate.usable_summary_verification(
+            ledger.db, pid, mid, member['revision'], scfg['summary_mode'],
+            bundle=bundle, fact_source=scfg.get('fact_source'))
+        if pair is None:
+            return None
+        summary_receipt, audit_receipt = pair
+        generation_fp = audit_receipt['meta'].get('fingerprint')
+        generation_policy = audit_receipt['meta'].get('policy_fingerprint')
+        status = audit_receipt['content'].get('status')
+        if status not in ('PASS', 'SKIPPED'):
+            return None
+        if scfg.get('fact_source') != 'canonical':
+            if current_artifact(ledger.db, KIND_FACTS, mid, generation_fp) is None:
+                return None
+        elif status == 'SKIPPED':
+            if not v4.current_skipped(ledger.db, pid, mid, generation_fp, generation_policy, member):
+                return None
+        else:
+            vid = ledger.db.execute(f'SELECT {current_v4_id()} FROM messages m '
+                                    'WHERE m.message_id=?', (mid,)).fetchone()[0]
+            published = ledger.db.execute('SELECT meta FROM artifacts WHERE artifact_id=?',
+                                          (vid,)).fetchone() if vid is not None else None
+            meta = loads_dict(published[0]) if published is not None else {}
+            if not (meta and meta.get('fingerprint') == generation_fp
+                    and meta.get('policy_fingerprint') == generation_policy
+                    and v4.reproject_doc(ledger.db, mid, meta)[0] is not None):
+                return None
+        return 'legacy_skipped' if status == 'SKIPPED' else 'legacy_passed'
+
     audit = current_artifact(ledger.db, KIND_AUDIT, mid, fp, policy)
     summary = current_artifact(ledger.db, KIND_SUMMARY, mid, fp, policy)
     if audit and summary and audit['content'].get('status') == 'SKIPPED':
         import semantic_send_gate
-        member = next((item for item in bundle['members'] if item['message_id'] == mid), None)
         if (member is not None and semantic_send_gate.verified_skipped_summary_current(
                 ledger.db, pid, mid, fp, policy, member['revision'], scfg['summary_mode'],
                 bundle=bundle, fact_source=scfg.get('fact_source'))):
@@ -1005,14 +1195,13 @@ def reprocess_target_state(ledger, row, scfg, *, cfg=None, deadline=None, observ
                     return 'current_skipped'
             elif v4.current_skipped(ledger.db, pid, mid, fp, policy, member):
                 return 'current_skipped'
-        return 'held'
+        return legacy_usable_state() or 'held'
     if audit and summary and audit['content'].get('status') == 'PASS':
         import semantic_send_gate
-        member = next((item for item in bundle['members'] if item['message_id'] == mid), None)
         if (member is None or not semantic_send_gate.passed_summary_current(
                 ledger.db, pid, mid, fp, policy, member['revision'], scfg['summary_mode'],
                 bundle=bundle, fact_source=scfg.get('fact_source'))):
-            return 'held'
+            return legacy_usable_state() or 'held'
         if scfg.get('fact_source') != 'canonical':
             if current_artifact(ledger.db, KIND_FACTS, mid, fp) is not None:
                 return 'current'
@@ -1026,6 +1215,9 @@ def reprocess_target_state(ledger, row, scfg, *, cfg=None, deadline=None, observ
             doc, _ = v4.reproject_doc(ledger.db, mid, meta)
             if doc is not None:
                 return 'current'
+    legacy = legacy_usable_state()
+    if legacy is not None:
+        return legacy
     job = ledger.db.execute("SELECT state,substr(payload,1,?) AS payload FROM fetch_jobs WHERE kind=? "
                             'AND project_id=? AND message_id=?',
                             (_REPROCESS_JOB_MAX_BYTES + 1, JOB_KIND, pid, root)).fetchone()

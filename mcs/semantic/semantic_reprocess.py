@@ -176,7 +176,7 @@ def _job_identity_same(token, current):
 
 # Target states the bulk pass may replay; current/current_skipped and
 # every unlisted judgment are never re-seeded by repair.
-_REPAIR_REPLAY_STATES = frozenset({'pending', 'repair_required', 'held', 'failed'})
+_REPAIR_REPLAY_STATES = frozenset({'pending', 'repair_required', 'held', 'failed', 'legacy_passed', 'legacy_skipped'})
 
 
 def _reprocess_arrival_event(db, project_id, message_ids, state, pl):
@@ -260,7 +260,7 @@ def _reprocess_row_plan(ledger, row, scfg, cfg, generation, sources, adopt, dead
     state = semantic_store.reprocess_target_state(ledger, row, scfg, cfg=cfg, **extra)
     replay = None
     reasons = []
-    if adopt and state in ('current', 'current_skipped', 'pending', 'repair_required', 'held', 'failed'):
+    if adopt and state in ('current', 'current_skipped', 'legacy_passed', 'legacy_skipped', 'pending', 'repair_required', 'held', 'failed'):
         root = row['parent_id'] or row['message_id']
         key = (row['project_id'], root)
         old = ledger.db.execute('SELECT substr(payload,1,?) AS payload,state FROM fetch_jobs WHERE kind=? '

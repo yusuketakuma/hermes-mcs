@@ -758,19 +758,23 @@ def invalidate_projections(db, scfg: dict) -> int:
             revivable = False
             # These predicates bound source/document I/O only; the pure projection
             # contract below owns the actual keep/expire/revive decision.
+            input_matches = False
             if enabled and meta is not None and meta.get("policy_fingerprint") == policy:
                 if key not in bundles:
-                    bundle = semantic_store.thread_bundle(db, *key)
-                    bundles[key] = bundle["source_fingerprint"] if bundle else None
-                source_fingerprint = bundles[key]
-                if (source_fingerprint is not None
-                        and meta.get("fingerprint") == source_fingerprint
+                    bundles[key] = semantic_store.thread_bundle(db, *key)
+                bundle = bundles[key]
+                source_fingerprint = bundle["source_fingerprint"] if bundle else None
+                if bundle is not None:
+                    input_matches = semantic_store.fingerprint_input_matches(
+                        db, row["project_id"], bundle, meta.get("fingerprint"))
+                if (source_fingerprint is not None and input_matches
                         and meta.get("invalidated")
                         and row["artifact_id"] in current_ids):
                     doc, _ = reproject_doc(db, row["message_id"], meta)
                     revivable = doc is not None
             action, reason = projection_transition(meta, off=off, enabled=enabled,
-                policy=policy, source_fingerprint=source_fingerprint, revivable=revivable)
+                policy=policy, source_fingerprint=source_fingerprint, revivable=revivable,
+                input_matches=input_matches)
             if action == "keep":
                 continue
             if action == "revive":
