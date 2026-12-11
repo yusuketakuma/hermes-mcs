@@ -356,6 +356,7 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
     actor = body.get("actor")
     if op == "patient-preferences.update":
         import homecare_preferences
+        from homecare_store import transaction
         with transaction(db):
             homecare_preferences.set_tx(db, _id(body.get("patient")), body.get("values"),
                                         expected_version=body.get("expected_version"), actor=actor)
