@@ -3,6 +3,7 @@
 // Uses the core's el, api, hcPost and hc from homecare.js; routes live under api/hc/pharmacy/.
 // Occupation-specific error wording lives here, not in the core screen.
 Object.assign(HC_ERRORS, {
+  already_ended: "この期間はすでに終わっています。",
   pharmacist_required: "服用期間の確定は薬剤師が行います。薬剤師の資格のある職員でやり直してください。",
   prescription_voided: "取り消し済みの処方は直せません。先に取消しを戻してください。",
   source_merged: "この処方元はすでに別の処方元にまとめられています。まとめ先を選んでください。",
@@ -419,6 +420,48 @@ async function coverageBlock(patientId, reload, current) {
   const add = el("button", "＋ 保険の期間を登録する", "text-button"); add.type = "button";
   add.onclick = () => { add.replaceWith(coverageForm(patientId, reload)); };
   box.append(add);
+  box.append(await countExceptionBlock(patientId, reload, current));
+  return box;
+}
+
+// 「回数の例外: あり」の印（末期の悪性腫瘍等で医療保険の週2回・月8回の例外がある人）。病名からは判定しない。
+async function countExceptionBlock(patientId, reload, current) {
+  const box = el("div");
+  const data = await api("hc/pharmacy/count-exceptions", {patient: patientId}).catch(() => null);
+  if (!current() || !data) return box;
+  box.append(el("h4", "回数の例外"));
+  const open = data.items.filter(row => !row.ended_on);
+  if (!open.length) box.append(el("p", "回数の例外の印はありません。", "hc-quiet"));
+  for (const row of data.items) {
+    const line = el("div", null, "hc-inline");
+    line.append(el("span", `回数の例外: あり（${row.started_on} 〜 ${row.ended_on || "（続いている）"}）${row.note ? ` — ${row.note}` : ""}`));
+    if (!row.ended_on) {
+      const end = el("button", "終了日を入れる", "text-button"); end.type = "button";
+      end.onclick = async () => {
+        const day = prompt("例外の終了日（YYYY-MM-DD）");
+        if (day === null) return;
+        end.disabled = true;
+        try {
+          await hcPost("pharmacy/count-exception.end", {id: row.exception_id, ended_on: day.trim(), expected_version: row.version});
+          await reload();
+        } catch (error) { fail(error); end.disabled = false; }
+      };
+      line.append(end);
+    }
+    box.append(line);
+  }
+  const add = el("button", "＋ 回数の例外を付ける", "text-button"); add.type = "button";
+  add.onclick = async () => {
+    const started = prompt("例外の開始日（YYYY-MM-DD）。末期の悪性腫瘍・麻薬注射・中心静脈栄養など、医療保険で週2回かつ月8回までの例外がある人だけに付けます");
+    if (started === null) return;
+    const note = prompt("根拠のメモ（任意）") || "";
+    add.disabled = true;
+    try {
+      await hcPost("pharmacy/count-exception.create", {patient: patientId, values: {started_on: started.trim(), ended_on: "", note: note.trim()}});
+      await reload();
+    } catch (error) { fail(error); add.disabled = false; }
+  };
+  box.append(add);
   return box;
 }
 
@@ -501,6 +544,7 @@ hc.modules.pharmacy = {
       const coverage = part.coverage;
       const level = coverage && coverage.care_level ? `（${coverage.care_level}）` : "";
       nodes.push(el("p", coverage ? `保険: ${kindNames[coverage.kind] || coverage.kind}${level}` : "保険: 未登録", "hc-quiet"));
+      if (part.count_exception) nodes.push(el("p", "回数の例外: あり", "hc-caution"));
     }
     nodes.push(...part.prescriptions.map(rxSummary));
     return card(part.label, nodes.length ? nodes : [el("p", "処方の記録はまだありません。", "hc-quiet")]);

@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 from homecare_records import page, record_id as _id
+from homecare_store import transaction
 import pharmacy_prescriptions as prescriptions
 import pharmacy_sources as sources
 import pharmacy_usage as usage_rules
 import pharmacy_copy as copying
 import pharmacy_counting as counting
 import pharmacy_coverages as coverages
+import pharmacy_count_exceptions as count_exceptions
 
 
 def _maybe_int(value):
@@ -27,6 +29,8 @@ def read(db, route, params):
                 "kinds": coverages.KINDS, "methods": coverages.METHODS, "care_levels": list(coverages.CARE_LEVELS)}
     if route == "coverage-on":
         return {"coverage": coverages.on_day(db, _id(params.get("patient")), params.get("date"))}
+    if route == "count-exceptions":
+        return {"items": count_exceptions.for_patient(db, _id(params.get("patient")))}
     if route == "period-end":
         # The one calculation: start + days - 1. The screen shows it as the initial value; only people save dates.
         return {"ended_on": prescriptions.period_end(params.get("started_on") or None, _maybe_int(params.get("days")))}
@@ -73,6 +77,20 @@ def write(db, op, body, *, actor, registry=None):
                                              expected_version=body.get("expected_version"), actor=actor)}
     if op == "coverage.create":
         return {"record": coverages.create(db, body.get("values"), actor=actor)}
+    if op == "count-exception.create":
+        with transaction(db):
+            exception_id = count_exceptions.create_tx(db, _id(body.get("patient")), body.get("values"), actor=actor)
+        return {"record": {"exception_id": exception_id}}
+    if op == "count-exception.update":
+        with transaction(db):
+            count_exceptions.update_tx(db, _id(body.get("id")), body.get("values"),
+                                       expected_version=body.get("expected_version"), actor=actor)
+        return {"record": {"exception_id": _id(body.get("id"))}}
+    if op == "count-exception.end":
+        with transaction(db):
+            count_exceptions.end_tx(db, _id(body.get("id")), body.get("ended_on"),
+                                    expected_version=body.get("expected_version"), actor=actor)
+        return {"record": {"exception_id": _id(body.get("id"))}}
     if op == "coverage.update":
         return {"record": coverages.update(db, _id(body.get("id")), body.get("values"),
                                            expected_version=body.get("expected_version"), actor=actor)}
@@ -101,5 +119,6 @@ def sheet(db, patient_id):
     import datetime
     today = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=9))).date().isoformat()
     return {"label": "最近の処方", "prescriptions": prescriptions.effective_for_patient(db, patient_id, limit=3),
-            "coverage": coverages.on_day(db, patient_id, today), "coverage_on": today}
+            "coverage": coverages.on_day(db, patient_id, today), "coverage_on": today,
+            "count_exception": patient_id in count_exceptions.on_day_of(db, [patient_id], today)}
 
