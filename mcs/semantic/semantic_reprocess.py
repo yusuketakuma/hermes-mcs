@@ -292,7 +292,6 @@ def _reprocess_row_plan(ledger, row, scfg, cfg, generation, sources, adopt, dead
 
 def _priority_reprocess_rows(db, limit, generation, deadline=None):
     """Row- and time-bounded active-patient replay candidates in context priority order."""
-    import patient_priority  # noqa: F401 — used by the query builder below
     import sql_deadline
     if deadline is not None and time.monotonic() >= deadline:
         return []
@@ -307,27 +306,38 @@ def _priority_reprocess_rows(db, limit, generation, deadline=None):
     # The shared write connection may carry a caller-owned cancellation
     # handler (same contract as the cloud selection scan): only a separate
     # read-only connection owns our deadline handler.
+    import os
+    from contextlib import closing
+    from pathlib import Path
     try:
-        import os
-        from contextlib import closing
-        from pathlib import Path
         path = db.execute('PRAGMA database_list').fetchone()[2]
         if not path:
             return []
         before = os.stat(path)
-        with closing(sqlite3.connect(Path(path).absolute().as_uri() + '?mode=ro',
-                                     uri=True, timeout=0)) as reader:
-            after = os.stat(path)
-            if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
-                return []
-            reader.row_factory = sqlite3.Row
-            sql_deadline.stop_at(reader, deadline)
-            try:
-                return _priority_reprocess_sql(reader, limit, generation)
-            except sqlite3.OperationalError:
-                return []
+        reader = sqlite3.connect(Path(path).absolute().as_uri() + '?mode=ro',
+                                 uri=True, timeout=0)
     except (sqlite3.OperationalError, OSError):
         return []
+    with closing(reader):
+        try:
+            after = os.stat(path)
+        except OSError:
+            return []
+        if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
+            return []
+        reader.row_factory = sqlite3.Row
+        sql_deadline.stop_at(reader, deadline)
+        try:
+            return _priority_reprocess_sql(reader, limit, generation)
+        except sqlite3.OperationalError as error:
+            # Only our own deadline interruption and the zero-timeout
+            # reader's busy/locked are a skipped scan; anything else is a
+            # real failure and must surface as before.
+            code = getattr(error, "sqlite_errorcode", 0) & 0xFF
+            if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) \
+                    or time.monotonic() >= deadline:
+                return []
+            raise
 
 
 def _priority_reprocess_sql(db, limit, generation):
