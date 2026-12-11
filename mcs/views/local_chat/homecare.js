@@ -1895,10 +1895,10 @@ async function showFacilities() {
   try {
     const [data, register, candidates] = await Promise.all([api("hc/facilities"), api("hc/patients"), api("hc/facility-candidates").catch(() => null)]);
     const add = el("form", null, "card");
-    const spec = [["name", "施設名"], ["kind", "種別"], ["postal_code", "郵便番号"], ["address", "住所"],
-                  ["visit_cycle", "訪問周期"], ["note", "メモ", "textarea"]];
+    const spec = facilitySpec();
     const submit = el("button", "施設を登録", "button button-primary"); submit.type = "submit";
     add.append(el("h3", "施設を登録"), ...spec.map(item => field(item, null, "facility-add")), submit);
+    wireFacilityKind(add);
     add.onsubmit = async event => {
       event.preventDefault();
       try {await hcPost("facility.create", {values: formValues(add, spec)}); await showFacilities();}
@@ -1949,8 +1949,26 @@ function facilityCandidateCard(group) {
   return box;
 }
 
-const FACILITY_FORM = [["name", "施設名（必須）"], ["kind", "種別"], ["postal_code", "郵便番号"], ["address", "住所"],
-  ["visit_cycle", "訪問周期"], ["note", "メモ", "textarea"]];
+// The facility-kind choices come from api/hc/meta. The free text is the detail of "other" and the
+// designated-facility answer belongs to the two housing kinds only; the wiring hides and clears both elsewhere.
+function facilitySpec() {
+  return [["name", "施設名（必須）"],
+          ["kind_code", "種別", "select", {"": "（未登録）", ...hc.meta.facility_kinds}],
+          ["kind", "種別の内容（その他のときだけ）"],
+          ["specified", "特定施設の指定", "select", {"": "（未回答）", ...hc.meta.specified_labels}],
+          ["postal_code", "郵便番号"], ["address", "住所"], ["visit_cycle", "訪問周期"], ["note", "メモ", "textarea"]];
+}
+function wireFacilityKind(form) {
+  const code = form.querySelector('[name="kind_code"]'), text = form.querySelector('[name="kind"]'), answer = form.querySelector('[name="specified"]');
+  if (!code || !text || !answer) return;
+  const apply = () => {
+    const other = code.value === "other", housing = (hc.meta.specified_kinds || []).includes(code.value);
+    text.closest(".hc-field").hidden = !other; if (!other) text.value = "";
+    answer.closest(".hc-field").hidden = !housing; if (!housing) answer.value = "";
+  };
+  code.addEventListener("change", apply); apply();
+}
+const FACILITY_FORM = facilitySpec;
 const CONTACT_FORM = [["role", "役割（必須）"], ["name", "連絡先名"], ["phone", "電話番号（必須）", "tel"], ["time_band", "時間帯"],
   ["note", "メモ"], ["active", "この連絡先を使う（外すと一覧から消えます）", "checkbox", true]];
 // One write from the facility screen: success redraws the screen, a refusal shows its message.
@@ -1967,7 +1985,10 @@ function facilityCard(facility, patients) {
              el("p", `現在の入居者 ${facility.residents} 件${facility.absent ? `（うち入院・外泊・休止中 ${facility.absent} 件）` : ""}`, "hc-quiet"));
   const away = facility.residencies.filter(stay => stay.absence_kind && stay.started_on <= today);
   if (away.length) box.append(el("p", `今日不在: ${away.map(stay => `${name(stay)}（${absentLabel(stay.absence_kind)}）`).join("、")}`, "visit-caution"));
-  const details = [facility.kind, facility.postal_code, facility.address, facility.visit_cycle].filter(Boolean).join("・");
+  const kindText = facility.kind_code === "other" ? (facility.kind ? `その他（${facility.kind}）` : "その他")
+    : hc.meta.facility_kinds?.[facility.kind_code] || "";
+  const specifiedText = facility.specified ? `特定施設の指定: ${hc.meta.specified_labels?.[facility.specified] || facility.specified}` : "";
+  const details = [kindText, specifiedText, facility.postal_code, facility.address, facility.visit_cycle].filter(Boolean).join("・");
   if (details) box.append(el("p", details, "hc-quiet"));
   if (facility.note) box.append(el("p", facility.note, "hc-note"));
   const edit = el("details", null, "facility-edit"), ending = el("button", facility.active ? "施設の利用を終える" : "施設の利用を再開する", "text-button");
@@ -1976,7 +1997,9 @@ function facilityCard(facility, patients) {
     if (facility.active && !globalThis.confirm("この施設を利用終了にします。入居者がいる間は終了できません。")) return;
     facilityWrite("facility.update", {id: facility.facility_id, values: {active: facility.active ? 0 : 1}, expected_version: facility.version});
   };
-  edit.append(el("summary", "施設の情報を編集"), recordForm("facility", FACILITY_FORM, facility, () => showFacilities()), ending);
+  const editForm = recordForm("facility", FACILITY_FORM(), facility, () => showFacilities());
+  wireFacilityKind(editForm);
+  edit.append(el("summary", "施設の情報を編集"), editForm, ending);
   box.append(edit);
   if (!facility.active) return box;
   box.append(unitList(facility));

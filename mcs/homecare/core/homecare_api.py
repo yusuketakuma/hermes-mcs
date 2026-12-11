@@ -70,7 +70,10 @@ def _read(db, route, params, *, registry, mcs_patients, identity_candidates, fol
     if route == "sheet":
         return sheet(db, _id(params.get("patient")), registry=registry, mcs_patients=mcs_patients)
     if route == "meta":
-        return registry.describe()
+        return {**registry.describe(),
+                "facility_kinds": homecare_facilities.FACILITY_KINDS,
+                "specified_labels": homecare_facilities.SPECIFIED_LABELS,
+                "specified_kinds": list(homecare_facilities.SPECIFIED_KINDS)}
     if route == "staff":
         items = records.staff_list(db)
         import homecare_duties

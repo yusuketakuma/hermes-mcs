@@ -139,7 +139,7 @@ def test_database_is_private_migrated_per_module_and_reopenable(tmp_path):
     assert path.stat().st_mode & 0o777 == 0o600 and path.parent.stat().st_mode & 0o777 == 0o700
     again = homecare_store.connect(path, REGISTRY.modules)
     assert [tuple(row) for row in again.execute("SELECT module, number FROM schema_migrations")] == [
-        ("core", 1), ("core", 2), ("core", 3), ("core", 4), ("core", 5), ("core", 6), ("core", 7), ("core", 8), ("core", 9), ("core", 10), ("core", 11), ("core", 12), ("core", 13), ("core", 14),
+        ("core", 1), ("core", 2), ("core", 3), ("core", 4), ("core", 5), ("core", 6), ("core", 7), ("core", 8), ("core", 9), ("core", 10), ("core", 11), ("core", 12), ("core", 13), ("core", 14), ("core", 15),
         ("pharmacy", 1), ("pharmacy", 2)]
     again.close()
 
@@ -567,7 +567,10 @@ def test_api_scopes_links_and_returns_browser_safe_errors(db):
     assert outside["mcs"] == {"project_id": 11, "patient_name": None, "kind": "patient_room"}
     assert homecare_api.read(db, "patients", {"q": "ハナコ"}, registry=REGISTRY,
                              mcs_patients=scope)["items"][0]["project_id"] == 11
-    assert homecare_api.read(db, "meta", {}, registry=REGISTRY, mcs_patients=scope) == REGISTRY.describe()
+    meta = homecare_api.read(db, "meta", {}, registry=REGISTRY, mcs_patients=scope)
+    assert meta == {**REGISTRY.describe(), "facility_kinds": dict(facilities.FACILITY_KINDS),
+                    "specified_labels": dict(facilities.SPECIFIED_LABELS),
+                    "specified_kinds": list(facilities.SPECIFIED_KINDS)}
     assert homecare_api.error_body(records.InvalidFields(["phone"])) == {"error": "invalid_fields", "fields": ["phone"]}
     assert homecare_api.error_body(ValueError("/private/path")) == {"error": "bad_request"}
     # A key the form does not know is reported as the whole input, so request text is never echoed.

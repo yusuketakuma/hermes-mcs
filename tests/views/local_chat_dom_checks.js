@@ -1838,11 +1838,38 @@ async function checkModulePatientTab() {
   assert.match(content(main), /職種の記録[\s\S]*合成 花子/);
   run('delete hc.modules.synthetic; hc.meta.modules = []; state.project = null');
 }
+
+async function checkFacilityKindForm() {
+  const run = code => vm.runInContext(code, sandbox);
+  run('hc.meta.facility_kinds = {group_home: "認知症対応型グループホーム", paid_home: "有料老人ホーム", other: "その他"};' +
+      'hc.meta.specified_labels = {yes: "あり", no: "なし", unknown: "不明"}; hc.meta.specified_kinds = ["paid_home", "serviced_housing"];');
+  const form = document.createElement("form");
+  const buildField = vm.runInContext("field", sandbox);
+  for (const item of run("facilitySpec()")) form.append(buildField(item, null, "facility-add"));
+  vm.runInContext("wireFacilityKind", sandbox)(form);
+  const code = form.querySelector('[name="kind_code"]'), detail = form.querySelector('[name="kind"]'), answer = form.querySelector('[name="specified"]');
+  const change = () => code.listeners.change();
+  assert.equal(code.options[0].value, "");
+  assert.equal(code.options[0].textContent, "（未登録）");
+  assert.equal(detail.closest(".hc-field").hidden, true, "the detail is hidden until その他 is chosen");
+  assert.equal(answer.closest(".hc-field").hidden, true, "the answer is hidden until a housing kind is chosen");
+  code.value = "other"; change();
+  assert.equal(detail.closest(".hc-field").hidden, false, "その他 shows the detail");
+  assert.equal(answer.closest(".hc-field").hidden, true);
+  code.value = "paid_home"; change();
+  assert.equal(detail.closest(".hc-field").hidden, true);
+  assert.equal(answer.closest(".hc-field").hidden, false, "有料老人ホーム shows the designated-facility answer");
+  detail.value = "合成の注"; answer.value = "yes";
+  code.value = "group_home"; change();
+  assert.equal(answer.closest(".hc-field").hidden, true);
+  assert.equal(answer.value, "", "a hidden answer is cleared");
+  assert.equal(detail.value, "", "a hidden detail is cleared");
+}
 async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkFacilityRounds();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkOpenMcsMissingKeepsTarget(); await checkSummaryScreen(); await checkTodayScreen();
   await checkGroupLinkScreens();
-  await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientBoard(); await checkModulePatientTab();
+  await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientBoard(); await checkModulePatientTab(); await checkFacilityKindForm();
   assert.deepEqual(storageUses, [], "browser storage used");
   console.log("local chat DOM contracts passed");}
 main().catch(error => {console.error(error); process.exitCode = 1;});
