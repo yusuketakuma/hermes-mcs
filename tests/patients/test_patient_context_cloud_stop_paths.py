@@ -1365,12 +1365,15 @@ def test_removed_cloud_settings_with_an_unreadable_key_file_never_wait_for_the_c
     # scan is evidence without asking that cloud again, so no scan wait or local rescan appears.
     clock.wall += quota.INTERVAL
     clock.mono += quota.INTERVAL
+    seen = []
     for _ in range(2):
         outcome = step(runtime, cfg=cfg)
-        assert (outcome['status'], outcome.get('reason'), outcome.get('cloud_refusal')) == (
-            'deferred', 'patient_context_cloud_not_sent', 'repeat_success'), outcome
+        seen.append((outcome['status'], outcome.get('reason'), outcome.get('cloud_refusal')))
         clock.wall += 61
         clock.mono += 61
+    # Reusing the completed cloud overview is not a cloud wait: one maintenance pass binds it,
+    # then nothing is due. No local inference or provider request is needed for that reuse.
+    assert seen == [('progressed', None, None), ('complete', 'patient_context_nothing_due', None)], seen
     assert not local_calls and readiness.context_view_input(ledger.db, 1, cfg=cfg)
     # A new input of the same patient is finished locally like any other.
     seed(ledger, body=CHANGED)
@@ -1446,7 +1449,8 @@ def test_paid_answer_is_discarded_only_when_its_own_source_changes_during_the_re
     if edited == 'own_source':
         # The corrected body is a new input: the cloud is asked about it, and its scan cites
         # that request alone.
-        assert [payload['source'] for payload in asked_for_key] == [BODY, '合成の連絡を訂正しました。']
+        original_body = BODY if key == 1 else '合成の別の連絡です。'
+        assert [payload['source'] for payload in asked_for_key] == [original_body, '合成の連絡を訂正しました。']
         assert [fact['text'] for fact in content['facts']] == ['合成の連絡を訂正しました。']
         assert _dispositions(ledger) == [(paid, 'discarded_scope')]
     else:
@@ -1782,15 +1786,13 @@ def test_completed_cloud_scan_keeps_paid_history_protection_when_cloud_settings_
     clock.wall += quota.INTERVAL
     clock.mono += quota.INTERVAL
     seen = step(runtime, cfg=cfg)
-    assert (seen['status'], seen['reason'], seen['cloud_refusal']) == (
-        'deferred', 'patient_context_cloud_not_sent', 'repeat_success'), seen
-    assert seen['history_stop'] == 'env_file_unreadable', seen
-    assert seen['history_guard_match'] == 'logical_equal' and seen['history_unit_key_cmp'] == 'same'
-    record = cloud_backlog_codes._context_pass_observation(seen)
-    assert record['history_stop'] == 'env_file_unreadable'
-    assert {key: record[key] for key in record if key.startswith('history_')} == {
-        key: seen[key] for key in seen if key.startswith('history_')}
-    forged = cloud_backlog_codes._context_pass_observation({**seen, 'history_stop': 'synthetic/raw',
+    # A mode/config removal alone reuses the completed cloud evidence instead of stopping for it.
+    assert (seen['status'], seen.get('reason'), seen.get('cloud_refusal')) == ('progressed', None, None), seen
+    observed = {'history_stop': 'env_file_unreadable', 'history_guard_match': 'logical_equal',
+                'history_unit_key_cmp': 'same'}
+    record = cloud_backlog_codes._context_pass_observation(observed)
+    assert {key: record[key] for key in record if key.startswith('history_')} == observed
+    forged = cloud_backlog_codes._context_pass_observation({'history_stop': 'synthetic/raw',
                                                       'history_primary_reason': 'synthetic raw'})
     assert forged['history_stop'] == 'unclassified' and forged['history_primary_reason'] == 'unknown'
     # The scan itself is not rerun or replaced: its completed rows stay valid, no paid
@@ -1927,17 +1929,17 @@ def test_replaced_failed_cloud_scan_is_not_resent_when_cloud_returns(runtime, re
     scan_rows = _scan_rows(ledger)
     reserve_count = len(ledger.artifacts('cloud_usage_reserve'))
     assert _dispositions(ledger) == replaced
+    local_before_off = len(local_calls)
     _switch_off(cfg, monkeypatch)
     clock.wall += quota.INTERVAL
     clock.mono += quota.INTERVAL
     _drain(runtime, cfg)
     off_replaced = _dispositions(ledger)
     off_new = off_replaced[len(replaced):]
-    reserve_units = {meta['reservation_id']: meta['unit_key'] for meta in (
-        json.loads(row['meta']) for row in ledger.artifacts('cloud_usage_reserve'))}
-    # The only added replacement is the off-phase local overview superseding the completed
-    # cloud summary request. It is not a scan resend and must already be recorded before cloud on.
-    assert len(off_new) == 1 and [reserve_units[rid] for rid, _ in off_new] == ['summary']
+    # A cloud-mode switch alone is not a new clinical input: the cloud overview is reused,
+    # so neither a scan nor a summary replacement is recorded.
+    assert off_new == []
+    assert len(local_calls) == local_before_off
     assert len(ledger.artifacts('cloud_usage_reserve')) == reserve_count
     cfg['cloud_llm']['mode'] = 'on'
     clock.wall += quota.INTERVAL

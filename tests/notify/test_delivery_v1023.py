@@ -478,6 +478,7 @@ def test_lw_continuous_replies_keep_individual_deadlines_and_pending_coverage(
         assert all(f"m:{mid}:header#1" not in names for mid in range(eligible + 1, 103))
         # Source guards still bind the full current thread; ack uses only shown.
         assert _card(led)["source_fp"] == notify_render.source_fingerprint(led.db, _card(led))
+        monkeypatch.setattr(kit, "NOW", NOW + offset)
         deliver_lw(led, render)
         for intent in led.db.execute("SELECT coverage,state,delivery_id FROM notification_intent_cards"):
             if any(mid > eligible for mid in json.loads(intent["coverage"])):
@@ -508,12 +509,14 @@ def test_lw_expired_post_gets_one_later_summary_update(led, monkeypatch):
     led.db.execute("UPDATE messages SET first_seen=?", (NOW,))
     _dispatch(led, _intent(led, payload={"message_ids": [100]}), LINEWORKS)
     assert notify_card_maintenance.sweep(led, LINEWORKS, now=NOW + 120)["updated"] == 1
+    monkeypatch.setattr(kit, "NOW", NOW + 120)
     deliver_lw(led, _latest_render(led))
     _msg(led, 101, parent=100)
     led.db.execute("UPDATE messages SET first_seen=? WHERE message_id=101", (NOW + 120,))
     _dispatch(led, _intent(led, payload={"message_ids": [101]}), LINEWORKS, now=NOW + 120)
     _extract(led, 100, {"summary": "合成の完成した要約"}, kind="extract_llm")
     assert notify_card_maintenance.sweep(led, LINEWORKS, now=NOW + 121)["updated"] == 1
+    monkeypatch.setattr(kit, "NOW", NOW + 121)
     revised = deliver_lw(led, _latest_render(led))
     assert any("合成の完成した要約" in text for text in revised["parts"]["thread_body_parts"])
     original = next(p for p in revised["parts"]["manifest"] if p.get("name") == "m:100#1")

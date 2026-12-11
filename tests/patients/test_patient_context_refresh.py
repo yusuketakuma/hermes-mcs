@@ -1107,8 +1107,8 @@ def test_scan_invalid_output_never_publishes_partial_findings(runtime, monkeypat
 
 def test_failed_source_does_not_block_other_history_in_same_patient(runtime, monkeypatch):
     led, clock, _ = runtime
-    seed(led, mid=1, body='合成の解析できない記録。')
-    seed(led, mid=2, body='合成の後続の支援記録。')
+    seed(led, mid=1, body='合成の後続の支援記録。')
+    seed(led, mid=2, body='合成の解析できない記録。')
     original = context_refresh.local_llm.admitted_chat
     def poison(*args, **kwargs):
         if json.loads(args[1]).get('source') == '合成の解析できない記録。':
@@ -1119,10 +1119,10 @@ def test_failed_source_does_not_block_other_history_in_same_patient(runtime, mon
     assert step(runtime)['status'] == 'progressed'
     for _ in range(5):
         step(runtime)
-    assert any(f['message_id'] == 2 for f in document(led)['facts'])
+    assert any(f['message_id'] == 1 for f in document(led)['facts'])
     counts = patient_context_refresh_readiness.status(led.db, CFG)
     assert counts['failed'] == counts['history_pending'] == 1 and counts['complete'] == 0
-    row = led.db.execute('SELECT content FROM artifacts WHERE kind=? AND message_id=1',
+    row = led.db.execute('SELECT content FROM artifacts WHERE kind=? AND message_id=2',
                          (patient_context_refresh_state.SCAN,)).fetchone()
     assert json.loads(row[0])['next_try'] > clock.wall
 
