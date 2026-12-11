@@ -13,11 +13,15 @@ import signal_evidence_queries
 import self_identity
 import notify_spool
 from notify_values import valid_epoch
-from mcs_queries import (FACT_KINDS_SQL, JST, current_extract_pred,
+from mcs_queries import (FACT_KINDS_SQL, JSON_OBJECT_SQL, JST, current_extract_pred,
                          current_fact_pred, json_or_null)
 from mcs_util import positive
 from mcs_util import valid_hash
 import clinical_urgency
+
+
+# 依頼の再通知は、初回配送から48時間以内に限る（停止明けの古い依頼で日次上限を使い切らない）
+REQUEST_FRESH_S = 48 * 3600
 
 
 class _Settings(TypedDict):
@@ -343,9 +347,11 @@ def _eligible(
     base, initial = _base(ledger.db, row, now)
     if base is None:
         return None, "initial_delivery_unproven"
-    if request_notice and row["urgency"] != "high" \
-            and now < base["updated_at"] + opts["request_after_min"] * 60:
-        return None, "request_after_window"
+    if request_notice and row["urgency"] != "high":
+        if now < base["updated_at"] + opts["request_after_min"] * 60:
+            return None, "request_after_window"
+        if now > base["updated_at"] + REQUEST_FRESH_S:
+            return None, "request_stale"
     reason = _engagement(ledger.db, row, cfg, now)
     if reason:
         return None, reason
@@ -373,20 +379,27 @@ def maybe_enqueue(ledger, cfg, *, now=None) -> _EnqueueResult:
     with ledger.db:
         ledger.db.execute("BEGIN IMMEDIATE")
         import addressee
-        target = addressee.target_sql("json_extract(je.value,'$.to')",
+        from signal_detectors import REQ_ACTIONABLE_SQL
+        target = addressee.target_sql(f"json_extract({JSON_OBJECT_SQL},'$.to')",
                                       addressee.own_target_words(cfg.get("signals"), ledger.db))
-        request_sql = f"""EXISTS(
+        # 依頼の候補は、鮮度窓内に配送が受理された部屋だけに絞る（_baseの必要条件）
+        request_sql = f"""(EXISTS(
             SELECT 1 FROM json_each({json_or_null('a.content')},'$.requests') je
-            WHERE COALESCE(json_extract(je.value,'$.kind'),'') <> 'self_plan'
-              AND trim(COALESCE(json_extract(je.value,'$.action'),'')) <> ''
-              AND {target.sql})"""
+            WHERE {REQ_ACTIONABLE_SQL}
+              AND trim(COALESCE(json_extract({JSON_OBJECT_SQL},'$.action'),'')) <> ''
+              AND {target.sql})
+            AND EXISTS(SELECT 1 FROM notify_outbox o
+                       WHERE o.kind='new_messages' AND o.state='accepted'
+                         AND o.project_id=m.project_id AND o.updated_at>=?))"""
+        # 新しい投稿から判定し、古い候補が日次上限を先に使わないようにする
         mids = ledger.db.execute(f"""
             SELECT DISTINCT m.message_id FROM messages m
             JOIN artifacts a ON a.message_id=m.message_id
             WHERE a.kind IN ({FACT_KINDS_SQL}) {current_extract_pred("a", "m")}
               AND (a.kind='extract_llm' OR (1=1 {current_fact_pred("a", "m")}))
               AND (json_extract({json_or_null('a.content')},'$.urgency')='high'
-                   OR {request_sql}) ORDER BY m.message_id""", target.params).fetchall()
+                   OR {request_sql}) ORDER BY m.message_id DESC""",
+            (*target.params, now - REQUEST_FRESH_S)).fetchall()
         restoring = mids and notify_spool.restore_pending(
             notify_spool.data_root(ledger)) is not None
         history = None if restoring else _history(ledger.db, opts["mode"] == "shadow")

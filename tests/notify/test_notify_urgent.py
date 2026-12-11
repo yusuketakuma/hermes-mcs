@@ -796,3 +796,77 @@ def test_shared_confirmation_record_stops_request_renotification(world):
             (NOW,))
     result = notify_urgent.maybe_enqueue(store, cfg, now=NOW + 8000)
     assert result["queued"] == 0 and result["deferred"]["confirmation_observed"] == 1
+
+
+_REQUEST = {"urgency": "routine",
+            "requests": [{"to": "薬剤師", "action": "残薬を確認", "kind": "request"}]}
+
+
+@pytest.mark.parametrize("requests", ["薬剤師へ", ["薬剤師へ", "残薬"], [1, None, ["x"]]])
+def test_malformed_requests_do_not_stop_the_candidate_query(world, requests):
+    store, cfg, _, _ = world
+    from notify_testkit import _extract
+    _msg(store, 101, ts=int(NOW - 7000), body="残薬について")
+    _extract(store, 101, {"urgency": "routine", "requests": requests}, kind="extract_llm")
+    _base(store, interactive=True)
+    _fact(store)
+    result = notify_urgent.maybe_enqueue(store, cfg)
+    assert result["queued"] == 1
+    assert json.loads(_events(store)[0]["payload"])["message_id"] == 100
+
+
+def test_request_notice_is_bounded_to_48h_after_initial_delivery(world):
+    store, cfg, _, _ = world
+    from notify_testkit import _extract
+    _base(store, at=NOW - 49 * 3600, interactive=True)
+    _extract(store, 100, _REQUEST, kind="extract_llm")
+    # 鮮度窓内の配送がない部屋は候補の読込みから外れる
+    assert notify_urgent.maybe_enqueue(store, cfg) == {
+        "queued": 0, "suppressed": 0, "deferred": {}, "reason": None}
+    # 同じ部屋に新しい配送があっても、この投稿の初回配送が古ければ対象外
+    _msg(store, 101, ts=int(NOW - 3600), body="別の投稿")
+    _base(store, mid=101, at=NOW - 1800, interactive=True)
+    result = notify_urgent.maybe_enqueue(store, cfg)
+    assert result["queued"] == 0 and result["deferred"]["request_stale"] == 1
+
+
+def test_request_notices_are_judged_newest_first_under_the_daily_cap(world):
+    store, cfg, _, _ = world
+    from notify_testkit import _extract
+    cfg["urgency_escalation"]["max_per_day"] = 1
+    _msg(store, 101, ts=int(NOW - 7100), body="残薬について")
+    for mid in (100, 101):
+        _base(store, mid=mid, at=NOW - 7000, interactive=True)
+        _extract(store, mid, _REQUEST, kind="extract_llm")
+    result = notify_urgent.maybe_enqueue(store, cfg, now=NOW + 8000)
+    assert result["queued"] == 1 and result["deferred"]["daily_cap"] == 1
+    assert json.loads(_events(store)[0]["payload"])["message_id"] == 101
+
+
+def test_request_addressed_to_another_office_is_not_renotified(world):
+    store, cfg, _, _ = world
+    from notify_testkit import _extract
+    _base(store, at=NOW - 7000, interactive=True)
+    _extract(store, 100, {"urgency": "routine", "requests": [
+        {"to": "訪問看護ステーション", "action": "バイタルを確認", "kind": "request"}]},
+        kind="extract_llm")
+    result = notify_urgent.maybe_enqueue(store, cfg, now=NOW + 8000)
+    assert result["queued"] == 0 and not _events(store)
+
+
+def test_request_confirmation_between_enqueue_and_send_cancels_the_notice(world):
+    store, cfg, _, _ = world
+    from notify_testkit import _extract
+    _base(store, at=NOW - 7000, interactive=True)
+    _extract(store, 100, _REQUEST, kind="extract_llm")
+    assert notify_urgent.maybe_enqueue(store, cfg, now=NOW + 8000)["queued"] == 1
+    event = _events(store)[0]
+    checked = notify_urgent.check_delivery(store, cfg, event, now=NOW + 8001)
+    assert checked["ok"] and checked["notice_kind"] == "request"
+    with store.db:
+        store.db.execute(
+            "INSERT INTO round_confirmations(message_id,project_id,actor,state,command_id,at) "
+            "VALUES(100,1,'homecare:1','confirmed','12345678-1234-4234-8234-123456789abd',?)",
+            (NOW + 8002,))
+    assert notify_urgent.check_delivery(store, cfg, event, now=NOW + 8003) == {
+        "ok": False, "reason": "confirmation_observed"}
