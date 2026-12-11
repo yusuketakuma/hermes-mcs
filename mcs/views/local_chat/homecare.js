@@ -58,6 +58,8 @@ const HC_ERRORS = {version_conflict: "ほかの人が先に更新しました。
   too_many_stops: "1日の訪問が多すぎてルートを作れません。職員ごとに分けてください。",
   keyperson_required: "優先連絡先がキーパーソンの患者では、連絡の順が1番の人に電話番号が要ります。先にキーパーソンを登録するか、優先連絡先を変えてください。",
   allergy_rows_exist: "アレルギー・副作用歴の登録があるので「確認してなし」にはできません。先に登録の方を登録終了にしてください。",
+  pharmacist_required: "服用期間の確定は薬剤師が行います。薬剤師の資格のある職員でやり直してください。",
+  prescription_voided: "取り消し済みの処方は直せません。先に取消しを戻してください。",
   too_many_keypersons: "キーパーソンは1人の患者につき10人までです。",
   output_unknown: "この帳票・形式・項目の組は出力できません。", output_unencodable: "選んだ文字コードでは表せない字があります。UTF-8を選ぶか、字を確かめてください。"};
 // A write whose outcome csrfPost cannot know is outcome_unknown: it may have been stored.

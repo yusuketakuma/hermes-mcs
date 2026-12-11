@@ -30,7 +30,7 @@ ERRORS = frozenset({"version_conflict", "already_linked", "not_linked", "already
                     "project_not_allowed", "route_unavailable", "route_failed",
                     "too_many_stops", "bad_request", "bad_scope", "already_resident", "already_absent", "round_not_planned", "round_has_done_visits",
                     "round_already_planned", "round_has_no_visits", "unit_in_use", "facility_in_use",
-                    "output_unknown", "output_unencodable", "keyperson_required", "too_many_keypersons", "allergy_rows_exist", "prescription_voided",
+                    "output_unknown", "output_unencodable", "keyperson_required", "too_many_keypersons", "allergy_rows_exist", "prescription_voided", "pharmacist_required",
                     "batch_stale", "batch_already_reverted", "batch_revert_not_allowed",
                     "batch_nothing_to_revert", "identity_already_linked", "event_crosses_midnight"})
 
@@ -229,7 +229,7 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
     actor = body.get("actor")
     module, _, sub_op = op.partition("/")
     if sub_op:
-        return registry.module(module).api.write(db, sub_op, body, actor=actor)
+        return registry.module(module).api.write(db, sub_op, body, actor=actor, registry=registry)
     if op == "route.plan":
         # Sends addresses out, so it is a deliberate POST with an actor, never a page load.
         staff = body.get("staff")

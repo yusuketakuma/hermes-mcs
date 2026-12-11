@@ -5,7 +5,7 @@ import json
 import re
 import time
 
-from homecare_records import InvalidFields, calendar_date, get, require_actor, text_field, unknown_fields
+from homecare_records import InvalidFields, calendar_date, get, qualifications, require_actor, text_field, unknown_fields
 from homecare_store import Conflict, audit, transaction
 import pharmacy_sources as sources
 
@@ -107,6 +107,14 @@ def _line(row):
     return {**dict(row), "timings": json.loads(row["timings"] or "[]")}
 
 
+def period_end(started_on, days):
+    """The last day of a dosing period: start + days - 1 (the first day is the start itself). None without both."""
+    if not started_on or type(days) is not int or days < 1:
+        return None
+    import datetime
+    return (datetime.date.fromisoformat(started_on) + datetime.timedelta(days=days - 1)).isoformat()
+
+
 def prescription(db, prescription_id):
     row = db.execute("SELECT * FROM pharmacy_prescriptions WHERE prescription_id=?", (prescription_id,)).fetchone()
     if row is None:
@@ -167,6 +175,11 @@ def update_tx(db, prescription_id, values, *, expected_version, actor):
                "version=version+1,updated_at=? WHERE prescription_id=? AND version=?",
                (*row.values(), source_id, time.time(), prescription_id, expected_version))
     _write_lines(db, prescription_id, lines)
+    dates_changed = any(
+        (before_line["started_on"], before_line["ended_on"], before_line["days"]) != (line["started_on"], line["ended_on"], line["days"])
+        for before_line, line in zip(before["lines"], lines)) or len(before["lines"]) != len(lines)
+    db.execute("UPDATE pharmacy_prescriptions SET period_confirmed_by=NULL, period_confirmed_at=NULL "
+               "WHERE prescription_id=? AND ? AND period_confirmed_by IS NOT NULL", (prescription_id, 1 if dates_changed else 0))
     after = prescription(db, prescription_id)
     audit(db, actor, "pharmacy.prescription.update", prescription_id, before, after)
     return after
@@ -265,3 +278,27 @@ def restore(db, prescription_id, note, *, expected_version, actor):
     """Undo a void that was itself a mistake; the prescription counts again."""
     with transaction(db):
         return restore_tx(db, prescription_id, note, expected_version=expected_version, actor=actor)
+
+
+def confirm_periods_tx(db, prescription_id, *, actor, registry):
+    """The checked period confirmation inside a caller's transaction; pharmacists only, office staff stop at drafts."""
+    if not db.in_transaction:
+        raise RuntimeError("prescription write outside transaction")
+    require_actor(db, actor)
+    needed = registry.done_requires.get("pharmacy.home_visit") or ("pharmacy.pharmacist",)
+    if not set(qualifications(db, actor)) & set(needed):
+        raise ValueError("pharmacist_required")
+    before = prescription(db, prescription_id)
+    if before["voided_at"] is not None:
+        raise ValueError("prescription_voided")
+    db.execute("UPDATE pharmacy_prescriptions SET period_confirmed_by=?, period_confirmed_at=?, updated_at=? "
+               "WHERE prescription_id=?", (actor, time.time(), time.time(), prescription_id))
+    after = prescription(db, prescription_id)
+    audit(db, actor, "pharmacy.prescription.confirm-periods", prescription_id, before, after)
+    return after
+
+
+def confirm_periods(db, prescription_id, *, actor, registry):
+    """Confirm the dosing periods of one prescription as checked by a pharmacist."""
+    with transaction(db):
+        return confirm_periods_tx(db, prescription_id, actor=actor, registry=registry)

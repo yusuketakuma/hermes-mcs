@@ -1,7 +1,7 @@
 "use strict";
 // Pharmacy module screens: prescription history in the patient register and on the visit sheet.
 // Uses the core's el, api, hcPost and hc from homecare.js; routes live under api/hc/pharmacy/.
-const RX_LINE = [["drug_name", "薬剤名（必須）"], ["dose", "用量"], ["usage", "用法"], ["days", "日数", "number"], ["started_on", "配薬開始", "date"], ["ended_on", "配薬終了", "date"]];
+const RX_LINE = [["drug_name", "薬剤名（必須）"], ["dose", "用量"], ["usage", "用法"], ["days", "日数", "number"], ["started_on", "服用開始日", "date"], ["ended_on", "服用終了日", "date"]];
 const RX_LINE_KINDS = {regular: "毎日使う薬", prn: "頓用", topical: "外用", injection: "注射", other: "その他"};
 const RX_TIMINGS = {morning: "朝", noon: "昼", evening: "夕", bedtime: "眠前", waking: "起床時"};
 function rxStructuredRow(line, row) {
@@ -57,6 +57,16 @@ async function rxReadUsage(row) {
   const note = row.querySelector(".rx-unread");
   if (note) note.textContent = read.unread.length ? `読めなかった部分: ${read.unread.join("、")}` : "";
 }
+async function rxFillPeriodEnd(row) {
+  // The server counts start + days - 1; the screen only shows what came back as the row's initial value.
+  const started = row.querySelector('[name="started_on"]')?.value || "", days = row.querySelector('[name="days"]')?.value || "";
+  const end = row.querySelector('[name="ended_on"]');
+  if (!end || end.value || !started || !days) return;
+  const kind = row.querySelector('[name="line_kind"]')?.value || "";
+  if (["prn", "topical", "injection"].includes(kind)) return;  // lines outside the counting stay empty
+  const data = await api("hc/pharmacy/period-end", {started_on: started, days}).catch(() => null);
+  if (data?.ended_on && row.isConnected && !end.value) end.value = data.ended_on;
+}
 function rxLineRow(line = {}) {
   const row = el("div", null, "rx-line"), inputs = el("div", null, "hc-inline"), picked = el("p", null, "hc-note"), choices = el("div", null, "rx-choices");
   for (const [key, label, type] of RX_LINE) {
@@ -94,6 +104,10 @@ function rxLineRow(line = {}) {
   };
   const usageInput = inputs.querySelector('[name="usage"]');
   if (usageInput) usageInput.addEventListener("blur", () => rxReadUsage(row));
+  for (const name of ["started_on", "days"]) {
+    const input = inputs.querySelector(`[name="${name}"]`);
+    if (input) input.addEventListener("input", () => rxFillPeriodEnd(row));
+  }
   const unread = el("p", null, "hc-note rx-unread");
   row.append(unread);
   rxStructuredRow(line, row);
@@ -147,7 +161,36 @@ function rxForm(patientId, record, onSaved) {
   for (const line of record?.lines || [{}]) lines.append(rxLineRow(line));
   const more = el("button", "薬剤を追加", "text-button"); more.type = "button"; more.onclick = () => lines.append(rxLineRow());
   const save = el("button", record ? "保存" : "登録", "button button-primary");
-  form.append(el("h4", "薬剤"), lines, more, save, message);
+  // One dosing start date for the sheet, copied into empty line rows; each line can differ afterwards.
+  const masterWrap = el("div", null, "hc-field"), master = el("input");
+  master.type = "date"; master.setAttribute("aria-label", "服用開始日（まとめて）");
+  masterWrap.append(el("span", "服用開始日（入れると空の行すべてに入り、行ごとに変えられます）", "hc-quiet"), master);
+  master.addEventListener("input", () => {
+    for (const row of lines.querySelectorAll(".rx-line")) {
+      const input = row.querySelector('[name="started_on"]');
+      if (input && !input.value) { input.value = master.value; rxFillPeriodEnd(row); }
+    }
+  });
+  form.append(el("h4", "薬剤"), masterWrap, lines, more, save, message);
+  // The pharmacist confirms the dosing periods; editing dates or days afterwards drops the confirmation.
+  if (record) {
+    const state = el("div", null, "hc-inline");
+    const label = el("span", record.period_confirmed_at ? "服用期間は確定済みです" : "服用期間は確定待ちです",
+                     record.period_confirmed_at ? "hc-quiet" : "hc-caution");
+    state.append(label);
+    if (!record.period_confirmed_at && !record.voided_at) {
+      const go = el("button", "服用期間を確定する（薬剤師）", "text-button"); go.type = "button";
+      go.onclick = async () => {
+        go.disabled = true;
+        try {
+          await hcPost("pharmacy/prescription.confirm-periods", {id: record.prescription_id});
+          await onSaved(record);
+        } catch (error) { fail(error); go.disabled = false; }
+      };
+      state.append(go);
+    }
+    form.append(state);
+  }
   let current = record;
   form.onsubmit = async event => {
     event.preventDefault(); save.disabled = true; message.textContent = "";
@@ -174,8 +217,8 @@ function rxForm(patientId, record, onSaved) {
   return form;
 }
 function rxTable(lines) {
-  // One 配薬期間 column holds both dates, so the headings match the cells.
-  const labels = [...RX_LINE.slice(0, 4).map(([, label]) => label.replace("（必須）", "")), "配薬期間", "区分"];
+  // One 服用期間 column holds both dates, so the headings match the cells.
+  const labels = [...RX_LINE.slice(0, 4).map(([, label]) => label.replace("（必須）", "")), "服用期間", "区分"];
   const {table, body} = rowTable(labels);
   for (const line of lines) {
     const row = el("tr");

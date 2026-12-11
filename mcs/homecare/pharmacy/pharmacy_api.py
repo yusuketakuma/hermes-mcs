@@ -7,7 +7,22 @@ import pharmacy_sources as sources
 import pharmacy_usage as usage_rules
 
 
+def _maybe_int(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def read(db, route, params):
+    if route == "period-end":
+        # The one calculation: start + days - 1. The screen shows it as the initial value; only people save dates.
+        return {"ended_on": prescriptions.period_end(params.get("started_on") or None, _maybe_int(params.get("days")))}
+    if route == "missing-starts":
+        rows = db.execute("SELECT DISTINCT p.patient_id, p.prescription_id, p.issued_on FROM pharmacy_prescriptions p "
+                          "JOIN pharmacy_prescription_lines l ON l.prescription_id=p.prescription_id "
+                          "WHERE l.started_on IS NULL AND p.voided_at IS NULL ORDER BY p.issued_on DESC LIMIT 200")
+        return {"items": [dict(row) for row in rows]}
     if route == "usage-review":
         # Lines without a kind, read by the rules for a person to check; nothing is saved here.
         rows = []
@@ -33,7 +48,7 @@ def read(db, route, params):
     raise ValueError("bad_request")
 
 
-def write(db, op, body, *, actor):
+def write(db, op, body, *, actor, registry=None):
     if op == "prescription.create":
         return {"record": prescriptions.create(db, body.get("values"), actor=actor)}
     if op == "prescription.update":
@@ -44,6 +59,8 @@ def write(db, op, body, *, actor):
         return {"record": prescriptions.void(db, _id(body.get("id")), body.get("kind"), body.get("note", ""),
                                              superseded_by=None if target in (None, "") else _id(target),
                                              expected_version=body.get("expected_version"), actor=actor)}
+    if op == "prescription.confirm-periods":
+        return {"record": prescriptions.confirm_periods(db, _id(body.get("id")), actor=actor, registry=registry)}
     if op == "source.merge":
         return {"record": sources.merge(db, _id(body.get("from")), _id(body.get("into")), body.get("note", ""),
                                         expected_version=body.get("expected_version"), actor=actor)}
