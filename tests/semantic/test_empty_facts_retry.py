@@ -4,9 +4,10 @@ retry deferral before accepting the empty set as final (#895)."""
 import json
 import time
 
+import semantic_drain
 import semantic_fact_stages as stages
 from semantic_policy import KIND_FACTS
-from semantic_testkit import facts_llm, _ledger, _cfg, _patient, _message  # noqa: F401  (path bootstrap)
+from semantic_testkit import facts_llm, _ledger, _cfg, _patient, _message, _FakeJev  # noqa: F401  (path bootstrap)
 
 LONG_BODY = "本日の訪問で入浴を実施しました。途中で気分不良の訴えがあり中断し、バイタル測定を行いました。血圧は135/82、脈拍78でした。"
 
@@ -97,3 +98,44 @@ def test_short_input_empty_is_final_immediately(tmp_path):
     early, facts = _stage(db, member, counting_llm)
     assert early is None and facts == []
     assert len(calls) == 1
+
+
+def _seed_thread(db, count=6):
+    """One semantic job whose thread has ``count`` substantive full-body targets."""
+    p = _patient(db)
+    root = _message(1, body=LONG_BODY + "（合成対象1）")
+    root.replies = [_message(mid, parent=1, body=LONG_BODY + f"（合成対象{mid}）")
+                    for mid in range(2, count + 1)]
+    p.messages = [root]
+    db.save_patient(p, notify={"source": "unread"}, semantic=True)
+    row = db.db.execute(
+        "SELECT job_id, payload FROM fetch_jobs WHERE kind='semantic'").fetchone()
+    assert set(json.loads(row["payload"])["targets"]) == set(range(1, count + 1))
+    return row["job_id"]
+
+
+def test_first_empty_fact_holds_each_target_without_spending_a_job_attempt(tmp_path):
+    """A first empty extraction is a target-local pending state: every other
+    target of the same thread still gets its one extraction, and the job row
+    does not walk toward the six-attempt failure ceiling while the stored
+    per-target empty row controls the single retry."""
+    db = _ledger(tmp_path)
+    job_id = _seed_thread(db)
+    calls = []
+
+    def empty_llm(prompt):
+        calls.append(prompt)
+        return json.dumps({"facts": [], "category_presence": {}}, ensure_ascii=False)
+
+    out = semantic_drain.run_due(db, _cfg("shadow"), {"errors": []}, time.monotonic() + 300,
+                                 jev_client=_FakeJev(), llm_fn=empty_llm, max_jobs=1)
+    row = db.db.execute(
+        "SELECT state, attempts, reason_code FROM fetch_jobs WHERE job_id=?", (job_id,)).fetchone()
+    facts = db.db.execute(
+        "SELECT COUNT(DISTINCT message_id) FROM artifacts WHERE kind=?", (KIND_FACTS,)).fetchone()[0]
+    assert out["deferred"] == 1
+    assert out["defer_reasons"].get("fact_empty_retry_pending") == 1
+    assert row["state"] == "pending" and row["attempts"] == 0
+    assert row["reason_code"] is None
+    assert facts == 6
+    assert len(calls) == 6
