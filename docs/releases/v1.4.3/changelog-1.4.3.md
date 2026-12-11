@@ -36,9 +36,6 @@
 - **端末のFileVaultと電源設定を診断で要確認にする**
   mcs setup checkとmcs doctorが、macOSのFileVault状態とpmset -gのスリープ防止・停電後自動再起動を読み取り、オフまたは不明なら注意として表示します。FileVaultと自動ログインが両立しないことも案内します。
 
-- **doctor の点検に端末の BCP 設定（FileVault・自動起動・スリープ）を足す（#814）**
-  mcs_setup.py check（doctor）が macOS の FileVault・停電後の自動起動・スリープを読取りだけで点検し、オフ・不明は要確認として案内するようになりました。設定は変わりません。Linux では対象外と表示します。
-
 - **復旧ツールの「適用済み」へ翌朝の事後検証を足す（#844 項目21）**
   独立の復旧ツールが適用済みを記録した更新は、日次の保守の次回実行で更新と同じ事後検証を1回だけ受けるようになりました。検証に失敗すると health の理由 recovery_postcheck_failed として警報に出ます。
 
@@ -161,8 +158,6 @@
 
 - 既定の fact_source=legacy では追加操作は不要です。意味解析の候補指紋が変わります。承認済み（fact_source=canonical）の環境では、承認を更新するまで意味解析が止まります。shadow では保存済みの結果と品質確認の合格記録が現行として再利用されなくなります。
 
-- gateway の再起動で反映されます。追加の操作は不要です。
-
 - fact_source=legacyでは追加の操作は不要です。fact_source=shadowまたはcanonicalの環境では候補指紋が変わります。canonicalでは承認を更新するまで意味解析が止まります。shadowでは保存済みの結果と品質確認の合格記録が現行として再利用されないため、新しい候補で再確認してください。lane2のログでは extraction_share、extraction_floor、semantic_extraction_floor を確認できます。
 
 - 追加操作は不要です。通知の設定や保存形式の移行もありません。flush結果には、まとめ配信の走査に要したページ数を示す batch_scan_pages が含まれることがあります。
@@ -170,6 +165,8 @@
 - 追加操作は不要です。ジャーナル追記ごとの同期が強化され、1回の追記が数ミリ秒長くなります。更新前バックアップが大きくなると健康観測に警告（preupdate_backups_large）が出ます。adapters/ の変更は gateway と LINE WORKS アダプターの再起動で反映されます。
 
 - 追加操作は不要です。受付は既存どおり計画の確認と人の承認が必要です。
+
+- gateway の再起動で反映されます。追加の操作は不要です。
 
 - 追加操作は不要です。意味解析の候補指紋が変わります。fact_source=canonical（承認済み）の環境では承認を更新するまで意味解析が止まります。fact_source=shadow では保存済みの結果と品質確認の合格記録が現行として再利用されなくなります。
 
@@ -344,12 +341,6 @@
 - 失敗回数 attempts と backoff は従来どおりです。同じ固定理由コードが連続した回数だけを別に数え、5回目で保留します。理由が変われば連続回数は1に戻ります。
 - RETRY_GENERATION は据え置きです。コードやモデルの更新で再開できる既存の仕組みは変わりません。
 - 根拠: mcs/patients/patient_context_refresh_work.py、mcs/patients/patient_context_refresh_save.py、mcs/patients/patient_context_refresh_readiness.py
-
-#### doctor の点検に端末の BCP 設定（FileVault・自動起動・スリープ）を足す（#814）
-
-- 読取りは /usr/bin/fdesetup status と /usr/bin/pmset -g を shell なし・短い timeout で行い、読めない・timeout は不明＝要確認として扱います。
-- FileVault と自動ログインが両立しない旨を案内に含めています。
-- 根拠: mcs/ops/setup/setup_check_warnings.py
 
 #### lane2の抽出がsemanticに埋もれる停滞を修正
 

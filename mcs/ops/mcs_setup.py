@@ -603,8 +603,7 @@ def cmd_check(args) -> int:
     errors = e0 + e1 + e2 + e3 + _root_permission_errors()
     warnings = (w0 + w1 + w2 + w3 + setup_check_warnings._queue_warnings(cfg, home=HOME)
                 + setup_check_warnings._journal_warnings(home=HOME)
-                + setup_check_warnings._slack_channel_warnings(cfg, home=HOME)
-                + setup_check_warnings.bcp_warnings())
+                + setup_check_warnings._slack_channel_warnings(cfg, home=HOME))
     progress_warning = setup_check_warnings._install_progress_warning(home=HOME)
     if progress_warning is not None:
         warnings.append(progress_warning)

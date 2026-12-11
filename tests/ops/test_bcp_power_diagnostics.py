@@ -5,7 +5,8 @@ import environment_diagnostics
 
 
 def _runner(vault, power, calls):
-    def run(argv, **_kwargs):
+    def run(argv, **kwargs):
+        assert isinstance(kwargs.get("timeout"), (int, float)) and kwargs["timeout"] <= 15
         calls.append(argv)
         if argv == ["/usr/bin/fdesetup", "status"]:
             return SimpleNamespace(returncode=0, stdout=vault, stderr="")
