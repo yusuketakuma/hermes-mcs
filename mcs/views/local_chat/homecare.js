@@ -1020,6 +1020,50 @@ function visitItem(visit, big = false) {
   if (visit.note) item.append(el("p", visit.note, "hc-note"));
   return item;
 }
+
+// 変更の履歴 (#696): 読むだけで台帳には何も書かない。束で動いた予定には束の種類を添える。
+function historyLines(items) {
+  return items.map(item => {
+    const head = el("div", null, "hc-inline");
+    const when = item.at ? new Date(item.at * 1000).toLocaleString("ja-JP", {month: "numeric", day: "numeric", hour: "numeric", minute: "numeric"}) : "";
+    head.append(el("span", `${when} ${item.kind_label} — ${item.actor}`));
+    const box = el("div");
+    box.append(head);
+    const details = item.fields.map(field => {
+      if (field.changed) return el("p", `${field.field}が変わりました`, "hc-quiet");
+      return el("p", `${field.field}: ${field.before ?? "（なし）"} → ${field.after ?? "（なし）"}`, "hc-quiet");
+    });
+    for (const line of details) box.append(line);
+    for (const batch of item.batches || []) {
+      const link = el("button", `${batch.kind_label}のまとめての操作を見る`, "text-button"); link.type = "button";
+      link.onclick = async () => {
+        try {
+          const data = await api("hc/history/batch", {id: batch.batch_id});
+          alert(`${batch.kind_label}: 訪問${data.visits.length}件のまとめての操作です`);
+        } catch (error) { fail(error); }
+      };
+      box.append(link);
+    }
+    return box;
+  });
+}
+
+function historyCard(patientId, current) {
+  const box = el("div");
+  const more = el("button", "変更の履歴を読む", "text-button"); more.type = "button";
+  more.onclick = async () => {
+    more.disabled = true;
+    try {
+      const data = await api("hc/history/patient", {patient: patientId});
+      if (!current()) return;
+      const lines = historyLines(data.items);
+      more.replaceWith(...(lines.length ? lines : [el("p", "変更の履歴はまだありません。", "hc-quiet")]));
+    } catch (error) { fail(error); more.disabled = false; }
+  };
+  box.append(el("h4", "予定の変更の履歴"), more);
+  return card("変更の履歴", [box]);
+}
+
 function sheetView(data, current) {
   const patient = data.patient, grid = el("div", null, "cards hc-sheet");
   if (patient.caution_note) grid.append(card("注意事項", [el("p", patient.caution_note, "hc-caution")], {wide: true, tone: "warn"}));
@@ -1042,6 +1086,7 @@ function sheetView(data, current) {
   grid.append(card("訪問", visits));
   grid.append(card("ケアチーム", [data.team.length ? kv(data.team.map(member => [roleLabel(member.role), member.staff_name])) : el("p", "担当者はまだ登録されていません。", "hc-quiet")]));
   grid.append(filesCard(data.patient.patient_id, data.files, current));
+  grid.append(historyCard(data.patient.patient_id, current));
   for (const [name, part] of Object.entries(data.modules)) if (hc.modules[name]?.sheet) grid.append(hc.modules[name].sheet(part));
   grid.append(mcsCard(data.mcs, current));
   return grid;

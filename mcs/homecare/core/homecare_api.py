@@ -24,6 +24,7 @@ import homecare_conditions
 import homecare_notices
 import homecare_files
 import homecare_settings
+import homecare_history
 import homecare_visits as visits
 from homecare_records import record_id as _id
 from homecare_store import read_snapshot
@@ -68,6 +69,14 @@ def read(db, route, params, *, registry, mcs_patients, identity_candidates=_empt
 def _read(db, route, params, *, registry, mcs_patients, identity_candidates, followup_items):
     if route == "settings":
         return homecare_settings.read(db, registry, module=params.get("module") or None)
+    if route == "history/visit":
+        return homecare_history.of_visit(db, _id(params.get("id")), offset=int(params.get("offset") or 0))
+    if route == "history/patient":
+        return homecare_history.of_patient(db, _id(params.get("patient")), offset=int(params.get("offset") or 0))
+    if route == "history/day":
+        return homecare_history.of_day(db, params.get("date") or "", offset=int(params.get("offset") or 0))
+    if route == "history/batch":
+        return homecare_history.of_batch(db, _id(params.get("id")))
     module, _, sub_route = route.partition("/")
     if sub_route:
         return registry.module(module).api.read(db, sub_route, params)
