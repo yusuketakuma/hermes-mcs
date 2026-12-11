@@ -2145,6 +2145,91 @@ function workItemLine(item, state, onclick) {
   return line;
 }
 
+
+// Ledger notices (#626): computed rows of the home-care ledger, acknowledged with an end date or a reason.
+function renderNoticeRows(card, data, showAcked) {
+  const rows = showAcked ? (data.acked_items || []) : data.items;
+  const wrap = el("div", null, "hc-notice-list");
+  for (const row of rows) {
+    const line = el("div", null, "work-item-line");
+    const head = el("button", null, "text-button work-item-head");
+    head.type = "button";
+    head.append(el("span", row.priority === "high" ? "要対応" : "要確認", "chip"), " ",
+      el("strong", row.patient || `患者${row.patient_id}`));
+    head.onclick = () => showHcPatient(row.patient_id);
+    line.append(head,
+      el("p", `${row.label}: ${row.detail}`, "hc-quiet"),
+      row.due ? el("p", `予定日: ${row.due}`, "hc-quiet") : "");
+    if (showAcked) {
+      const ack = row.ack || {};
+      line.append(el("p", `確認: ${ack.note || "期限つき"}${ack.until ? `（${ack.until}まで）` : ""}`, "hc-quiet"));
+      const undo = el("button", "確認を取り消す", "button");
+      undo.type = "button";
+      undo.onclick = async () => {
+        undo.disabled = true;
+        const result = await hcPost("notice.unack", {id: ack.ack_id});
+        if (result.ok) loadNotices(card); else {undo.disabled = false; line.append(el("p", result.unknown || "取り消せませんでした。", "hc-quiet state-note"));}
+      };
+      line.append(undo);
+    } else {
+      const ackButton = el("button", "確認した", "button");
+      ackButton.type = "button";
+      ackButton.onclick = async () => {
+        const until = prompt("いつまで隠しますか（例: 2026-12-31）。理由だけでも構いません。", "");
+        if (until === null) return;
+        const note = until && !/^\d{4}-\d{2}-\d{2}$/.test(until.trim()) ? until.trim() : prompt("理由（任意）", "") || "";
+        const date = /^\d{4}-\d{2}-\d{2}$/.test(until.trim()) ? until.trim() : "";
+        ackButton.disabled = true;
+        const result = await hcPost("notice.ack", {values: {notice_id: row.notice_id, until: date, note: typeof note === "string" ? note : ""}});
+        if (result.ok) loadNotices(card); else {ackButton.disabled = false; line.append(el("p", result.unknown || "記録できませんでした。", "hc-quiet state-note"));}
+      };
+      line.append(ackButton);
+    }
+    wrap.append(line);
+  }
+  return wrap;
+}
+
+function loadNotices(card) {
+  api("hc/notices", {acked: "1"}).then(data => {
+    card.replaceChildren();
+    const total = data.counts.high + data.counts.normal;
+    if (!total && !data.counts.acked) {card.hidden = true; return;}
+    card.hidden = false;
+    card.append(el("h3", `台帳のお知らせ ${total}件`));
+    if (!total) card.append(el("p", "いま出ているお知らせはありません。", "hc-quiet"));
+    else card.append(renderNoticeRows(card, data, false));
+    if (data.counts.acked) {
+      const toggle = el("button", null, "text-button hc-quiet");
+      toggle.type = "button";
+      let open = false;
+      const render = () => {
+        toggle.textContent = open ? "確認済みのお知らせを閉じる" : `確認済みのお知らせ ${data.counts.acked}件`;
+        for (const node of card.querySelectorAll(".hc-acked-notices")) node.remove();
+        if (open) {
+          const box = el("div", null, "hc-acked-notices");
+          box.append(renderNoticeRows(card, data, true));
+          card.append(box);
+        }
+      };
+      toggle.onclick = render;
+      render();
+      card.append(toggle);
+    }
+  }).catch(() => {
+    card.hidden = false;
+    card.replaceChildren(el("h3", "台帳のお知らせ"),
+      el("p", "お知らせを読み込めませんでした。通信か台帳を確認してください。", "hc-quiet state-note"));
+  });
+}
+
+function noticesCard() {
+  const card = el("article", null, "card hc-notices");
+  card.hidden = true;
+  loadNotices(card);
+  return card;
+}
+
 async function showToday() {
   shell.heading("今日の対応");
   const host = el("div", null, "hc-page");
@@ -2194,6 +2279,7 @@ async function showToday() {
       if (latest) carryover.textContent = `前日からの残り ${(latest.unconfirmed || []).length}件`;
     }).catch(() => {});
   }
+  if (hc.enabled) host.append(noticesCard());
   const list = el("div", null, "hc-card-list");
   host.append(list);
   let marksFailed = false;  // said once per screen, however many pages are loaded

@@ -21,6 +21,7 @@ import homecare_mcs_context
 import homecare_identities
 import homecare_keypersons
 import homecare_conditions
+import homecare_notices
 import homecare_visits as visits
 from homecare_records import record_id as _id
 from homecare_store import read_snapshot
@@ -148,6 +149,9 @@ def _read(db, route, params, *, registry, mcs_patients, identity_candidates, fol
     if route == "followup-marks":
         raw = params.get("items", "")
         return {"items": homecare_followups.marks(db, raw.split(",") if raw else [], known_items=followup_items)}
+    if route == "notices":
+        today = visits.site_today()
+        return homecare_notices.listing(db, registry, today, include_acked=params.get("acked") == "1")
     if route == "patients":
         linked, upcoming = links.current(db), visits.next_planned(db, visits.site_today())
         rows = records.patient_list(db, query=params.get("q", ""))
@@ -349,6 +353,12 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
     if op == "visit_memo.add":
         import homecare_memos
         return {"record": homecare_memos.add(db, _id(body.get("visit")), body.get("body") or "", actor=actor)}
+    if op == "notice.ack":
+        body["values"] = {**(body.get("values") or {}), "_registry": registry,
+                          "today": body.get("today") or visits.site_today()}
+        return {"record": homecare_notices.ack(db, body["values"], actor=actor)}
+    if op == "notice.unack":
+        return {"record": homecare_notices.unack(db, _id(body.get("id")), actor=actor)}
     if op == "visit.create":
         created = visits.create(db, registry, body.get("values"), actor=actor)
         return {"record": created, "warnings": _event_warnings(db, registry, created)}
