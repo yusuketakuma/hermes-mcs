@@ -488,7 +488,7 @@ function identityManager(person, refresh) {
   return wrap;
 }
 function officeTabBar(current) {
-  return tabs([["staff", "職員"], ["closing", "締めの履歴"], ["system", "システムの状態"]], current,
+  return tabs([["staff", "職員"], ["checks", "予定チェック"], ["closing", "締めの履歴"], ["system", "システムの状態"]], current,
     key => setScreen("office", {section: key}));
 }
 
@@ -625,9 +625,56 @@ async function showOfficeSystem() {
     card("運用のお知らせ", notes.length ? notes : [el("p", "運用のお知らせはありません。", "hc-quiet")], {wide: true})));
 }
 
+const CHECK_RULES = {
+  staff_time_overlap: "同じ職員の時間の重なり", patient_same_day: "同じ患者の同じ日の重複",
+  during_absence: "入院・外泊に当たる予定", staff_event_overlap: "不在・ほかの予定との重なり",
+  availability_outside_working_day: "稼働の曜日ではない予定", availability_outside_working_hours: "稼働の時間帯の外の予定",
+  availability_over_daily_target: "1日の目安を超える予定", unassigned: "担当のいない予定",
+  no_visits_in_period: "期間内に予定がない患者", pharmacy_weekly_limit: "週の回数の目安の超過",
+  pharmacy_no_coverage: "保険の別が未登録", pharmacy_spacing_medical_weekly: "訪問の間隔（医療: 週1まで・目安）",
+  pharmacy_spacing_care_six_days: "訪問の間隔（介護: 6日以上・目安）", pharmacy_spacing_six_days: "訪問の間隔（6日以上・目安）",
+  pharmacy_spacing_exception: "訪問の間隔（回数の例外: 週2まで・目安）"
+};
+async function showScheduleChecks() {
+  hcScreen(); closeDetail(); markPatient(null);
+  shell.heading("予定チェック", "期間の予定の重なり・入れ忘れをまとめて確かめる");
+  const data = await api("hc/schedule-checks", {}).catch(() => null);
+  if (!data || !data.check) {hcMain(officePage("checks", el("p", "読み込めませんでした。", "state-note"))); return;}
+  const check = data.check;
+  const lines = [];
+  lines.push(el("p", `${check.start} 〜 ${check.end}（既定は来月）` +
+    (check.undecidable?.no_start_time ? `。時刻の決まっていない予定 ${check.undecidable.no_start_time} 件は重なりを判定できません` : ""), "hc-quiet"));
+  if (!check.findings.length) lines.push(el("p", "該当はありません。", "state-note"));
+  const byRule = {};
+  for (const finding of check.findings) (byRule[finding.rule] = byRule[finding.rule] || []).push(finding);
+  for (const [rule, items] of Object.entries(byRule)) {
+    const rows = [];
+    for (const finding of items) {
+      const row = el("div", null, "hc-line");
+      const detail = finding.detail || {};
+      const text = [detail.date, detail.week, detail.staff_id ? `職員 ${detail.staff_id}` : "", detail.patient_id ? `患者 ${detail.patient_id}` : "",
+        detail.count ? `${detail.count}件（目安 ${detail.limit}）` : "", detail.note || ""].filter(part => part).join("・");
+      row.append(el("span", text || `対象 ${finding.target_key}`),
+        el("span", `（予定 ${finding.visits.filter(id => id).length} 件）`, "hc-quiet"));
+      const dismissButton = el("button", "このままでよい", "reply-link");
+      dismissButton.onclick = async () => {
+        await hcPost("check.dismiss", {rule: finding.rule, target_key: finding.target_key, fingerprint: finding.fingerprint,
+          note: ""}).catch(() => {});
+        showScheduleChecks();
+      };
+      row.append(" ", dismissButton);
+      rows.push(row);
+    }
+    lines.push(card(CHECK_RULES[rule] || rule, rows));
+  }
+  lines.push(el("p", "数の根拠を一次資料で確かめるまで、薬局の規則は目安として出します。所要時間が決まるまでは同じ60分の枠を重なりとみなします。", "hc-quiet"));
+  hcMain(officePage("checks", ...lines));
+}
+
 function showOffice(options = {}) {
   const section = options.section || hc.officeSection || "staff";
   hc.officeSection = section;
+  if (section === "checks") return showScheduleChecks();
   if (section === "closing") return showClosingHistory();
   if (section === "system") return showOfficeSystem();
   return showStaff();
