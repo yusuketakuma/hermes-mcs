@@ -230,7 +230,7 @@
 - URLの検出では角括弧を終端として扱わず、IPv6のホストや配列クエリを含むURLを切りません。
 - Discordカードの表示と操作結果の短文で同じ変換定義を使い、2か所の写しがずれないようにしました。
 - 角括弧をURLの外で使うマスクリンクや装飾の扱いは変えていません。
-- 根拠: adapters/common/text.py、mcs/notify/presentation/discord_escape.py、mcs/notify/presentation/present_discord.py、tests/adapters/common/test_card_buttons_render.py、tests/notify/test_present_transports.py
+- 根拠: adapters/common/text.py、mcs/notify/presentation/present_discord.py、tests/adapters/common/test_card_buttons_render.py、tests/notify/test_present_transports.py
 
 #### 対応待ち受信箱とMCS外対応の記録を追加する
 
@@ -446,7 +446,6 @@
 - 根拠: mcs/notify/notify_morning_brief.py、mcs/notify/notify_digest.py、mcs/notify/notify_periodic_summary.py、mcs/core/summary_schedule.py、mcs/ingest/run_check.py、mcs/ops/settings_cli.py、mcs/ops/setup/setup_wizard.py、mcs/ops/mcs_setup.py、docs/guides/SETTINGS.md、docs/guides/USER_GUIDE.md
 
 </details>
-
 ## [1.4.2] — 2026-12-10
 
 **患者コンテキストの停滞を解消し、ローカル確認と通知・定期処理の安定性を強化**
