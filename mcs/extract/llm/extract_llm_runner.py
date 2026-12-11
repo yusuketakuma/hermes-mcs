@@ -641,6 +641,7 @@ class _ExtractPass:
         # thread after this future resolves (thread-local per worker)
         _CALL_NOTES.transport = r["_transport"] = None
         _CALL_NOTES.transport_at = r["_transport_at"] = None
+        _CALL_NOTES.congested = r["_congested"] = None
         _CALL_NOTES.defer_reason = r["_defer_reason"] = None
         _CALL_NOTES.fallback_code = r["_fallback_code"] = None
         _CALL_NOTES.local_reason = r["_local_reason"] = None
@@ -657,6 +658,7 @@ class _ExtractPass:
                 r["_quality_hold"] = True
             r["_transport"] = getattr(_CALL_NOTES, "transport", None)
             r["_transport_at"] = getattr(_CALL_NOTES, "transport_at", None)
+            r["_congested"] = getattr(_CALL_NOTES, "congested", None)
             r["_defer_reason"] = getattr(_CALL_NOTES, "defer_reason", None)
             r["_fallback_code"] = getattr(_CALL_NOTES, "fallback_code", None)
             r["_local_reason"] = getattr(_CALL_NOTES, "local_reason", None)
@@ -1227,8 +1229,12 @@ class _ExtractPass:
                     if held and not _current(self.ledger, r["message_id"],
                                              r["content_hash"]):
                         # _fail carries auto_retry so a revived refail
-                        # keeps the REVIVE_PER_INPUT cap
-                        _fail(self.ledger, r, r["attempts"], lease=lease)
+                        # keeps the REVIVE_PER_INPUT cap. A timeout with
+                        # /slots-observed contention retries free of the
+                        # ceiling, bounded by its own per-body cap inside _fail.
+                        _fail(self.ledger, r, r["attempts"], lease=lease,
+                              congestion_exempt=bool(r.get("_congested"))
+                              and transport == "transport")
                 return
             # a usable result whose last call (an optional repair) failed
             # still saw an outage; no call note at all means an answer

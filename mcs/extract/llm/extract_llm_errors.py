@@ -103,7 +103,15 @@ def _failure_observation(value):
     return out or None
 
 
-def _fail_tx(ledger, r, attempts: int, auto_retry: int = 0, *, scoped_cleanup=False, result_witness=None):
+# A congestion-observed timeout retries soon and free of the attempt
+# ceiling only this many times per body; beyond it the failure is charged
+# like any other so a permanently slow server cannot retry forever.
+CONGESTION_EXEMPT_CAP = 5
+CONGESTION_RETRY_S = 300
+
+
+def _fail_tx(ledger, r, attempts: int, auto_retry: int = 0, *, scoped_cleanup=False, result_witness=None,
+             congestion_exempt: bool = False, congestion_count: int = 0):
     """In-transaction error artifact insert — caller holds `with
     ledger.db` AND has already cleared prior error rows in the same tx.
     extract_version is stamped so a prior schema version's permanent
@@ -114,6 +122,17 @@ def _fail_tx(ledger, r, attempts: int, auto_retry: int = 0, *, scoped_cleanup=Fa
             "extract_version": EXTRACT_VERSION,
             "attempts": attempts + 1,
             "next_try": time.time() + min(3600, 300 * (attempts + 1))}
+    if congestion_exempt:
+        # observed contention caused this timeout: the ceiling never moves,
+        # the exemption count does, and the row returns soon instead of
+        # walking the escalation back into the same congested hour
+        meta["attempts"] = attempts
+        meta["next_try"] = time.time() + CONGESTION_RETRY_S
+    if congestion_count:
+        # the spent cap rides on charged rows too: past the cap every
+        # congested failure charges like any other instead of restarting
+        # a fresh free series after each charge
+        meta["congestion_exemptions"] = congestion_count
     if any(key not in r.keys() for key in ("parent_id", "posted_at", "posted_at_ts")):
         source = ledger.db.execute("SELECT * FROM messages WHERE message_id=? AND content_hash=?",
                                    (r["message_id"], r["content_hash"])).fetchone()
@@ -147,7 +166,7 @@ def _fail_tx(ledger, r, attempts: int, auto_retry: int = 0, *, scoped_cleanup=Fa
     _verify_atomic_witness(ledger.db, r, [witness])
     if result_witness is not None:
         result_witness.append(witness)
-    if attempts + 1 >= 5:
+    if meta["attempts"] >= 5:
         prior = _prior_extract(ledger.db, r)
         if prior and (loads_dict(prior["meta"]).get("extract_version") != EXTRACT_VERSION
                       or not inference.is_current(loads_dict(prior["meta"]), target=_INFERENCE_VERSION)):
@@ -234,7 +253,24 @@ def revive_failed(ledger, now: float | None = None) -> dict:
     return out
 
 
-def _fail(ledger, r, attempts: int, *, lease=None):
+def _error_congestion_exemptions(ledger, mid: int, content_hash) -> int:
+    """Highest congestion-exemption count on the message's CURRENT-version
+    error rows for THIS body — the per-input cap of free congestion retries,
+    mirroring _error_attempts."""
+    safe = json_or_null("a.meta")
+    return ledger.db.execute(
+        f"SELECT COALESCE(MAX(CASE WHEN json_type({safe},'$.congestion_exemptions')='integer' "
+        f"THEN json_extract({safe},'$.congestion_exemptions') ELSE 0 END),0) "
+        "FROM artifacts a JOIN messages m ON m.message_id=a.message_id "
+        "WHERE a.kind=? AND a.message_id=? "
+        + current_extract_pred("a", "m", content=False, error_check=False, inference_target=_INFERENCE_VERSION)
+        + f" AND json_extract({safe},'$.error')=1 "
+        f"AND COALESCE(json_extract({safe},'$.extract_version'),0)=? "
+        f"AND json_extract({safe},'$.hash')=?",
+        (KIND, mid, EXTRACT_VERSION, content_hash)).fetchone()[0] or 0
+
+
+def _fail(ledger, r, attempts: int, *, lease=None, congestion_exempt: bool = False):
     """Record an error artifact with retry metadata — a transient failure
     must retry later, a permanent one must stop (Oracle B21). Prior
     error rows are folded in, not stacked."""
@@ -256,12 +292,22 @@ def _fail(ledger, r, attempts: int, *, lease=None):
         prev = _error_attempts(ledger, r["message_id"], r["content_hash"])
         revived = _error_auto_retry(ledger, r["message_id"],
                                     r["content_hash"])
+        # the exemption cap is decided here, not by the caller: once the
+        # body's free congestion retries are spent the failure charges the
+        # ceiling like any other, so a permanently slow server walks the
+        # row to the same permanent stop as before
+        # the spent count is read for every failure, congested or not: a
+        # quiet failure in the middle must not restart the free series
+        exempted = _error_congestion_exemptions(ledger, r["message_id"], r["content_hash"])
+        exempt_now = congestion_exempt and exempted < CONGESTION_EXEMPT_CAP
         _clear_error_tx(ledger, r["message_id"], r["project_id"])
         if not _source_writable(ledger.db, r):
             raise RuntimeError("extract_source_changed_during_write")
         witness = []
         held = _fail_tx(ledger, r, max(attempts, prev), revived, scoped_cleanup=lease is not None,
-                        result_witness=witness)
+                        result_witness=witness,
+                        congestion_exempt=bool(exempt_now),
+                        congestion_count=(exempted + 1) if exempt_now else exempted)
         if held and lease is not None:
             _delete_checkpoint_keys_tx(ledger.db, r, r.get("_context"), identities.keys())
         if not witness:
