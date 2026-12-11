@@ -1,0 +1,98 @@
+"""期間の予定チェック: 重なり・不在・稼働外・担当なし・予定なしの規則、「このままでよい」の指紋 — 完全合成。"""
+import datetime
+
+import pytest
+
+import homecare_catalog
+import homecare_checks
+import homecare_records
+import homecare_store
+import homecare_visits
+import homecare_series
+
+REGISTRY = homecare_catalog.registry(["pharmacy"])
+
+
+@pytest.fixture
+def db(tmp_path):
+    conn = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
+    yield conn
+    conn.close()
+
+
+@pytest.fixture
+def world(db):
+    actor = homecare_records.create(db, "staff", {"name": "合成 職員", "qualifications": ["pharmacy.pharmacist"]},
+                                    actor=None, registry=REGISTRY)["staff_id"]
+    pid = homecare_records.create(db, "patient", {"name": "合成 患者", "phone": "0"}, actor=actor, registry=REGISTRY)["patient_id"]
+    return actor, pid
+
+
+def _visit(db, actor, pid, day, time_, staff=None):
+    return homecare_visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor if staff is None else staff,
+                                                 "kind": "pharmacy.home_visit", "visit_date": day, "start_time": time_,
+                                                 "status": "planned"}, actor=actor)
+
+
+def _period(day):
+    return day, (datetime.date.fromisoformat(day) + datetime.timedelta(days=30)).isoformat()
+
+
+def test_overlap_and_same_day_and_unassigned(db, world):
+    actor, pid = world
+    day = (datetime.date.today() + datetime.timedelta(days=3)).isoformat()
+    _visit(db, actor, pid, day, "10:00")
+    _visit(db, actor, pid, day, "10:30")  # 同じ職員の60分以内 + 同じ患者の同じ日の同じ種類
+    homecare_visits.create(db, REGISTRY, {"patient_id": pid, "kind": "pharmacy.home_visit",
+                                          "visit_date": (datetime.date.fromisoformat(day) + datetime.timedelta(days=1)).isoformat(),
+                                          "start_time": "10:00", "status": "planned"}, actor=actor)
+    start, end = _period(datetime.date.today().isoformat())
+    result = homecare_checks.run(db, REGISTRY, start, end)
+    rules = {finding["rule"] for finding in result["findings"]}
+    assert "staff_time_overlap" in rules
+    assert "patient_same_day" in rules
+    assert "unassigned" in rules
+    assert result["undecidable"]["no_start_time"] == 0
+
+
+def test_undecidable_counted_separately(db, world):
+    actor, pid = world
+    day = (datetime.date.today() + datetime.timedelta(days=3)).isoformat()
+    homecare_visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                          "visit_date": day, "start_time": None, "status": "planned"}, actor=actor)
+    start, end = _period(datetime.date.today().isoformat())
+    result = homecare_checks.run(db, REGISTRY, start, end)
+    assert result["undecidable"]["no_start_time"] == 1
+    assert not any(f["rule"] == "staff_time_overlap" for f in result["findings"])
+
+
+def test_series_pending_is_not_no_visits(db, world):
+    actor, pid = world
+    # 系列があるがまだ生成していない患者は「期間内に予定がない」に出ない
+    homecare_series.create(db, REGISTRY, {"patient_id": pid, "kind": "pharmacy.home_visit", "staff_id": actor,
+                                          "rule": "weekly", "weekday": 0, "start_date": datetime.date.today().isoformat()},
+                           actor=actor)
+    far = (datetime.date.today() + datetime.timedelta(days=35)).isoformat()
+    end = (datetime.date.fromisoformat(far) + datetime.timedelta(days=30)).isoformat()
+    result = homecare_checks.run(db, REGISTRY, far, end)
+    assert not any(f["rule"] == "no_visits_in_period" and f["detail"]["patient_id"] == pid for f in result["findings"])
+
+
+def test_dismiss_reappears_when_visit_changes(db, world):
+    actor, pid = world
+    day = (datetime.date.today() + datetime.timedelta(days=3)).isoformat()
+    _visit(db, actor, pid, day, "10:00")
+    second = _visit(db, actor, pid, day, "10:15")
+    start, end = _period(datetime.date.today().isoformat())
+    result = homecare_checks.run(db, REGISTRY, start, end)
+    overlap = next(f for f in result["findings"] if f["rule"] == "staff_time_overlap")
+    homecare_checks.dismiss(db, overlap["rule"], overlap["target_key"], overlap["fingerprint"], note="調整済み", actor=actor)
+    again = homecare_checks.run(db, REGISTRY, start, end)
+    assert not any(f["rule"] == "staff_time_overlap" for f in again["findings"])
+    # 対象の予定を変えると指紋が変わり、再び出る
+    homecare_visits.update(db, REGISTRY, second["visit_id"], {"start_time": "10:30"},
+                           expected_version=second["version"], actor=actor)
+    third = homecare_checks.run(db, REGISTRY, start, end)
+    assert any(f["rule"] == "staff_time_overlap" for f in third["findings"])
+    homecare_checks.restore(db, overlap["rule"], overlap["target_key"], actor=actor)
+    assert db.execute("SELECT count(*) AS n FROM schedule_check_dismissals").fetchone()["n"] == 0

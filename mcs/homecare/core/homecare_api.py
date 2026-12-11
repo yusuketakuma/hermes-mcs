@@ -69,6 +69,18 @@ def read(db, route, params, *, registry, mcs_patients, identity_candidates=_empt
 def _read(db, route, params, *, registry, mcs_patients, identity_candidates, followup_items):
     if route == "settings":
         return homecare_settings.read(db, registry, module=params.get("module") or None)
+    if route == "schedule-checks":
+        import datetime
+        import homecare_checks
+        start = params.get("start") or ""
+        end = params.get("end") or ""
+        if len(start) != 10 or len(end) != 10:
+            today = datetime.date.today()
+            first = datetime.date(today.year + (today.month == 12), today.month % 12 + 1, 1)
+            last = first + datetime.timedelta(days=32)
+            last = datetime.date(last.year, last.month, 1) - datetime.timedelta(days=1)
+            start, end = first.isoformat(), last.isoformat()
+        return {"check": homecare_checks.run(db, registry, start, end)}
     if route == "availability":
         import homecare_availability
         return {"items": homecare_availability.all_staff(db)}
@@ -280,6 +292,19 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
     if not isinstance(body, dict):
         raise ValueError("bad_request")
     actor = body.get("actor")
+    if op == "check.dismiss":
+        import homecare_checks
+        from homecare_store import transaction
+        with transaction(db):
+            homecare_checks.dismiss(db, body.get("rule") or "", body.get("target_key") or "",
+                                    body.get("fingerprint") or "", note=body.get("note") or "", actor=actor)
+        return {"done": True}
+    if op == "check.restore":
+        import homecare_checks
+        from homecare_store import transaction
+        with transaction(db):
+            homecare_checks.restore(db, body.get("rule") or "", body.get("target_key") or "", actor=actor)
+        return {"done": True}
     if op == "availability.update":
         import homecare_availability
         from homecare_store import transaction
