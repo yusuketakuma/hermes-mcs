@@ -35,6 +35,13 @@ def read(db, route, params):
                 "kinds": coverages.KINDS, "methods": coverages.METHODS, "care_levels": list(coverages.CARE_LEVELS)}
     if route == "coverage-on":
         return {"coverage": coverages.on_day(db, _id(params.get("patient")), params.get("date"))}
+    if route == "care-plan-document":
+        import pharmacy_plan_document as plan_document
+        patient_id = params.get("patient_id")
+        if not patient_id:
+            raise ValueError("bad_request")
+        return {"document": plan_document.render_html(db, None, int(patient_id),
+                                                      use_draft=params.get("draft") == "1")}
     if route == "care-plans":
         import pharmacy_care_plans as care_plans
         patient_id = params.get("patient_id")
@@ -88,6 +95,10 @@ def read(db, route, params):
 
 
 def write(db, op, body, *, actor, registry=None):
+    if op == "care-plan-document.issue":
+        import pharmacy_plan_document as plan_document
+        return {"document": plan_document.issue(db, registry, _id(body.get("patient")), actor=actor,
+                                                use_draft=bool(body.get("draft")))}
     if op == "care-plan.create":
         import pharmacy_care_plans as care_plans
         with transaction(db):
