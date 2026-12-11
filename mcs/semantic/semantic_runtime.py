@@ -17,6 +17,7 @@ import uuid
 from contextlib import suppress
 
 from mcs_util import loads_dict, payload_hash, valid_hash
+from semantic_jev import UNRECORDED_REGISTRY_VERSION
 # Callers outside this area (semantic_drain, patient context, cloud_policy,
 # cloud_usage_record, semantic) still read the circuit and window checks here.
 from cloud_circuit import (
@@ -174,7 +175,7 @@ def config_generation(cfg: dict) -> str:
 # Proposition registry every stored execution marker was written under before
 # the registry joined the identity. Leaving the key out while the registry is
 # still this one keeps those markers, bookmarks and retry budgets unchanged.
-_MARKED_REGISTRY_VERSION = "2026-09-20"
+_MARKED_REGISTRY_VERSION = UNRECORDED_REGISTRY_VERSION
 
 
 def execution_generation(scfg: dict, *, local_model: str | None = None) -> str:

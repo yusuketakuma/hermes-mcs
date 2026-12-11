@@ -72,6 +72,11 @@ LIVE_LOCK_WAIT_S = 30.0
 JEV_MODELS_URL = "https://api.typesafe.ai/v1/models"
 JEV_ALLOWED_ENDPOINTS = frozenset({JEV_ENDPOINT})
 REGISTRY_VERSION = "2026-09-20"
+# The registry every audit and execution marker was written under before the
+# registry was recorded with them. A record without the key is read as this
+# fixed version, never as whatever REGISTRY_VERSION is current at read time,
+# so a later registry bump stops adopting those records.
+UNRECORDED_REGISTRY_VERSION = "2026-09-20"
 # Why a job ran without Jev. Every stored SKIPPED receipt and its readers use
 # this one set; REVIEW_HELD is the facility review not covering Jev
 # (external_transfer), kept apart from a missing key ("not_configured").

@@ -419,6 +419,22 @@ def test_legacy_generation_under_another_policy_is_not_adopted(world):
     assert summary is not None and summary["artifact_id"] == ids["summary"]
 
 
+def test_unrecorded_registry_legacy_pair_is_adopted_under_the_pre_key_registry(world):
+    db, _, payload, bundle, ids = world
+    copied = _copy_generation(db, bundle, ids, "0" * 64, payload["policy_fingerprint"])
+    summary = gate.current_summary(db.db, 1, 1, bundle, payload["policy_fingerprint"], fact_source="legacy")
+    assert summary is not None and summary["artifact_id"] == copied["summary"]
+
+
+def test_unrecorded_registry_legacy_pair_is_not_adopted_after_a_registry_bump(world, monkeypatch):
+    import semantic_jev
+    db, _, payload, bundle, ids = world
+    copied = _copy_generation(db, bundle, ids, "0" * 64, payload["policy_fingerprint"])
+    monkeypatch.setattr(semantic_jev, "REGISTRY_VERSION", "2099-01-01")
+    summary = gate.current_summary(db.db, 1, 1, bundle, payload["policy_fingerprint"], fact_source="legacy")
+    assert summary is None or summary["artifact_id"] not in (copied["summary"], ids["summary"])
+
+
 def test_legacy_generation_does_not_survive_a_real_source_edit(world):
     db, _, payload, bundle, ids = world
     _copy_generation(db, bundle, ids, "0" * 64, payload["policy_fingerprint"])
