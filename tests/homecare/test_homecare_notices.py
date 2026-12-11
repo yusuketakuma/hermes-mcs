@@ -140,7 +140,7 @@ def test_a_module_rule_appears_without_touching_the_core(db):
 
 def test_counts_are_rule_aggregates_without_patients_and_follow_the_staff_scope(db):
     actor, patient = _setup(db)
-    other = records.create(db, "patient", {"name": "合成 次郎", "phone": "000"}, actor=actor, registry=REGISTRY)["patient_id"]
+    records.create(db, "patient", {"name": "合成 次郎", "phone": "000"}, actor=actor, registry=REGISTRY)["patient_id"]
     out = notices.counts(db, REGISTRY, TODAY)
     assert out == [{"rule": "core.no_next_visit", "label": "次の訪問が決まっていない", "priority": "high", "count": 2}]
     assert all("patient" not in row and "patient_id" not in row for row in out)
