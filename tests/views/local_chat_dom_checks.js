@@ -1207,6 +1207,7 @@ async function checkFacilityRounds() {
   await tick();
   const text = content(box);
   assert.match(text, /現在の入居者 3 件（うち入院・外泊・休止中 1 件）/);
+  assert.match(text, /ユニット・連絡先（3件）/);
   assert.match(text, /今日不在: 合成 花子（1940\/01\/02）（入院中）/);
   assert.match(text, /合成 花子（1942\/03\/04）/);
   assert.match(text, /施設の情報を編集/);

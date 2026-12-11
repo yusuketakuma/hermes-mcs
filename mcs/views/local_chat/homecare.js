@@ -1619,7 +1619,7 @@ function facilityCard(facility, patients) {
   box.append(edit);
   if (!facility.active) return box;
   const composition = el("details", null, "hc-details");
-  composition.append(el("summary", `単位・連絡先（${facility.units.length}件）`), unitList(facility));
+  composition.append(el("summary", `ユニット・連絡先（${facility.units.length}件）`), unitList(facility));
   box.append(composition);
   for (const contact of facility.contacts || []) {
     const item = el("details", null, "facility-contact");
