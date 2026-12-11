@@ -6,7 +6,6 @@
 刷っただけでは渡したことにならないので、渡した事実の記録は #707 が扱う。"""
 import datetime
 import hashlib
-import json
 
 import homecare_settings
 import homecare_store as store
