@@ -583,6 +583,40 @@ def test_cloud_quality_failure_survives_cloud_mode_off(runtime, cloud, mode):
     assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG) is None
 
 
+def test_cloud_quality_failure_rebuilds_locally_after_mode_off(runtime, cloud, monkeypatch):
+    led, clock, local_calls = runtime
+    seed(led, body="見出しのない完全合成の居住記録。")
+    drain(runtime)
+    meta = _summary_failure_meta(led, clock)
+    failure_id = led.artifact_add(patient_context_refresh_state.QUALITY_FAIL, '{}', project_id=1, meta=meta)
+    row = led.db.execute("SELECT artifact_id,meta FROM artifacts WHERE kind=? AND project_id=1 ORDER BY artifact_id DESC LIMIT 1",
+                         (patient_context_refresh_state.KIND,)).fetchone()
+    overview_meta = json.loads(row[1])
+    overview_meta.pop('quality_audit_key', None)
+    overview_meta.pop('quality_audit_status', None)
+    led.db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=?", (json.dumps(overview_meta), row[0]))
+    led.db.commit()
+    real_quality_step = patient_context_quality_controller._quality_step
+    quality_calls = []
+    def quality_step(*args, **kwargs):
+        quality_calls.append(True)
+        return real_quality_step(*args, **kwargs)
+    monkeypatch.setattr(patient_context_quality_controller, '_quality_step', quality_step)
+    cloud[1][0] = 'off'
+    local_before = len(local_calls)
+    clock.wall += 3 * 60 * 60
+    clock.mono += 3 * 60 * 60
+    drain(runtime)
+    row = led.db.execute("SELECT meta FROM artifacts WHERE kind=? AND project_id=1 ORDER BY artifact_id DESC LIMIT 1",
+                         (patient_context_refresh_state.KIND,)).fetchone()
+    regenerated_meta = json.loads(row[0])
+    assert len(local_calls) > local_before
+    assert regenerated_meta.get('provider') is None
+    assert quality_calls
+    assert led.db.execute('SELECT 1 FROM artifacts WHERE artifact_id=?', (failure_id,)).fetchone()
+    assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
+
+
 @pytest.mark.parametrize("mode", ["off", "shadow"])
 def test_scoped_cloud_quality_failure_does_not_crash_after_mode_switch(runtime, cloud, mode):
     led, clock, _ = runtime
@@ -1030,6 +1064,21 @@ def test_pending_estimate_completed_current_context_has_no_due_work(runtime, clo
     route = patient_context_refresh_state._route(CFG, 1)
     monkeypatch.setattr(worker.cloud_policy, "api_key", lambda *args: pytest.fail("estimate read a credential"))
     assert not any(patient_context_refresh_readiness.pending_estimate(led.db, 1, CFG, route=route).values())
+
+
+@pytest.mark.parametrize("mode", ["off", "shadow"])
+def test_pending_estimate_after_cloud_mode_switch_does_not_read_provider_key(runtime, cloud, monkeypatch, mode):
+    led, _, _ = runtime
+    seed(led)
+    drain(runtime)
+    _strip_latest_overview_input_sig(led)
+    cloud[1][0] = mode
+    monkeypatch.setitem(CFG, 'cloud_llm', {'mode': mode, 'project_ids': [1], 'provider': 'auto',
+                                           'routes': ['patient_context']})
+    route = patient_context_refresh_state._route(CFG, 1)
+    monkeypatch.setattr(worker.cloud_policy, "api_key", lambda *args: pytest.fail("estimate read a credential"))
+    monkeypatch.setattr(worker.cloud_policy, "private_env_value", lambda *args: pytest.fail("estimate read a credential"))
+    patient_context_refresh_readiness.pending_estimate(led.db, 1, CFG, route=route)
 
 
 @pytest.mark.parametrize('fact_source', ['shadow', 'canonical'])

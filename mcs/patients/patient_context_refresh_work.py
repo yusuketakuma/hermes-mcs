@@ -106,6 +106,7 @@ def _work_overview(u):
                 ledger.db, pid, old, {context_plan.source_key(s): s for s in snapshot["sources"]}, allow_historical=True)):
         same = True
     quality_snapshot = patient_context_refresh_readiness._overview_quality_snapshot(cfg, old_meta, snapshot, same)
+    live_input_key = u.summary_input_key
     if quality_snapshot is not snapshot and patient_context_quality_receipts._summary_quality_failure_recorded(ledger.db, pid):
         borrowed = ledger.db.in_transaction
         if not borrowed:
@@ -116,6 +117,14 @@ def _work_overview(u):
         finally:
             if not borrowed:
                 ledger.db.rollback()
+    if (same and old_meta.get("provider") is not None and snapshot["route"].get("provider") is None
+            and u.summary_input_key is not None
+            and patient_context_quality_receipts._summary_prior_quality_failure(
+                ledger.db, pid, u.summary_input_key)):
+        # A mode switch does not reuse an unaudited cloud overview whose own input failed: grow it locally instead.
+        same = False
+        quality_snapshot = snapshot
+        u.summary_input_key = live_input_key
     u.quality_required = patient_context_quality_receipts._summary_quality_required(
         ledger.db, pid, quality_snapshot, u.summary_input_key)
     quality_required = u.quality_required

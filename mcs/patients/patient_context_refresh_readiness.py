@@ -411,11 +411,25 @@ def _reuse_route(cfg, meta, current_provider=_CURRENT_PROVIDER_UNRESOLVED):
     return route
 
 
-def _snapshot_reuse_route(cfg, meta, snapshot):
+def _keyless_provider_contract(cfg):
+    """Resolve the configured patient-context contract without asking whether any provider key exists."""
+    try:
+        return cloud_inference.cloud_provider_contract_keyless(
+            cfg if cfg is not None else {}, route="patient_context", purpose="patient_context")
+    except (ValueError, TypeError, KeyError, OSError, RuntimeError) as error:
+        raise cloud_inference.CloudFallback("cloud_profile_invalid") from error
+
+
+def _snapshot_reuse_route(cfg, meta, snapshot, *, keyless=False):
     """The reuse route, using the current snapshot's already resolved cloud contract when there is one."""
     provider = snapshot["route"].get("provider")
     if provider is not None:
         return _reuse_route(cfg, meta, provider)
+    if keyless:
+        try:
+            return _reuse_route(cfg, meta, _keyless_provider_contract(cfg))
+        except cloud_inference.CloudFallback:
+            return None
     return _reuse_route(cfg, meta)
 
 
@@ -667,7 +681,7 @@ def _cloud_serves_every_patient(ledger, cfg):
     return row is not None and _cloud_scan_for(ledger, cfg)(row[0])
 
 
-def _bound_signature_matches(db, pid, cfg, record, snapshot, snapshots, *, read=None):
+def _bound_signature_matches(db, pid, cfg, record, snapshot, snapshots, *, read=None, keyless_alternate=False):
     """Compare one source cohort without changing the observer's whole snapshot."""
     recorded_scope = patient_context_refresh_sources._source_scope(record.get('source_scope'))
     selected_scope = patient_context_refresh_sources._source_scope(snapshot.get('source_scope'))
@@ -698,6 +712,7 @@ def _bound_signature_matches(db, pid, cfg, record, snapshot, snapshots, *, read=
     alternate = dict(snapshot['route'])
     try:
         alternate['provider'] = (None if snapshot['route'].get('provider') is not None else
+                                 _keyless_provider_contract(cfg) if keyless_alternate else
                                  cloud_inference.cloud_provider_contract(
                                      cfg if cfg is not None else {}, route="patient_context",
                                      purpose="patient_context"))
@@ -778,7 +793,8 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
                                                          source_keys=source_keys, read=read)
     snapshots = {patient_context_refresh_sources._source_scope(snapshot.get('source_scope')): snapshot}
     progress, _ = patient_context_refresh_state._latest(db, patient_context_refresh_state.PROGRESS, pid)
-    if not _bound_signature_matches(db, pid, cfg, progress, snapshot, snapshots, read=read):
+    if not _bound_signature_matches(db, pid, cfg, progress, snapshot, snapshots, read=read,
+                                    keyless_alternate=estimate):
         progress = {**progress, "attempts": 0, "next_try": 0, "failure": None, "held": False,
                     "quality_state": None}
     old, meta = patient_context_refresh_state._latest(db, patient_context_refresh_state.KIND, pid)
@@ -800,13 +816,14 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
             # Local audits and summaries may advance while raw cloud inspection remains due.
             required_scans.append({} if _needs_cloud_scan(scan, cloud_scan) else scan)
     overview_bound = (_overview_input_matches(db, pid, cfg, meta, snapshot, read=read)
-                      or _bound_signature_matches(db, pid, cfg, meta, snapshot, snapshots, read=read))
+                      or _bound_signature_matches(db, pid, cfg, meta, snapshot, snapshots, read=read,
+                                                    keyless_alternate=estimate))
     scans_unchanged = _scans_unchanged(db, pid, meta, snapshot["sources"], stored, source_keys)
     reusable_input = bool(old and overview_bound and meta.get("summary_checked") is True
                           and meta.get("publication_requested", meta.get("published")) == patient_context_refresh_state.options(cfg)["publication"]
                           and scans_unchanged and not progress.get("summary_pending", False))
     route_consistent = reusable_input and _overview_route_consistent(db, pid, cfg, meta, read=read)
-    reuse_route = _snapshot_reuse_route(cfg, meta, snapshot) if route_consistent else None
+    reuse_route = _snapshot_reuse_route(cfg, meta, snapshot, keyless=estimate) if route_consistent else None
     reuse_candidate = bool(reusable_input and route_consistent and reuse_route is not None)
     quality_snapshot = _overview_quality_snapshot(cfg, meta, snapshot, reuse_candidate)
     quality_input_key = _summary_quality_input_keys(

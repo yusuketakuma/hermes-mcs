@@ -936,26 +936,46 @@ def _summary_quality_input_keys(db, pid, cfg, snapshot, workday_id, *, read_proo
     whole-patient snapshot. Both digests are existing representations of the same
     clinical input when they cover the same sources, so publication decisions must
     compare against both rather than treating the representation difference as a
-    changed input. If the alternate cannot be recomputed, ``None`` makes the receipt
-    comparison fail closed.
+    changed input. A cloud-mode switch likewise changes only the scan route's proof;
+    both route representations are compared so an unresolved failure is rechecked
+    rather than silently reused. If an alternate cannot be recomputed, ``None``
+    makes the receipt comparison fail closed.
     """
     facts, total, state, input_key = _summary_quality_input_facts(
         db, pid, cfg, snapshot, workday_id, read_proof=read_proof)
     keys = [input_key]
     current_keys = {context_plan.source_key(source) for source in snapshot['sources']}
+    routes = [snapshot['route']]
+    opposite = dict(snapshot['route'])
+    if opposite.get('provider') is not None:
+        opposite['provider'] = None
+    else:
+        import cloud_inference
+        try:
+            opposite['provider'] = cloud_inference.cloud_provider_contract_keyless(
+                cfg if cfg is not None else {}, route='patient_context', purpose='patient_context')
+        except (cloud_inference.CloudFallback, ValueError, TypeError, KeyError, OSError, RuntimeError):
+            keys.append(None)
+            opposite = None
+    if opposite is not None and opposite != snapshot['route']:
+        routes.append(opposite)
     try:
-        if snapshot.get('source_scope') is None:
-            alternate = _snapshot(
-                db, pid, cfg, route=snapshot['route'], cutoff=snapshot.get('publication_cutoff'),
-                source_keys=[context_plan.source_key(source) for source in snapshot['sources']])
-        else:
-            alternate = _snapshot(
-                db, pid, cfg, route=snapshot['route'], cutoff=snapshot.get('publication_cutoff'))
-        same_sources = {context_plan.source_key(source) for source in alternate['sources']} == current_keys
-        if same_sources:
-            _, _, _, alternate_key = _summary_quality_input_facts(
-                db, pid, cfg, alternate, workday_id)
-            keys.append(alternate_key)
+        for route_index, route in enumerate(routes):
+            scoped = snapshot.get('source_scope')
+            variants = [_snapshot(
+                db, pid, cfg, route=route, cutoff=snapshot.get('publication_cutoff'), source_keys=scoped)]
+            other_scope = ([context_plan.source_key(source) for source in snapshot['sources']]
+                           if scoped is None else None)
+            variants.append(_snapshot(
+                db, pid, cfg, route=route, cutoff=snapshot.get('publication_cutoff'), source_keys=other_scope))
+            for variant_index, representation in enumerate(variants):
+                if {context_plan.source_key(source) for source in representation['sources']} != current_keys:
+                    continue
+                if route_index == 0 and variant_index == 0:
+                    continue
+                _, _, _, alternate_key = _summary_quality_input_facts(
+                    db, pid, cfg, representation, workday_id)
+                keys.append(alternate_key)
     except (ValueError, TypeError, KeyError):
         keys.append(None)
     return facts, total, state, tuple(dict.fromkeys(keys))
