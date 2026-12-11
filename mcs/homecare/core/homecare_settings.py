@@ -32,6 +32,10 @@ CORE_SCHEMA = {
     },
 }
 PHARMACY_SCHEMA = {
+    "pharmacy.spacing.six_days_for_all": {
+        "label": "全員に「6日以上あける」規則を当てる", "type": "bool", "default": False, "clinical": True,
+        "security_sensitive": False, "resident_required": False, "admin_only": True,
+    },
     "pharmacy.audit.allow_same_person_exception": {
         "label": "同一者監査の例外運用を許す", "type": "bool", "default": False, "clinical": True,
         "security_sensitive": True, "resident_required": True, "admin_only": True,

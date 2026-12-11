@@ -80,7 +80,13 @@ def _read(db, route, params, *, registry, mcs_patients, identity_candidates, fol
             last = first + datetime.timedelta(days=32)
             last = datetime.date(last.year, last.month, 1) - datetime.timedelta(days=1)
             start, end = first.isoformat(), last.isoformat()
-        return {"check": homecare_checks.run(db, registry, start, end)}
+        result = homecare_checks.run(db, registry, start, end)
+        for module in registry.modules:
+            api = getattr(module, "api", None)
+            module_checks = getattr(api, "schedule_checks", None)
+            if module_checks is not None:
+                result["findings"] += module_checks(db, registry, start, end)
+        return {"check": result}
     if route == "availability":
         import homecare_availability
         return {"items": homecare_availability.all_staff(db)}

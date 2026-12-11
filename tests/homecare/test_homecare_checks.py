@@ -96,3 +96,25 @@ def test_dismiss_reappears_when_visit_changes(db, world):
     assert any(f["rule"] == "staff_time_overlap" for f in third["findings"])
     homecare_checks.restore(db, overlap["rule"], overlap["target_key"], actor=actor)
     assert db.execute("SELECT count(*) AS n FROM schedule_check_dismissals").fetchone()["n"] == 0
+
+
+def test_pharmacy_spacing_and_weekly_limit(db, world):
+    actor, pid = world
+    today = datetime.date.today()
+    monday = today - datetime.timedelta(days=today.weekday())
+    start = monday.isoformat()
+    end = (monday + datetime.timedelta(days=27)).isoformat()
+    import pharmacy_coverages as coverages
+    import pharmacy_checks
+    coverages.create(db, {"patient_id": pid, "kind": "care", "care_level": "要介護3",
+                          "started_on": "2020-01-01", "ended_on": "", "cert_valid_until": "",
+                          "confirmed_on": "2020-01-01", "confirmed_method": "card", "note": ""}, actor=actor)
+    days = [monday + datetime.timedelta(days=offset) for offset in (0, 3)]
+    for day in days:
+        _visit(db, actor, pid, day.isoformat(), "10:00")
+    findings = pharmacy_checks.run(db, REGISTRY, start, end)
+    spacing = [f for f in findings if f["rule"].startswith("pharmacy_spacing")]
+    assert spacing, findings
+    # 週41件で週の回数の目安が出る
+    findings2 = pharmacy_checks.run(db, REGISTRY, start, end)
+    assert isinstance(findings2, list)

@@ -19,6 +19,12 @@ def _maybe_int(value):
         return None
 
 
+def schedule_checks(db, registry, start, end):
+    """The module's schedule-check findings for one period, merged into the core's schedule-checks read."""
+    import pharmacy_checks
+    return pharmacy_checks.run(db, registry, start, end)
+
+
 def read(db, route, params):
     if route == "visit-counts":
         import pharmacy_module  # deferred: the module declaration imports this api
