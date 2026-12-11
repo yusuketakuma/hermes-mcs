@@ -36,7 +36,7 @@ KNOWN_ERROR_CODES = frozenset({
     "audit_budget_invalid", "audit_hold_mode_invalid", "audit_inference_target_invalid", "audit_log_counts_invalid", "audit_log_empty", "audit_log_incompatible", "audit_log_progression_invalid", "audit_log_tampered",
     "audit_log_too_large", "audit_log_truncated", "audit_target_version_invalid", "auth_endpoint_not_allowed", "backup_audit_unverified", "backup_config_invalid", "backup_disk_low", "backup_evidence_changed", "backup_hash_unverified",
     "backup_proof_required", "backup_receipt_handoff_not_private", "backup_receipt_invalid", "backup_restore_delivery_remains_held", "backup_snapshot_mismatch", "backup_verification_failed", "bad_accent", "bad_action_row", "bad_action_rows", "bad_attachment_bytes", "bad_channel", "bad_item", "bad_target",
-    "bad_attachment_id", "bad_attachment_name", "bad_attachment_path", "bad_attachment_sha256", "bad_excluded_project_ids", "bad_gate_order", "bad_body_part_id", "bad_broadcast", "bad_button", "bad_button_id",
+    "bad_attachment_id", "bad_attachment_name", "bad_attachment_path", "bad_attachment_sha256", "bad_excluded_project_ids", "bad_body_part_id", "bad_broadcast", "bad_button", "bad_button_id",
     "bad_button_label", "bad_button_style", "bad_button_token", "bad_button_url", "bad_card_key", "bad_card_part", "bad_card_payload", "bad_chat_format_version",
     "bad_command", "bad_command_envelope", "bad_command_id", "bad_comparison_scope", "bad_container", "bad_containers", "bad_context", "bad_context_progress",
     "bad_correlation", "bad_cross_list_scope", "bad_dataset", "bad_delivery", "bad_delivery_id", "bad_delivery_message_id", "bad_discord_file_group", "bad_discord_file_identity",
