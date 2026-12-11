@@ -43,12 +43,12 @@ def housekeeping(result, *, db, deadline):
         import homecare_files
 
         if os.path.exists(local_backup.HOMECARE_DB):
-            ledger = sqlite3.connect(local_backup.HOMECARE_DB)
+            # read-only: pruning deletes files, never ledger rows, so the snapshot contract holds
+            ledger = sqlite3.connect(f"file:{local_backup.HOMECARE_DB}?mode=ro", uri=True)
             ledger.row_factory = sqlite3.Row
             try:
                 # raw SQL only: pruning predates any module schema and must not depend on the registry
                 removed = homecare_files.prune_withdrawn(ledger, homecare_files.root_for(ledger))
-                ledger.commit()
                 if removed:
                     result["homecare_files_pruned"] = removed
             finally:
