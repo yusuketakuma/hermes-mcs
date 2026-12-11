@@ -37,7 +37,8 @@ ERRORS = frozenset({"version_conflict", "already_linked", "not_linked", "already
                     "round_already_planned", "round_has_no_visits", "unit_in_use", "facility_in_use",
                     "output_unknown", "output_unencodable", "keyperson_required", "too_many_keypersons", "allergy_rows_exist", "prescription_voided", "pharmacist_required", "copy_not_allowed", "coverage_overlap", "source_merged",
                     "batch_stale", "batch_already_reverted", "batch_revert_not_allowed",
-                    "batch_nothing_to_revert", "identity_already_linked", "event_crosses_midnight", "bad_format", "file_too_large", "pdf_document_only", "too_many_files", "file_missing", "disk_full", "unknown_setting", "module_disabled", "resident_required", "reason_required", "already_ended"})
+                    "batch_nothing_to_revert", "identity_already_linked", "event_crosses_midnight", "bad_format", "file_too_large", "pdf_document_only", "too_many_files", "file_missing", "disk_full", "unknown_setting", "module_disabled", "resident_required", "reason_required", "already_ended",
+                    "already_reversed", "not_reversible", "overlapping_period", "already_confirmed", "not_confirmed"})
 
 
 def _no_items(_ids):
@@ -73,7 +74,7 @@ def _read(db, route, params, *, registry, mcs_patients, identity_candidates, fol
         import homecare_recipient_schedules
         recipient_type = params.get("recipient_type") or ""
         month = params.get("month") or ""
-        if recipient_type not in ("patient", "facility", "organization") or len(month) != 7:
+        if recipient_type not in ("patient", "facility", "organization") or not records.calendar_month(month):
             raise ValueError("bad_request")
         return {"schedule": homecare_recipient_schedules.rows(db, registry, recipient_type,
                                                               _id(params.get("recipient_id")), month)}
@@ -99,19 +100,19 @@ def _read(db, route, params, *, registry, mcs_patients, identity_candidates, fol
     if route == "monthly-review":
         import homecare_monthly
         month = params.get("month") or ""
-        if len(month) != 7:
+        if not records.calendar_month(month):
             raise ValueError("bad_request")
         return {"review": homecare_monthly.review(db, registry, month)}
     if route == "handover-changed":
         import homecare_handovers
         month = params.get("month") or ""
-        if len(month) != 7:
+        if not records.calendar_month(month):
             raise ValueError("bad_request")
         return {"handovers": homecare_handovers.changed_after_handover(db, registry, month)}
     if route == "recipient-schedule-stale":
         import homecare_recipient_schedules
         month = params.get("month") or ""
-        if len(month) != 7:
+        if not records.calendar_month(month):
             raise ValueError("bad_request")
         return {"stale": homecare_recipient_schedules.stale(db, registry, month)}
     if route == "free-slots":
@@ -392,14 +393,12 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
         return {"record": homecare_handovers.record(db, registry, body.get("values"), actor=actor)}
     if op == "handover.reverse":
         import homecare_handovers
-        from homecare_store import transaction
-        with transaction(db):
-            return {"record": homecare_handovers.reverse_tx(db, _id(body.get("id")), actor=actor)}
+        return {"record": homecare_handovers.reverse(db, _id(body.get("id")), actor=actor)}
     if op == "recipient-schedule.issue":
         import homecare_recipient_schedules
         recipient_type = body.get("recipient_type") or ""
         month = body.get("month") or ""
-        if recipient_type not in ("patient", "facility", "organization") or len(month) != 7:
+        if recipient_type not in ("patient", "facility", "organization") or not records.calendar_month(month):
             raise ValueError("bad_request")
         return {"issued": homecare_recipient_schedules.issue(
             db, registry, recipient_type, _id(body.get("recipient_id")), month, actor=actor)}
