@@ -6,8 +6,9 @@ import time
 
 from homecare_records import InvalidFields, calendar_date, get, require_actor, text_field, unknown_fields
 from homecare_store import Conflict, audit, transaction
+import pharmacy_sources as sources
 
-FIELDS = ("patient_id", "issued_on", "institution", "prescriber", "note", "lines")
+FIELDS = ("patient_id", "issued_on", "institution", "department", "prescriber", "note", "lines")
 # Why a prescription was voided; `other` always carries its reason in the note.
 VOID_KINDS = {"wrong_patient": "患者の取り違え", "entry_error": "入力の誤り", "reissued": "出し直しで不要",
               "duplicate": "二重の登録", "other": "その他"}
@@ -22,6 +23,7 @@ _SYSTEM = re.compile(r"^[a-z][a-z0-9_]{0,19}$")
 def _clean(db, values):
     bad = unknown_fields(values, FIELDS)
     row = {"institution": text_field(values, bad, "institution", 100),
+           "department": text_field(values, bad, "department", 60),
            "prescriber": text_field(values, bad, "prescriber", 60), "note": text_field(values, bad, "note", 500)}
     row["patient_id"] = values.get("patient_id")
     if type(row["patient_id"]) is not int or db.execute(
@@ -95,9 +97,10 @@ def create_tx(db, values, *, actor):
     require_actor(db, actor)
     row, lines = _clean(db, values)
     now = time.time()
+    source_id = sources.link_or_create_tx(db, row["institution"], row["department"])
     prescription_id = db.execute(
-        f"INSERT INTO pharmacy_prescriptions({','.join(row)},created_at,updated_at) VALUES"
-        f"({','.join('?' * len(row))},?,?)", (*row.values(), now, now)).lastrowid
+        f"INSERT INTO pharmacy_prescriptions({','.join(row)},source_id,created_at,updated_at) VALUES"
+        f"({','.join('?' * len(row))},?,?,?)", (*row.values(), source_id, now, now)).lastrowid
     _write_lines(db, prescription_id, lines)
     created = prescription(db, prescription_id)
     audit(db, actor, "pharmacy.prescription.create", prescription_id, None, created)
@@ -123,9 +126,10 @@ def update_tx(db, prescription_id, values, *, expected_version, actor):
     if before["version"] != expected_version:
         raise Conflict("version_conflict")
     row, lines = _clean(db, {field: before[field] for field in FIELDS} | values)
-    db.execute(f"UPDATE pharmacy_prescriptions SET {','.join(f'{field}=?' for field in row)},"
+    source_id = sources.link_or_create_tx(db, row["institution"], row["department"])
+    db.execute(f"UPDATE pharmacy_prescriptions SET {','.join(f'{field}=?' for field in row)},source_id=?,"
                "version=version+1,updated_at=? WHERE prescription_id=? AND version=?",
-               (*row.values(), time.time(), prescription_id, expected_version))
+               (*row.values(), source_id, time.time(), prescription_id, expected_version))
     _write_lines(db, prescription_id, lines)
     after = prescription(db, prescription_id)
     audit(db, actor, "pharmacy.prescription.update", prescription_id, before, after)

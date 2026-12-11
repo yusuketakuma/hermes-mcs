@@ -58,7 +58,26 @@ function rxForm(patientId, record, onSaved) {
     const lines = allergyLines(data.patient.allergies);
     if (lines.length) { notice.textContent = lines.join("　／　"); notice.hidden = false; }
   }).catch(() => {});
-  for (const [key, label, type] of [["issued_on", "処方日（必須）", "date"], ["institution", "医療機関"], ["prescriber", "処方医"], ["note", "メモ", "textarea"]]) form.append(field([key, label, type], record?.[key], "rx"));
+  // Picking a source the office already knows keeps spellings folded; free input still works.
+  const wrap = el("div", null, "hc-field"), picked = el("div", null, "hc-inline");
+  wrap.append(el("span", "過去の処方元から選ぶ", "hc-quiet"), picked); wrap.hidden = true;
+  api("hc/pharmacy/sources", {patient: patientId}).then(data => {
+    if (!form.isConnected) return;
+    const seen = new Set(), ordered = [...(data.patient_items || []), ...(data.items || [])].filter(row => !row.merged_into && !seen.has(row.source_id) && seen.add(row.source_id));
+    for (const source of ordered.slice(0, 12)) {
+      const choice = el("button", [source.name, source.department].filter(Boolean).join(" · "), "text-button"); choice.type = "button";
+      choice.onclick = () => {
+        form.querySelector('[name="institution"]').value = source.name;
+        form.querySelector('[name="department"]').value = source.department || "";
+      };
+      picked.append(choice);
+    }
+    if (picked.childElementCount) wrap.hidden = false;
+  }).catch(() => {});
+  for (const [key, label, type] of [["issued_on", "処方日（必須）", "date"], ["institution", "医療機関"], ["department", "診療科"], ["prescriber", "処方医"], ["note", "メモ", "textarea"]]) {
+    form.append(field([key, label, type], record?.[key], "rx"));
+    if (key === "department") form.append(wrap);
+  }
   for (const line of record?.lines || [{}]) lines.append(rxLineRow(line));
   const more = el("button", "薬剤を追加", "text-button"); more.type = "button"; more.onclick = () => lines.append(rxLineRow());
   const save = el("button", record ? "保存" : "登録", "button button-primary");
@@ -68,6 +87,7 @@ function rxForm(patientId, record, onSaved) {
     event.preventDefault(); save.disabled = true; message.textContent = "";
     for (const node of form.querySelectorAll(".invalid")) node.classList.remove("invalid");
     const values = {issued_on: form.querySelector('[name="issued_on"]').value, institution: form.querySelector('[name="institution"]').value,
+                    department: form.querySelector('[name="department"]').value,
                     prescriber: form.querySelector('[name="prescriber"]').value, note: form.querySelector('[name="note"]').value, lines: rxLines(form)};
     let data;
     try {
@@ -105,7 +125,7 @@ function rxTable(lines) {
 }
 function rxSummary(rx) {
   const box = el("div", null, "rx-summary"), head = el("div", null, "rx-head");
-  head.append(el("b", dayLabel(rx.issued_on)), el("span", [rx.institution, rx.prescriber].filter(Boolean).join(" · ") || "医療機関・処方医は未登録", "hc-quiet"));
+  head.append(el("b", dayLabel(rx.issued_on)), el("span", [rx.institution, rx.department, rx.prescriber].filter(Boolean).join(" · ") || "医療機関・処方医は未登録", "hc-quiet"));
   if (rx.voided_at) head.append(el("span", `取消し（${RX_VOID_KINDS[rx.void_kind] || rx.void_kind}）`, "hc-caution"));
   box.append(head, rxTable(rx.lines));
   if (rx.note) box.append(el("p", rx.note, "hc-note"));
@@ -182,6 +202,28 @@ hc.modules.pharmacy = {
         }, 4);
       };
       if (!data.items.length) body.append(emptyRow("処方の記録はまだありません。", 4));
+      // Folded-spelling candidates only ever list: merging is a deliberate write with a reason, and can be undone.
+      api("hc/pharmacy/sources").then(found => {
+        if (!current() || !(found.candidates || []).length) return;
+        const detail = el("details", null, "hc-note");
+        detail.append(el("summary", `同じ処方元かもしれない表記が${found.candidates.length}組あります`));
+        for (const pair of found.candidates) {
+          const line = el("div", null, "hc-inline");
+          const go = el("button", "1つにまとめる", "text-button"); go.type = "button";
+          go.onclick = async () => {
+            const note = prompt(`「${pair.from.name}」を「${pair.into.name}」にまとめる理由（必須）`);
+            if (note === null) return;
+            go.disabled = true;
+            try {
+              await hcPost("pharmacy/source.merge", {from: pair.from.source_id, into: pair.into.source_id, note: note.trim(), expected_version: pair.from.version});
+              await reload();
+            } catch (error) { fail(error); go.disabled = false; }
+          };
+          line.append(el("span", `${pair.from.name}${pair.from.department ? `（${pair.from.department}）` : ""} → ${pair.into.name}${pair.into.department ? `（${pair.into.department}）` : ""}`), go);
+          detail.append(line);
+        }
+        box.prepend(detail);
+      }).catch(() => {});
       box.replaceChildren(table, historyPages(body, data, rxRow, offset => api("hc/pharmacy/prescriptions", {patient: patientId, offset}), "以前の処方を表示", current));
     }, {label: "＋ 処方を登録する", form: added => rxForm(patientId, null, added)});
   },

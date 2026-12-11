@@ -3,9 +3,15 @@ from __future__ import annotations
 
 from homecare_records import page, record_id as _id
 import pharmacy_prescriptions as prescriptions
+import pharmacy_sources as sources
 
 
 def read(db, route, params):
+    if route == "sources":
+        patient = params.get("patient")
+        return {"items": sources.for_office(db),
+                "patient_items": sources.for_patient(db, _id(patient)) if patient not in (None, "") else [],
+                "candidates": sources.candidates(db)}
     if route == "prescriptions":
         patient_id = _id(params.get("patient"))
         return page(lambda limit, offset: prescriptions.for_patient(db, patient_id, limit=limit, offset=offset),
@@ -24,6 +30,14 @@ def write(db, op, body, *, actor):
         return {"record": prescriptions.void(db, _id(body.get("id")), body.get("kind"), body.get("note", ""),
                                              superseded_by=None if target in (None, "") else _id(target),
                                              expected_version=body.get("expected_version"), actor=actor)}
+    if op == "source.merge":
+        return {"record": sources.merge(db, _id(body.get("from")), _id(body.get("into")), body.get("note", ""),
+                                        expected_version=body.get("expected_version"), actor=actor)}
+    if op == "source.unmerge":
+        return {"record": sources.unmerge(db, _id(body.get("id")), body.get("note", ""),
+                                          expected_version=body.get("expected_version"), actor=actor)}
+    if op == "source.backfill":
+        return {"record": sources.backfill(db, actor=actor)}
     if op == "prescription.restore":
         return {"record": prescriptions.restore(db, _id(body.get("id")), body.get("note", ""),
                                                 expected_version=body.get("expected_version"), actor=actor)}
