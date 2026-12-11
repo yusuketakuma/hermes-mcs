@@ -74,4 +74,29 @@ def test_emergency_visits_never_count_as_regular_visits(db):
         visits.update(db, REGISTRY, visit["visit_id"], {"status": "done"}, expected_version=visit["version"], actor=pharmacist)
     counts = counting.month_counts(db, pharmacy_module.MODULE, patient_id, "2026-11")
     assert counts["per_kind"] == {"pharmacy.home_visit": 1, "pharmacy.emergency_visit": 2}
-    assert counts["groups"]["pharmacy.monthly"] == 3  # the group total is its own number, kinds stay separate
+    # 完了条件: 緊急の訪問は定期の訪問の月・週の回数に数えられない
+    assert counts["groups"]["pharmacy.monthly"] == 1
+    assert counts["groups"]["pharmacy.weekly"] == 1
+
+
+def test_open_coverage_is_unique_at_the_ledger_level(db):
+    """A second ongoing row is refused by the unique index itself, even bypassing the checked write."""
+    import sqlite3
+    actor, patient = _setup(db)
+    coverages.create(db, _values(patient, started_on="2026-10-01"), actor=actor)
+    with pytest.raises(sqlite3.IntegrityError):
+        db.execute("INSERT INTO pharmacy_patient_coverages(patient_id,kind,started_on,confirmed_on,confirmed_method) "
+                   "VALUES(?,'medical','2026-11-01','2026-10-30','card')", (patient,))
+
+
+def test_sheet_shows_todays_coverage_or_unregistered(db):
+    import pharmacy_api
+    actor, patient = _setup(db)
+    sheet = pharmacy_api.sheet(db, patient)
+    assert sheet["coverage"] is None  # unregistered stays unregistered, never assumed
+    import datetime
+    today = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=9))).date().isoformat()
+    coverages.create(db, _values(patient, started_on="2020-01-01"), actor=actor)
+    sheet = pharmacy_api.sheet(db, patient)
+    assert sheet["coverage"]["kind"] == "care"
+    assert sheet["coverage_on"] == today

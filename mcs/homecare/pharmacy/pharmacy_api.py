@@ -97,6 +97,9 @@ def write(db, op, body, *, actor, registry=None):
 
 
 def sheet(db, patient_id):
-    """The pharmacy part of the visit sheet: the latest prescriptions."""
-    return {"label": "最近の処方", "prescriptions": prescriptions.effective_for_patient(db, patient_id, limit=3)}
+    """The pharmacy part of the visit sheet: the latest prescriptions and today's insurance (None stays unregistered)."""
+    import datetime
+    today = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=9))).date().isoformat()
+    return {"label": "最近の処方", "prescriptions": prescriptions.effective_for_patient(db, patient_id, limit=3),
+            "coverage": coverages.on_day(db, patient_id, today), "coverage_on": today}
 

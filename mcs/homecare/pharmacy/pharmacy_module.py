@@ -17,10 +17,11 @@ MODULE = Module(
                  "pharmacy.multi_staff": "複数名での訪問", "pharmacy.transition_initial": "在宅移行の初期",
                  "pharmacy.online": "情報通信機器での指導", "pharmacy.leftover_check": "残薬の確認の訪問",
                  "pharmacy.delivery": "配薬のみ"},
-    visit_counting={"pharmacy.monthly": ("pharmacy.home_visit", "pharmacy.emergency_visit", "pharmacy.physician_joint",
+    # 緊急の訪問は月・週の回数に入らない: 点数表で回数の決まりは定期の訪問にだけ掛かる（#790 の完了条件）。
+    visit_counting={"pharmacy.monthly": ("pharmacy.home_visit", "pharmacy.physician_joint",
                                          "pharmacy.multi_staff", "pharmacy.transition_initial", "pharmacy.online",
                                          "pharmacy.leftover_check"),
-                    "pharmacy.weekly": ("pharmacy.home_visit", "pharmacy.emergency_visit")},
+                    "pharmacy.weekly": ("pharmacy.home_visit",)},
     event_kinds={"pharmacy.counter_shift": "店内の調剤当番"},
     unavailable_events=("pharmacy.counter_shift",),
     # 訪問薬剤管理 done is a pharmacist's clinical record; clerks plan it, enter prescriptions and deliver.

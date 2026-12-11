@@ -493,9 +493,16 @@ hc.modules.pharmacy = {
       box.replaceChildren(coverage, table, historyPages(body, data, rxRow, offset => api("hc/pharmacy/prescriptions", {patient: patientId, offset}), "以前の処方を表示", current));
     }, {label: "＋ 処方を登録する", form: added => rxForm(patientId, null, added)});
   },
-  // The visit-sheet card: the latest prescriptions with their drugs as a table.
+  // The visit-sheet card: today's insurance first (unregistered stays unregistered), then the latest prescriptions.
   sheet(part) {
-    const nodes = part.prescriptions.map(rxSummary);
+    const kindNames = {medical: "医療保険", care: "介護保険"};
+    const nodes = [];
+    if ("coverage" in part) {
+      const coverage = part.coverage;
+      const level = coverage && coverage.care_level ? `（${coverage.care_level}）` : "";
+      nodes.push(el("p", coverage ? `保険: ${kindNames[coverage.kind] || coverage.kind}${level}` : "保険: 未登録", "hc-quiet"));
+    }
+    nodes.push(...part.prescriptions.map(rxSummary));
     return card(part.label, nodes.length ? nodes : [el("p", "処方の記録はまだありません。", "hc-quiet")]);
   },
 };
