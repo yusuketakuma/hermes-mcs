@@ -27,7 +27,11 @@ def test_migration_creates_the_extraction_probe_indexes(tmp_path):
         names = {r[0] for r in ledger.db.execute(
             "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='artifacts'")}
         assert "idx_artifacts_extract_recent" in names
-        assert "idx_artifacts_extract_version" in names
+        assert "idx_artifacts_extract_probe" in names
+        # the narrow version-only index is replaced by the wide probe index:
+        # the planner never picks the covering shape while a cheaper narrow
+        # one exists, so they must not coexist
+        assert "idx_artifacts_extract_version" not in names
     finally:
         ledger.close()
 
@@ -42,8 +46,32 @@ def test_generation_probe_resolves_through_the_covering_index(tmp_path):
               AND json_extract(CASE WHEN json_valid(a.meta) THEN a.meta END,'$.extract_version')=11)"""
         plan = [r[-1] for r in ledger.db.execute("EXPLAIN QUERY PLAN " + probe)]
         covering = [step for step in plan
-                    if "idx_artifacts_extract_version" in step and "COVERING" in step.upper()]
+                    if "idx_artifacts_extract_probe" in step and "COVERING" in step.upper()]
         assert covering, f"probe does not use the covering expression index: {plan}"
+    finally:
+        ledger.close()
+
+
+def test_composed_missing_arm_probe_is_covering(tmp_path):
+    """#898: the real missing-arm probe — current_extract_pred leaves included —
+    must resolve through the covering wide index. Every leaf the probe
+    evaluates per row is a precomputed index expression; if a predicate leaf
+    drifts from the index shape this silently degenerates to row fetches
+    (a performance regression, never a wrong answer), so pin the plan."""
+    ledger = _ledger(tmp_path)
+    try:
+        _seed(ledger)
+        from extraction_predicates import current_extract_pred, json_or_null
+        probe = """SELECT 1 FROM messages m WHERE NOT EXISTS (
+            SELECT 1 FROM artifacts a
+            WHERE a.kind='extract_llm' AND a.message_id=m.message_id
+              %s
+              AND json_extract(%s,'$.extract_version')=11)""" % (
+            current_extract_pred(), json_or_null('a.meta'))
+        plan = [r[-1] for r in ledger.db.execute("EXPLAIN QUERY PLAN " + probe)]
+        a_steps = [step for step in plan if "idx_artifacts_extract_probe" in step]
+        assert any("COVERING" in step.upper() for step in a_steps), (
+            f"composed probe is not covering: {plan}")
     finally:
         ledger.close()
 
