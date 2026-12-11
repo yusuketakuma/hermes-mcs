@@ -611,14 +611,17 @@ def reprocess_step(ledger, cfg, *, limit=32, deadline=None):
         cap_state['cap_wait_until'] = None
 
     # Active patients' newest stale semantic jobs are evaluated before the
-    # bulk keyset. Adoption removes them from this candidate shape, so no
-    # persistent priority queue is needed; the bulk walk below remains the
-    # completeness backstop for archived patients and anything this bounded
-    # slice did not reach.
+    # bulk keyset, but the priority slice may use at most half of this pass's
+    # frame. Adoption removes them from this candidate shape, so no persistent
+    # priority queue is needed; the bulk walk below remains the completeness
+    # backstop for archived patients and anything this bounded slice did not reach.
     adopt = primary_verdicts_consumed(scfg)
+    priority_limit = limit // 2
+    priority_rows = (_priority_reprocess_rows(ledger.db, min(priority_limit, 32), generation, deadline)
+                     if adopt and priority_limit else [])
     priority_planned, priority_sources, priority_seen = [], {}, set()
-    if adopt:
-        for row in _priority_reprocess_rows(ledger.db, min(limit, 32), generation, deadline):
+    if priority_rows:
+        for row in priority_rows:
             if deadline is not None and time.monotonic() >= deadline:
                 break
             key = (row['project_id'], row['parent_id'] or row['message_id'])
@@ -640,26 +643,15 @@ def reprocess_step(ledger, cfg, *, limit=32, deadline=None):
             priority_planned.append((row, replay))
             cap_state['cap_total'] += 1
             cap_state['cap_patients'][row['project_id']] = patient_count + 1
-    if priority_planned:
-        with _sched_update(ledger) as sched:
-            if not _reprocess_adoption_fences(ledger, sched, old_progress=old_progress,
-                                              epochs=epochs, version=version, changes=changes):
-                return {'status': 'source_changed', 'complete': False, 'processed': 0}
-            for row, replay in priority_planned:
-                _reprocess_adopt(ledger, row['project_id'], [row['message_id']],
-                                 generation, replay[1], replay[0], replay[2])
-            progress['complete'] = False
-            progress['remaining_stages'] = ['patient_context', 'rollup', 'karte']
-            sched['inference_reprocess'] = progress
-        return {'status': progress['phase'], 'processed': len(priority_planned),
-                'priority_processed': len(priority_planned), **progress}
+    bulk_limit = limit - (priority_limit if priority_planned else 0)
+    priority_mids = {row['message_id'] for row, _plan in priority_planned}
 
     rows = ledger.db.execute(
         'SELECT m.message_id,m.project_id,m.parent_id,m.body_state,m.body_text,'
         'p.project_id AS patient_id,p.fetch_reason FROM messages m '
         'LEFT JOIN patients p ON p.project_id=m.project_id '
         'WHERE m.message_id>? AND m.message_id<=? ORDER BY m.message_id LIMIT ?',
-        (progress['cursor'], progress['upper'], limit)).fetchall()
+        (progress['cursor'], progress['upper'], bulk_limit)).fetchall()
     planned, sources = [], {}
     cap_stopped = False
     # Without a reader of the job results the pass still observes coverage
@@ -670,6 +662,8 @@ def reprocess_step(ledger, cfg, *, limit=32, deadline=None):
             break
         state, replay, reasons = _reprocess_row_plan(
             ledger, row, scfg, cfg, generation, sources, adopt, deadline)
+        if row['message_id'] in priority_mids:
+            replay, reasons = None, []
         if reasons:
             daily_limit = scfg.get('reprocess_daily_job_limit', 0)
             patient_limit = scfg.get('reprocess_patient_daily_limit', 0)
@@ -689,6 +683,9 @@ def reprocess_step(ledger, cfg, *, limit=32, deadline=None):
         if not _reprocess_adoption_fences(ledger, sched, old_progress=old_progress,
                                           epochs=epochs, version=version, changes=changes):
             return {'status': 'source_changed', 'complete': False, 'processed': 0}
+        for row, replay in priority_planned:
+            _reprocess_adopt(ledger, row['project_id'], [row['message_id']],
+                             generation, replay[1], replay[0], replay[2])
         for row, state, replay in planned:
             if replay is not None:
                 _reprocess_adopt(ledger, row['project_id'], [row['message_id']],
@@ -697,7 +694,7 @@ def reprocess_step(ledger, cfg, *, limit=32, deadline=None):
             progress['cursor'] = row['message_id']
             if progress['phase'] == 'seed':
                 progress['seed_cursor'] = row['message_id']
-        if not cap_stopped and len(planned) == len(rows) and (len(rows) < limit or progress['cursor'] >= progress['upper']):
+        if not cap_stopped and len(planned) == len(rows) and (len(rows) < bulk_limit or progress['cursor'] >= progress['upper']):
             if progress['phase'] == 'seed':
                 deferred_ids = cap_state.get('cap_deferred_ids') or []
                 if deferred_ids:
@@ -720,7 +717,10 @@ def reprocess_step(ledger, cfg, *, limit=32, deadline=None):
         progress['tail_pending'] = progress['future_upper'] > progress['seed_cursor']
         progress['remaining_stages'] = ['patient_context', 'rollup', 'karte']
         sched['inference_reprocess'] = progress
-    return {'status': progress['phase'], 'processed': len(planned), **progress}
+    report = {'status': progress['phase'], 'processed': len(planned) + len(priority_planned), **progress}
+    if priority_planned:
+        report['priority_processed'] = len(priority_planned)
+    return report
 
 
 @semantic_transport.with_local_model_scope
