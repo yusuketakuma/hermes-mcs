@@ -348,6 +348,80 @@ function rxDraftFrom(rx, patientId, refresh) {
   return box;
 }
 hc.modules.pharmacy = {
+const COVERAGE_METHODS = {card: "被保険者証", online: "オンラインの資格確認", hearing: "本人や家族から聞いた", facility: "施設からの情報", other: "その他"};
+function coverageForm(patientId, onSaved) {
+  // Clerk-level staff register it; the kind and period decide the insurance of each day, never an assumption.
+  const form = el("form", null, "hc-form"), message = el("p", null, "state-note");
+  const kind = el("select", null, null, {name: "kind"});
+  kind.append(el("option", "医療保険", null, {value: "medical"}), el("option", "介護保険", null, {value: "care"}));
+  kind.value = "care";
+  const level = el("select", null, null, {name: "care_level"});
+  for (const value of ["", "要支援1", "要支援2", "要介護1", "要介護2", "要介護3", "要介護4", "要介護5"])
+    level.append(el("option", value || "（介護の区分なし）", null, {value}));
+  const method = el("select", null, null, {name: "confirmed_method"});
+  for (const [value, label] of Object.entries(COVERAGE_METHODS)) method.append(el("option", label, null, {value}));
+  const fields = [["started_on", "適用の開始日（必須）", "date"], ["ended_on", "適用の終了日（続いているなら空）", "date"],
+                  ["cert_valid_until", "認定の有効期間の終了日（任意）", "date"], ["confirmed_on", "確認した日（必須）", "date"]];
+  const inputs = {};
+  form.append(el("h4", "保険の登録"));
+  const row1 = el("div", null, "hc-inline");
+  row1.append(el("label", "保険の別"), kind, el("label", "介護の区分"), level, el("label", "確認の方法"), method);
+  form.append(row1);
+  for (const [name, label, type] of fields) {
+    const input = el("input", null, null, {type, name}); inputs[name] = input;
+    form.append(el("label", label), input);
+  }
+  const note = el("input", null, null, {type: "text", name: "note", maxlength: 200, placeholder: "メモ（任意）"});
+  form.append(note);
+  const save = el("button", "登録", "button button-primary"); save.type = "submit";
+  form.append(save, message);
+  form.onsubmit = async event => {
+    event.preventDefault();
+    save.disabled = true;
+    try {
+      const values = {patient_id: patientId, kind: kind.value, care_level: kind.value === "care" ? level.value : "",
+                      confirmed_method: method.value, note: note.value.trim()};
+      for (const name of Object.keys(inputs)) values[name] = inputs[name].value;
+      await hcPost("pharmacy/coverage.create", {values});
+      form.remove();
+      if (onSaved) await onSaved();
+    } catch (error) { fail(error); message.textContent = error.message; save.disabled = false; }
+  };
+  return form;
+}
+async function coverageBlock(patientId, reload, current) {
+  const box = el("div", null, "hc-coverage");
+  const data = await api("hc/pharmacy/coverages", {patient: patientId}).catch(() => null);
+  if (!current() || !data) return box;
+  box.append(el("h4", "保険"));
+  if (!data.items.length) box.append(el("p", "保険の登録はまだありません。登録がない日は「未登録」のまま出し、決め込みません。", "hc-quiet"));
+  for (const row of data.items) {
+    const line = el("div", null, "hc-inline");
+    const period = `${row.started_on} 〜 ${row.ended_on || "（続いている）"}`;
+    const level = row.care_level ? `・${row.care_level}` : "";
+    line.append(el("span", `${data.kinds[row.kind] || row.kind}${level}：${period}`));
+    if (row.cert_valid_until) line.append(el("span", `認定は${row.cert_valid_until}まで`, "hc-quiet"));
+    if (!row.ended_on) {
+      const end = el("button", "終了日を入れる", "text-button"); end.type = "button";
+      end.onclick = async () => {
+        const day = prompt("適用の終了日（YYYY-MM-DD）");
+        if (day === null) return;
+        end.disabled = true;
+        try {
+          await hcPost("pharmacy/coverage.update", {id: row.coverage_id, values: {ended_on: day.trim()}, expected_version: row.version});
+          await reload();
+        } catch (error) { fail(error); end.disabled = false; }
+      };
+      line.append(end);
+    }
+    box.append(line);
+  }
+  const add = el("button", "＋ 保険の期間を登録する", "text-button"); add.type = "button";
+  add.onclick = () => { add.replaceWith(coverageForm(patientId, reload)); };
+  box.append(add);
+  return box;
+}
+
   // The register section: prescriptions as rows that open to their edit form, newest first.
   patient(patientId, current) {
     return registerSection("処方", async (box, reload) => {
@@ -413,7 +487,9 @@ hc.modules.pharmacy = {
         }
         box.prepend(detail);
       }).catch(() => {});
-      box.replaceChildren(table, historyPages(body, data, rxRow, offset => api("hc/pharmacy/prescriptions", {patient: patientId, offset}), "以前の処方を表示", current));
+      const coverage = await coverageBlock(patientId, reload, current);
+      if (!current()) return;
+      box.replaceChildren(coverage, table, historyPages(body, data, rxRow, offset => api("hc/pharmacy/prescriptions", {patient: patientId, offset}), "以前の処方を表示", current));
     }, {label: "＋ 処方を登録する", form: added => rxForm(patientId, null, added)});
   },
   // The visit-sheet card: the latest prescriptions with their drugs as a table.

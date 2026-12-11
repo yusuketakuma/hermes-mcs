@@ -1,0 +1,19 @@
+{
+  "category": "added",
+  "title": "患者の保険の別（医療・介護）を期間で登録できるようにする",
+  "summary": "患者がどの保険で動いているかを期間で登録できるようになりました。介護保険は要支援・要介護の区分と認定の有効期間の終了日を持ち、確認した日と方法を必ず記します。登録のない日は「未登録」のまま出し、システムが決め込むことはありません。",
+  "upgrade": "更新後の最初の起動で在宅台帳（data/homecare.db）の表が自動で追加されます。追加後は旧版がこの台帳を開くことを拒むので、戻す場合は更新前のコピーを使ってください。操作は不要です。",
+  "details": [
+    "期間は同じ患者で重ならず、続いている（終了日のない）期間は1つだけです。重なる登録や2つ目の「続いている」期間は拒まれます。",
+    "薬局の事務の職員も登録できます（所有者決定 #623 に従う暫定）。",
+    "認定の有効期間が近いお知らせは、お知らせの規則（#626）が入ってから乗ります。"
+  ],
+  "refs": [
+    "#789",
+    "mcs/homecare/pharmacy/migrations/0008_patient_coverages.sql",
+    "mcs/homecare/pharmacy/pharmacy_coverages.py",
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/views/local_chat/pharmacy.js",
+    "tests/homecare/test_pharmacy_coverages.py"
+  ]
+}

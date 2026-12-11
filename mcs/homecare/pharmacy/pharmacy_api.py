@@ -6,6 +6,8 @@ import pharmacy_prescriptions as prescriptions
 import pharmacy_sources as sources
 import pharmacy_usage as usage_rules
 import pharmacy_copy as copying
+import pharmacy_counting as counting
+import pharmacy_coverages as coverages
 
 
 def _maybe_int(value):
@@ -16,6 +18,15 @@ def _maybe_int(value):
 
 
 def read(db, route, params):
+    if route == "visit-counts":
+        import pharmacy_module  # deferred: the module declaration imports this api
+        return {"counts": counting.month_counts(db, pharmacy_module.MODULE, _id(params.get("patient")),
+                                                params.get("month") or "")}
+    if route == "coverages":
+        return {"items": coverages.for_patient(db, _id(params.get("patient"))),
+                "kinds": coverages.KINDS, "methods": coverages.METHODS, "care_levels": list(coverages.CARE_LEVELS)}
+    if route == "coverage-on":
+        return {"coverage": coverages.on_day(db, _id(params.get("patient")), params.get("date"))}
     if route == "period-end":
         # The one calculation: start + days - 1. The screen shows it as the initial value; only people save dates.
         return {"ended_on": prescriptions.period_end(params.get("started_on") or None, _maybe_int(params.get("days")))}
@@ -60,6 +71,11 @@ def write(db, op, body, *, actor, registry=None):
         return {"record": prescriptions.void(db, _id(body.get("id")), body.get("kind"), body.get("note", ""),
                                              superseded_by=None if target in (None, "") else _id(target),
                                              expected_version=body.get("expected_version"), actor=actor)}
+    if op == "coverage.create":
+        return {"record": coverages.create(db, body.get("values"), actor=actor)}
+    if op == "coverage.update":
+        return {"record": coverages.update(db, _id(body.get("id")), body.get("values"),
+                                           expected_version=body.get("expected_version"), actor=actor)}
     if op == "prescription.copy-text":
         position = body.get("position")
         return {"record": copying.copy_text(db, _id(body.get("id")), body.get("format"),
