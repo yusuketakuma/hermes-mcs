@@ -62,7 +62,7 @@ def _quality_proofs(u, reader):
     if u.quality_identity is not None:
         refreshed_quality = patient_context_refresh_sources._quality_capture(
             reader.db, pid, u.cfg, u.workday_id, result["summary"], u.quality_identity["assessment"],
-            result["temporal_view"], source_keys=u.source_keys)
+            result["temporal_view"], route=getattr(u, "quality_route", None), source_keys=u.source_keys)
         if refreshed_quality["identity"] != u.quality_identity:
             return None
     return source_pass_content, refreshed_quality
@@ -398,17 +398,23 @@ def _save_records(u):
         key = _BREAKDOWN_KEYS[failure]
         breakdown[key] = breakdown.get(key, 0) + 1
     import local_llm
+    same_reason = failure if lane == "B" and failure else None
+    same_streak = ((prior.get("same_reason_streak") if type(prior.get("same_reason_streak")) is int else 0) + 1
+                   if same_reason and prior.get("failure") == failure else 1 if same_reason else 0)
     retry = {"failure": failure,
              "failure_breakdown": breakdown,
-             "held": failure in ("patient_context_unsplittable_assertion", "patient_context_original_unit_unverified"),
+             "held": (failure in ("patient_context_unsplittable_assertion", "patient_context_original_unit_unverified")
+                      or lane == "B" and same_streak >= 5),
              "attempts": attempts, "checks": patient_context_refresh_state._checks(),
              "retry_generation": patient_context_refresh_state.RETRY_GENERATION,
              "retry_model": local_llm.resolve(cfg)[1],
              "failure_at": now if failure else None,
              "next_try": (now + (86400 if attempts >= 5 else 300 * 2 ** attempts)) if failure else 0}
+    if lane == "B":
+        retry.update(same_reason=same_reason, same_reason_streak=same_streak)
     progress = u.progress = {**u.progress, "last_attempt": now, "last_attempt_unit": u.rotation.get("units", 0) + 1,
                              "workday_id": u.workday_id,
-                             **({"source_sig": snapshot["source_sig"], "source_scope": u.source_keys} if lane == "A" else {}),
+                             **({"source_sig": snapshot["source_sig"], "input_sig": snapshot["input_sig"], "source_scope": u.source_keys} if lane == "A" else {}),
                              **(retry if lane == "A" and deferred_reason is None else {})}
     if lane == "A" and deferred_reason is not None:
         wait = cloud_backlog_codes.deferral_delay(deferred_reason)
@@ -572,9 +578,9 @@ def _save_overview(u):
     ledger, cfg, pid, snapshot, result, progress = u.ledger, u.cfg, u.pid, u.snapshot, u.result, u.progress
     prior_doc, prior_meta = patient_context_refresh_state._latest(ledger.db, patient_context_refresh_state.KIND, pid)
     proof_changed = (prior_meta.get("summary_checked") is not True
-        or prior_meta.get("source_sig") != snapshot["source_sig"]
+        or not patient_context_refresh_readiness._overview_input_matches(ledger.db, pid, cfg, prior_meta, snapshot)
         or prior_meta.get("scan_sig") != u.frozen_scan_sig
-        or not patient_context_refresh_state.route_accepts(snapshot["route"], prior_meta)
+        or patient_context_refresh_readiness._snapshot_reuse_route(cfg, prior_meta, snapshot) is None
         or prior_doc.get("facts_sig") != result.get("facts_sig")
         or prior_doc.get("summary") != result.get("summary"))
     saved_scans = patient_context_refresh_sources._current_scans(ledger.db, pid, snapshot["sources"], snapshot["route"], cfg=cfg)

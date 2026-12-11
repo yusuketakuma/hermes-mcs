@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "患者コンテキストの新しい原文優先と繰り返し失敗の保留",
+  "summary": "患者コンテキストの走査で、同じ優先順位の原文は新しい投稿から処理するようにしました。また lane B で同じ理由の失敗が5回続いた原文は、無期限の再試行をやめて保留状態にします。",
+  "upgrade": "既定の fact_source=legacy では追加操作は不要です。意味解析の候補指紋が変わります。承認済み（fact_source=canonical）の環境では、承認を更新するまで意味解析が止まります。shadow では保存済みの結果と品質確認の合格記録が現行として再利用されなくなります。",
+  "details": [
+    "走査対象の並び全体や scan_source_sig は変えず、lane B が同じ順位から選ぶ候補だけを新しい投稿順にします。添付OCRは親投稿のid、カルテ要約は最後です。",
+    "失敗回数 attempts と backoff は従来どおりです。同じ固定理由コードが連続した回数だけを別に数え、5回目で保留します。理由が変われば連続回数は1に戻ります。",
+    "RETRY_GENERATION は据え置きです。コードやモデルの更新で再開できる既存の仕組みは変わりません。"
+  ],
+  "refs": [
+    "mcs/patients/patient_context_refresh_work.py",
+    "mcs/patients/patient_context_refresh_save.py",
+    "mcs/patients/patient_context_refresh_readiness.py"
+  ]
+}

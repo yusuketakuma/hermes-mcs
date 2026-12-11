@@ -629,7 +629,7 @@ def _claim_unit(ledger, cfg, *, now, workday_id, deadline, admit, complete, role
                 progress = {**progress, "last_attempt": now,
                             "last_attempt_unit": rotation.get("units", 0) + 1,
                             "workday_id": workday_id,
-                            **({"source_sig": snapshot["source_sig"], "source_scope": source_keys} if lane == "A" else {})}
+                            **({"source_sig": snapshot["source_sig"], "input_sig": snapshot["input_sig"], "source_scope": source_keys} if lane == "A" else {})}
                 patient_context_refresh_state._replace(ledger, patient_context_refresh_state.PROGRESS, pid, progress, {})
                 patient_context_refresh_state._replace(ledger, patient_context_refresh_state.PROGRESS, 0, {**rotation, "cursor": next_cursor, "units": rotation.get("units", 0) + 1}, scan_rotation[1])
                 if not extract_llm._writer_current(full=True):

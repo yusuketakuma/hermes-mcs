@@ -954,6 +954,19 @@ def resolve_cloud_settings(cfg):
 _CLOUD_CONTRACT = anthropic_client.provider_contract(*anthropic_client.ORIGINAL_CONTRACT)
 
 
+def cloud_provider_contract_keyless(cfg, *, route="reextract", purpose="backlog"):
+    """Resolve the configured provider contract while treating every provider key as present."""
+    settings, errors = cloud_policy.resolve_settings(
+        cfg if cfg is not None else {}, HOME, available_providers=provider_registry.CLOUD_PROVIDERS)
+    if errors:
+        raise CloudFallback("cloud_profile_invalid")
+    selection, errors = cloud_profile_contract.profile_for_settings(
+        cfg if isinstance(cfg, dict) else {}, settings, route=route, purpose=purpose)
+    if errors or selection is None:
+        raise CloudFallback("cloud_profile_invalid")
+    return cloud_provider_contract(selection=selection)
+
+
 def cloud_provider_contract(cfg=None, *, route="reextract", purpose="backlog", selection=None):
     if selection is None:
         cfg = load_config() if cfg is None else cfg

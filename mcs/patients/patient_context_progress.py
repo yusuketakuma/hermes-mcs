@@ -124,7 +124,9 @@ def _read(db, pid, cfg):
         return observation(stage='inactive', source_sig=signature)
     progress, _ = state._latest(db, state.PROGRESS, pid)
     control_held = paused(db, pid)
-    same_progress = progress.get('source_sig') == signature
+    same_progress = readiness._bound_signature_matches(
+        db, pid, cfg, progress, snapshot,
+        {sources._source_scope(snapshot.get('source_scope')): snapshot})
     held = bool(control_held or same_progress and (progress.get('held') or progress.get('failure')
                 or progress.get('quality_state') == 'held'))
 
