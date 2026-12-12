@@ -23,14 +23,13 @@ def world(tmp_path):
 
 
 def _month():
-    today = datetime.date.today()
-    return f"{today.year:04d}-{today.month:02d}"
+    return homecare_visits.site_today()[:7]
 
 
 def test_review_counts_and_anomalies(world):
     db, actor, pid = world
     month = _month()
-    today = datetime.date.today().isoformat()
+    today = homecare_visits.site_today()
     visit = homecare_visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
                                                   "visit_date": today, "start_time": "10:00", "status": "planned"}, actor=actor)
     homecare_visits.update(db, REGISTRY, visit["visit_id"], {"status": "done"},
@@ -50,7 +49,7 @@ def test_review_counts_and_anomalies(world):
 def test_review_mark_and_change_detection(world):
     db, actor, pid = world
     month = _month()
-    today = datetime.date.today().isoformat()
+    today = homecare_visits.site_today()
     result = monthly.review(db, REGISTRY, month)
     monthly.mark_reviewed(db, month, result["hash"], actor=actor)
     assert monthly.review(db, REGISTRY, month)["reviewed"] is True
@@ -58,3 +57,30 @@ def test_review_mark_and_change_detection(world):
                                           "visit_date": today, "start_time": "11:00", "status": "planned"}, actor=actor)
     again = monthly.review(db, REGISTRY, month)
     assert again["reviewed"] is False and again["changed_since_review"] is True
+
+
+
+def test_ledger_split_follows_the_residency_on_each_visit_day(world):
+    db, actor, pid = world
+    import homecare_facilities
+    facility = homecare_facilities.create_facility(db, {"name": "合成施設", "address": "合成市1-1"}, actor=actor)
+    month = "2026-03"
+    homecare_facilities.start_residency(db, {"patient_id": pid, "facility_id": facility["facility_id"],
+                                             "started_on": "2026-03-10"}, actor=actor)
+    for day in ("2026-03-05", "2026-03-20"):
+        visit = homecare_visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                                      "visit_date": day, "status": "planned"}, actor=actor)
+        homecare_visits.update(db, REGISTRY, visit["visit_id"], {"status": "done"},
+                               expected_version=visit["version"], actor=actor)
+    split = monthly.review(db, REGISTRY, month)["ledger_split"]
+    assert (split["home"], split["facility"]) == (1, 1)
+
+
+@pytest.mark.parametrize("month, fingerprint, fields", [("2026-1", "0" * 24, ["month"]), ("2026-13", "0" * 24, ["month"]),
+                                                        ("2026-01", "", ["hash"]), ("2026-01", "x" * 24, ["hash"])])
+def test_marking_a_month_checks_the_month_and_the_fingerprint(world, month, fingerprint, fields):
+    db, actor, _ = world
+    with pytest.raises(homecare_records.InvalidFields) as error:
+        with homecare_store.transaction(db):
+            monthly.mark_reviewed(db, month, fingerprint, actor=actor)
+    assert error.value.fields == fields

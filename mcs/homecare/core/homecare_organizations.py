@@ -11,7 +11,14 @@ KINDS = {"medical": "医療機関", "nursing": "訪問看護", "caremanager": "�
 RELATIONS = {"physician": "主治医", "nursing": "訪問看護", "caremanager": "ケアマネジャー", "other": "その他"}
 
 
+def _exists(db, sql, key):
+    if db.execute(sql, (key,)).fetchone() is None:
+        raise ValueError("not_found")
+
+
 def _clean_org(values):
+    if not isinstance(values, dict):
+        raise records.InvalidFields(["values"])
     bad = records.unknown_fields(values, ("name", "kana", "kind", "phone", "fax", "address", "note", "facility_id"))
     row = {field: records.text_field(values, bad, field, limit)
            for field, limit in (("name", 100), ("kana", 100), ("phone", 20), ("fax", 20), ("address", 200), ("note", 500))}
@@ -33,6 +40,8 @@ def create_tx(db, values, *, actor):
         raise RuntimeError("organization write outside transaction")
     records.require_actor(db, actor)
     row = _clean_org(values)
+    if row["facility_id"] is not None:
+        _exists(db, "SELECT 1 FROM facilities WHERE facility_id=?", row["facility_id"])
     now = time.time()
     cursor = db.execute(
         "INSERT INTO organizations(name,kana,kind,phone,fax,address,note,facility_id,created_at,updated_at) "
@@ -63,15 +72,17 @@ def add_contact_tx(db, values, *, actor):
     if not db.in_transaction:
         raise RuntimeError("contact write outside transaction")
     records.require_actor(db, actor)
+    if not isinstance(values, dict):
+        raise records.InvalidFields(["values"])
     bad = []
     organization_id = values.get("organization_id")
-    if type(organization_id) is not int or not db.execute("SELECT 1 FROM organizations WHERE organization_id=?",
-                                                          (organization_id,)).fetchone():
+    if type(organization_id) is not int:
         bad.append("organization_id")
     row = {field: records.text_field(values, bad, field, limit)
            for field, limit in (("name", 60), ("role", 60), ("phone", 20), ("hours", 60), ("note", 200))}
     if bad:
         raise records.InvalidFields(sorted(set(bad)))
+    _exists(db, "SELECT 1 FROM organizations WHERE organization_id=?", organization_id)
     now = time.time()
     cursor = db.execute(
         "INSERT INTO organization_contacts(organization_id,name,role,phone,hours,note,created_at,updated_at) "
@@ -86,6 +97,8 @@ def link_tx(db, values, *, actor):
     if not db.in_transaction:
         raise RuntimeError("link write outside transaction")
     records.require_actor(db, actor)
+    if not isinstance(values, dict):
+        raise records.InvalidFields(["values"])
     bad = []
     patient_id, organization_id = values.get("patient_id"), values.get("organization_id")
     if type(patient_id) is not int:
@@ -95,24 +108,26 @@ def link_tx(db, values, *, actor):
     relation = values.get("relation")
     if relation not in RELATIONS:
         bad.append("relation")
-    started_on = values.get("started_on") or ""
+    contact_id = values.get("contact_id") or None
+    if contact_id is not None and type(contact_id) is not int:
+        bad.append("contact_id")
+    started_on = values.get("started_on")
+    if not records.calendar_date(started_on):
+        bad.append("started_on")
     ended_on = values.get("ended_on") or None
-    import datetime
-    for value, field in ((started_on, "started_on"),):
-        try:
-            datetime.date.fromisoformat(value)
-        except ValueError:
-            bad.append(field)
-    if ended_on:
-        try:
-            datetime.date.fromisoformat(ended_on)
-        except ValueError:
-            bad.append("ended_on")
-        if ended_on and ended_on < started_on:
-            bad.append("ended_on")
+    if ended_on is not None and (not records.calendar_date(ended_on)
+                                 or records.calendar_date(started_on) and ended_on < started_on):
+        bad.append("ended_on")
     note = records.text_field(values, bad, "note", 200)
     if bad:
         raise records.InvalidFields(sorted(set(bad)))
+    _exists(db, "SELECT 1 FROM patients WHERE patient_id=?", patient_id)
+    _exists(db, "SELECT 1 FROM organizations WHERE organization_id=?", organization_id)
+    # 担当者は結ぶ事業所の担当者に限る
+    if contact_id is not None and db.execute(
+            "SELECT 1 FROM organization_contacts WHERE contact_id=? AND organization_id=?",
+            (contact_id, organization_id)).fetchone() is None:
+        raise records.InvalidFields(["contact_id"])
     if db.execute(
             "SELECT 1 FROM patient_organizations WHERE patient_id=? AND relation=? AND started_on<=? "
             "AND coalesce(ended_on,'9999-12-31')>=?",
@@ -122,7 +137,7 @@ def link_tx(db, values, *, actor):
     cursor = db.execute(
         "INSERT INTO patient_organizations(patient_id,organization_id,contact_id,relation,started_on,ended_on,note,"
         "created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
-        (patient_id, organization_id, values.get("contact_id") or None, relation, started_on, ended_on, note, now, now))
+        (patient_id, organization_id, contact_id, relation, started_on, ended_on, note, now, now))
     audit(db, actor, "patient_organization.link", cursor.lastrowid, None,
           {"patient_id": patient_id, "organization_id": organization_id, "relation": relation})
     return {"link_id": cursor.lastrowid, "patient_id": patient_id, "organization_id": organization_id,
@@ -130,6 +145,7 @@ def link_tx(db, values, *, actor):
 
 
 def end_link_tx(db, link_id, ended_on, *, expected_version, actor):
+    records.require_actor(db, actor)
     row = db.execute("SELECT * FROM patient_organizations WHERE link_id=?", (link_id,)).fetchone()
     if row is None:
         raise ValueError("not_found")
@@ -137,12 +153,14 @@ def end_link_tx(db, link_id, ended_on, *, expected_version, actor):
         raise Conflict("version_conflict")
     if row["ended_on"]:
         raise Conflict("already_ended")
+    if not records.calendar_date(ended_on) or ended_on < row["started_on"]:
+        raise records.InvalidFields(["ended_on"])
     db.execute("UPDATE patient_organizations SET ended_on=?,version=version+1,updated_at=? WHERE link_id=?",
                (ended_on, time.time(), link_id))
     audit(db, actor, "patient_organization.end", link_id, {"ended_on": None}, {"ended_on": ended_on})
 
 
-def of_patient(db, patient_id, *, day=None):
+def of_patient(db, patient_id):
     """One patient's current organizational relations with the organization and contact rows joined."""
     rows = []
     for row in db.execute(

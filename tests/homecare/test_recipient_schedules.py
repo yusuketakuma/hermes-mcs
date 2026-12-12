@@ -1,6 +1,4 @@
 """相手ごとの予定表: 患者向け・施設向けの固定の組、要約ハッシュ、食い違いの一覧 — 完全合成。"""
-import datetime
-
 import pytest
 
 import homecare_catalog
@@ -23,16 +21,15 @@ def world(tmp_path):
 
 
 def _month():
-    today = datetime.date.today()
-    return f"{today.year:04d}-{today.month:02d}"
+    return homecare_visits.site_today()[:7]
 
 
 def test_patient_schedule(world):
     db, actor, pid = world
     month = _month()
     day = f"{month}-15"
-    if day < datetime.date.today().isoformat():
-        day = datetime.date.today().isoformat()
+    if day < homecare_visits.site_today():
+        day = homecare_visits.site_today()
     homecare_visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
                                           "visit_date": day, "start_time": "10:00", "status": "planned"}, actor=actor)
     rows = recipient_schedules.rows(db, REGISTRY, "patient", pid, month)
@@ -44,11 +41,14 @@ def test_patient_schedule(world):
 def test_issue_and_stale(world):
     db, actor, pid = world
     month = _month()
-    day = datetime.date.today().isoformat()
+    day = homecare_visits.site_today()
     visit = homecare_visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
                                                   "visit_date": day, "start_time": "10:00", "status": "planned"}, actor=actor)
     issued = recipient_schedules.issue(db, REGISTRY, "patient", pid, month, actor=actor)
     assert issued["rows"] and recipient_schedules.stale(db, REGISTRY, month) == []
+    summary = db.execute("SELECT output_id FROM schedule_output_summaries WHERE recipient_id=?", (pid,)).fetchone()
+    output = db.execute("SELECT report FROM output_events WHERE output_id=?", (summary["output_id"],)).fetchone()
+    assert output["report"] == "schedule-patient"
     # 予定を変えると食い違いの一覧に出る
     homecare_visits.update(db, REGISTRY, visit["visit_id"], {"start_time": "14:00"},
                            expected_version=visit["version"], actor=actor)
@@ -59,7 +59,7 @@ def test_issue_and_stale(world):
 def test_facility_schedule_excludes_other_residents(world):
     db, actor, pid = world
     month = _month()
-    day = datetime.date.today().isoformat()
+    day = homecare_visits.site_today()
     other = homecare_records.create(db, "patient", {"name": "別の 患者", "phone": "0"}, actor=actor, registry=REGISTRY)["patient_id"]
     import homecare_facilities as facilities
     fid = facilities.create_facility(db, {"name": "合成 施設"}, actor=actor)["facility_id"]
@@ -75,7 +75,7 @@ def test_facility_schedule_excludes_other_residents(world):
 def test_organization_schedule_excludes_ended(world):
     db, actor, pid = world
     month = _month()
-    day = datetime.date.today().isoformat()
+    day = homecare_visits.site_today()
     import homecare_organizations as organizations
     import homecare_store
     org = organizations.create(db, {"name": "合成 医院", "kind": "medical"}, actor=actor)

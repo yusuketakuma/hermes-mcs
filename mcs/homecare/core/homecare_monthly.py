@@ -4,26 +4,27 @@
 点数の計算と算定の可否の判定はしない。確かめ終えた月に印を付け、あとから変わった訪問を出す。"""
 import datetime
 import hashlib
+import re
+import time
 
+import homecare_records as records
+import homecare_store as store
+import homecare_visits as visits
 
-def _month_bounds(year_month):
-    first = datetime.date.fromisoformat(f"{year_month}-01")
-    last = (datetime.date(first.year + (first.month == 12), first.month % 12 + 1, 1)
-            - datetime.timedelta(days=1))
-    return first.isoformat(), last.isoformat()
+_FINGERPRINT = re.compile(r"[0-9a-f]{24}")
 
 
 def review(db, registry, year_month):
     """One month's visits: per-patient rows, anomalies first, the tallies, and home/facility split.
 
     All fact, no billing judgment."""
-    start, end = _month_bounds(year_month)
+    start, end = records.month_bounds(year_month)
     rows = [dict(row) for row in db.execute(
         "SELECT v.*,p.name AS patient_name,s.name AS staff_name FROM visits v "
         "JOIN patients p USING(patient_id) LEFT JOIN staff s ON s.staff_id=v.staff_id "
         "WHERE v.visit_date>=? AND v.visit_date<=? ORDER BY v.visit_date,v.start_time IS NULL,v.start_time",
         (start, end))]
-    today = datetime.date.today().isoformat()
+    today = visits.site_today()
 
     anomalies = []
     for row in rows:
@@ -62,15 +63,16 @@ def review(db, registry, year_month):
         by_kind[kind_label] = by_kind.get(kind_label, 0) + 1
 
     # 個人宅と施設の別は台帳の施設の結びつきによる「台帳の区分」(#559 の確かめまで)
+    stays = {}
+    for stay in db.execute("SELECT patient_id,started_on,coalesce(ended_on,'9999-12-31') AS ended_on "
+                           "FROM patient_residencies WHERE started_on<=? AND coalesce(ended_on,'9999-12-31')>=?",
+                           (end, start)):
+        stays.setdefault(stay["patient_id"], []).append((stay["started_on"], stay["ended_on"]))
     home, facility = 0, 0
     for row in rows:
         if row["status"] != "done":
             continue
-        in_facility = db.execute(
-            "SELECT 1 FROM patient_residencies WHERE patient_id=? AND started_on<=? "
-            "AND coalesce(ended_on,'9999-12-31')>=?",
-            (row["patient_id"], row["visit_date"], row["visit_date"])).fetchone()
-        if in_facility:
+        if any(first <= row["visit_date"] <= last for first, last in stays.get(row["patient_id"], ())):
             facility += 1
         else:
             home += 1
@@ -87,10 +89,13 @@ def review(db, registry, year_month):
 
 
 def mark_reviewed(db, year_month, fingerprint, *, actor):
-    import time
-    import homecare_records as records
-    import homecare_store as store
+    """Mark the month as reviewed at the fingerprint the reviewer saw."""
     records.require_actor(db, actor)
+    bad = [field for field, ok in (("month", records.calendar_month(year_month)),
+                                   ("hash", isinstance(fingerprint, str) and _FINGERPRINT.fullmatch(fingerprint)))
+           if not ok]
+    if bad:
+        raise records.InvalidFields(bad)
     db.execute(
         "INSERT INTO monthly_review_marks(month,hash,actor,created_at) VALUES(?,?,?,?) "
         "ON CONFLICT(month) DO UPDATE SET hash=excluded.hash,actor=excluded.actor,created_at=excluded.created_at",

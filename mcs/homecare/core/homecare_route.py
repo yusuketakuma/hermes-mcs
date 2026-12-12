@@ -10,14 +10,13 @@ import hashlib
 import json
 import math
 import os
-import re
 import time
 import urllib.parse
 import urllib.request
 
 from mcs_util import NoRedirect, no_proxy_opener
 from safe_io import read_regular_nofollow
-from homecare_records import require_actor
+from homecare_records import clock_time, require_actor
 from homecare_store import audit, transaction
 from homecare_facilities import RESIDENT_ON
 import homecare_visits as visits
@@ -27,7 +26,6 @@ OPTIMIZE_URL = "https://api.openrouteservice.org/optimization"
 SERVICE_SECONDS = 20 * 60
 WINDOW_SECONDS = 15 * 60   # a booked visit is reached within 15 minutes either side of its time
 SAME_PLACE_METRES = 300    # several search results count as one place only when they lie this close
-_CLOCK = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 MAX_STOPS = 40
 DAY_END = 24 * 3600        # the route, including the drive back, fits inside the visit day
 _TIMEOUT = 15
@@ -58,7 +56,7 @@ class RouteSettings:
                 or not 1 <= len(origin.strip()) <= 200:
             raise SystemExit("route settings need openrouteservice_key and origin_address")
         depart = data.get("depart_time", "09:00")
-        if not isinstance(depart, str) or not _CLOCK.match(depart):
+        if not clock_time(depart):
             raise SystemExit("route settings depart_time must be HH:MM")
         self.key, self.origin, self.depart = key, origin.strip(), _seconds(depart)
 

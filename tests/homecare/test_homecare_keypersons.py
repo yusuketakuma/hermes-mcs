@@ -177,3 +177,16 @@ def test_inner_writes_fail_outside_a_transaction(db):
     with pytest.raises(RuntimeError):
         keypersons.create_tx(db, patient, {"name": "合成"}, actor=actor)
     assert db.execute("SELECT count(*) FROM patient_keypersons").fetchone()[0] == 0
+
+
+def test_reorder_takes_only_integer_ids_of_this_patient(db):
+    actor = _actor(db)
+    patient = _patient(db, actor)
+    other = _patient(db, actor, kana="ゴウセイ")
+    first = keypersons.create(db, patient, {"name": "合成 一夫", "relation": "夫", "phone": "111"}, actor=actor)
+    stranger = keypersons.create(db, other, {"name": "合成 他人", "relation": "夫", "phone": "333"}, actor=actor)
+    assert first["keyperson_id"] == 1
+    for ids in ([True], ["1"], [1, "x"], [1.0], [stranger["keyperson_id"]], [1, 1]):
+        with pytest.raises(records.InvalidFields) as error:
+            keypersons.reorder(db, patient, ids, actor=actor)
+        assert error.value.fields == ["keypersons"]

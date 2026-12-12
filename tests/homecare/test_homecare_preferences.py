@@ -33,3 +33,21 @@ def test_set_and_warnings(world):
     assert "outside_preferred_day" in [w["code"] for w in preferences.warnings_for_visit(db, outside_day)]
     early = {"patient_id": pid, "visit_date": tuesday.isoformat(), "start_time": "08:00", "status": "planned"}
     assert "before_preferred_hours" in [w["code"] for w in preferences.warnings_for_visit(db, early)]
+
+
+@pytest.mark.parametrize("values, field", [
+    ({"preferred_weekdays": "03"}, "preferred_weekdays"), ({"preferred_weekdays": "0,12"}, "preferred_weekdays"),
+    ({"preferred_start": "29:00"}, "preferred_start")])
+def test_weekdays_and_clock_times_are_checked_as_a_whole(world, values, field):
+    db, actor, pid = world
+    with pytest.raises(homecare_records.InvalidFields) as error:
+        with homecare_store.transaction(db):
+            preferences.set_tx(db, pid, values, expected_version=0, actor=actor)
+    assert error.value.fields == [field]
+
+
+def test_writing_preferences_needs_an_active_actor(world):
+    db, _, pid = world
+    with pytest.raises(ValueError, match="actor_required"):
+        with homecare_store.transaction(db):
+            preferences.set_tx(db, pid, {"preferred_weekdays": "1"}, expected_version=0, actor=None)

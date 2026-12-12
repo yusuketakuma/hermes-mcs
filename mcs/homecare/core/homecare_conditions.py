@@ -116,10 +116,12 @@ def update_condition_tx(db, condition_id, values, *, expected_version, actor):
                        (before["patient_id"], row["name"], condition_id)).fetchone()
     if clash:
         raise records.InvalidFields(["name"])
+    # An ended condition is history, so it can no longer be the patient's primary one (as in end_condition).
     db.execute("UPDATE patient_conditions SET name=?,source=?,confirmed_on=?,started_on=?,ended_on=?,note=?,"
+               "primary_flag=CASE WHEN ? IS NULL THEN primary_flag ELSE 0 END,"
                "version=version+1,updated_at=? WHERE condition_id=? AND version=?",
                (row["name"], row["source"], row["confirmed_on"], row["started_on"], row["ended_on"], row["note"],
-                time.time(), condition_id, expected_version))
+                row["ended_on"], time.time(), condition_id, expected_version))
     after = _require_condition(db, condition_id)
     homecare_store.audit(db, actor, "condition.update", condition_id, before, after)
     return after

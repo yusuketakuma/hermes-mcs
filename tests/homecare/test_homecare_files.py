@@ -212,3 +212,24 @@ def test_upload_stops_when_the_disk_is_below_the_floor(db, monkeypatch):
     monkeypatch.setattr(files, "enough_free", lambda root, needed, **kw: False)
     with pytest.raises(ValueError, match="disk_full"):
         files.add(db, {"patient_id": patient, "kind": "other", "title": "玄関"}, _jpeg(), actor=actor)
+
+
+def test_a_damaged_stored_copy_is_rewritten_and_no_temporary_file_is_left(db):
+    actor, patient = _setup(db)
+    written = files.add(db, {"patient_id": patient, "kind": "other", "title": "玄関"}, _jpeg(), actor=actor)
+    root = files.root_for(db)
+    stored = (root / written["sha256"]).read_bytes()
+    (root / written["sha256"]).write_bytes(stored[:10])  # 途中で切れた保存
+    again = files.add(db, {"patient_id": patient, "kind": "other", "title": "玄関2"}, _jpeg(), actor=actor)
+    assert again["sha256"] == written["sha256"]
+    assert (root / written["sha256"]).read_bytes() == stored
+    assert sorted(p.name for p in root.iterdir()) == [written["sha256"]]
+    assert files.check(db, root) == {"missing_content": 0, "size_mismatch": 0, "orphan_content": 0}
+
+
+def test_taken_on_must_be_a_real_day(db):
+    actor, patient = _setup(db)
+    with pytest.raises(records.InvalidFields) as error:
+        files.add(db, {"patient_id": patient, "kind": "other", "title": "玄関", "taken_on": "2026-99-99"}, _jpeg(),
+                  actor=actor)
+    assert error.value.fields == ["taken_on"]

@@ -13,3 +13,7 @@ CREATE TABLE schedule_handovers (
   created_at REAL NOT NULL
 );
 CREATE INDEX schedule_handovers_recipient ON schedule_handovers(recipient_type, recipient_id, month);
+CREATE TRIGGER schedule_handovers_append_only_update BEFORE UPDATE ON schedule_handovers
+BEGIN SELECT RAISE(ABORT, 'append_only'); END;
+CREATE TRIGGER schedule_handovers_append_only_delete BEFORE DELETE ON schedule_handovers
+BEGIN SELECT RAISE(ABORT, 'append_only'); END;

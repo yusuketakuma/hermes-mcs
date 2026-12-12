@@ -1,7 +1,6 @@
 """Visits and staff commitments other than visits, read together as one day's schedule."""
 from __future__ import annotations
 
-import re
 import time
 
 import homecare_records as records
@@ -9,7 +8,6 @@ import homecare_store
 import homecare_visits
 
 FIELDS = ("staff_id", "kind", "event_date", "start_time", "end_time", "all_day", "title", "note")
-_TIME = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]")
 
 
 def event(db, event_id):
@@ -38,7 +36,7 @@ def _clean(db, registry, values, *, held_kind=None, held_staff=None):
     row["all_day"] = bool(values.get("all_day"))
     for field in ("start_time", "end_time"):
         row[field] = values.get(field) or None
-        if row[field] is not None and (not isinstance(row[field], str) or not _TIME.fullmatch(row[field])):
+        if row[field] is not None and not records.clock_time(row[field]):
             bad.append(field)
     # Two well-formed times whose end comes before the start describe an event running past midnight.
     crosses_midnight = (not row["all_day"] and "start_time" not in bad and "end_time" not in bad

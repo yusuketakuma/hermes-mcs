@@ -1,7 +1,7 @@
 """Staff and patient register commands with field validation, version checks and an audit trail."""
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 import re
 import time
 
@@ -9,6 +9,9 @@ from mcs_util import search_fold
 from homecare_store import Conflict, audit, transaction
 
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_MONTH = re.compile(r"\d{4}-(0[1-9]|1[0-2])")
+_CLOCK = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]")
+_WEEKDAYS = re.compile(r"[0-6](,[0-6])*")
 _PHONE = re.compile(r"^[0-9+\-() ]*$")
 _POSTAL = re.compile(r"^(\d{3}-?\d{4})?$")
 
@@ -31,6 +34,30 @@ def calendar_date(value):
     except ValueError:
         return False
     return True
+
+
+def calendar_month(value):
+    """True for a ``YYYY-MM`` string naming a real month."""
+    return isinstance(value, str) and bool(_MONTH.fullmatch(value))
+
+
+def month_bounds(year_month):
+    """The first and last ``YYYY-MM-DD`` of a ``YYYY-MM`` month; anything else is a bad request."""
+    if not calendar_month(year_month):
+        raise ValueError("bad_request")
+    first = date.fromisoformat(f"{year_month}-01")
+    following = date(first.year + (first.month == 12), first.month % 12 + 1, 1)
+    return first.isoformat(), (following - timedelta(days=1)).isoformat()
+
+
+def clock_time(value):
+    """True for an ``HH:MM`` wall-clock time from 00:00 to 23:59."""
+    return isinstance(value, str) and bool(_CLOCK.fullmatch(value))
+
+
+def weekday_list(value):
+    """True for comma-separated weekday numbers ``0`` (Monday) to ``6``, such as ``"0,2,4"``."""
+    return isinstance(value, str) and bool(_WEEKDAYS.fullmatch(value))
 
 
 class InvalidFields(ValueError):

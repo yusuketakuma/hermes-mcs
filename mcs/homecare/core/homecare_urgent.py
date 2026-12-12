@@ -2,6 +2,7 @@
 import datetime
 
 import homecare_schedule as schedule
+import homecare_visits as visits
 
 
 def staffing(db, registry, day, minutes=60):
@@ -29,4 +30,4 @@ def staffing(db, registry, day, minutes=60):
         })
     proposals.sort(key=lambda p: (p["date"], p["free_from"] or "99:99", p["visits_that_day"]))
     return {"day": day, "minutes": minutes, "proposals": proposals,
-            "generated_at": datetime.datetime.now().isoformat(timespec="seconds")}
+            "generated_at": datetime.datetime.now(visits.SITE_TIME).isoformat(timespec="seconds")}

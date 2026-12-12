@@ -4,9 +4,11 @@
 相手・期間・行の要約（訪問の ID・日・時間帯・取消の別のハッシュ。氏名は入れない）を台帳に残し、
 最後に出した要約と今の予定が食い違う相手を「前に出した予定表と違う」として出す。
 刷っただけでは渡したことにならないので、渡した事実の記録は #707 が扱う。"""
-import datetime
 import hashlib
+import time
 
+import homecare_outputs as outputs
+import homecare_records as records
 import homecare_settings
 from homecare_store import transaction
 
@@ -30,15 +32,8 @@ def _band(start_time):
     return "夕方以降"
 
 
-def _month_bounds(year_month):
-    first = datetime.date.fromisoformat(f"{year_month}-01")
-    last = (datetime.date(first.year + (first.month == 12), first.month % 12 + 1, 1)
-            - datetime.timedelta(days=1))
-    return first.isoformat(), last.isoformat()
-
-
 def _rows_for_patient(db, registry, patient_id, year_month):
-    start, end = _month_bounds(year_month)
+    start, end = records.month_bounds(year_month)
     show_staff = bool(homecare_settings.value(db, registry, "core.schedule.show_staff_names")) \
         if registry else True
     rows = []
@@ -55,7 +50,7 @@ def _rows_for_patient(db, registry, patient_id, year_month):
 
 
 def _rows_for_facility(db, registry, facility_id, year_month):
-    start, end = _month_bounds(year_month)
+    start, end = records.month_bounds(year_month)
     rows = []
     # 訪問の日にその施設に入居している入居者だけ（#562 の入居の読取り）。他の施設の入居者は載らない。
     for row in db.execute(
@@ -80,7 +75,7 @@ def _hash(rows):
 
 def _rows_for_organization(db, registry, organization_id, year_month):
     """The visits of patients with a current relation to the organization; ended relations are not listed."""
-    start, end = _month_bounds(year_month)
+    start, end = records.month_bounds(year_month)
     rows = []
     for row in db.execute(
             "SELECT v.visit_id,v.visit_date,v.start_time,v.kind,v.status,p.name AS patient_name "
@@ -110,11 +105,9 @@ def issue(db, registry, recipient_type, recipient_id, year_month, *, actor):
     built = rows(db, registry, recipient_type, recipient_id, year_month)
     digest = _hash(built)
     with transaction(db):
-        import homecare_outputs as outputs
-        import time
-        outputs.record_output(db, actor, f"schedule-{recipient_type}",
-                              {"recipient": recipient_id, "month": year_month}, "print", recipient_type, len(built))
-        output_id = db.execute("SELECT max(output_id) AS n FROM output_events").fetchone()["n"]
+        output_id = outputs.record_output(db, actor, f"schedule-{recipient_type}",
+                                          {"recipient": recipient_id, "month": year_month}, "print", recipient_type,
+                                          len(built))
         db.execute(
             "INSERT INTO schedule_output_summaries(recipient_type,recipient_id,month,hash,output_id,at) VALUES(?,?,?,?,?,?) "
             "ON CONFLICT(recipient_type,recipient_id,month) DO UPDATE SET hash=excluded.hash,output_id=excluded.output_id,"

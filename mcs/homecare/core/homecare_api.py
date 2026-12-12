@@ -27,7 +27,7 @@ import homecare_settings
 import homecare_history
 import homecare_visits as visits
 from homecare_records import record_id as _id
-from homecare_store import read_snapshot
+from homecare_store import read_snapshot, transaction
 
 # Fixed, non-clinical codes the browser may see.
 ERRORS = frozenset({"version_conflict", "already_linked", "not_linked", "already_assigned", "actor_required",
@@ -37,7 +37,10 @@ ERRORS = frozenset({"version_conflict", "already_linked", "not_linked", "already
                     "round_already_planned", "round_has_no_visits", "unit_in_use", "facility_in_use",
                     "output_unknown", "output_unencodable", "keyperson_required", "too_many_keypersons", "allergy_rows_exist", "prescription_voided", "pharmacist_required", "copy_not_allowed", "coverage_overlap", "source_merged",
                     "batch_stale", "batch_already_reverted", "batch_revert_not_allowed",
-                    "batch_nothing_to_revert", "identity_already_linked", "event_crosses_midnight", "bad_format", "file_too_large", "pdf_document_only", "too_many_files", "file_missing", "disk_full", "unknown_setting", "module_disabled", "resident_required", "reason_required", "already_ended"})
+                    "batch_nothing_to_revert", "identity_already_linked", "event_crosses_midnight", "bad_format", "file_too_large", "pdf_document_only", "too_many_files", "file_missing", "disk_full", "unknown_setting", "module_disabled", "resident_required", "reason_required", "already_ended",
+                    "already_reversed", "not_reversible", "period_too_long", "overlapping_period", "already_confirmed", "not_confirmed"})
+
+MAX_CHECK_DAYS = 93  # 予定チェックの期間の上限（日）: 3か月
 
 
 def _no_items(_ids):
@@ -54,12 +57,10 @@ def read(db, route, params, *, registry, mcs_patients, identity_candidates=_empt
     and ``followup_items(ids)`` the follow-up item ids inside it."""
     if route == "file":
         # Serving writes the view record first; a file whose view cannot be recorded is never returned.
-        import homecare_outputs as outputs
-        from homecare_store import transaction
         viewer = params.get("actor")
         with transaction(db):
             row, content = homecare_files.serve_tx(db, _id(params.get("id")), actor=int(viewer) if viewer else None)
-        return outputs.OutputPayload(content, homecare_files.MIMES[row["format"]],
+        return homecare_outputs.OutputPayload(content, homecare_files.MIMES[row["format"]],
                                      (("Content-Disposition", f"inline; filename=\"file.{row['format']}\""),))
     with read_snapshot(db):
         return _read(db, route, params, registry=registry, mcs_patients=mcs_patients,
@@ -73,7 +74,7 @@ def _read(db, route, params, *, registry, mcs_patients, identity_candidates, fol
         import homecare_recipient_schedules
         recipient_type = params.get("recipient_type") or ""
         month = params.get("month") or ""
-        if recipient_type not in ("patient", "facility", "organization") or len(month) != 7:
+        if recipient_type not in ("patient", "facility", "organization") or not records.calendar_month(month):
             raise ValueError("bad_request")
         return {"schedule": homecare_recipient_schedules.rows(db, registry, recipient_type,
                                                               _id(params.get("recipient_id")), month)}
@@ -81,9 +82,8 @@ def _read(db, route, params, *, registry, mcs_patients, identity_candidates, fol
         import homecare_preferences
         return {"preferences": homecare_preferences.of_patient(db, _id(params.get("patient")))}
     if route == "urgent-staffing":
-        import datetime
         import homecare_urgent
-        return homecare_urgent.staffing(db, registry, params.get("day") or datetime.date.today().isoformat(),
+        return homecare_urgent.staffing(db, registry, params.get("day") or visits.site_today(),
                                         minutes=int(params.get("minutes") or 60))
     if route == "organizations":
         import homecare_organizations
@@ -99,19 +99,19 @@ def _read(db, route, params, *, registry, mcs_patients, identity_candidates, fol
     if route == "monthly-review":
         import homecare_monthly
         month = params.get("month") or ""
-        if len(month) != 7:
+        if not records.calendar_month(month):
             raise ValueError("bad_request")
         return {"review": homecare_monthly.review(db, registry, month)}
     if route == "handover-changed":
         import homecare_handovers
         month = params.get("month") or ""
-        if len(month) != 7:
+        if not records.calendar_month(month):
             raise ValueError("bad_request")
         return {"handovers": homecare_handovers.changed_after_handover(db, registry, month)}
     if route == "recipient-schedule-stale":
         import homecare_recipient_schedules
         month = params.get("month") or ""
-        if len(month) != 7:
+        if not records.calendar_month(month):
             raise ValueError("bad_request")
         return {"stale": homecare_recipient_schedules.stale(db, registry, month)}
     if route == "free-slots":
@@ -121,7 +121,7 @@ def _read(db, route, params, *, registry, mcs_patients, identity_candidates, fol
             minutes = int(params.get("minutes") or 30)
         except ValueError:
             raise ValueError("bad_request") from None
-        if len(day) != 10 or not 5 <= minutes <= 600:
+        if not records.calendar_date(day) or not 5 <= minutes <= 600:
             raise ValueError("bad_request")
         kind = params.get("kind") or None
         return {"slots": homecare_schedule.free_slots(db, registry, day, minutes, kind=kind)}
@@ -130,12 +130,15 @@ def _read(db, route, params, *, registry, mcs_patients, identity_candidates, fol
         import homecare_checks
         start = params.get("start") or ""
         end = params.get("end") or ""
-        if len(start) != 10 or len(end) != 10:
-            today = datetime.date.today()
-            first = datetime.date(today.year + (today.month == 12), today.month % 12 + 1, 1)
-            last = first + datetime.timedelta(days=32)
-            last = datetime.date(last.year, last.month, 1) - datetime.timedelta(days=1)
-            start, end = first.isoformat(), last.isoformat()
+        if not start and not end:
+            # 既定は来月の1か月（日本時間の今日から数える）
+            today = datetime.date.fromisoformat(visits.site_today())
+            following = datetime.date(today.year + (today.month == 12), today.month % 12 + 1, 1)
+            start, end = records.month_bounds(following.isoformat()[:7])
+        if not records.calendar_date(start) or not records.calendar_date(end) or end < start:
+            raise records.InvalidFields(["start", "end"])
+        if (datetime.date.fromisoformat(end) - datetime.date.fromisoformat(start)).days >= MAX_CHECK_DAYS:
+            raise ValueError("period_too_long")
         result = homecare_checks.run(db, registry, start, end)
         for module in registry.modules:
             api = getattr(module, "api", None)
@@ -173,15 +176,16 @@ def _read(db, route, params, *, registry, mcs_patients, identity_candidates, fol
                                "allergies": allergies.get(row["patient_id"]),
                                "memo": memos.get(row["visit_id"])} for row in items]}
         patient_id = _id(params.get("patient"))
-        today = visits.site_today()
-        residencies = homecare_facilities.residencies_on(db, [patient_id], today)
         conditions = homecare_conditions.primary_of(db, [patient_id])
         allergies = homecare_conditions.allergies_of(db, [patient_id])
 
         def _visit_page(limit, offset):
             rows = visits.for_patient(db, patient_id, limit=limit, offset=offset)
             memos = homecare_memos.for_visits(db, [row["visit_id"] for row in rows])
-            return [{**row, "current_residency": residencies.get(patient_id),
+            # Each visit shows where the patient lived on that visit's day (#787), not where they live today.
+            residencies = {day: homecare_facilities.residencies_on(db, [patient_id], day).get(patient_id)
+                           for day in {row["visit_date"] for row in rows}}
+            return [{**row, "current_residency": residencies[row["visit_date"]],
                      "primary_condition": conditions.get(patient_id), "allergies": allergies.get(patient_id),
                      "memo": memos.get(row["visit_id"])} for row in rows]
         return records.page(_visit_page, params, size=50)
@@ -356,7 +360,6 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
     actor = body.get("actor")
     if op == "patient-preferences.update":
         import homecare_preferences
-        from homecare_store import transaction
         with transaction(db):
             homecare_preferences.set_tx(db, _id(body.get("patient")), body.get("values"),
                                         expected_version=body.get("expected_version"), actor=actor)
@@ -366,24 +369,20 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
         return {"record": homecare_organizations.create(db, body.get("values"), actor=actor)}
     if op == "organization-contact.create":
         import homecare_organizations
-        from homecare_store import transaction
         with transaction(db):
             return {"record": homecare_organizations.add_contact_tx(db, body.get("values"), actor=actor)}
     if op == "patient-organization.link":
         import homecare_organizations
-        from homecare_store import transaction
         with transaction(db):
             return {"record": homecare_organizations.link_tx(db, body.get("values"), actor=actor)}
     if op == "patient-organization.end":
         import homecare_organizations
-        from homecare_store import transaction
         with transaction(db):
             homecare_organizations.end_link_tx(db, _id(body.get("id")), body.get("ended_on") or "",
                                                expected_version=body.get("expected_version"), actor=actor)
         return {"done": True}
     if op == "monthly-review.mark":
         import homecare_monthly
-        from homecare_store import transaction
         with transaction(db):
             homecare_monthly.mark_reviewed(db, body.get("month") or "", body.get("hash") or "", actor=actor)
         return {"done": True}
@@ -392,33 +391,28 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
         return {"record": homecare_handovers.record(db, registry, body.get("values"), actor=actor)}
     if op == "handover.reverse":
         import homecare_handovers
-        from homecare_store import transaction
-        with transaction(db):
-            return {"record": homecare_handovers.reverse_tx(db, _id(body.get("id")), actor=actor)}
+        return {"record": homecare_handovers.reverse(db, _id(body.get("id")), actor=actor)}
     if op == "recipient-schedule.issue":
         import homecare_recipient_schedules
         recipient_type = body.get("recipient_type") or ""
         month = body.get("month") or ""
-        if recipient_type not in ("patient", "facility", "organization") or len(month) != 7:
+        if recipient_type not in ("patient", "facility", "organization") or not records.calendar_month(month):
             raise ValueError("bad_request")
         return {"issued": homecare_recipient_schedules.issue(
             db, registry, recipient_type, _id(body.get("recipient_id")), month, actor=actor)}
     if op == "check.dismiss":
         import homecare_checks
-        from homecare_store import transaction
         with transaction(db):
             homecare_checks.dismiss(db, body.get("rule") or "", body.get("target_key") or "",
                                     body.get("fingerprint") or "", note=body.get("note") or "", actor=actor)
         return {"done": True}
     if op == "check.restore":
         import homecare_checks
-        from homecare_store import transaction
         with transaction(db):
             homecare_checks.restore(db, body.get("rule") or "", body.get("target_key") or "", actor=actor)
         return {"done": True}
     if op == "availability.update":
         import homecare_availability
-        from homecare_store import transaction
         with transaction(db):
             homecare_availability.set_tx(db, _id(body.get("staff_id")), body.get("values"),
                                          expected_version=body.get("expected_version"), actor=actor)
@@ -438,7 +432,6 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
         import homecare_series
         return {"record": homecare_series.generate(db, registry, _id(body.get("id")), actor=actor)}
     if op == "settings.update":
-        from homecare_store import transaction
         if not isinstance(actor, int):
             raise ValueError("actor_required")
         row = db.execute("SELECT admin FROM staff WHERE staff_id=? AND active=1", (actor,)).fetchone()
@@ -620,7 +613,7 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
         if not isinstance(token, str) or not token:
             raise ValueError("bad_request")
         records.require_actor(db, actor)
-        with homecare_store.transaction(db):
+        with transaction(db):
             revoked = homecare_sessions.revoke_session(db, token, staff_id=actor)
             if revoked:
                 homecare_store.audit(db, actor, "session.signout", actor, None, {"self": True})
@@ -629,7 +622,7 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
         # An administrator ends every session of one member (leaving, a lost device, a login incident).
         import homecare_sessions
         target = _id(body.get("staff_id"))
-        with homecare_store.transaction(db):
+        with transaction(db):
             records.require_actor(db, actor, admin=True)
             count = homecare_sessions.revoke_staff(db, target)
             homecare_store.audit(db, actor, "session.revoke_staff", target, None, {"revoked": count})

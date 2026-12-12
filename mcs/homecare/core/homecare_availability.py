@@ -1,4 +1,5 @@
 """職員の稼働曜日・時間帯・1日の目安件数: 予定の確かめの目安で、勤怠管理ではない。"""
+import datetime
 
 import homecare_records as records
 from homecare_store import Conflict, audit
@@ -19,16 +20,17 @@ def all_staff(db):
 
 def set_tx(db, staff_id, values, *, expected_version, actor):
     """Write one member's availability; the unsaved row is version 0 like the settings."""
+    records.require_actor(db, actor)
     if not db.execute("SELECT 1 FROM staff WHERE staff_id=?", (staff_id,)).fetchone():
         raise ValueError("not_found")
+    if not isinstance(values, dict):
+        raise records.InvalidFields(["values"])
     bad = []
     weekdays = values.get("weekdays", "")
-    if not isinstance(weekdays, str) or not weekdays or any(d not in "0123456" for d in weekdays.replace(",", "")):
+    if not records.weekday_list(weekdays):
         bad.append("weekdays")
     start, end = values.get("start_time", ""), values.get("end_time", "")
-    import re
-    clock = re.compile(r"^[0-2][0-9]:[0-5][0-9]$")
-    if not isinstance(start, str) or not clock.match(start) or not isinstance(end, str) or not clock.match(end) or end <= start:
+    if not records.clock_time(start) or not records.clock_time(end) or end <= start:
         bad.append("start_time")
     target = values.get("daily_target")
     if type(target) is not int or not 1 <= target <= 40:
@@ -56,7 +58,6 @@ def warnings_for_visit(db, visit):
     if staff_id is None or visit.get("status") != "planned":
         return []
     availability = of_staff(db, staff_id)
-    import datetime
     day = datetime.date.fromisoformat(visit["visit_date"])
     out = []
     days = {int(d) for d in availability["weekdays"].split(",") if d != ""}

@@ -1,10 +1,8 @@
 """患者の都合: 曜日・時間帯の希望（#640）。予定の確かめの目安で、強制はしない。"""
-import re
+import datetime
 
 import homecare_records as records
 from homecare_store import Conflict, audit
-
-_CLOCK = re.compile(r"^[0-2][0-9]:[0-5][0-9]$")
 
 
 def of_patient(db, patient_id):
@@ -16,21 +14,22 @@ def of_patient(db, patient_id):
 
 
 def set_tx(db, patient_id, values, *, expected_version, actor):
+    records.require_actor(db, actor)
     if not db.execute("SELECT 1 FROM patients WHERE patient_id=?", (patient_id,)).fetchone():
         raise ValueError("not_found")
+    if not isinstance(values, dict):
+        raise records.InvalidFields(["values"])
     bad = []
     weekdays = values.get("preferred_weekdays") or ""
-    if not isinstance(weekdays, str) or any(d not in "0123456," for d in weekdays):
+    if weekdays and not records.weekday_list(weekdays):
         bad.append("preferred_weekdays")
     start, end = values.get("preferred_start") or "", values.get("preferred_end") or ""
     for value, field in ((start, "preferred_start"), (end, "preferred_end")):
-        if value and not _CLOCK.match(value):
+        if value and not records.clock_time(value):
             bad.append(field)
-    if start and end and end <= start:
+    if start and end and records.clock_time(start) and records.clock_time(end) and end <= start:
         bad.append("preferred_end")
-    note = values.get("avoid_note") or ""
-    if len(note) > 200:
-        bad.append("avoid_note")
+    note = records.text_field(values, bad, "avoid_note", 200)
     if bad:
         raise records.InvalidFields(sorted(set(bad)))
     row = db.execute("SELECT version FROM patient_preferences WHERE patient_id=?", (patient_id,)).fetchone()
@@ -53,7 +52,6 @@ def warnings_for_visit(db, visit):
     if row is None or visit.get("status") != "planned":
         return []
     out = []
-    import datetime
     if row["preferred_weekdays"]:
         days = {int(d) for d in row["preferred_weekdays"].split(",") if d != ""}
         if days and datetime.date.fromisoformat(visit["visit_date"]).weekday() not in days:

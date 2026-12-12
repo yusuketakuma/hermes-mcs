@@ -147,7 +147,9 @@ def reorder_tx(db, patient_id, keyperson_ids, *, actor):
         raise RuntimeError("keyperson write outside transaction")
     records.require_actor(db, actor)
     active = active_ordered(db, patient_id)
-    if not isinstance(keyperson_ids, list) or sorted(keyperson_ids) != sorted(row["keyperson_id"] for row in active):
+    # Integers only (True is not 1 here), and exactly this patient's active rows, each once.
+    if not isinstance(keyperson_ids, list) or any(type(item) is not int for item in keyperson_ids) \
+            or sorted(keyperson_ids) != sorted(row["keyperson_id"] for row in active):
         raise records.InvalidFields(["keypersons"])
     now = time.time()
     for order, keyperson_id in enumerate(keyperson_ids, 1):

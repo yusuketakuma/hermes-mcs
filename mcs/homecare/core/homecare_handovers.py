@@ -7,58 +7,70 @@ import time
 import homecare_records as records
 import homecare_recipient_schedules as recipient_schedules
 import homecare_store as store
+import homecare_visits as visits
 from homecare_store import transaction
 
 METHODS = {"hand": "手渡し", "mail": "郵送", "fax": "FAX", "phone": "電話で伝えた", "board": "掲示"}
 
 
+FIELDS = ("recipient_type", "recipient_id", "month", "method", "handed_on", "note")
+_RECIPIENTS = {"patient": "SELECT 1 FROM patients WHERE patient_id=?",
+               "facility": "SELECT 1 FROM facilities WHERE facility_id=?",
+               "organization": "SELECT 1 FROM organizations WHERE organization_id=?"}
+
+
 def _clean(values):
+    if not isinstance(values, dict) or records.unknown_fields(values, FIELDS):
+        raise records.InvalidFields(["values"])
     bad = []
     recipient_type = values.get("recipient_type")
-    if recipient_type not in ("patient", "facility", "organization"):
+    if recipient_type not in _RECIPIENTS:
         bad.append("recipient_type")
     recipient_id = values.get("recipient_id")
     if type(recipient_id) is not int:
         bad.append("recipient_id")
-    month = values.get("month") or ""
-    if len(month) != 7:
+    month = values.get("month")
+    if not records.calendar_month(month):
         bad.append("month")
     method = values.get("method")
     if method not in METHODS:
         bad.append("method")
-    handed_on = values.get("handed_on") or ""
-    import datetime
-    try:
-        datetime.date.fromisoformat(handed_on)
-    except ValueError:
+    handed_on = values.get("handed_on")
+    # 渡した事実の記録なので、先の日付は受け付けない。日付はサイトの暦（日本時間）で比べる。
+    if not records.calendar_date(handed_on) or handed_on > visits.site_today():
         bad.append("handed_on")
-    note = values.get("note") or ""
-    if len(note) > 200:
-        bad.append("note")
+    note = records.text_field(values, bad, "note", 200)
     if bad:
-        raise records.InvalidFields(sorted(set(bad)))
+        raise records.InvalidFields(bad)
     return {"recipient_type": recipient_type, "recipient_id": recipient_id, "month": month,
             "method": method, "handed_on": handed_on, "note": note}
 
 
-def record_tx(db, registry, values, *, actor):
-    """Record one handover. The hash is the schedule summary of the version being handed over:
-    by default the current one; when issued just now, the issuer passes the issued hash."""
+def _insert_tx(db, row, digest, *, reverses, actor):
     if not db.in_transaction:
         raise RuntimeError("handover write outside transaction")
     records.require_actor(db, actor)
-    row = _clean(values)
-    digest = values.get("hash") or recipient_schedules._hash(
-        recipient_schedules.rows(db, registry, row["recipient_type"], row["recipient_id"], row["month"]))
     cursor = db.execute(
         "INSERT INTO schedule_handovers(recipient_type,recipient_id,month,hash,method,handed_on,note,reverses,actor,created_at) "
         "VALUES(?,?,?,?,?,?,?,?,?,?)",
         (row["recipient_type"], row["recipient_id"], row["month"], digest, row["method"], row["handed_on"],
-         row["note"], values.get("reverses"), actor, time.time()))
+         row["note"], reverses, actor, time.time()))
     store.audit(db, actor, "handover.record", cursor.lastrowid, None,
                 {"recipient_type": row["recipient_type"], "recipient_id": row["recipient_id"], "month": row["month"],
-                 "method": row["method"]})
-    return {"handover_id": cursor.lastrowid, **row, "hash": digest}
+                 "method": row["method"], "reverses": reverses})
+    return {"handover_id": cursor.lastrowid, **row, "hash": digest, "reverses": reverses}
+
+
+def record_tx(db, registry, values, *, actor):
+    """Record one handover of the recipient's schedule as it stands now: the hash is always the server's summary
+    of the current rows, never one the client sends."""
+    records.require_actor(db, actor)
+    row = _clean(values)
+    if db.execute(_RECIPIENTS[row["recipient_type"]], (row["recipient_id"],)).fetchone() is None:
+        raise ValueError("not_found")
+    digest = recipient_schedules._hash(
+        recipient_schedules.rows(db, registry, row["recipient_type"], row["recipient_id"], row["month"]))
+    return _insert_tx(db, row, digest, reverses=None, actor=actor)
 
 
 def record(db, registry, values, *, actor):
@@ -67,14 +79,24 @@ def record(db, registry, values, *, actor):
 
 
 def reverse_tx(db, handover_id, *, actor):
-    """Correct a mistaken record with a reversal row; the original stays."""
+    """Correct a mistaken record with a reversal row; the original stays. A record is reversed once, and a
+    reversal row itself is never reversed."""
+    records.require_actor(db, actor)
     row = db.execute("SELECT * FROM schedule_handovers WHERE handover_id=?", (handover_id,)).fetchone()
     if row is None:
         raise ValueError("not_found")
-    return record_tx(db, None, {"recipient_type": row["recipient_type"], "recipient_id": row["recipient_id"],
-                                "month": row["month"], "method": row["method"], "handed_on": row["handed_on"],
-                                "hash": row["hash"], "reverses": handover_id,
-                                "note": f"記録 {handover_id} の打ち消し"}, actor=actor)
+    if row["reverses"] is not None:
+        raise store.Conflict("not_reversible")
+    if db.execute("SELECT 1 FROM schedule_handovers WHERE reverses=?", (handover_id,)).fetchone():
+        raise store.Conflict("already_reversed")
+    reversal = {field: row[field] for field in FIELDS if field != "note"}
+    return _insert_tx(db, {**reversal, "note": f"記録 {handover_id} の打ち消し"}, row["hash"],
+                      reverses=handover_id, actor=actor)
+
+
+def reverse(db, handover_id, *, actor):
+    with transaction(db):
+        return reverse_tx(db, handover_id, actor=actor)
 
 
 def _active_handovers(db, month):
@@ -90,8 +112,8 @@ def changed_after_handover(db, registry, month):
 
     The difference's content (day changed / time band changed / cancelled / added) is computed per visit.
     Ended or hospitalized patients and ended organizations are left out; expired months are not compared."""
-    start, end = recipient_schedules._month_bounds(month)
-    if end < __import__("datetime").date.today().isoformat():
+    start, end = records.month_bounds(month)
+    if end < visits.site_today():
         return {"changed": [], "unrecorded_count": 0}
     out = []
     handed = {}
@@ -118,7 +140,7 @@ def changed_after_handover(db, registry, month):
         current = recipient_schedules._hash(rows)
         if current == handover["hash"]:
             continue
-        diffs = _diff_summary(db, rows, handover)
+        diffs = _diff_summary(rows)
         out.append({"recipient_type": recipient_type, "recipient_id": recipient_id, "month": month,
                     "method": handover["method"], "handed_on": handover["handed_on"], "differences": diffs})
     # 刷ったが渡した記録がない相手は数だけ。「知らせていない」とは書かない。
@@ -128,7 +150,7 @@ def changed_after_handover(db, registry, month):
     return {"changed": out, "unrecorded_count": unrecorded}
 
 
-def _diff_summary(db, rows, handover):
+def _diff_summary(rows):
     """What changed since the handed version: added visits, cancelled ones, day/time-band moves.
 
     The handed version's rows are not stored, so only what is visible now can be told apart:
