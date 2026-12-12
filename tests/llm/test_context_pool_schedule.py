@@ -260,7 +260,7 @@ def test_context_pass_rejects_arbitrary_status_reasons_lanes_and_counts(value):
     assert cloud_backlog_codes._context_pass_observation(result) == {"status": "unclassified", "reason": "unclassified"}
 
 
-@pytest.mark.parametrize("key,value", [("done", 2), ("scanned", 9), ("scan_ms", 900001)])
+@pytest.mark.parametrize("key,value", [("done", 2), ("scanned", 66), ("scan_ms", 900001)])
 def test_context_pass_omits_counts_outside_the_real_unit_limits(key, value):
     assert cloud_backlog_codes._context_pass_observation({"status": "deferred", key: value}) == {
         "status": "deferred", "reason": "unclassified"}
@@ -279,11 +279,11 @@ def test_context_pass_reports_scan_refusal_and_bounded_scan_stats():
 
 def test_context_pass_reports_a_takeover_lane_passed_over_patients_within_their_budget():
     """A local lane's takeover passes over up to 64 patients that wait for a child, on top of the
-    16 a pass counts as waiting."""
+    130 possible scope waits including a fallback recheck."""
     record = cloud_backlog_codes._context_pass_observation(
-        {"status": "deferred", "reason": "patient_context_waiting", "waiting": 80, "wait_cloud_worker": 64})
-    assert (record["waiting"], record["wait_cloud_worker"]) == (80, 64)
-    beyond = cloud_backlog_codes._context_pass_observation({"status": "deferred", "waiting": 81, "wait_cloud_worker": 65})
+        {"status": "deferred", "reason": "patient_context_waiting", "waiting": 194, "wait_cloud_worker": 64})
+    assert (record["waiting"], record["wait_cloud_worker"]) == (194, 64)
+    beyond = cloud_backlog_codes._context_pass_observation({"status": "deferred", "waiting": 195, "wait_cloud_worker": 65})
     assert "waiting" not in beyond and "wait_cloud_worker" not in beyond
 
 
@@ -328,8 +328,8 @@ def test_context_pass_omits_an_absent_scan_sqlite_error():
 
 
 @pytest.mark.parametrize("key,value", [
-    ("waiting", 81), ("waiting", -1), ("waiting", True), ("waiting", 1.5), ("waiting", "3"),
-    ("scan_reads", 17), ("scan_reads", -1), ("scan_interrupts", 2), ("scan_interrupts", True),
+    ("waiting", 195), ("waiting", -1), ("waiting", True), ("waiting", 1.5), ("waiting", "3"),
+    ("scan_reads", 131), ("scan_reads", -1), ("scan_interrupts", 2), ("scan_interrupts", True),
     ("covered", 1), ("covered", "true"), ("covered", 0),
 ])
 def test_context_pass_omits_scan_stats_outside_type_or_bounds(key, value):
@@ -438,10 +438,11 @@ def test_context_child_exits_before_engine_when_import_fence_is_stale(runtime, r
 
 
 @pytest.mark.parametrize('key,limit', [
-    ('wait_no_eligible_sources', 8), ('wait_no_due_lane', 16),
-    ('wait_generation_quota', 8), ('wait_readiness_unverified', 16),
-    ('wait_dependency_incomplete', 16), ('skip_patient_invalid', 8),
-    ('wait_patient_busy', 8), ('wait_other_role', 64),
+    ('scanned', 65), ('scan_reads', 130), ('waiting', 194),
+    ('wait_no_eligible_sources', 65), ('wait_no_due_lane', 130),
+    ('wait_generation_quota', 65), ('wait_readiness_unverified', 130),
+    ('wait_dependency_incomplete', 130), ('skip_patient_invalid', 65),
+    ('wait_patient_busy', 65), ('wait_other_role', 64),
 ])
 def test_context_pass_wait_branch_counters_are_strict_and_bounded(key, limit):
     for valid in (0, limit):
