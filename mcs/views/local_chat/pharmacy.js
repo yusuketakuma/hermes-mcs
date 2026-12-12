@@ -8,6 +8,67 @@ Object.assign(HC_ERRORS, {
   prescription_voided: "取り消し済みの処方は直せません。先に取消しを戻してください。",
   source_merged: "この処方元はすでに別の処方元にまとめられています。まとめ先を選んでください。",
 });
+function visitRecordForm(patientId, record, onSaved, correct = false) {
+  const LABELS = [["adherence", "服用の状況"], ["storage", "保管の状況"], ["leftover", "残薬"], ["concurrent", "併用している薬・食品"],
+    ["condition_change", "体調の変化"], ["interactions", "相互作用の確かめ"], ["support", "服用の支援"], ["guidance", "指導の内容"],
+    ["consultation", "相談・連絡"], ["points", "留意点"], ["patient_specific", "患者個別の確認結果（確定に必須）"]];
+  const form = el("form", null, "hc-form");
+  const inputs = {};
+  if (!record) {
+    const visitRow = el("div", null, "hc-inline"), picker = el("select");
+    picker.append(el("option", "どの訪問の記録か選ぶ", null, {value: ""}));
+    api("hc/visits", {patient: patientId}).then(data => {
+      for (const visit of (data.items || []).filter(v => (v.kind || "").startsWith("pharmacy."))) {
+        const node = el("option", `${dayLabel(visit.visit_date)}${visit.start_time ? ` ${visit.start_time}` : ""}（${visit.status}）`);
+        node.value = String(visit.visit_id); picker.append(node);
+      }
+    }).catch(() => {});
+    visitRow.append(picker);
+    inputs.__visit = picker;
+    form.append(visitRow);
+  }
+  for (const [key, label] of LABELS) {
+    const wrap = el("label", null, "hc-field");
+    wrap.append(el("span", label));
+    const input = el("textarea"); input.rows = 2; input.maxLength = 1000;
+    if (record) input.value = record[key] || "";
+    inputs[key] = input;
+    wrap.append(input);
+    form.append(wrap);
+  }
+  const leftoverNone = el("input"); leftoverNone.type = "checkbox";
+  if (record && record.leftover_none) leftoverNone.checked = true;
+  const noneWrap = el("label", null, "hc-inline"); noneWrap.append(leftoverNone, el("span", "残薬はなかった"));
+  form.append(noneWrap);
+  let reasonInput = null;
+  if (correct) {
+    reasonInput = el("input"); reasonInput.placeholder = "訂正の理由（必須）"; reasonInput.maxLength = 200;
+    form.append(el("div", null, "hc-inline", reasonInput));
+  }
+  const save = el("button", correct ? "訂正として保存する" : "保存する", "btn primary"); save.type = "button";
+  const state = el("span", "", "hc-quiet");
+  save.onclick = async () => {
+    const values = Object.fromEntries(LABELS.map(([key]) => [key, inputs[key].value]));
+    values.leftover_none = leftoverNone.checked ? 1 : 0;
+    try {
+      if (correct) {
+        if (!reasonInput.value.trim()) {state.textContent = "訂正の理由を入れてください。"; return;}
+        await hcPost("pharmacy/visit-record.correct", {id: record.record_id, values, reason: reasonInput.value.trim(),
+          expected_version: record.version});
+      } else if (record) {
+        await hcPost("pharmacy/visit-record.update", {id: record.record_id, values, expected_version: record.version});
+      } else {
+        if (!inputs.__visit.value) {state.textContent = "どの訪問の記録か選んでください。"; return;}
+        await hcPost("pharmacy/visit-record.create", {values: {...values, visit_id: parseInt(inputs.__visit.value, 10), patient_id: patientId}});
+      }
+      await onSaved();
+    } catch (error) {state.textContent = error.message;}
+  };
+  form.append(el("div", null, "hc-actions", save, state));
+  return form;
+}
+
+
 const RX_LINE = [["drug_name", "薬剤名（必須）"], ["dose", "用量"], ["usage", "用法"], ["days", "日数", "number"], ["started_on", "服用開始日", "date"], ["ended_on", "服用終了日", "date"]];
 const RX_LINE_KINDS = {regular: "毎日使う薬", prn: "頓用", topical: "外用", injection: "注射", other: "その他"};
 const RX_TIMINGS = {morning: "朝", noon: "昼", evening: "夕", bedtime: "眠前", waking: "起床時"};
@@ -593,7 +654,49 @@ hc.modules.pharmacy = {
       nodes.push(el("p", "確かめるだけで、請求の判断は人が行います。", "hc-quiet"));
       box.replaceChildren(...nodes);
     });
-    return [previsit, prescriptions, requirements];
+    const RECORD_LABELS = {adherence: "服用の状況", storage: "保管の状況", leftover: "残薬", concurrent: "併用している薬・食品",
+      condition_change: "体調の変化", interactions: "相互作用の確かめ", support: "服用の支援", guidance: "指導の内容",
+      consultation: "相談・連絡", points: "留意点", patient_specific: "患者個別の確認結果（確定に必須）"};
+    const visitRecords = registerSection("訪問の記録", async (box, reload) => {
+      const data = await api("hc/pharmacy/visit-records", {patient_id: patientId}).catch(() => null);
+      if (!current()) return;
+      if (!data) {box.replaceChildren(el("p", "訪問の記録を読み込めませんでした。", "state-note")); return;}
+      const rows = [];
+      for (const record of data.records) {
+        const entry = el("div", null, "hc-absence");
+        const head = el("div", null, "hc-inline");
+        head.append(el("span", `${dayLabel((record.visit_date || "").slice(0, 10)) || `記録 ${record.record_id}`}`),
+                    el("span", record.status === "confirmed" ? "確定" : "下書き", record.status === "confirmed" ? "hc-quiet" : "hc-caution"));
+        entry.append(head);
+        const bits = Object.entries(RECORD_LABELS).filter(([key]) => record[key]).map(([key, label]) => `${label}: ${record[key]}`);
+        if (record.leftover_none) bits.push("残薬: なし");
+        if (bits.length) entry.append(el("p", bits.join("。"), "hc-quiet"));
+        const actions = el("div", null, "hc-actions");
+        if (record.status === "draft") {
+          const confirmButton = el("button", "確定する（薬剤師）", "btn"); confirmButton.type = "button";
+          confirmButton.onclick = async () => {
+            if (!record.patient_specific) {fail(new Error("患者個別の確認結果を入れてから確定してください。")); return;}
+            if (!confirm("この記録を確定します。確定した記録は書き換わらず、あとの修正は訂正として残ります。よろしいですか？")) return;
+            try {
+              await hcPost("pharmacy/visit-record.confirm", {id: record.record_id, expected_version: record.version});
+              await reload();
+            } catch (error) {fail(error);}
+          };
+          const editButton = el("button", "直す", "text-button"); editButton.type = "button";
+          editButton.onclick = () => entry.append(visitRecordForm(patientId, record, reload));
+          actions.append(confirmButton, editButton);
+        } else {
+          const correctButton = el("button", "訂正する", "text-button"); correctButton.type = "button";
+          correctButton.onclick = () => entry.append(visitRecordForm(patientId, record, reload, true));
+          actions.append(correctButton);
+        }
+        entry.append(actions);
+        rows.push(entry);
+      }
+      if (!rows.length) rows.push(el("p", "訪問の記録はまだありません。確定は薬剤師だけができ、確定した記録は訂正でしか変わりません。", "state-note"));
+      box.replaceChildren(...rows);
+    }, {label: "＋ 訪問の記録を書く", form: added => visitRecordForm(patientId, null, added)});
+    return [previsit, prescriptions, requirements, visitRecords];
   },
   // The visit-sheet card: today's insurance first (unregistered stays unregistered), then the latest prescriptions.
   sheet(part) {
