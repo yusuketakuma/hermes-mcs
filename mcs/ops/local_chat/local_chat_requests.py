@@ -85,7 +85,7 @@ def _build(handler, view, body):
                                      revision=current["revision"], loop_ref_value=ref), candidate, None
 
 EXTERNAL_KEYS = frozenset({"item", "channel", "reason", "note", "command_id", "target_kind", "signal_key",
-                            "expected_signal_artifact_id", "loop_artifact_id", "request_id", "expected_revision"})
+                            "expected_signal_artifact_id", "loop_artifact_id", "request_id", "expected_revision", "message_id"})
 EXTERNAL_CHANNELS = frozenset({"phone", "fax", "in_person", "other"})
 
 
@@ -101,7 +101,7 @@ def _external_payload(handler, view, body):
     if request_build.reason_error(body):
         raise ValueError(request_build.reason_error(body))
     row = view.db.execute(
-        "SELECT item_id,source_key,kind,project_id,signal_key FROM followup_items "
+        "SELECT item_id,source_key,kind,project_id,signal_key,message_id FROM followup_items "
         "WHERE item_id=? AND closed_at IS NULL", (item_id,)).fetchone()
     if row is None or (handler.server.allowed is not None and row["project_id"] not in handler.server.allowed):
         raise ValueError("item_not_found")
@@ -151,6 +151,15 @@ def _external_payload(handler, view, body):
         if current_eligible_loop(view.db, row["project_id"], loop_id) is None:
             raise ValueError("loop_not_current")
         fields.update(target_kind="loop", loop_artifact_id=loop_id)
+    elif row["kind"] in ("mention", "urgent", "own_unreacted"):
+        if not positive(row["message_id"]) or body.get("target_kind") != "message" \
+                or body.get("message_id") != row["message_id"]:
+            raise ValueError("bad_target")
+        post = view.db.execute("SELECT message_id FROM messages WHERE message_id=? AND project_id=? "
+                               "AND body_state='full'", (row["message_id"], row["project_id"])).fetchone()
+        if post is None:
+            raise ValueError("message_not_found")
+        fields.update(target_kind="message", message_id=row["message_id"])
     else:
         raise ValueError("unsupported_target")
     payload = request_build.command_base(_actor(handler), fields, row["project_id"], "ops.handled_outside")
@@ -210,6 +219,10 @@ def verify_external_state(payload, view) -> str | None:
         if row["status"] not in ("open", "in_progress"):
             return "request_not_open"
         return None if row["revision"] == payload["expected_revision"] else "request_changed"
+    if target == "message":
+        row = view.db.execute("SELECT 1 FROM messages WHERE message_id=? AND project_id=? AND body_state='full'",
+                              (payload["message_id"], project_id)).fetchone()
+        return None if row else "message_not_found"
     from request_loops import current_eligible_loop
     return None if current_eligible_loop(view.db, project_id, payload["loop_artifact_id"]) else "loop_not_current"
 

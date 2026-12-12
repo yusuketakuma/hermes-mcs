@@ -46,6 +46,10 @@ def snapshot(tmp_path):
             store.db.execute("INSERT INTO attachments(message_id,name,state,url,local_path,error) VALUES"
                              "(1,'合成資料.pdf','failed','https://private.invalid/signed','/private/file','download_failed'),"
                              "(122,'削除済み資料.pdf','failed',NULL,NULL,'download_failed')")
+            for item_id, pid, mid in (("a" * 32, 1, 1), ("b" * 32, 2, 123)):
+                store.db.execute("INSERT INTO followup_items(item_id,source_key,kind,project_id,message_id,priority,"
+                                 "first_seen_at,last_seen_at,opened_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                                 (item_id, "urgent:" + str(mid), "urgent", pid, mid, 3, 1.0, 1.0, 1.0))
             for mid, pid in ((1, 1), (122, 1), (123, 2)):
                 body = f"病名: 合成疾患{mid}\n合成記録 {mid} ﾛｷｿﾆﾝ <script>alert(1)</script>"
                 if mid == 1:
@@ -233,6 +237,17 @@ def test_every_detail_route_rejects_foreign_patient(snapshot, kind):
         chat.response(snapshot, {1}, kind, "project=2&message=123&q=合成")
 
 
+def test_item_route_resolves_followup_item_without_project_argument(snapshot):
+    got = chat.response(snapshot, {1}, "item", "item=" + "a" * 32)
+    assert got == {"snapshot": got["snapshot"], "project_id": 1, "message_id": 1, "item_id": "a" * 32}
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        chat.response(snapshot, {1}, "item", "item=" + "b" * 32)
+    with pytest.raises(ValueError, match="bad_arguments"):
+        chat.response(snapshot, {1}, "item", "project=1&item=" + "a" * 32)
+    with pytest.raises(ValueError, match="bad_arguments"):
+        chat.response(snapshot, {1}, "item", "message=1")
+
+
 @pytest.mark.parametrize("kind", ["thread", "attachments", "evidence"])
 def test_message_must_belong_to_patient(snapshot, kind):
     with pytest.raises(ValueError):
@@ -346,7 +361,7 @@ def test_reads_write_nothing_to_the_snapshot(snapshot, monkeypatch):
 
 def handler(path, headers=None):
     obj = chat.ChatHandler.__new__(chat.ChatHandler)
-    obj.server = SimpleNamespace(server_port=8765, token="synthetic-capability", snapshot="unused", allowed={1}, tailnet_host=None)
+    obj.server = SimpleNamespace(server_port=8765, token="synthetic-capability", snapshot="unused", allowed={1}, tailnet_host=None, homecare=None)
     obj.path = path
     obj.headers = Message()
     for name, value in (headers if headers is not None else [("Host", "127.0.0.1:8765")]):
@@ -383,7 +398,7 @@ def test_assets_are_static_and_patient_text_is_not_html():
 
 def test_cross_patient_scope_narrows_the_read_scope(monkeypatch):
     seen = []
-    def fake_response(snapshot, allowed, route, query):
+    def fake_response(snapshot, allowed, route, query, **_ignored):
         seen.append((route, allowed))
         assert allowed == {-1} if not resolved["projects"] else allowed == {1}
         if route == "followups":
@@ -413,7 +428,7 @@ def test_cross_patient_scope_narrows_the_read_scope(monkeypatch):
 
 
 def test_manual_actor_does_not_block_place_scopes_or_authorize_mine(monkeypatch):
-    def fake_response(snapshot, allowed, route, query):
+    def fake_response(snapshot, allowed, route, query, **_ignored):
         return {"items": [], "not_counted": [], "next_cursor": None}
     monkeypatch.setattr(chat, "response", fake_response)
     seen = []
@@ -457,19 +472,19 @@ def test_generation_response_is_metadata_only_and_refuses_arguments(snapshot):
 
 def test_generation_http_carries_etag_and_answers_not_modified(monkeypatch):
     result_data = {"generation_id": "synthetic-generation", "generated_at": 1793491200}
-    monkeypatch.setattr(chat, "response", lambda *args: result_data)
+    monkeypatch.setattr(chat, "response", lambda *args, **kwargs: result_data)
     obj, result = handler("/synthetic-capability/api/generation")
     obj.do_GET()
     assert result == [(200, json.dumps(result_data).encode(), "application/json", (("ETag", '"synthetic-generation"'),))]
     obj, result = handler("/synthetic-capability/api/generation", [("Host", "127.0.0.1:8765"), ("If-None-Match", '"synthetic-generation"')])
-    monkeypatch.setattr(chat, "response", lambda *args: result_data)
+    monkeypatch.setattr(chat, "response", lambda *args, **kwargs: result_data)
     obj.do_GET()
     assert result == [(304, b"", "text/plain; charset=utf-8", (("ETag", '"synthetic-generation"'),))]
 
 
 def test_http_errors_do_not_echo_paths_queries_or_exception(monkeypatch):
     obj, result = handler("/synthetic-capability/api/patients?q=private")
-    monkeypatch.setattr(chat, "response", lambda *args: (_ for _ in ()).throw(ValueError("private")))
+    monkeypatch.setattr(chat, "response", lambda *args, **kwargs: (_ for _ in ()).throw(ValueError("private")))
     obj.do_GET()
     assert result == [(400, b'{"error": "bad_request"}', "application/json")]
 
@@ -477,7 +492,7 @@ def test_http_errors_do_not_echo_paths_queries_or_exception(monkeypatch):
 @pytest.mark.parametrize("code", ["search_query_empty", "bad_search_filter", "search_cursor_invalid"])
 def test_http_passes_fixed_search_codes(monkeypatch, code):
     obj, result = handler("/synthetic-capability/api/sources?project=1&q=")
-    monkeypatch.setattr(chat, "response", lambda *args: (_ for _ in ()).throw(ValueError(code)))
+    monkeypatch.setattr(chat, "response", lambda *args, **kwargs: (_ for _ in ()).throw(ValueError(code)))
     obj.do_GET()
     assert result == [(400, json.dumps({"error": code}).encode(), "application/json")]
 
@@ -485,7 +500,7 @@ def test_http_passes_fixed_search_codes(monkeypatch, code):
 def test_http_unreadable_settings_are_unavailable_not_defaults(monkeypatch):
     import mcs_util
     obj, result = handler("/synthetic-capability/api/registered?project=1")
-    monkeypatch.setattr(chat, "response", lambda *args: (_ for _ in ()).throw(
+    monkeypatch.setattr(chat, "response", lambda *args, **kwargs: (_ for _ in ()).throw(
         mcs_util.ProviderSettingsUnreadable("provider_settings_unreadable")))
     obj.do_GET()
     assert result == [(503, b'{"error": "config_unreadable"}', "application/json")]

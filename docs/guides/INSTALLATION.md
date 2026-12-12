@@ -574,6 +574,7 @@ Hermes cron、手動crontab、旧抽出LaunchAgentを同時に登録しないで
 | `notify.operator` | str | なし | 運用者の Discord ユーザーID |
 | `notify.card_thread` | bool | `true`（ウィザード既定。キー未設定のconfigではオフ） | 患者スレッドごとにカードのコンパニオンスレッドを立て本文・添付を配送。Slackの投稿カードはこの設定にかかわらず元投稿のスレッドを使用 |
 | `notify.reply_cards` | bool | `true`（版の既定に従う） | Discordで後から届いた返信を1件ずつ別のカードにする。`notify.card_thread=true` のときだけ働く。Slackは設定にかかわらず返信カード、LINE WORKSは対象外 |
+| `notify.card_local_link` | bool | `false` | 1件だけを示すカードに、tailnet公開した常駐画面で開くリンクを付ける。リンクは対応待ちの識別子だけを持ち、患者名・患者ID・部屋ID・投稿IDを含まない |
 | `notify.card_thread_archive_min` | int | `10080` | 設定キーのみ（自動アーカイブは未実装） |
 | `notify.preview_privacy` | `full` / `initial` / `minimal` | `full` | ロック画面などの通知プレビューに出す患者情報。`initial` は氏名を伏せ字にして発信者を省き、`minimal` は「MCS: 新しい投稿」だけ。Discordのスレッド名・LINE WORKSの通知文も同じ扱い（`minimal` のスレッド名は見分けのため `💬 project <番号> — 月-日` を残す）。患者ごとのカード本文は変わらない。まとめ配信の文面はこの設定に従い、`initial` は氏名を1文字目だけにして居室番号を省き、`minimal` は氏名・施設の情報・要約を出さない |
 | `notify.route_epoch` | int | `1` | 配送先を変えたとき +1 する番号 |
@@ -585,6 +586,7 @@ Hermes cron、手動crontab、旧抽出LaunchAgentを同時に登録しないで
 | `daily_digest.enabled` | bool | `false`（版の既定に従う） | 朝の日次ダイジェスト（件数と ID のみ）を `notify_target` に送る |
 | `daily_digest.hour_jst` | int(0-23) | `8` | 日次ダイジェストを送る時刻（JST。この時刻以降の最初の実行で1日1回） |
 | `daily_digest.include_names` | bool | `false` | 一覧の project ID に患者名を添える（送信先は `notify_target`） |
+| `daily_digest.homecare_notices` | bool | `false` | 在宅台帳の「台帳のお知らせ」の規則ごとの件数を日次ダイジェストに載せる（患者名・薬の名前は載せない）。範囲を絞った一覧（`施設:`・`患者:`・`個人宅` など・`職員:`）では出さない |
 | `periodic_summary.enabled` | bool | `false`（版の既定に従う） | まとめ配信（前回のまとめ以降に届いた投稿の要約。患者名を含む）を使う |
 | `periodic_summary.target` | str | なし | まとめ配信の専用の送り先（`slack:<チャンネルID>`・`discord:<チャンネルID>`・`lineworks:<トークルームID>`）。Slack は `slack:new` で非公開チャンネル `mcs-matome` を自動作成して、そのIDに置き換える。Discord・LINE WORKS はチャンネル「MCSまとめ配信」を作って指定する。未設定ならチャットへは送らず、記録だけ残す。患者ごとの通知先・運用通知先・カードのチャンネル（LINE WORKS のトークルームを含む）・`notify.routes` の経路と同じチャンネル（スレッド指定や書き方の違いを含む）は設定エラーになり、送信時も送らない |
 | `periodic_summary.schedule` | list | 毎日 8:00〜20:00 に60分おき | まとめを出す時刻のルール。各ルールは `days`（`all`・`weekday`＝月〜金で `holidays` 以外・`holiday`＝土日と `holidays`、既定 `all`）と、`times`（例 `["07:30"]`）か `start`・`end`・`interval_min`（10〜720分）のどちらか。JST。書き方は [USER_GUIDE](USER_GUIDE.md) の「まとめ配信」 |
@@ -614,7 +616,7 @@ Hermes cron、手動crontab、旧抽出LaunchAgentを同時に登録しないで
 | `signals.med_exclude_names` | list[str] | なし | 薬剤判定から除外する語 |
 | `urgency_escalation.mode` | choice | `off`（版の既定に従う） | `off`/`shadow`/`on`。現在のLLM抽出で緊急度highの投稿の再確認候補（E1/E2）。`shadow`は送信せず監査のみ、`on`は`notify_target`へ通知。有効化は確認者・通知先の運用合意後 |
 | `urgency_escalation.room_cooldown_min` | num(>0) | — （mode が off 以外では必須） | 同じ部屋への再確認通知の冷却時間・分。未指定・不正値では機能が無効のままとなり、`check` がエラーを出す |
-| `urgency_escalation.after_min` / `repeat_min` | num(>0) | `30` / `60` | 初回表示から再確認までの分 / 再通知の間隔・分 |
+| `urgency_escalation.after_min` / `repeat_min` / `request_after_min` | num(>0) | `30` / `60` / `240` | 緊急の初回表示から再確認までの分 / 再通知の間隔・分 / 自事業所宛ての依頼に確認の記録がないまま再通知するまでの分 |
 | `urgency_escalation.max_repeats` / `max_per_day` | int(>=0) | `2` / `10` | 1投稿あたりの再通知回数 / 1日の上限 |
 | `urgency_escalation.source` | choice | `llm` | 判定元。`llm`のみ対応 |
 | `vital_urgency.mode` | choice | `off` | `off`/`flag`/`high`。バイタル数値の決定論的閾値判定。`flag` は閾値超過の測定値を確認用に記録・表示するのみ、`high` は緊急度を高にし閾値根拠を urgency_evidence にする。バイタル欄は測定対象・時制を保持しないため、本人以外の測定・条件節・過去報告・測定不能の文脈は近傍テキストのヒューリスティックで除外する（完全ではない）。有効化・閾値は臨床責任者の承認が前提 |
@@ -635,6 +637,8 @@ Hermes cron、手動crontab、旧抽出LaunchAgentを同時に登録しないで
 | `health.max_missed_runs` | int | `2` | 欠測許容回数。10分間隔の予定実行と完了猶予から判定 |
 | `health.attachment_ocr_retained_warn_days` | int | `30` | OCRの結果が無いまま残る添付の原本について、警告を出すまでの日数（1〜3650）。範囲外の値は設定の確認でエラーと表示し、実行時は既定値。警告に出すのは件数と最も古い原本の経過日数だけで、原本は自動で削除しない |
 | `health.heartbeat_url` | str / null | `null` | 任意の外部死活監視URL。未指定または `null` では何も送らない。通常は `https`（loopback のみ `http`）。未読収集の snapshot を取れた tick で本文なし GET を1回送る。患者情報・件数・hostnameは送らない。URL は秘密として扱い、`mcs settings` では値を設定できない |
+
+再通知（`urgency_escalation`）は確認の記録を書き換えないため、「今日を締める」の未確認件数と二重には数えません。自事業所宛ての依頼の再通知は、初回の配送から48時間以内の投稿に限り、新しい投稿から判定します。夜間だけ待たせる特別な時刻帯は設けていません。夜勤・当番のある運用では夜間の依頼も同じ待ち時間で確認の記録を促し、昼間だけの運用は機能自体を有効化しないか、待ち時間を事業所の運用に合わせて設定してください。
 
 死活監視を使う場合は、施設が契約・運用を決めた監視サービスで ping 用 URL と警報の受取人を発行し、`config.json` の `health.heartbeat_url` を所有者だけが読める権限のまま直接編集します。URL には患者名・施設名・件数・hostname を入れず、サービスが発行した不透明な合図用 URL を使ってください。path/query が合図用の秘密を含むことがあるため、コマンド引数・チャット・Issue・ログへ貼らないでください。保存後に `mcs setup check` で設定を検査します。この設定は監視サービスへの合図だけで、警報を誰へどう送るかはサービス側の設定です。既定では送信しません。
 

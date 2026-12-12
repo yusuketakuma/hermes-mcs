@@ -424,7 +424,8 @@ Slack・Discordでは押した本人だけへの表示、LINE WORKSでは本人�
   `daily_digest.hour_jst` 時（既定8時・JST）以降の最初の実行で1通、
   `notify_target`（カード通知が有効なときはカード用の配送先へカード形式）に送ります。表示は「今朝すぐ確認すること」と「参考」の2段構成で、
   要対応（緊急度高・期限切れ/本日期限タスク・滞留アラート）、本日訪問の注意、未確認OCR失敗、前日比、患者別の新着、連携サマリー更新、取得状況を含み、空の節は省きます。
-  `daily_digest.scope` で対象を絞れます（`station:`・`project:`・`days:`。`mine` は `📊` でだけ使えます）。
+  `daily_digest.scope` で対象を絞れます（`station:`・`project:`・`staff:`（`職員:`、在宅台帳の職員ID）・`days:`。`mine` は `📊` でだけ使えます）。
+  `📊` で `職員:ID` を指定すると、その職員が最後に確認した時刻（最大7日前まで）以降を表示します。
   まとめ配信も有効なときは、日次サマリーでは新着の重複を省き、まとめ配信への1行の案内だけを残します（`daily_digest.compact_with_periodic`、既定オン）。
   従来どおり両方を表示する場合は `daily_digest.compact_with_periodic` を `false` にします。
   要対応も新着もない完全に静かな朝は送信を省略し、省略したことを記録します（`daily_digest.skip_when_quiet`、既定オン）。毎朝送る場合は `daily_digest.skip_when_quiet` を `false` にします。

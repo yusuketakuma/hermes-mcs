@@ -1,0 +1,42 @@
+{
+  "category": "changed",
+  "title": "常駐画面の患者一覧・下のタブ・画面リンクを整理",
+  "summary": "MCS の患者と在宅ケア台帳の患者を重複させずに1つの患者一覧で表示し、片方だけの患者には印を付けます。携帯画面の下のタブは「今日・患者・施設・訪問・事業所」に固定し、追加画面は「その他」へまとめます。通知カードに常駐画面で開くリンクを付ける設定を追加しました。",
+  "upgrade": "患者一覧と携帯画面のタブは自動で変わります。通知カードにリンクを付ける場合は、tailnet で公開した常駐画面の設定がある環境で `notify.card_local_link=true` を設定してください。既定は false で、リンクは付きません。リンクには患者名・患者ID・部屋IDを含めず、対応待ちの1件の変わらない識別子だけを使います。",
+  "details": [
+    "連携済みの患者は1行にまとめ、台帳だけ・MCSだけの患者も一覧に残ります。対応付けのない患者同士を推測で結びません。",
+    "連携済み患者のページではタイムライン・患者シート・訪問・業務・台帳を同じページのタブで開けます。",
+    "職種モジュールは、訪問・業務の節だけでなく、患者ページに自分のタブを追加できます。",
+    "下のタブの「今日」には未確認件数、「訪問」には当日の訪問件数を色と文字で示します。0件のときは表示しません。",
+    "薬局まとめ配信などの追加画面は下のタブを増やさず、「その他」から開きます。",
+    "通知カードと緊急・依頼の再確認通知の「画面で開く」は投稿番号ではなく対応待ちの識別子を使い、開いている1件が一意に分かるときだけ表示します。対応が閉じた項目へのリンクは付けません。",
+    "巡回の全画面は、進み具合・戻る・キーボード操作を持つ1件ずつの共通枠で描き、確認した件は残りから外れます。",
+    "事業所のシステムの状態は、患者名を出さず、取得できていない患者の件数・要約や通知の待ち件数・運用記録を示します。同じ運用のお知らせは1件にまとめます。"
+  ],
+  "refs": [
+    "mcs/views/patient_directory.py",
+    "mcs/ops/mcs_local_chat.py",
+    "mcs/ops/local_chat/local_chat_system.py",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/homecare.css",
+    "mcs/notify/notify_local_link.py",
+    "mcs/notify/notify_card_footer.py",
+    "mcs/notify/alert_view.py",
+    "mcs/notify/notify_render.py",
+    "mcs/notify/presentation/present_lineworks.py",
+    "mcs/views/confirmation_view.py",
+    "mcs/views/local_chat_view.py",
+    "mcs/core/mcs_config.py",
+    "adapters/slack/presentation.py",
+    "docs/guides/LOCAL_CHAT.md",
+    "docs/guides/INSTALLATION.md",
+    "tests/views/test_patient_directory.py",
+    "tests/views/test_local_chat.py",
+    "tests/notify/test_notify_card_footer.py",
+    "tests/notify/test_alert_view.py",
+    "tests/views/local_chat_dom_checks.js",
+    "tests/views/test_local_chat_mcs_coverage.py",
+    "tests/notify/test_lineworks_urgency_room.py",
+    "tests/homecare/test_homecare.py"
+  ]
+}

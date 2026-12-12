@@ -41,6 +41,8 @@ class Module:
     qualifications: dict[str, str] = field(default_factory=dict)
     roles: dict[str, Role] = field(default_factory=dict)
     visit_kinds: dict[str, str] = field(default_factory=dict)
+    # Which visit kinds count toward the month/week tallies of the schedule checks (#646); labels for grouping only.
+    visit_counting: dict[str, tuple[str, ...]] = field(default_factory=dict)
     # Outlook date kinds the module may return from api.outlook; the core only carries their namespaced codes and labels.
     outlook_kinds: dict[str, str] = field(default_factory=dict)
     # A kind listed here is a clinical record once done: only staff with one of these qualifications record it.
@@ -54,6 +56,11 @@ class Module:
     drafters: dict[str, str] = field(default_factory=dict)
     outputs: dict[str, str] = field(default_factory=dict)
     event_kinds: dict[str, str] = field(default_factory=dict)
+    # Kinds of meetings linked to a patient (#796); meetings are not visits and never count in visit tallies.
+    meeting_kinds: dict[str, str] = field(default_factory=dict)
+    # Words in room posts that count as this occupation's own visit reports (#706);
+    # posts without them never become suggestions — wrong guesses are worse than none.
+    report_words: tuple[str, ...] = ()
     # Event kinds during which the staff member cannot leave for a visit.
     unavailable_events: tuple[str, ...] = ()
     system_actors: dict[str, SystemActor] = field(default_factory=dict)
@@ -64,7 +71,7 @@ class Module:
             raise ValueError(f"bad module name: {self.name}")
         declared = (self.qualifications, self.roles, self.visit_kinds, self.outlook_kinds, self.done_requires,
                     self.notices, self.schedule_checks, self.importers, self.suggesters,
-                    self.drafters, self.outputs, self.event_kinds, self.system_actors)
+                    self.drafters, self.outputs, self.event_kinds, self.meeting_kinds, self.system_actors)
         for codes in declared:
             for code in codes:
                 if not code.startswith(self.name + "."):
@@ -84,6 +91,8 @@ CORE = Module("core", "共通", Path(__file__).resolve().parent / "migrations",
               qualifications={"core.clerk": "事務", "core.other": "その他"},
               visit_kinds={"core.other": "その他の訪問"},
               event_kinds={"core.leave": "休み", "core.meeting": "会議", "core.training": "研修", "core.other": "その他"},
+              meeting_kinds={"core.discharge_conference": "退院前カンファレンス",
+                             "core.care_team_meeting": "サービス担当者会議"},
               unavailable_events=("core.leave", "core.meeting", "core.training"),
               system_actors={"core.import": SystemActor("取込", ("import.",)),
                              "core.suggestions": SystemActor("候補の作成", ("suggestion.",))})
@@ -103,8 +112,9 @@ class Registry:
         self.visit_kinds = {code: label for module in (*modules, CORE) for code, label in module.visit_kinds.items()}
         self.done_requires = {kind: codes for module in self.modules for kind, codes in module.done_requires.items()}
         for slot in ("outlook_kinds", "notices", "schedule_checks", "importers", "suggesters", "drafters", "outputs",
-                     "event_kinds", "system_actors"):
+                     "event_kinds", "meeting_kinds", "system_actors"):
             setattr(self, slot, {code: value for module in self.modules for code, value in getattr(module, slot).items()})
+        self.report_words = tuple(word for module in self.modules for word in module.report_words)
         self.unavailable_events = {code for module in self.modules for code in module.unavailable_events}
         for codes in (*(role.requires for role in self.roles.values()), *self.done_requires.values()):
             if not set(codes) <= set(self.qualifications):
@@ -126,6 +136,7 @@ class Registry:
                 "drafters": self.drafters,
                 "outputs": self.outputs,
                 "event_kinds": self.event_kinds,
+                "meeting_kinds": self.meeting_kinds,
                 "unavailable_events": sorted(self.unavailable_events)}
 
     def system_actor(self, code, kind):

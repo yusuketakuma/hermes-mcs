@@ -819,8 +819,8 @@ class Runtime(RestartCoordination):
                 if self.drained.get(job) is not None:
                     self.drained[job] = set()
                 continue
-            # A new card click after a successful run must not wait out the backoff
-            # (Discord waits 20 s). Only cmd_int: `cmd` contacts MCS. Failures and
+            # A new interactive or resident-screen command after a successful run must not wait out
+            # the backoff (Discord waits 20 s). Only cmd_int: `cmd` contacts MCS. Failures and
             # files left by a consent hold still wait.
             drained = self.drained.get(job)
             if job == "cmd_int" and drained is not None and names - drained:

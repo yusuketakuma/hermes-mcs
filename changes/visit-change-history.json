@@ -1,0 +1,19 @@
+{
+  "category": "added",
+  "title": "予定の変更の履歴を画面で読めるようにする",
+  "summary": "訪問の予定が「誰に・いつ・どう」変えられたかを、患者の画面で読めるようになりました。変わった項目だけが前後の値とともに出て、まとめての操作（繰り返しの生成・振り直しなど）で動いた予定にはその種類が出ます。履歴を読んでも台帳には何も書かれません。",
+  "upgrade": "追加操作は不要です。過去の変更も記録から読めます。",
+  "details": [
+    "備考は「変わった」ことだけを出し、内容は開いたときに見えます。",
+    "画面が名前を知らない項目は落とさず、列の名前のまま出ます。",
+    "実行者が人でない記録は「仕組み」と出ます。"
+  ],
+  "refs": [
+    "#696",
+    "mcs/homecare/core/migrations/0022_audit_index.sql",
+    "mcs/homecare/core/homecare_history.py",
+    "mcs/homecare/core/homecare_api.py",
+    "mcs/views/local_chat/homecare.js",
+    "tests/homecare/test_homecare_history.py"
+  ]
+}

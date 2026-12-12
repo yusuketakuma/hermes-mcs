@@ -51,7 +51,7 @@ NOTICE_BUDGET = 1900     # relayed text notice (one chat message)
 # candidate count's (design #13: 期限・予定・依頼は含めない)
 EXCLUDED_SIGNALS = frozenset({"request_overdue", "request_aging",
                               "rx_period_expiry", "rx_period_lapsed"})
-SCOPE_HELP = "全体 / 担当 / 施設:名前 / facility:ID / unit:ID / home / 患者:ID,ID / 日数:1-7（空白区切りで組合せ）"
+SCOPE_HELP = "全体 / 担当 / 職員:ID / 施設:名前 / facility:ID / unit:ID / home / 患者:ID,ID / 日数:1-7（空白区切りで組合せ）"
 
 
 def settings(cfg) -> dict | None:
@@ -68,6 +68,7 @@ def settings(cfg) -> dict | None:
             "include_names": d.get("include_names") is True,
             "compact_with_periodic": flag("compact_with_periodic"),
             "skip_when_quiet": flag("skip_when_quiet"),
+            "homecare_notices": d.get("homecare_notices") is True,
             "scope": scope if isinstance(scope, str) else "all"}
 
 
@@ -99,6 +100,8 @@ def parse_scope(text) -> dict | str:
         elif (key in ("facility", "unit") and num.isascii() and num.isdigit()
                 and len(num) <= 15 and int(num) > 0):
             out["homecare"].append(f"{key}:{int(num)}")
+        elif key in ("staff", "職員") and num.isascii() and num.isdigit() and len(num) <= 15 and int(num) > 0:
+            out["staff"] = int(num)
         elif key in ("project", "患者") and val:
             try:
                 ids = [int(v) for v in num.split(",")
@@ -128,6 +131,8 @@ def _scope_label(flt, name, meta=None) -> str:
     if flt["mine"]:
         kind = "受け持ち" if (meta or {}).get("mine_authoritative") else "記録上"
         parts.append(f"担当（{kind}: {plain_notice(name, 30) or '不明'}）")
+    if flt.get("staff"):
+        parts.append(f"職員ID {flt['staff']}の受け持ち")
     if flt["stations"]:
         parts.append("施設 " + "・".join(plain_notice(s, 30)
                                          for s in flt["stations"]))
@@ -210,6 +215,31 @@ def scope_projects(db, flt, name=None, allowed=None, *, scope_meta=None, actor=N
                 # an unread ledger is not "no patients of mine": say so, as the home-care scope does
                 scope_meta["homecare_state"] = state
         narrow(mine)
+    if flt.get("staff"):
+        candidates = keep if keep is not None else {
+            row[0] for row in db.execute("SELECT project_id FROM patients")}
+        hc, state = notify_homecare.open_readonly()
+        if hc is None:
+            narrow([])
+            if scope_meta is not None:
+                scope_meta["homecare_state"] = state
+        else:
+            try:
+                import homecare_scope
+                try:
+                    resolved = homecare_scope.scope_projects(
+                        hc, "mine", actor=flt["staff"], mcs_projects=candidates)
+                except notify_homecare.READ_ERRORS:
+                    narrow([])
+                    if scope_meta is not None:
+                        scope_meta["homecare_state"] = "unreadable"
+                else:
+                    narrow(resolved["projects"])
+                    if scope_meta is not None:
+                        scope_meta["unlinked_mcs"] = resolved["unlinked_mcs"]
+                        scope_meta.setdefault("homecare_state", "ok")
+            finally:
+                hc.close()
     if flt["stations"]:
         narrow(r["project_id"] for r in db.execute(
             "SELECT project_id, station_name FROM patients")
@@ -356,12 +386,13 @@ def build(db, cfg, since: float, until: float, flt=None, *,
           names: bool = False, name: str | None = None,
           allowed=None, private: bool = False, shown: set | None = None,
           scope_state: dict | None = None, actor=None, snapshot_data=None,
-          previous_metrics=None) -> dict:
+          previous_metrics=None, window_note: str | None = None) -> dict:
     """The summary display model for [since, until). ``flt`` is a
     parse_scope dict (None = all); ``names`` shows patient names next to
     project ids; ``allowed`` is the caller's project scope; ``shown``
     collects the projects whose source rows survive into the final model, for
-    the access record (rows cut by the list or size limits are not shown)."""
+    the access record (rows cut by the list or size limits are not shown);
+    ``window_note`` is a footer line explaining how the window was chosen."""
     import notify_task_views
     import notify_patient_summary
     flt = flt or parse_scope("")
@@ -489,6 +520,9 @@ def build(db, cfg, since: float, until: float, flt=None, *,
                     f"{sum(counts.values())}件: " + "・".join(
                         f"{_signal_ja(k)} {n}" for k, n in sorted(counts.items())))
     section("要対応", todo)
+    notice_lines = _homecare_notice_lines(cfg, flt, actor)
+    if notice_lines:
+        section("台帳のお知らせ", notice_lines, fold=True)
     section(f"緊急度高 {len(urgent)}件", [
         (f"・{room(p)} {_posted_hhmm(db, m)}" + (
             " 🚨" + structured_view.urgency_qc_suffix(db, m)
@@ -621,7 +655,7 @@ def build(db, cfg, since: float, until: float, flt=None, *,
     if held:
         cov.append(f"・送信保留の通知（全体）: {held}件")
     text_container(["■ 取得状況", *cov])
-    footer = []
+    footer = [window_note] if window_note else []
     if flt["mine"]:
         footer.append("※ 担当: 在宅台帳の受け持ち患者" if scope_meta.get("mine_authoritative")
                       else "※ 担当: 担当者欄が入力名と一致する未完了タスク")
@@ -656,6 +690,44 @@ def _loop_candidate_lines(db, ok, room, archived):
             lines.append((f"・{room(pid)} Loop候補", {pid}))
     lines.sort(key=lambda line: next(iter(line[1])) in archived)
     return lines
+
+
+def _homecare_notice_lines(cfg, flt, actor):
+    """「台帳のお知らせ」节 lines: per-rule counts only, no patient or medicine names (#686).
+
+    ``None`` when the section must not appear at all (off, a narrowed scope, or no ledger file);
+    a one-line "unreadable" section when the ledger cannot be read in time, so zero never looks like unreadable.
+    """
+    s = settings(cfg) or {}
+    if s.get("homecare_notices") is not True:
+        return None
+    narrowed = flt["stations"] or flt["projects"] or flt["homecare"] or flt.get("staff")
+    if narrowed:
+        return None
+    staff_id = None
+    if flt["mine"]:
+        details = _staff_details_for_actor(actor)
+        if details is None:
+            return None
+        staff_id = details[0]
+
+    def query(hc):
+        import homecare_catalog
+        import homecare_notices
+        registry = homecare_catalog.registry(homecare_catalog.configured(cfg))
+        today = datetime.now(JST).date().isoformat()
+        return homecare_notices.counts(hc, registry, today, staff_id=staff_id)
+
+    counted, state = notify_homecare.read_with_state(query)
+    if state == "missing":
+        return None  # an installation without the ledger shows nothing
+    if state != "ok" or counted is None:
+        return ["・台帳のお知らせ: 取得できませんでした"]
+    if not counted:
+        return None  # every rule at zero: no section at all
+    weight = {"high": 0, "normal": 1}
+    counted = sorted(counted, key=lambda row: (weight.get(row["priority"], 2), row["rule"]))
+    return [f"・{row['label']} {row['count']}件" for row in counted]
 
 
 def _rx_period_lines(latest, ok, room, archived, today, ahead) -> list:
@@ -720,6 +792,52 @@ def daily_parts(db, cfg, since: float, until: float, *, scope_state: dict | None
                  previous_metrics=previous_metrics)
 
 
+def _actor_refs_for_staff(staff_id):
+    """Canonical actor strings that a home-care staff member may have written confirmations as."""
+    refs = {f"homecare:{staff_id}"}
+    hc, state = notify_homecare.open_readonly()
+    if hc is not None:
+        try:
+            for row in hc.execute(
+                    "SELECT kind,external_id FROM staff_identities WHERE staff_id=? AND ended_at IS NULL",
+                    (staff_id,)):
+                prefix = {"slack_user": "slack", "discord_user": "discord",
+                          "lineworks_user": "lineworks"}.get(row["kind"])
+                if prefix:
+                    refs.add(f"{prefix}:{row['external_id']}")
+        except notify_homecare.READ_ERRORS:
+            pass
+        finally:
+            hc.close()
+    return sorted(refs)
+
+
+def _shift_since(db, staff_id, now):
+    """``(since, readable)``: the newest attributable confirmation or office closing, at most MAX_DAYS back.
+
+    Absent records use one day; an unreadable source also uses one day but reports ``readable=False``.
+    """
+    refs = _actor_refs_for_staff(staff_id)
+    marks = ",".join("?" for _ in refs)
+    latest = 0.0
+    readable = True
+    for sql, column in (
+            ("SELECT max(at) FROM round_confirmations WHERE withdrawn_at IS NULL AND actor IN (" + marks + ")", None),
+            ("SELECT max(at) FROM daily_closings WHERE actor IN (" + marks + ")", None),
+            ("SELECT max(created_at) FROM notification_acknowledgements WHERE withdrawn_at IS NULL AND actor IN (" + marks + ")", None),
+            ("SELECT max(updated_at) FROM notification_triage WHERE state='assigned' AND owner IN (" + marks + ")", None)):
+        try:
+            row = db.execute(sql, refs).fetchone()
+        except sqlite3.OperationalError:
+            readable = False
+            continue
+        if row and isinstance(row[0], (int, float)) and 0 < row[0] < now:
+            latest = max(latest, row[0])
+    if not readable:
+        return now - DAY_S, False
+    return (max(latest, now - MAX_DAYS * DAY_S) if latest else now - DAY_S), True
+
+
 def view(db, cfg, scope_text, *, name=None, allowed=None, now=None,
          names: bool = True, actor=None) -> dict:
     """The clicker-only 📊 view: the scope's window ending now, patient
@@ -734,8 +852,13 @@ def view(db, cfg, scope_text, *, name=None, allowed=None, now=None,
         return {"error": "担当絞込みには名前が必要。"}
     now = time.time() if now is None else now
     shown: set = set()
-    parts = build(db, cfg, now - flt["days"] * DAY_S, now, flt, names=names,
-                  name=effective_name, allowed=allowed, private=True, shown=shown, actor=actor)
+    since, window_note = now - flt["days"] * DAY_S, None
+    if flt.get("staff"):
+        since, readable = _shift_since(db, flt["staff"], now)
+        if not readable:
+            window_note = "※ 前回の確認時刻を読み取れなかったため、直近24時間を表示"
+    parts = build(db, cfg, since, now, flt, names=names, name=effective_name, allowed=allowed,
+                  private=True, shown=shown, actor=actor, window_note=window_note)
     return {"parts": parts, "project_ids": sorted(shown)}
 
 

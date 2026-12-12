@@ -1,0 +1,17 @@
+{
+  "category": "changed",
+  "title": "入居中の患者の訪問先と本人の住所を分けて表示",
+  "summary": "施設に入居中の患者では、訪問時の情報に「今の入居先」と「本人の住所」を別の行で表示し、日の訪問カードと訪問一覧の訪問先は入居先（施設・ユニット・部屋）を使います。入居の登録がない患者の表示は変わりません。",
+  "upgrade": "追加操作は不要です。画面と帳票は次回の表示・出力から新しい表示になります。",
+  "details": [
+    "患者・訪問・訪問時の情報のAPIは、その日に有効な入居を current_residency として返します。",
+    "日の訪問一覧の「施設・部屋」は、入居の登録がある患者では入居先を使い、入居の登録がない患者では従来の自由入力を使います。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_facilities.py",
+    "mcs/homecare/core/homecare_api.py",
+    "mcs/homecare/core/homecare_outputs.py",
+    "mcs/views/local_chat/homecare.js",
+    "docs/guides/LOCAL_CHAT.md"
+  ]
+}

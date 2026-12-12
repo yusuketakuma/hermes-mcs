@@ -343,16 +343,97 @@ def _v_signal_dismiss(req: dict, base: set) -> str | None:
     return None
 
 
+ROUND_CONFIRMATION_STATES = ("confirmed", "assigned", "deferred_to_summary", "external_done")
+
+
+def _v_round_confirmation(req: dict, base: set) -> str | None:
+    allowed = base | {"message_id", "state", "source_hash", "reason"}
+    if req.keys() - allowed:
+        return "unknown_field"
+    if not positive(req.get("message_id")):
+        return "bad_message_id"
+    if req.get("state") not in ROUND_CONFIRMATION_STATES:
+        return "bad_state"
+    if not valid_hash(req.get("source_hash")):
+        return "bad_source_hash"
+    if not valid_text(req.get("reason"), 2000):
+        return "bad_reason"
+    return None
+
+
+def _v_daily_close(req: dict, base: set) -> str | None:
+    allowed = base | {"close_date", "input_hash", "project_ids", "reason"}
+    if req.keys() - allowed:
+        return "unknown_field"
+    try:
+        if not isinstance(req.get("close_date"), str) or date.fromisoformat(req["close_date"]).isoformat() != req["close_date"]:
+            return "bad_close_date"
+    except ValueError:
+        return "bad_close_date"
+    if not valid_hash(req.get("input_hash")):
+        return "bad_input_hash"
+    project_ids = req.get("project_ids")
+    if project_ids is not None and (
+            not isinstance(project_ids, list) or len(project_ids) > 1000
+            or any(not positive(pid) for pid in project_ids) or len(set(project_ids)) != len(project_ids)):
+        return "bad_project_ids"
+    if not valid_text(req.get("reason"), 2000):
+        return "bad_reason"
+    return None
+
+
+def _v_round_confirmation_batch(req: dict, base: set) -> str | None:
+    allowed = base | {"entries", "reason"}
+    if req.keys() - allowed:
+        return "unknown_field"
+    entries = req.get("entries")
+    if not isinstance(entries, list) or not entries or len(entries) > 100:
+        return "bad_entries"
+    commands = set()
+    messages = set()
+    for entry in entries:
+        if not isinstance(entry, dict) or set(entry) != {"message_id", "source_hash", "entry_command_id"}:
+            return "bad_entry"
+        if not positive(entry.get("message_id")) or not valid_hash(entry.get("source_hash")):
+            return "bad_entry"
+        if not valid_uuid(entry.get("entry_command_id")):
+            return "bad_entry"
+        if entry["entry_command_id"] in commands or entry["message_id"] in messages:
+            return "duplicate_entry"
+        commands.add(entry["entry_command_id"])
+        messages.add(entry["message_id"])
+    if not valid_text(req.get("reason"), 2000):
+        return "bad_reason"
+    return None
+
+
+def _v_round_confirmation_withdraw(req: dict, base: set) -> str | None:
+    allowed = base | {"message_id", "confirmation_command_id", "confirmation_record", "card_id", "reason"}
+    if req.keys() - allowed:
+        return "unknown_field"
+    if not positive(req.get("message_id")):
+        return "bad_message_id"
+    if not valid_uuid(req.get("confirmation_command_id")):
+        return "bad_confirmation_command_id"
+    if req.get("confirmation_record") not in (None, "round_confirmations", "notification_triage"):
+        return "bad_confirmation_record"
+    if req.get("card_id") is not None and not positive(req.get("card_id")):
+        return "bad_card_id"
+    if not valid_text(req.get("reason"), 2000):
+        return "bad_reason"
+    return None
+
+
 
 # MCSの外で済んだ対応の手段。自由文ではなく集計できる固定語だけを保存する。
 HANDLED_OUTSIDE_CHANNELS = ("phone", "fax", "in_person", "other")
-HANDLED_OUTSIDE_TARGETS = ("signal", "loop", "task")
+HANDLED_OUTSIDE_TARGETS = ("signal", "loop", "task", "message")
 
 
 def _v_handled_outside(req: dict, base: set) -> str | None:
     allowed = base | {"target_kind", "channel", "reason", "note", "signal_key",
                       "expected_signal_artifact_id", "loop_artifact_id",
-                      "request_id", "expected_revision"}
+                      "request_id", "expected_revision", "message_id"}
     if req.keys() - allowed:
         return "unknown_field"
     if req.get("target_kind") not in HANDLED_OUTSIDE_TARGETS:
@@ -365,10 +446,11 @@ def _v_handled_outside(req: dict, base: set) -> str | None:
         return "bad_note"
     target = req["target_kind"]
     for field in ("signal_key", "expected_signal_artifact_id", "loop_artifact_id",
-                  "request_id", "expected_revision"):
+                  "request_id", "expected_revision", "message_id"):
         required = (target == "signal" and field in ("signal_key", "expected_signal_artifact_id")) \
             or (target == "loop" and field == "loop_artifact_id") \
-            or (target == "task" and field in ("request_id", "expected_revision"))
+            or (target == "task" and field in ("request_id", "expected_revision")) \
+            or (target == "message" and field == "message_id")
         present = field in req
         if required and not present:
             return "bad_" + field
@@ -382,9 +464,11 @@ def _v_handled_outside(req: dict, base: set) -> str | None:
     elif target == "loop":
         if not positive(req.get("loop_artifact_id")):
             return "bad_loop_artifact_id"
-    else:
+    elif target == "task":
         if not positive(req.get("request_id")) or not positive(req.get("expected_revision")):
             return "bad_revision_or_id"
+    elif not positive(req.get("message_id")):
+        return "bad_message_id"
     return None
 
 
@@ -600,6 +684,10 @@ _OPS_VALIDATORS = {
     "ops.resume": _v_pause_resume,
     "ops.adopt_summary": _v_adopt_summary,
     "ops.signal_dismiss": _v_signal_dismiss,
+    "ops.round_confirmation": _v_round_confirmation,
+    "ops.daily_close": _v_daily_close,
+    "ops.round_confirmation_batch": _v_round_confirmation_batch,
+    "ops.round_confirmation_withdraw": _v_round_confirmation_withdraw,
     "ops.handled_outside": _v_handled_outside,
     "ops.extract_feedback": _v_extract_feedback,
     "ops.signal_policy": _v_signal_policy,

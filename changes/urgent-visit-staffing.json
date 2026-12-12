@@ -1,0 +1,12 @@
+{
+  "category": "added",
+  "title": "緊急の訪問に入れる職員の提案",
+  "summary": "緊急の訪問が必要な日に、空きのある時間帯と当日の件数から入れる職員を早い順に並べる読取りを追加しました。提案は読むだけで、誰に頼むかの判断と連絡は人が行い、台帳には何も書きません。",
+  "upgrade": "追加の操作はありません。所要時間は60分の目安です。",
+  "details": [],
+  "refs": [
+    "#665",
+    "mcs/homecare/core/homecare_urgent.py",
+    "tests/homecare/test_homecare_urgent.py"
+  ]
+}

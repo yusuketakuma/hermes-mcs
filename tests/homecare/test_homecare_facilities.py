@@ -211,9 +211,9 @@ def test_scope_api_resolves_mine_for_the_named_actor_and_names_a_bad_scope(db):
 def test_facility_register_contacts_and_room_order_are_recorded(db):
     actor = _actor(db)
     created = _write(db, "facility.create", {"values": {
-        "name": "合成施設", "kind": "有料老人ホーム", "postal_code": "1234567", "address": "合成町1-1",
+        "name": "合成施設", "kind_code": "paid_home", "specified": "yes", "postal_code": "1234567", "address": "合成町1-1",
         "visit_cycle": "毎週火曜", "note": "午前に訪問診療"}, "actor": actor})["record"]
-    assert created["kind"] == "有料老人ホーム" and created["version"] == 1
+    assert created["kind_code"] == "paid_home" and created["specified"] == "yes" and created["version"] == 1
     changed = _write(db, "facility.update", {"id": created["facility_id"], "expected_version": 1,
                                              "values": {"visit_cycle": "月曜・木曜"}, "actor": actor})["record"]
     assert changed["visit_cycle"] == "月曜・木曜" and changed["version"] == 2
@@ -446,3 +446,120 @@ def test_a_failed_visit_batch_leaves_no_partial_visit_or_batch(db):
     assert db.execute("SELECT count(*) FROM visits").fetchone()[0] == 0
     assert db.execute("SELECT count(*) FROM visit_batches").fetchone()[0] == 0
     assert homecare_api.error_body(raised.value)["batch_index"] == 2
+
+
+def test_current_residency_is_exposed_for_the_visit_day_and_patient_sheet(db):
+    actor = _actor(db)
+    patient = _patient(db, actor, "合成 入居")
+    facility, unit = _place(db, actor)
+    stay = _start(db, actor, patient, facility, "2020-01-01", unit=unit)
+    _write(db, "residency.update", {"id": stay["residency_id"], "expected_version": 1,
+                                    "values": {"room_label": "101"}, "actor": actor})
+    _write(db, "visit.create", {"actor": actor, "values": {"patient_id": patient, "kind": "pharmacy.home_visit",
+                                                           "visit_date": TODAY}})
+
+    expected = {"facility_name": "合成施設", "unit_name": "北棟", "room_label": "101", "label": "合成施設 / 北棟 / 101"}
+    day = homecare_api.read(db, "visits", {"date": TODAY}, registry=REGISTRY, mcs_patients=list)["items"][0]
+    assert expected.items() <= day["current_residency"].items()
+    person = homecare_api.read(db, "patient", {"patient": str(patient)}, registry=REGISTRY, mcs_patients=list)["patient"]
+    assert expected.items() <= person["current_residency"].items()
+    sheet = homecare_api.read(db, "sheet", {"patient": str(patient)}, registry=REGISTRY, mcs_patients=list)["patient"]
+    assert expected.items() <= sheet["current_residency"].items()
+
+    assert facilities.residencies_on(db, [patient], "2020-01-01")[patient]["room_label"] == "101"
+    _write(db, "residency.end", {"id": stay["residency_id"], "ended_on": "2020-01-02", "expected_version": 2,
+                                 "actor": actor})
+    assert facilities.residencies_on(db, [patient], "2020-01-02")[patient]["room_label"] == "101"
+    assert facilities.residencies_on(db, [patient], "2020-01-03") == {}
+
+
+def test_each_visit_in_a_patient_list_shows_the_residency_of_its_own_day(db):
+    actor = _actor(db)
+    patient = _patient(db, actor, "合成 退去")
+    facility, unit = _place(db, actor)
+    stay = _start(db, actor, patient, facility, "2020-01-01", unit=unit)
+    _write(db, "residency.end", {"id": stay["residency_id"], "ended_on": "2020-01-31", "expected_version": 1,
+                                 "actor": actor})
+    for day in ("2020-01-15", "2020-02-15"):
+        _write(db, "visit.create", {"actor": actor, "values": {"patient_id": patient, "kind": "pharmacy.home_visit",
+                                                               "visit_date": day}})
+    items = homecare_api.read(db, "visits", {"patient": str(patient)}, registry=REGISTRY, mcs_patients=list)["items"]
+    by_day = {row["visit_date"]: row["current_residency"] for row in items}
+    assert by_day["2020-01-15"]["facility_name"] == "合成施設" and by_day["2020-02-15"] is None
+
+
+def test_a_stay_starting_the_day_another_ends_is_the_one_shown(db):
+    actor = _actor(db)
+    patient = _patient(db, actor, "合成 転居")
+    first, _ = _place(db, actor)
+    second = _write(db, "facility.create", {"values": {"name": "合成第二施設"}, "actor": actor})["record"]["facility_id"]
+    # 同じ日に終わる入居と始まる入居（取り込みなどで書かれた行）: 新しく始まる方を出す
+    db.execute("INSERT INTO patient_residencies(patient_id,facility_id,started_on,ended_on) VALUES(?,?,?,?)",
+               (patient, second, "2020-01-10", None))
+    db.execute("INSERT INTO patient_residencies(patient_id,facility_id,started_on,ended_on) VALUES(?,?,?,?)",
+               (patient, first, "2020-01-01", "2020-01-10"))
+    db.commit()
+    assert facilities.residencies_on(db, [patient], "2020-01-10")[patient]["facility_id"] == second
+    assert facilities.residencies_on(db, [patient], "2020-01-09")[patient]["facility_id"] == first
+
+
+def test_facility_kind_choices_are_enforced(db):
+    actor = _actor(db)
+    with pytest.raises(records.InvalidFields) as raised:
+        _write(db, "facility.create", {"values": {"name": "合成施設", "kind_code": "hotel"}, "actor": actor})
+    assert raised.value.fields == ["kind_code"]
+    with pytest.raises(records.InvalidFields) as raised:
+        _write(db, "facility.create", {"values": {"name": "合成施設", "kind": "有料老人ホーム"}, "actor": actor})
+    assert raised.value.fields == ["kind"]
+    with pytest.raises(records.InvalidFields) as raised:
+        _write(db, "facility.create", {"values": {"name": "合成施設", "kind_code": "group_home", "kind": "合成の注"},
+                                       "actor": actor})
+    assert raised.value.fields == ["kind"]
+    with pytest.raises(records.InvalidFields) as raised:
+        _write(db, "facility.create", {"values": {"name": "合成施設", "kind_code": "group_home", "specified": "yes"},
+                                       "actor": actor})
+    assert raised.value.fields == ["specified"]
+    with pytest.raises(records.InvalidFields) as raised:
+        _write(db, "facility.create", {"values": {"name": "合成施設", "kind_code": "paid_home", "specified": "sometimes"},
+                                       "actor": actor})
+    assert raised.value.fields == ["specified"]
+    other = _write(db, "facility.create", {"values": {"name": "合成施設", "kind_code": "other", "kind": "合成の共同住居"},
+                                           "actor": actor})["record"]
+    assert other["kind"] == "合成の共同住居" and other["specified"] == ""
+    blank = _write(db, "facility.create", {"values": {"name": "合成施設2"}, "actor": actor})["record"]
+    assert blank["kind_code"] == "" and blank["kind"] == ""
+
+
+def test_meta_lists_the_facility_kind_choices(db):
+    meta = homecare_api.read(db, "meta", {}, registry=REGISTRY, mcs_patients=list)
+    assert meta["facility_kinds"]["group_home"] == "認知症対応型グループホーム"
+    assert meta["facility_kinds"]["other"] == "その他"
+    assert meta["specified_labels"] == {"yes": "あり", "no": "なし", "unknown": "不明"}
+    assert meta["specified_kinds"] == ["paid_home", "serviced_housing"]
+
+
+def test_the_facility_kind_columns_arrive_on_a_ledger_at_0014_and_keep_its_rows(tmp_path):
+    import shutil
+
+    import homecare_modules
+    partial = tmp_path / "core-0014"
+    partial.mkdir()
+    for source in sorted(homecare_modules.CORE.migrations.glob("*.sql"))[:14]:
+        shutil.copy(source, partial / source.name)
+    path = tmp_path / "homecare.db"
+    old = homecare_store.connect(path, [homecare_modules.Module("core", "共通", partial)])
+    for name, kind in (("完全一致施設", "有料老人ホーム"), ("不一致施設", "老人ホーム（合成）")):
+        old.execute("INSERT INTO facilities(name,kind,active,created_at,updated_at) VALUES(?,?,1,0,0)", (name, kind))
+    old.execute("INSERT INTO facilities(name,kind,active,created_at,updated_at) VALUES('無登録施設','',1,0,0)")
+    old.close()
+    db = homecare_store.connect(path, REGISTRY.modules)
+    try:
+        names = [row["name"] for row in db.execute("SELECT * FROM facilities ORDER BY facility_id")]
+        assert names == ["完全一致施設", "不一致施設", "無登録施設"]
+        found = {row["name"]: row for row in db.execute("SELECT * FROM facilities")}
+        assert found["完全一致施設"]["kind_code"] == "paid_home" and found["完全一致施設"]["kind"] == ""
+        assert found["不一致施設"]["kind_code"] == "other" and found["不一致施設"]["kind"] == "老人ホーム（合成）"
+        assert found["無登録施設"]["kind_code"] == "" and found["無登録施設"]["specified"] == ""
+    finally:
+        db.close()
+

@@ -481,6 +481,7 @@ function post(row, detailed = false) {
     footer.append(summary);
   }
   footer.append(...flagChips(row.flags), ...observedChanges(row));
+  for (const item of confirmationChips(row)) footer.append(item);
   if (row.stamp_line) footer.append(chip(row.stamp_line, stampIncomplete.test(row.stamp_line) ? "warn" : "muted"));
   if (row.stamps?.self) footer.append(chip(`自分のスタンプ ${row.stamps.self}`, "info"));
   const stampBox = localStampControls(row);
@@ -494,6 +495,31 @@ function post(row, detailed = false) {
   if (footer.children.length) content.append(footer);
   if (detailed && row.stamps) content.append(...stampDetail(row.stamps));
   article.append(content); return article;
+}
+function confirmationActor(actor) {
+  if (typeof actor !== "string" || !actor) return "記録者不明";
+  if (actor.startsWith("homecare:")) {
+    const id = Number(actor.slice("homecare:".length));
+    const staff = hc.staff?.find(row => row.staff_id === id);
+    return staff?.name || `職員ID ${id}`;
+  }
+  const [kind, ...rest] = actor.split(":");
+  const tail = rest.join(":").slice(-4);
+  const service = {slack: "Slack", discord: "Discord", lineworks: "LINE WORKS"}[kind];
+  return service ? `${service} …${tail}` : "外部の記録者";
+}
+function confirmationChips(row) {
+  const latest = new Map();
+  for (const record of row.confirmations || []) {
+    const kind = record.source === "card_assign" || record.state === "assigned" ? "assigned"
+      : record.state === "deferred_to_summary" || record.state === "deferred" ? "deferred"
+      : record.source === "outside" || record.state === "external_done" ? "outside" : "confirmed";
+    latest.set(kind, record);
+  }
+  const labels = {confirmed: "確認の記録", assigned: "担当", deferred: "まとめ", outside: "MCSの外で対応"};
+  return [...latest.entries()].map(([kind, record]) => {
+    return chip(`${labels[kind]}: ${confirmationActor(record.actor_ref)}（${postTime(record.at)}）`, kind === "assigned" ? "info" : "muted");
+  });
 }
 function urgencyChips(urgency) {
   if (!urgency) return [];

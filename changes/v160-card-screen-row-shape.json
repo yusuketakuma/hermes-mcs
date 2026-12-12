@@ -1,0 +1,19 @@
+{
+  "category": "changed",
+  "title": "再確認カードと「今日」の行の項目順を統一",
+  "summary": "「今日」の対応待ちと、緊急・自事業所宛ての依頼の再確認カードで、種類・患者・場所・理由・経過・状態を同じ順に表示します。常駐画面リンクの設定が有効な環境では、カードから同じ投稿を画面で開けます。",
+  "upgrade": "表示は自動で変わります。再確認通知やカードの常駐画面リンクを使っている環境では、通知 worker・Hermes gateway・LINE WORKS アダプターの再起動が必要です。",
+  "details": [
+    "場所が台帳や患者情報にないときは「場所未登録」、経過を計算できないときは「経過未取得」と表示し、空欄にはしません。",
+    "Slack 画面例の緊急再確認カードを新しい項目順へ更新しました。"
+  ],
+  "refs": [
+    "mcs/views/followup_items.py",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/notify/alert_view.py",
+    "mcs/notify/notify_urgent.py",
+    "docs/screenshots/slack-gallery/08-urgent-notice.svg",
+    "tests/views/local_chat_dom_checks.js",
+    "tests/notify/test_alert_view.py"
+  ]
+}

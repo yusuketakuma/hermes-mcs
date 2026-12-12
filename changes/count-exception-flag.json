@@ -1,0 +1,18 @@
+{
+  "category": "added",
+  "title": "「回数の例外: あり」の印を期間つきで記録できるようにする",
+  "summary": "末期の悪性腫瘍・麻薬注射・中心静脈栄養など、医療保険で週2回かつ月8回までの例外がある患者に、「回数の例外: あり」の印を期間つきで付けられるようになりました。病名からは判定せず、人が根拠のメモとともに記録します。訪問票の保険の欄に印が出ます。",
+  "upgrade": "更新後の最初の起動で在宅台帳に表が自動で追加されます。印は予定の確かめ（#646 以降）で使われますが、それらが入るまでは記録と表示だけです。",
+  "details": [
+    "期間は終了日を入れて閉じます。閉じた期間は書き換えず、付け直しは新しい行になります。",
+    "1日のボードの読取りは1回の問合せでまとめて行います。"
+  ],
+  "refs": [
+    "#789",
+    "mcs/homecare/pharmacy/migrations/0010_count_exceptions.sql",
+    "mcs/homecare/pharmacy/pharmacy_count_exceptions.py",
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/views/local_chat/pharmacy.js",
+    "tests/homecare/test_pharmacy_count_exceptions.py"
+  ]
+}

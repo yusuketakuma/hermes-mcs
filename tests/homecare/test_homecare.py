@@ -138,8 +138,8 @@ def test_database_is_private_migrated_per_module_and_reopenable(tmp_path):
     assert path.stat().st_mode & 0o777 == 0o600 and path.parent.stat().st_mode & 0o777 == 0o700
     again = homecare_store.connect(path, REGISTRY.modules)
     assert [tuple(row) for row in again.execute("SELECT module, number FROM schema_migrations")] == [
-        ("core", 1), ("core", 2), ("core", 3), ("core", 4), ("core", 5), ("core", 6), ("core", 7), ("core", 8), ("core", 9), ("core", 10), ("core", 11), ("core", 12), ("core", 13), ("core", 14),
-        ("pharmacy", 1), ("pharmacy", 2)]
+        ("core", 1), ("core", 2), ("core", 3), ("core", 4), ("core", 5), ("core", 6), ("core", 7), ("core", 8), ("core", 9), ("core", 10), ("core", 11), ("core", 12), ("core", 13), ("core", 14), ("core", 15), ("core", 16), ("core", 17), ("core", 18), ("core", 19), ("core", 20), ("core", 21), ("core", 22), ("core", 23), ("core", 24), ("core", 25), ("core", 26), ("core", 27), ("core", 28), ("core", 29), ("core", 30), ("core", 31), ("core", 32), ("core", 33), ("core", 34),
+        ("pharmacy", 1), ("pharmacy", 2), ("pharmacy", 3), ("pharmacy", 4), ("pharmacy", 5), ("pharmacy", 6), ("pharmacy", 7), ("pharmacy", 8), ("pharmacy", 9), ("pharmacy", 10), ("pharmacy", 11), ("pharmacy", 12), ("pharmacy", 13)]
     again.close()
 
 
@@ -293,7 +293,7 @@ def test_qualifications_of_a_disabled_module_survive_an_update(tmp_path):
     ({"postal_code": "1234"}, ["postal_code"]),
     ({"birth_date": "2026/01/01"}, ["birth_date"]),
     ({"birth_date": "2026-02-31"}, ["birth_date"]),
-    ({"preferred_contact": "keyperson"}, ["keyperson_name", "keyperson_phone", "keyperson_relation"]),
+    ({"preferred_contact": "keyperson"}, ["preferred_contact"]),
     ({"preferred_contact": "facility"}, ["contact_phone"]),
     ({"phone": "", "preferred_contact": "patient"}, ["phone"]),
     ({"phone": "-", "preferred_contact": "patient"}, ["phone"]),
@@ -390,7 +390,7 @@ def test_care_team_roles_need_the_declared_qualification_and_hand_over(db):
     assert ended["ended_by"] == clerk["staff_id"]
     team.end(db, REGISTRY, team.current(db, row["patient_id"])[0]["assignment_id"], actor=me["staff_id"])
     assert team.current(db, row["patient_id"]) == []
-    kinds = [r["kind"] for r in db.execute("SELECT kind FROM audit_events WHERE kind LIKE 'care_team.%'")]
+    kinds = [r["kind"] for r in db.execute("SELECT kind FROM audit_events WHERE kind LIKE 'care_team.%' ORDER BY rowid")]
     assert kinds == ["care_team.assign", "care_team.end", "care_team.assign", "care_team.end"]
 
 
@@ -572,7 +572,10 @@ def test_api_scopes_links_and_returns_browser_safe_errors(db):
     assert outside["mcs"] == {"project_id": 11, "patient_name": None, "kind": "patient_room"}
     assert homecare_api.read(db, "patients", {"q": "ハナコ"}, registry=REGISTRY,
                              mcs_patients=scope)["items"][0]["project_id"] == 11
-    assert homecare_api.read(db, "meta", {}, registry=REGISTRY, mcs_patients=scope) == REGISTRY.describe()
+    meta = homecare_api.read(db, "meta", {}, registry=REGISTRY, mcs_patients=scope)
+    assert meta == {**REGISTRY.describe(), "facility_kinds": dict(facilities.FACILITY_KINDS),
+                    "specified_labels": dict(facilities.SPECIFIED_LABELS),
+                    "specified_kinds": list(facilities.SPECIFIED_KINDS)}
     assert homecare_api.error_body(records.InvalidFields(["phone"])) == {"error": "invalid_fields", "fields": ["phone"]}
     assert homecare_api.error_body(ValueError("/private/path")) == {"error": "bad_request"}
     # A key the form does not know is reported as the whole input, so request text is never echoed.
@@ -816,7 +819,7 @@ def test_resident_mcs_reads_are_recorded_before_they_are_answered(server, tmp_pa
     answers = {"patients": {"items": [{"project_id": 1}, {"project_id": 7}]}, "timeline": {"items": []},
                "drugs": {"items": []}}
 
-    def response(snapshot, allowed, route, query):
+    def response(snapshot, allowed, route, query, homecare_path=None):
         if "project=2" in query:
             raise ValueError("project_not_allowed")
         return answers[route]
@@ -1016,7 +1019,9 @@ def test_register_script_is_served_and_never_builds_html():
     # the staff session is an HttpOnly cookie: it must ride same-origin requests (and only those)
     kit = (chat.ASSETS / "ui_kit.js").read_text()
     assert '"X-MCS-CSRF"' in kit and 'credentials: "same-origin"' in kit and 'credentials: "omit"' not in kit + js
-    assert "csrfPost(" in js and "fetch(" not in js
+    assert "csrfPost(" in js
+    # the binary upload is the one place raw fetch is allowed, and it must carry the same two protections
+    assert js.count("fetch(") == 1 and "X-MCS-CSRF" in js and 'credentials: "same-origin"' in js
     assert "pharmacist" not in js, "the core screen must read occupation codes from api/hc/meta"
     module_js = (chat.ASSETS / chat.FILES["pharmacy.js"][0]).read_text()
     assert "innerHTML" not in module_js and "fetch(" not in module_js, "module screens post through the core's hcPost"
@@ -1179,7 +1184,9 @@ def test_only_pharmacists_record_a_home_visit_as_done_while_clerks_plan_deliver_
     rx = prescriptions.create(db, {"patient_id": row["patient_id"], "issued_on": "2026-11-20",
                                    "lines": [{"drug_name": "合成錠A"}]}, actor=clerk["staff_id"])
     assert rx["lines"][0]["drug_name"] == "合成錠A"
-    assert REGISTRY.describe()["done_requires"] == {"pharmacy.home_visit": ["pharmacy.pharmacist"]}
+    assert REGISTRY.describe()["done_requires"]["pharmacy.home_visit"] == ["pharmacy.pharmacist"]
+    assert "pharmacy.delivery" not in REGISTRY.describe()["done_requires"]
+    assert REGISTRY.describe()["visit_kinds"]["pharmacy.emergency_visit"] == "緊急の訪問"
 
 
 def test_staff_without_qualifications_can_be_registered_but_never_complete_or_hold_a_clinical_role(db):
@@ -1709,7 +1716,7 @@ def test_unpublished_snapshot_reads_fail_closed_as_unavailable(tmp_path):
     unpublished = tmp_path / "unpublished.db"
     sqlite3.connect(unpublished).close()
     handler = chat.ChatHandler.__new__(chat.ChatHandler)
-    handler.server = SimpleNamespace(snapshot=unpublished, allowed=None)
+    handler.server = SimpleNamespace(snapshot=unpublished, allowed=None, homecare=None)
     sent = []
     handler._send = lambda *args: sent.append(args)
     handler._mcs("patients", "")
@@ -1844,7 +1851,7 @@ def test_daily_visit_output_is_audited_csv_safe_and_print_returns_rows_for_the_p
                                                 "fieldset": "standard", "scope": {"date": "2026-06-15"}},
                                  registry=REGISTRY, allowed=None, mcs_patients=list)
     assert printed == {"title": "その日の訪問の一覧", "date": "2026-06-15", "columns": list(homecare_outputs.FIELDSETS["standard"]),
-                       "rows": [["10:00", "=合成 花子", "訪問薬剤管理", "予定", "合成 薬剤師", "合成施設 / 北棟 / 101"]], "count": 1}
+                       "rows": [["10:00", "=合成 花子", "定期の訪問", "予定", "合成 薬剤師", "合成施設 / 北棟 / 101"]], "count": 1}
     assert db.execute("SELECT count(*) FROM output_events").fetchone()[0] == 3
 
 

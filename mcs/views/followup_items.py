@@ -34,7 +34,7 @@ def external_handled_targets(db):
     The record is not a dismissal. It suppresses only the exact target generation it
     names: a newer signal transition or task revision starts a new follow-up row.
     Unreadable records are ignored rather than suppressing work."""
-    signals, loops, tasks = set(), set(), {}
+    signals, loops, tasks, messages = set(), set(), {}, set()
     rows = db.execute("SELECT artifact_id,content FROM artifacts "
                       "WHERE kind='external_handling_v1' AND json_valid(content) ORDER BY artifact_id").fetchall()
     for row in rows:
@@ -57,7 +57,9 @@ def external_handled_targets(db):
         elif content.get("target_kind") == "task" and type(content.get("request_id")) is int \
                 and type(content.get("expected_revision")) is int:
             tasks[content["request_id"]] = content["expected_revision"]
-    return signals, loops, tasks
+        elif content.get("target_kind") == "message" and type(content.get("message_id")) is int:
+            messages.add(content["message_id"])
+    return signals, loops, tasks, messages
 
 
 def _desired(db, now, cfg=None):
@@ -69,7 +71,7 @@ def _desired(db, now, cfg=None):
     import followup_queue
     import self_identity
     latest = signal_store.latest_signal_states(db)
-    external_signals, external_loops, external_tasks = external_handled_targets(db)
+    external_signals, external_loops, external_tasks, external_messages = external_handled_targets(db)
     rows = {}
     archived = {r[0] for r in db.execute("SELECT project_id FROM patients WHERE COALESCE(is_archived,0)!=0")}
     patient_ids = {r[0] for r in db.execute("SELECT project_id FROM patients")}
@@ -91,8 +93,9 @@ def _desired(db, now, cfg=None):
     addressed = followup_queue.addressed_unanswered_rows(
         db, now, known, self_id, True, archived, latest=latest)["rows"]
     for row in addressed:
-        rows[f"mention:{row['message_id']}"] = dict(
-            kind="mention", project_id=row["project_id"], message_id=row["message_id"], priority=2)
+        if row["message_id"] not in external_messages:
+            rows[f"mention:{row['message_id']}"] = dict(
+                kind="mention", project_id=row["project_id"], message_id=row["message_id"], priority=2)
     # The digest's calendar day, so 期限切れ・本日期限 agree with it on any host time zone.
     today = datetime.fromtimestamp(now, JST).date().isoformat()
     for task in followup_queue.task_due_rows(db, today, known):
@@ -104,12 +107,14 @@ def _desired(db, now, cfg=None):
                 kind="task", project_id=task["project_id"],
                 priority=3 if task["due_date"] < today else 4)
     for post in followup_queue.recent_posts(db, now, known, ""):
-        if clinical_urgency.message_urgency(db, post["message_id"]):
+        if clinical_urgency.message_urgency(db, post["message_id"]) \
+                and post["message_id"] not in external_messages:
             rows[f"urgent:{post['message_id']}"] = dict(
                 kind="urgent", project_id=post["project_id"], message_id=post["message_id"], priority=1)
     for post in followup_queue.own_unreacted_rows(db, now, known, self_id)["rows"]:
-        rows[f"own_unreacted:{post['message_id']}"] = dict(
-            kind="own_unreacted", project_id=post["project_id"], message_id=post["message_id"], priority=20)
+        if post["message_id"] not in external_messages:
+            rows[f"own_unreacted:{post['message_id']}"] = dict(
+                kind="own_unreacted", project_id=post["project_id"], message_id=post["message_id"], priority=20)
     # Adoption-eligible Open Loop candidates are work waiting for a human decision. Like the
     # other source reads, an unreadable candidate raises before anything is closed.
     try:
@@ -183,10 +188,21 @@ KIND_TITLES = {
 
 
 
+MESSAGE_KINDS = ("mention", "urgent", "own_unreacted")
+
+
 def _external_targets(view, items):
     """Display-generation pins for the item kinds ops.handled_outside can record."""
     signal_keys = sorted({row["signal_key"] for row in items
                           if row["kind"] in ("signal", "rx_period") and row["signal_key"]})
+    message_ids = sorted({row["message_id"] for row in items
+                          if row["kind"] in MESSAGE_KINDS and row.get("message_id")})
+    messages = set()
+    if message_ids:
+        marks = ",".join("?" for _ in message_ids)
+        rows = view.db.execute(f"SELECT message_id FROM messages WHERE message_id IN ({marks}) "
+                               "AND body_state='full'", message_ids).fetchall()
+        messages = {row["message_id"] for row in rows}
     signals = {}
     if signal_keys:
         marks = ",".join("?" for _ in signal_keys)
@@ -218,7 +234,9 @@ def _external_targets(view, items):
         loops = {row["artifact_id"] for row in rows}
     for row in items:
         source_key = row.pop("source_key", None)
-        if row["kind"] in ("signal", "rx_period") and row["signal_key"] in signals:
+        if row["kind"] in MESSAGE_KINDS and row.get("message_id") in messages:
+            row["external_target"] = {"target_kind": "message", "message_id": row["message_id"]}
+        elif row["kind"] in ("signal", "rx_period") and row["signal_key"] in signals:
             row["external_target"] = {"target_kind": "signal", "signal_key": row["signal_key"],
                                       "expected_signal_artifact_id": signals[row["signal_key"]]}
         elif row["kind"] == "task":
@@ -256,7 +274,7 @@ def page(view, allowed, *, cursor=None, kinds=None, now=None):
     has_opened = any(row[1] == "opened_at" for row in view.db.execute("PRAGMA table_info(followup_items)"))
     opened = "COALESCE(f.opened_at,f.last_seen_at)" if has_opened else "f.last_seen_at"
     sql = ("SELECT f.item_id,f.source_key,f.kind,f.project_id,f.message_id,f.signal_key,f.priority,f.first_seen_at,"
-           f"f.last_seen_at,{opened} AS opened_at,p.patient_name,COALESCE(p.is_archived,0) AS is_archived,f.priority AS _rank,f.first_seen_at AS _seen,"
+           f"f.last_seen_at,{opened} AS opened_at,p.patient_name,p.station_name,p.group_name,COALESCE(p.is_archived,0) AS is_archived,f.priority AS _rank,f.first_seen_at AS _seen,"
            "f.item_id AS _key FROM followup_items f JOIN patients p ON p.project_id=f.project_id "
            "WHERE f.closed_at IS NULL")
     if kinds is not None:

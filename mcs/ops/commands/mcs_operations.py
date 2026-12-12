@@ -356,6 +356,148 @@ def _apply_adopt_summary_tx(db, req: dict, now: float) -> tuple[str | None, dict
     }
 
 
+def _apply_daily_close_tx(db, req: dict, now: float) -> tuple[str | None, dict]:
+    """Store one immutable closing version for the input set named by the preview."""
+    import closing_view
+    try:
+        current = closing_view.closing_input(db, req["close_date"], req.get("project_ids"), now=now)
+    except ValueError as exc:
+        return str(exc), {}
+    if current["input_hash"] != req["input_hash"]:
+        return "closing_input_changed", {"close_date": req["close_date"]}
+    version = db.execute(
+        "SELECT COALESCE(MAX(version),0)+1 FROM daily_closings WHERE close_date=?",
+        (req["close_date"],)).fetchone()[0]
+    import json
+    cursor = db.execute(
+        """INSERT INTO daily_closings(close_date,version,actor,command_id,input_hash,counts_json,
+                                      unconfirmed_json,uncounted_json,at)
+           VALUES(?,?,?,?,?,?,?,?,?)""",
+        (req["close_date"], version, req["actor"], req["command_id"], req["input_hash"],
+         json.dumps(current["counts"], ensure_ascii=False, sort_keys=True),
+         json.dumps(current["unconfirmed"]), json.dumps(current["uncounted"]), now))
+    return None, {"closing_id": cursor.lastrowid, "close_date": req["close_date"], "version": version,
+                  "counts": current["counts"], "unconfirmed_count": len(current["unconfirmed"]),
+                  "uncounted_count": len(current["uncounted"])}
+
+
+def _apply_round_confirmation_tx(db, req: dict, now: float) -> tuple[str | None, dict]:
+    """Record one resident-screen confirmation, assignment handoff, deferral or outside handling."""
+    row = db.execute(
+        "SELECT project_id,parent_id,content_hash,body_state FROM messages WHERE message_id=?",
+        (req["message_id"],)).fetchone()
+    if row is None or row["project_id"] != req["project_id"]:
+        return "message_not_found", {"message_id": req["message_id"]}
+    if row["body_state"] != "full" or row["content_hash"] != req["source_hash"]:
+        return "message_changed", {"message_id": req["message_id"]}
+    result = {"message_id": req["message_id"], "state": req["state"], "at": now}
+    if req["state"] == "assigned":
+        card = db.execute(
+            """SELECT c.card_id FROM notification_cards c
+               JOIN notification_view_manifests m ON m.card_id=c.card_id
+               JOIN json_each(m.shown) j ON j.type='integer' AND j.value=?
+               WHERE c.kind='thread' AND c.delivery_state!='revoked' AND m.invalidated=0
+               ORDER BY m.manifest_id DESC LIMIT 1""",
+            (req["message_id"],)).fetchone()
+        if card is None and row["parent_id"] is not None:
+            card = db.execute(
+                """SELECT card_id FROM notification_cards
+                   WHERE kind='thread' AND delivery_state!='revoked'
+                     AND project_id=? AND root_message_id IN (?,?)
+                   ORDER BY card_id DESC LIMIT 1""",
+                (req["project_id"], req["message_id"], row["parent_id"])).fetchone()
+        if card is not None:
+            db.execute(
+                """INSERT INTO notification_triage(card_id,owner,defer_until,state,revision,last_actor,updated_at)
+                   VALUES(?,?,NULL,'assigned',1,?,?)
+                   ON CONFLICT(card_id) DO UPDATE SET owner=excluded.owner,defer_until=NULL,
+                     state='assigned',revision=revision+1,last_actor=excluded.last_actor,
+                     updated_at=excluded.updated_at""",
+                (card["card_id"], req["actor"], req["actor"], now))
+            return None, {**result, "card_id": card["card_id"], "record": "notification_triage"}
+    cursor = db.execute(
+        """INSERT INTO round_confirmations(message_id,project_id,actor,state,command_id,receipt_ref,at)
+           VALUES(?,?,?,?,?,?,?)""",
+        (req["message_id"], req["project_id"], req["actor"], req["state"],
+         req["command_id"], req["command_id"], now))
+    return None, {**result, "confirmation_id": cursor.lastrowid, "record": "round_confirmations"}
+
+
+def _apply_round_confirmation_batch_tx(db, req: dict, now: float) -> tuple[str | None, dict]:
+    """Record one batch-approved confirmation as one receipted row per post.
+
+    Every entry is checked before the first insert: a rejected receipt still commits, so a late
+    failure must not leave earlier rows behind.
+    """
+    import round_batch_guard
+    for entry in req["entries"]:
+        row = db.execute(
+            "SELECT project_id,content_hash,body_state FROM messages WHERE message_id=?",
+            (entry["message_id"],)).fetchone()
+        if row is None or row["project_id"] != req["project_id"]:
+            return "message_not_found", {"message_id": entry["message_id"]}
+        if row["body_state"] != "full" or row["content_hash"] != entry["source_hash"]:
+            return "message_changed", {"message_id": entry["message_id"]}
+        forbidden = round_batch_guard.entry_error(db, req["project_id"], entry["message_id"])
+        if forbidden:
+            return forbidden, {"message_id": entry["message_id"]}
+    inserted = []
+    for entry in req["entries"]:
+        cursor = db.execute(
+            """INSERT INTO round_confirmations(message_id,project_id,actor,state,command_id,receipt_ref,at)
+               VALUES(?,?,?,?,?,?,?)""",
+            (entry["message_id"], req["project_id"], req["actor"], "confirmed",
+             entry["entry_command_id"], req["command_id"], now))
+        inserted.append({"message_id": entry["message_id"], "confirmation_id": cursor.lastrowid,
+                         "command_id": entry["entry_command_id"]})
+    return None, {"record": "round_confirmations", "state": "confirmed", "at": now,
+                  "count": len(inserted), "entries": inserted}
+
+
+def _apply_round_confirmation_withdraw_tx(db, req: dict, now: float) -> tuple[str | None, dict]:
+    """Withdraw one still-live round record, or release the triage assignment that operation made.
+
+    Single and batch confirmations are both keyed by ``round_confirmations.command_id`` (a batch
+    entry's id lives only there), so that row is looked up first; the receipt is read only for an
+    assignment that went to ``notification_triage`` instead.
+    """
+    row = db.execute(
+        "SELECT * FROM round_confirmations WHERE command_id=? AND withdrawn_at IS NULL",
+        (req["confirmation_command_id"],)).fetchone()
+    if row is not None:
+        if row["project_id"] != req["project_id"] or row["message_id"] != req["message_id"]:
+            return "confirmation_not_found", {}
+        if row["actor"] != req["actor"]:
+            return "confirmation_changed", {}
+        db.execute("UPDATE round_confirmations SET withdrawn_at=? WHERE confirmation_id=?",
+                   (now, row["confirmation_id"]))
+        return None, {"record": "round_confirmations", "confirmation_id": row["confirmation_id"],
+                      "message_id": row["message_id"],
+                      "confirmation_command_id": req["confirmation_command_id"], "withdrawn": True}
+    original = db.execute(
+        "SELECT project_id,receipt_json FROM command_receipts WHERE command_id=? AND outcome='applied'",
+        (req["confirmation_command_id"],)).fetchone()
+    try:
+        receipt = json.loads(original["receipt_json"] or "{}") if original is not None else {}
+    except (TypeError, ValueError, RecursionError):
+        receipt = {}
+    if not isinstance(receipt, dict):
+        receipt = {}
+    card_id = receipt.get("card_id")
+    if receipt.get("record") != "notification_triage" or type(card_id) is not int or card_id <= 0 \
+            or original["project_id"] != req["project_id"] or receipt.get("message_id") != req["message_id"]:
+        return "confirmation_not_found", {}
+    triage = db.execute("SELECT owner FROM notification_triage WHERE card_id=?", (card_id,)).fetchone()
+    if triage is None or triage["owner"] != req["actor"]:
+        return "confirmation_changed", {}
+    db.execute(
+        """UPDATE notification_triage SET owner=NULL,state='open',revision=revision+1,last_actor=?,updated_at=?
+           WHERE card_id=?""",
+        (req["actor"], now, card_id))
+    return None, {"record": "notification_triage", "card_id": card_id, "message_id": req["message_id"],
+                  "confirmation_command_id": req["confirmation_command_id"], "withdrawn": True}
+
+
 def _apply_signal_dismiss_tx(db, req: dict, now: float) -> tuple[str | None, dict]:
     """Human dismissal of an open review-candidate signal. Appends a
     'dismissed' signal_v1 transition row carrying actor+reason — the
@@ -461,6 +603,17 @@ def _apply_handled_outside_tx(db, req: dict, now: float) -> tuple[str | None, di
         message_id = row["message_id"]
         details["loop_artifact_id"] = row["artifact_id"]
         target_ref = {"loop_artifact_id": row["artifact_id"]}
+    elif target == "message":
+        # A post has no generation to pin: the record suppresses that message's follow-up rows for good.
+        row = db.execute("SELECT message_id,project_id FROM messages WHERE message_id=?",
+                         (req["message_id"],)).fetchone()
+        if row is None:
+            return "message_not_found", details
+        if row["project_id"] != req["project_id"]:
+            return "project_mismatch", details
+        message_id = row["message_id"]
+        details["message_id"] = row["message_id"]
+        target_ref = {"message_id": row["message_id"]}
     else:
         row = db.execute("SELECT request_id,project_id,status,revision,source_message_id "
                          "FROM requests WHERE request_id=?", (req["request_id"],)).fetchone()
@@ -481,9 +634,9 @@ def _apply_handled_outside_tx(db, req: dict, now: float) -> tuple[str | None, di
         message_id = row["source_message_id"]
         details.update(request_id=row["request_id"], status="done")
         target_ref = {"request_id": row["request_id"], "expected_revision": req["expected_revision"]}
-    if type(message_id) is not int or db.execute(
+    if target != "message" and (type(message_id) is not int or db.execute(
             "SELECT 1 FROM messages WHERE project_id=? AND message_id=?",
-            (req["project_id"], message_id)).fetchone() is None:
+            (req["project_id"], message_id)).fetchone() is None):
         message_id = None
     record = {"type": "external_handling_v1", "target_kind": target, **target_ref,
               "channel": req["channel"], "reason": req["reason"], "note": req.get("note"),
@@ -894,6 +1047,14 @@ def apply_tx(db, req: dict, now: float | None = None, *,
         return _apply_adopt_summary_tx(db, req, current)
     if req["cmd"] == "ops.signal_dismiss":
         return _apply_signal_dismiss_tx(db, req, current)
+    if req["cmd"] == "ops.daily_close":
+        return _apply_daily_close_tx(db, req, current)
+    if req["cmd"] == "ops.round_confirmation":
+        return _apply_round_confirmation_tx(db, req, current)
+    if req["cmd"] == "ops.round_confirmation_batch":
+        return _apply_round_confirmation_batch_tx(db, req, current)
+    if req["cmd"] == "ops.round_confirmation_withdraw":
+        return _apply_round_confirmation_withdraw_tx(db, req, current)
     if req["cmd"] == "ops.handled_outside":
         return _apply_handled_outside_tx(db, req, current)
     if req["cmd"] == "ops.signal_policy":

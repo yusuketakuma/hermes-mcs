@@ -114,8 +114,16 @@ class _GuardedSession:
             async def parsed_json():
                 return json.loads(raw.decode("utf-8"))
 
+            def raise_for_status():
+                # slack-sdk 3.49 calls this on the response it is given; without it
+                # the status is never enforced, so mirror aiohttp for failures.
+                if response.status >= 400:
+                    raise self._aiohttp.ClientResponseError(None, (), status=response.status,
+                                                            headers=response.headers)
+
             yield SimpleNamespace(status=response.status, headers=response.headers,
                                   content_type=response.content_type,
+                                  raise_for_status=raise_for_status,
                                   read=read, text=text, json=parsed_json)
 
     def ws_connect(self, url, **kwargs):

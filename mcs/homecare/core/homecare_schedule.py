@@ -1,7 +1,6 @@
 """Visits and staff commitments other than visits, read together as one day's schedule."""
 from __future__ import annotations
 
-import re
 import time
 
 import homecare_records as records
@@ -9,7 +8,6 @@ import homecare_store
 import homecare_visits
 
 FIELDS = ("staff_id", "kind", "event_date", "start_time", "end_time", "all_day", "title", "note")
-_TIME = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]")
 
 
 def event(db, event_id):
@@ -38,7 +36,7 @@ def _clean(db, registry, values, *, held_kind=None, held_staff=None):
     row["all_day"] = bool(values.get("all_day"))
     for field in ("start_time", "end_time"):
         row[field] = values.get(field) or None
-        if row[field] is not None and (not isinstance(row[field], str) or not _TIME.fullmatch(row[field])):
+        if row[field] is not None and not records.clock_time(row[field]):
             bad.append(field)
     # Two well-formed times whose end comes before the start describe an event running past midnight.
     crosses_midnight = (not row["all_day"] and "start_time" not in bad and "end_time" not in bad
@@ -161,3 +159,85 @@ def event_conflicts(db, registry, event_row):
                       "WHERE v.staff_id=? AND v.visit_date=? AND v.status='planned' "
                       "ORDER BY v.start_time IS NULL,v.start_time,v.visit_id", (event_row["staff_id"], event_row["event_date"]))
     return [dict(row) for row in rows if _blocks(registry, event_row, row["start_time"])]
+
+
+DEFAULT_VISIT_MINUTES = 60  # 所要時間の列は #639 が決めるまでの目安
+
+
+def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon_days=1):
+    """Staff members' open windows of at least ``minutes`` on ``day`` (up to horizon_days, at most 7).
+
+    Working hours come from the member's availability (#441); visits occupy their start plus the
+    provisional 60 minutes (#639 decides real durations); blocking events occupy their own span.
+    Windows where travel time cannot be estimated are not adjusted — positions and the office's
+    travel factor are #694's reading. A read only: nothing leaves the machine."""
+    import datetime
+    import homecare_availability as availability
+    first = datetime.date.fromisoformat(day)
+    horizon = min(max(horizon_days, 1), 7)
+    qualified = None
+    if kind:
+        needed = set()
+        for module in registry.modules:
+            needed.update(module.done_requires.get(kind, ()))
+        if needed:
+            qualified = {row["staff_id"] for row in db.execute("SELECT staff_id FROM staff WHERE active=1") if
+                         needed & set(_qualifications_of(db, row["staff_id"]))}
+    staff_rows = db.execute("SELECT staff_id FROM staff WHERE active=1").fetchall()
+    out = {}
+    for staff_row in staff_rows:
+        staff_id = staff_row["staff_id"]
+        if staff_ids and staff_id not in staff_ids:
+            continue
+        if qualified is not None and staff_id not in qualified:
+            continue
+        availability_row = availability.of_staff(db, staff_id)
+        days = {int(d) for d in availability_row["weekdays"].split(",") if d != ""}
+        windows = []
+        for offset in range(horizon):
+            current = first + datetime.timedelta(days=offset)
+            if current.weekday() not in days:
+                continue
+            day_text = current.isoformat()
+            busy = []
+            import homecare_meetings as meetings
+            for meeting in meetings.staff_busy_rows(db, staff_id, day_text):
+                if meeting["start_time"] and meeting["end_time"]:
+                    busy.append((_minutes_of(meeting["start_time"]), _minutes_of(meeting["end_time"])))
+                else:
+                    busy.append((0, 24 * 60))
+            for event in db.execute("SELECT * FROM staff_events WHERE staff_id=? AND event_date=?",
+                                    (staff_id, day_text)):
+                if event["all_day"]:
+                    busy.append((0, 24 * 60))
+                elif event["start_time"] and event["end_time"]:
+                    busy.append((_minutes_of(event["start_time"]), _minutes_of(event["end_time"])))
+            for visit in db.execute(
+                    "SELECT start_time FROM visits WHERE staff_id=? AND visit_date=? AND status='planned' AND start_time IS NOT NULL",
+                    (staff_id, day_text)):
+                start_min = _minutes_of(visit["start_time"])
+                busy.append((start_min, start_min + DEFAULT_VISIT_MINUTES))
+            busy.sort()
+            cursor = _minutes_of(availability_row["start_time"])
+            close = _minutes_of(availability_row["end_time"])
+            for start_min, end_min in busy + [(close, close)]:
+                if start_min - cursor >= minutes:
+                    windows.append({"date": day_text, "start": _clock(cursor), "end": _clock(start_min),
+                                    "minutes": start_min - cursor})
+                cursor = max(cursor, end_min)
+        if windows:
+            out[staff_id] = windows
+    return {"day": day, "minutes": minutes, "staff": out, "note": "所要時間は60分の目安"}
+
+
+def _minutes_of(text):
+    hour, minute = text.split(":")
+    return int(hour) * 60 + int(minute)
+
+
+def _clock(minutes):
+    return f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+
+def _qualifications_of(db, staff_id):
+    return [row[0] for row in db.execute("SELECT code FROM staff_qualifications WHERE staff_id=?", (staff_id,))]

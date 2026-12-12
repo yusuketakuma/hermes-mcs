@@ -35,6 +35,43 @@ def mcs_patients(snapshot, allowed):
         view.close()
 
 
+def room_posts_reader(db, snapshot, allowed):
+    """The MCS-side reader for #706: posts of the room a patient is linked to, within a date range.
+
+    Read-only over the published snapshot; any failure means 'missing', never a guess.
+    """
+    def read_posts(patient_id, since, until):
+        try:
+            row = db.execute(
+                "SELECT project_id FROM patient_mcs_links WHERE patient_id=? ORDER BY link_id DESC LIMIT 1",
+                (patient_id,)).fetchone()
+            link = db.execute(
+                "SELECT action FROM patient_mcs_links WHERE patient_id=? ORDER BY link_id DESC LIMIT 1",
+                (patient_id,)).fetchone()
+            if row is None or link is None or link["action"] != "link":
+                return {"state": "missing", "posts": []}
+            project = row["project_id"]
+            view = View(snapshot)
+            try:
+                posts, cursor = [], None
+                for _ in range(10):
+                    page = local_chat_view.read(view, allowed, "timeline", project, cursor=cursor)
+                    for item in page["items"]:
+                        day = (item.get("posted_at") or "")[:10]
+                        if since <= day <= until:
+                            posts.append({"id": item.get("message_id"), "date": day,
+                                          "text": item.get("body_text") or "", "author": item.get("sender_name") or ""})
+                    cursor = page.get("next_cursor")
+                    if not cursor:
+                        break
+                return {"state": "ok", "posts": posts}
+            finally:
+                view.close()
+        except Exception:
+            return {"state": "missing", "posts": []}
+    return read_posts
+
+
 def identity_candidates(snapshot):
     """Observed external staff ids the administrator may copy into a verified identity."""
     view = View(snapshot)
@@ -167,7 +204,7 @@ def mcs_subject(method, route, query, body, result):
     return None
 
 
-def answer(server, method, route, query=None, body=None, *, actor=None):
+def answer(server, method, route, query=None, body=None, *, actor=None, session_member=None):
     """The pharmacy records under api/hc/; a fresh connection per request keeps threads apart.
 
     ``actor`` is the authenticated staff member of a resident-mode read: it replaces whatever the page sent."""
@@ -186,9 +223,13 @@ def answer(server, method, route, query=None, body=None, *, actor=None):
                                      mcs_patients=lambda: mcs_patients(server.snapshot, server.allowed),
                                      identity_candidates=lambda: identity_candidates_for(db, server.snapshot, actor),
                                      followup_items=items)
+        resident = bool(getattr(server, "tailnet_host", None) and session_member is not None)
         return homecare_api.write(db, route, body, registry=registry, allowed=server.allowed,
                                   mcs_patients=lambda: mcs_patients(server.snapshot, server.allowed),
-                                  route_settings=server.route_settings, followup_items=items)
+                                  route_settings=server.route_settings, followup_items=items,
+                                  actor_context={"staff_id": session_member, "resident": resident,
+                                                 "auth_method": "session" if resident else "none"},
+                                  room_posts=room_posts_reader(db, server.snapshot, server.allowed))
     finally:
         db.close()
 
@@ -278,8 +319,11 @@ def handle(handler, method, route, query=None, body=None):
     pre_recorded = subject is not None
     try:
         # Who reads is the authenticated staff member, never what the page says (POST bodies are set by the caller).
-        reader = handler.user["staff_id"] if method == "GET" and handler.server.tailnet_host and handler.user else None
-        result = answer(handler.server, method, route, query, body, actor=reader)
+        # The session member is derived for writes too: settings and security-sensitive operations need the
+        # server-side actor context, which a body can never spoof.
+        session_member = handler.user["staff_id"] if handler.server.tailnet_host and handler.user else None
+        reader = session_member if method == "GET" else None
+        result = answer(handler.server, method, route, query, body, actor=reader, session_member=session_member)
     except homecare_store.Conflict as exc:
         _failed(handler, method, route, subject, "conflict")
         handler._json(409, homecare_api.error_body(exc))

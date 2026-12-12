@@ -1488,6 +1488,43 @@ def test_handled_outside_task_requires_the_displayed_revision(tmp_path):
         db.close()
 
 
+def test_handled_outside_message_records_the_off_mcs_handling_of_a_post(tmp_path):
+    db = Ledger(str(tmp_path / "ledger.db"))
+    try:
+        db.db.execute(
+            """INSERT INTO messages(message_id,project_id,sender_name,profession,organization,posted_at,posted_at_ts,
+                                  body_text,content_hash,body_state,parent_id)
+               VALUES(100,1,'合成 職員','','', '2026-01-01T09:00',1000,'合成 本文',?, 'full',NULL)""",
+            ("h" * 64,))
+        db.db.commit()
+        missing = _command("ops.handled_outside", target_kind="message", message_id=999,
+                           channel="phone", reason="電話で伝えた")
+        assert mcs_requests.apply_command(db, missing)["error"] == "message_not_found"
+        wrong_project = _command("ops.handled_outside", target_kind="message", message_id=100,
+                                 channel="phone", reason="電話で伝えた", project_id=2)
+        assert mcs_requests.apply_command(db, wrong_project)["error"] == "project_mismatch"
+        command = _command("ops.handled_outside", target_kind="message", message_id=100,
+                           channel="in_person", reason="対面で説明した")
+        receipt = mcs_requests.apply_command(db, command)
+        assert receipt["outcome"] == "applied"
+        assert mcs_requests.apply_command(db, command) == receipt
+        rows = db.artifacts("external_handling_v1", project_id=1)
+        assert len(rows) == 1
+        record = json.loads(rows[0]["content"])
+        assert record["target_kind"] == "message" and record["message_id"] == 100
+        assert record["channel"] == "in_person"
+        assert rows[0]["message_id"] == 100
+        import followup_items
+        handled = followup_items.external_handled_targets(db.db)
+        assert 100 in handled[3]
+        # The contract refuses pins of other kinds on a message target.
+        bad = _command("ops.handled_outside", target_kind="message", message_id=100,
+                       signal_key="x", channel="phone", reason="電話で伝えた")
+        assert mcs_requests.validate(bad) is not None
+    finally:
+        db.close()
+
+
 def test_handled_outside_loop_requires_the_current_effective_candidate(tmp_path):
     import semantic_policy
     import semantic_store
@@ -1803,5 +1840,244 @@ def test_patient_notify_level_operation_is_append_only_audited_and_idempotent(tm
         rejected = mcs_requests.apply_command(db, invalid)
         assert rejected["outcome"] == "rejected"
         assert rejected["error"] == "bad_notify_level"
+    finally:
+        db.close()
+
+
+def test_round_confirmation_command_is_receipted_idempotent_and_visible_to_the_read_model(tmp_path):
+    import confirmation_view
+    db = Ledger(str(tmp_path / "ledger.db"))
+    try:
+        db.ensure_patient(1)
+        db.db.execute(
+            """INSERT INTO messages(message_id,project_id,sender_name,profession,organization,posted_at,posted_at_ts,
+                                  body_text,content_hash,body_state,parent_id)
+               VALUES(100,1,'合成 職員','','', '2026-01-01T09:00',1000,'合成 本文',?, 'full',NULL)""",
+            ("a" * 64,))
+        db.db.commit()
+        req = _command("ops.round_confirmation", message_id=100, state="confirmed",
+                       source_hash="a" * 64, reason="巡回で確認")
+
+        first = mcs_requests.apply_command(db, req)
+        assert first["outcome"] == "applied" and first["record"] == "round_confirmations"
+        assert mcs_requests.apply_command(db, req) == first
+        row = db.db.execute("SELECT * FROM round_confirmations WHERE message_id=100").fetchone()
+        assert row["actor"] == "synthetic-cco" and row["command_id"] == req["command_id"]
+        found = confirmation_view.confirmations(db.db, [100], as_of=time.time() + 1)[100]
+        assert [(row["source"], row["state"]) for row in found] == [("local_round", "confirmed")]
+
+        changed = _command("ops.round_confirmation", message_id=100, state="confirmed",
+                           source_hash="b" * 64, reason="巡回で確認")
+        rejected = mcs_requests.apply_command(db, changed)
+        assert rejected["outcome"] == "rejected" and rejected["error"] == "message_changed"
+    finally:
+        db.close()
+
+
+def test_round_assignment_uses_an_existing_card_instead_of_a_second_assignment_table(tmp_path):
+    db = Ledger(str(tmp_path / "ledger.db"))
+    try:
+        db.ensure_patient(1)
+        db.db.execute(
+            """INSERT INTO messages(message_id,project_id,sender_name,profession,organization,posted_at,posted_at_ts,
+                                  body_text,content_hash,body_state,parent_id)
+               VALUES(100,1,'合成 職員','','', '2026-01-01T09:00',1000,'合成 本文',?, 'full',NULL)""",
+            ("a" * 64,))
+        db.db.execute(
+            """INSERT INTO notification_cards(card_key,kind,project_id,root_message_id,anchor_key,created_at,updated_at)
+               VALUES('round-card','thread',1,100,'anchor',1,1)""")
+        card_id = db.db.execute("SELECT card_id FROM notification_cards WHERE card_key='round-card'").fetchone()[0]
+        db.db.execute(
+            """INSERT INTO notification_view_manifests(card_id,render_rev,source_generation,presentation_generation,digest,
+                                                       shown,invalidated,created_at)
+               VALUES(?,1,1,1,0,'[100]',0,1)""", (card_id,))
+        db.db.commit()
+        req = _command("ops.round_confirmation", message_id=100, state="assigned",
+                       source_hash="a" * 64, reason="自分が担当")
+        receipt = mcs_requests.apply_command(db, req)
+        assert receipt["outcome"] == "applied" and receipt["record"] == "notification_triage"
+        triage = db.db.execute("SELECT * FROM notification_triage WHERE card_id=?", (card_id,)).fetchone()
+        assert triage["owner"] == "synthetic-cco" and triage["state"] == "assigned"
+        assert db.db.execute("SELECT count(*) FROM round_confirmations").fetchone()[0] == 0
+    finally:
+        db.close()
+
+
+def test_round_confirmation_withdraw_marks_the_same_actor_record_without_deleting_it(tmp_path):
+    import confirmation_view
+    db = Ledger(str(tmp_path / "ledger.db"))
+    try:
+        db.ensure_patient(1)
+        db.db.execute(
+            """INSERT INTO messages(message_id,project_id,sender_name,posted_at,posted_at_ts,body_text,content_hash,body_state)
+               VALUES(100,1,'合成 職員','2026-01-01T09:00',1000,'合成 本文',?, 'full')""", ("a" * 64,))
+        db.db.commit()
+        req = _command("ops.round_confirmation", message_id=100, state="confirmed",
+                       source_hash="a" * 64, reason="巡回で確認")
+        assert mcs_requests.apply_command(db, req)["outcome"] == "applied"
+        undo = _command("ops.round_confirmation_withdraw", confirmation_command_id=req["command_id"], message_id=100,
+                        reason="押し間違い")
+        receipt = mcs_requests.apply_command(db, undo)
+        assert receipt["outcome"] == "applied" and receipt["withdrawn"] is True
+        row = db.db.execute("SELECT * FROM round_confirmations WHERE command_id=?", (req["command_id"],)).fetchone()
+        assert row["withdrawn_at"] is not None
+        assert confirmation_view.confirmations(db.db, [100], as_of=time.time() + 1)[100] == []
+        other = _command("ops.round_confirmation_withdraw", confirmation_command_id=req["command_id"], message_id=100, reason="他人")
+        assert mcs_requests.apply_command(db, other)["outcome"] == "rejected"
+    finally:
+        db.close()
+
+
+def _round_batch_posts(db, mids, kind="mention"):
+    for mid in mids:
+        db.db.execute(
+            """INSERT INTO messages(message_id,project_id,sender_name,posted_at,posted_at_ts,body_text,content_hash,body_state)
+               VALUES(?,1,'合成 職員','2026-01-01T09:00',1000,'合成 本文',?, 'full')""",
+            (mid, f"{mid:064x}"))
+        db.db.execute(
+            """INSERT INTO followup_items(item_id,source_key,kind,project_id,message_id,priority,first_seen_at,last_seen_at)
+               VALUES(?,?,?,1,?,10,1,1)""", (f"{kind[:1]}{mid:031x}", f"{kind}:{mid}", kind, mid))
+    db.db.commit()
+
+
+def test_round_confirmation_batch_writes_one_receipted_row_per_post(tmp_path):
+    db = Ledger(str(tmp_path / "ledger.db"))
+    try:
+        db.ensure_patient(1)
+        _round_batch_posts(db, (100, 101))
+        entries = [{"message_id": mid, "source_hash": f"{mid:064x}", "entry_command_id": str(uuid.uuid4())}
+                   for mid in (100, 101)]
+        req = _command("ops.round_confirmation_batch", entries=entries, reason="まとめて確認")
+        receipt = mcs_requests.apply_command(db, req)
+        assert receipt["outcome"] == "applied" and receipt["count"] == 2
+        rows = db.db.execute("SELECT message_id,command_id,receipt_ref FROM round_confirmations ORDER BY message_id").fetchall()
+        assert [row["message_id"] for row in rows] == [100, 101]
+        assert [row["command_id"] for row in rows] == [entry["entry_command_id"] for entry in entries]
+        assert all(row["receipt_ref"] == req["command_id"] for row in rows)
+        assert mcs_requests.apply_command(db, req) == receipt
+    finally:
+        db.close()
+
+
+def test_round_confirmation_batch_rejects_a_crafted_entry_the_preview_would_refuse(tmp_path):
+    db = Ledger(str(tmp_path / "ledger.db"))
+    try:
+        db.ensure_patient(1)
+        _round_batch_posts(db, (100,))
+        # 101: a plain post with no mention row; 102: a mention post that also has an open urgent row
+        _round_batch_posts(db, (101,), kind="own_unreacted")
+        _round_batch_posts(db, (102,))
+        db.db.execute(
+            """INSERT INTO followup_items(item_id,source_key,kind,project_id,message_id,priority,first_seen_at,last_seen_at)
+               VALUES('u' || printf('%031d', 102),'urgent:102','urgent',1,102,1,1,1)""")
+        db.db.commit()
+        for forbidden in (101, 102):
+            entries = [{"message_id": mid, "source_hash": f"{mid:064x}", "entry_command_id": str(uuid.uuid4())}
+                       for mid in (100, forbidden)]
+            req = _command("ops.round_confirmation_batch", entries=entries, reason="まとめて確認")
+            receipt = mcs_requests.apply_command(db, req)
+            assert receipt["outcome"] == "rejected" and receipt["error"] == "batch_forbidden_kind"
+        assert db.db.execute("SELECT count(*) FROM round_confirmations").fetchone()[0] == 0
+    finally:
+        db.close()
+
+
+def test_round_confirmation_withdraw_undoes_one_batch_entry_and_checks_the_target(tmp_path):
+    import confirmation_view
+    db = Ledger(str(tmp_path / "ledger.db"))
+    try:
+        db.ensure_patient(1)
+        db.ensure_patient(2)
+        _round_batch_posts(db, (100, 101))
+        entries = [{"message_id": mid, "source_hash": f"{mid:064x}", "entry_command_id": str(uuid.uuid4())}
+                   for mid in (100, 101)]
+        batch = _command("ops.round_confirmation_batch", entries=entries, reason="まとめて確認")
+        assert mcs_requests.apply_command(db, batch)["outcome"] == "applied"
+        entry_id = entries[0]["entry_command_id"]
+        for wrong in ({"message_id": 101}, {"project_id": 2, "message_id": 100}):
+            fields = {"message_id": 100, "project_id": 1, **wrong}
+            mismatch = _command("ops.round_confirmation_withdraw", confirmation_command_id=entry_id,
+                                reason="対象違い", **fields)
+            rejected = mcs_requests.apply_command(db, mismatch)
+            assert rejected["outcome"] == "rejected" and rejected["error"] == "confirmation_not_found"
+        undo = _command("ops.round_confirmation_withdraw", confirmation_command_id=entry_id, message_id=100,
+                        reason="押し間違い")
+        receipt = mcs_requests.apply_command(db, undo)
+        assert receipt["outcome"] == "applied" and receipt["withdrawn"] is True
+        assert receipt["record"] == "round_confirmations" and receipt["message_id"] == 100
+        found = confirmation_view.confirmations(db.db, [100, 101], as_of=time.time() + 1)
+        assert found[100] == [] and [row["state"] for row in found[101]] == ["confirmed"]
+    finally:
+        db.close()
+
+
+def test_daily_close_freezes_the_input_set_counts_and_next_day_carryover(tmp_path):
+    import closing_view
+    db = Ledger(str(tmp_path / "ledger.db"))
+    try:
+        db.ensure_patient(1)
+        # yesterday (JST): an apply at the real clock still falls inside the closable window
+        from datetime import datetime, timedelta
+        today = datetime.now(closing_view.JST).date()
+        close_date, next_date = (today - timedelta(days=1)).isoformat(), today.isoformat()
+        day_start = datetime.combine(today - timedelta(days=1), datetime.min.time(), closing_view.JST).timestamp()
+        for mid in (100, 101):
+            db.db.execute(
+                """INSERT INTO messages(message_id,project_id,sender_name,posted_at,posted_at_ts,first_seen,
+                                      body_text,content_hash,body_state)
+                   VALUES(?,1,'合成 職員',?,?,?,'合成 本文',?, 'full')""",
+                (mid, close_date + "T09:00", day_start + 3600, day_start + 3600, f"{mid:064x}"))
+        db.db.execute(
+            """INSERT INTO round_confirmations(message_id,project_id,actor,state,command_id,at)
+               VALUES(100,1,'homecare:1','confirmed',?,?)""",
+            (str(uuid.uuid4()), day_start + 7200))
+        db.db.commit()
+        current = closing_view.closing_input(db.db, close_date, None, now=day_start + 8000)
+        assert current["counts"]["confirmed"] == 1 and current["counts"]["unconfirmed"] == 1
+        req = _command("ops.daily_close", project_id=None, close_date=close_date,
+                       input_hash=current["input_hash"], reason="今日を締める")
+        receipt = mcs_requests.apply_command(db, req)
+        assert receipt["outcome"] == "applied" and receipt["version"] == 1
+        stored = db.db.execute("SELECT * FROM daily_closings WHERE close_date=?", (close_date,)).fetchone()
+        assert json.loads(stored["counts_json"])["confirmed"] == 1
+        assert json.loads(stored["unconfirmed_json"]) == [101]
+        # A later confirmation does not rewrite the fixed closing record.
+        db.db.execute(
+            """INSERT INTO round_confirmations(message_id,project_id,actor,state,command_id,at)
+               VALUES(101,1,'homecare:1','confirmed',?,?)""",
+            (str(uuid.uuid4()), day_start + 9000))
+        db.db.commit()
+        assert json.loads(db.db.execute("SELECT counts_json FROM daily_closings").fetchone()[0])["unconfirmed"] == 1
+        # The next day's input starts with the leftover even though the post was first seen the day before.
+        nxt = closing_view.closing_input(db.db, next_date, None, now=day_start + 86400 + 100)
+        assert nxt["message_ids"] == [101]
+    finally:
+        db.close()
+
+
+def test_daily_close_refuses_future_and_old_dates_and_skips_archived_rooms(tmp_path):
+    import closing_view
+    from datetime import datetime, timedelta
+    db = Ledger(str(tmp_path / "ledger.db"))
+    try:
+        for pid in (1, 2):
+            db.ensure_patient(pid)
+        db.db.execute("UPDATE patients SET fetch_state='partial'")
+        db.db.execute("UPDATE patients SET is_archived=1 WHERE project_id=2")
+        db.db.commit()
+        now = time.time()
+        today = datetime.fromtimestamp(now, closing_view.JST).date()
+        assert closing_view.close_date_error(today.isoformat(), now) is None
+        oldest = today - timedelta(days=closing_view.MAX_DAYS_BACK)
+        assert closing_view.close_date_error(oldest.isoformat(), now) is None
+        assert closing_view.close_date_error((oldest - timedelta(days=1)).isoformat(), now) == "close_date_too_old"
+        future = (today + timedelta(days=1)).isoformat()
+        assert closing_view.close_date_error(future, now) == "close_date_in_future"
+        assert closing_view.close_date_error("2026-1-1", now) == "bad_close_date"
+        assert closing_view.closing_input(db.db, today.isoformat(), None, now=now)["uncounted"] == [1]
+        req = _command("ops.daily_close", project_id=None, close_date=future, input_hash="0" * 64,
+                       reason="未来の締め")
+        receipt = mcs_requests.apply_command(db, req)
+        assert receipt["outcome"] == "rejected" and receipt["error"] == "close_date_in_future"
     finally:
         db.close()

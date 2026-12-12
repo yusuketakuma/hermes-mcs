@@ -1,16 +1,16 @@
 """cmd_int command drain — plugin-facing validated command intake.
 
-The Discord plugin drops files into data/cmd_int/ (atomic publish is
-the plugin's own job). The runner drains them under the run lock:
+Interactive transports and the resident local screen drop files into
+data/cmd_int/ (atomic publish is the sender's own job). The runner drains them under the run lock:
 read -> validate -> dispatch -> publish a result file under
 data/cmd_results/ -> consume. Transport begins establish durable grants
 before receipts settle them; interactions run after these dependencies.
 
 Human commands (request.create / ops.signal_dismiss /
-ops.extract_feedback) are forwarded to
-the existing mcs_requests.apply_command with tighter requirements than
-the data/cmd path (reason mandatory; the dismissal must pin the
-artifact it saw) — the card UX can never weaken the human gate.
+ops.extract_feedback and the resident round confirmations) go through the
+existing mcs_requests.apply_command gate. Some card-originated operations add
+tighter pins (reason mandatory; the dismissal must pin the artifact it saw) —
+the card UX can never weaken the human gate.
 """
 from __future__ import annotations
 
@@ -41,7 +41,11 @@ _RECEIPT_OPS = ("transport_receipt", "thread_receipt", "part_receipt")
 TRANSPORT_OPS = ("transport_begin",) + _RECEIPT_OPS
 NOTIFY_OPS = ("notification", "refresh")
 HUMAN_CMDS = ("request.create", "ops.signal_dismiss", "ops.extract_feedback", "ops.handled_outside", "ops.mcs_reaction",
-              "ops.mcs_reaction_local")
+              "ops.mcs_reaction_local", "ops.round_confirmation", "ops.round_confirmation_batch",
+               "ops.round_confirmation_withdraw")
+
+LOCAL_SCREEN_CMDS = ("ops.mcs_reaction_local", "ops.round_confirmation",
+                     "ops.round_confirmation_batch", "ops.round_confirmation_withdraw")
 _VALID_OPS = frozenset(TRANSPORT_OPS) | frozenset(NOTIFY_OPS)
 # per-command storage failures that repeat on every retry; busy/locked
 # (OperationalError), a damaged file (DatabaseError) and API misuse such as a
@@ -383,7 +387,7 @@ def dispatch(ledger, req, cfg, root, now=None):
         active = notify_scope.active_transport(cfg)
         actor = req.get("actor")
         origin = actor.split(":", 1)[0] if isinstance(actor, str) else None
-        local_screen = req.get("cmd") == "ops.mcs_reaction_local"
+        local_screen = req.get("cmd") in LOCAL_SCREEN_CMDS
         # resident-screen commands arrive from the authenticated local session, not a chat
         # transport: the interactive-transport gate does not apply, the restore hold always does
         if (local_screen and notify_spool.restore_pending(root) is not None) or (

@@ -34,28 +34,33 @@ def env(tmp_path):
     with store.db:
         store.db.execute("INSERT INTO patients(project_id,patient_name,fetch_state) VALUES(1,'合成 花子','incomplete')")
         store.db.execute("INSERT INTO messages(message_id,project_id,sender_id,sender_name,posted_at_ts,"
-                         "body_text,body_state,content_hash) VALUES(100,1,7,'合成 看護師',1000,'合成記録','full',?)",
+                         "body_text,body_state,content_hash,first_seen) VALUES(100,1,7,'合成 看護師',1000,'合成記録','full',?,1000)",
                          (HASH1,))
         store.db.execute("INSERT INTO requests(project_id,source_message_id,source_hash,title,status,revision,"
                          "created_at,updated_at) VALUES(1,100,?,'合成の依頼','open',1,1000,1000)", (HASH1,))
+        store.db.execute("INSERT INTO followup_items(item_id,source_key,kind,project_id,message_id,priority,"
+                         "first_seen_at,last_seen_at,opened_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                         ("a" * 32, "own:100", "mention", 1, 100, 20, 1000, 1000, 1000))
     snapdir = root / "data" / "snapshots"
     snapshot = ledger.publish_snapshot(str(live), str(snapdir))
     store.close()
     inbox = root / "data" / "cmd"
     inbox.mkdir()
+    cmd_int = root / "data" / "cmd_int"
+    cmd_int.mkdir()
     homecare = root / "homecare.db"
     registry = homecare_catalog.registry(("pharmacy",))
     homecare_store.connect(homecare, registry.modules).close()
     server = SimpleNamespace(server_port=8765, token="cap", csrf="synthetic-csrf", snapshot=snapshot,
                              allowed=None, homecare=homecare, homecare_registry=registry, route_settings=None,
-                             tailnet_host=TAILNET, cmd_int=None, access_log_dir=root / "data",
+                             tailnet_host=TAILNET, cmd_int=cmd_int, access_log_dir=root / "data",
                              command_inbox=inbox, live_ledger=live, denials=chat.DenialRecords())
     import homecare_sessions
     db = homecare_store.connect(homecare, registry.modules)
     token = homecare_sessions.issue_enrollment(db, first_admin=True)
     session, staff = homecare_sessions.redeem(db, token, "nurse@example.invalid", registry=registry, name="合成 薬剤師")
     db.close()
-    return SimpleNamespace(server=server, cookie=session, staff=staff, inbox=inbox, live=live, snapshot=snapshot)
+    return SimpleNamespace(server=server, cookie=session, staff=staff, inbox=inbox, cmd_int=cmd_int, live=live, snapshot=snapshot)
 
 
 def call(server, method, path, body=None, cookie=None, login="nurse@example.invalid", capability=False):
@@ -396,3 +401,284 @@ def test_nonfinite_json_numbers_are_refused_as_bad_request(env):
                        {"payload": {**answer["payload"], "due_date": float("nan")}, "payload_hash": answer["payload_hash"]},
                        cookie=env.cookie)
     assert status == 400 and json.loads(raw)["error"] == "bad_request"
+
+
+def round_preview(env, body=None, **kw):
+    kw.setdefault("cookie", env.cookie)
+    return call(env.server, "POST", "/api/ops/round.preview",
+                body or {"project_id": 1, "message_id": 100, "state": "confirmed"}, **kw)
+
+
+def test_round_preview_and_confirm_enqueue_a_server_built_operation(env):
+    status, raw = round_preview(env)
+    answer = json.loads(raw)
+    assert status == 200 and answer["operation"] == "round"
+    payload = answer["payload"]
+    assert payload["cmd"] == "ops.round_confirmation"
+    assert payload["actor"] == f"homecare:{env.staff['staff_id']}"
+    assert payload["source_hash"] == HASH1
+    assert payload["reason"] == "巡回画面で「確認した」を選択"
+
+    status, raw2 = call(env.server, "POST", "/api/ops/round.confirm",
+                        {"payload": payload, "payload_hash": answer["payload_hash"]}, cookie=env.cookie)
+    outcome = json.loads(raw2)
+    assert status == 200 and outcome["receipt"]["outcome"] == "queued"
+    queued = list(env.cmd_int.glob("*.json"))
+    assert len(queued) == 1 and json.loads(queued[0].read_text())["command_id"] == payload["command_id"]
+    assert not list(env.inbox.glob("*.json"))
+
+
+def test_round_operations_reject_browser_actor_bad_state_and_missing_session(env):
+    assert round_preview(env, {"project_id": 1, "message_id": 100, "state": "confirmed", "actor": "homecare:1"})[0] == 400
+    assert json.loads(round_preview(env, {"project_id": 1, "message_id": 100, "state": "closed"})[1])["error"] == "bad_state"
+    assert round_preview(env, cookie=None)[0] == 403
+    env.server.tailnet_host = None
+    assert call(env.server, "POST", "/cap/api/ops/round.preview", {"project_id": 1, "message_id": 100, "state": "confirmed"}, cookie=env.cookie, capability=True)[0] == 404
+
+
+def test_round_batch_preview_builds_one_operation_with_per_post_command_ids(env):
+    status, raw = round_preview(env, {"project_id": 1, "item_ids": ["a" * 32]})
+    answer = json.loads(raw)
+    assert status == 200
+    payload = answer["payload"]
+    assert payload["cmd"] == "ops.round_confirmation_batch"
+    assert payload["entries"] == [{"message_id": 100, "source_hash": HASH1,
+                                   "entry_command_id": payload["entries"][0]["entry_command_id"]}]
+    assert payload["entries"][0]["entry_command_id"] != payload["command_id"]
+    status, raw2 = call(env.server, "POST", "/api/ops/round.confirm",
+                        {"payload": payload, "payload_hash": answer["payload_hash"]}, cookie=env.cookie)
+    assert status == 200 and json.loads(raw2)["receipt"]["outcome"] == "queued"
+
+
+def test_round_batch_preview_rejects_a_mention_with_attention_evidence(env, tmp_path):
+    store = ledger.Ledger(str(env.live))
+    with store.db:
+        store.db.execute("INSERT INTO followup_items(item_id,source_key,kind,project_id,message_id,priority,"
+                         "first_seen_at,last_seen_at,opened_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                         ("b" * 32, "urgent:100", "urgent", 1, 100, 3, 1000, 1000, 1000))
+    store.close()
+    env.server.snapshot = ledger.publish_snapshot(str(env.live), str(tmp_path / "data" / "snapshots"))
+    status, raw = round_preview(env, {"project_id": 1, "item_ids": ["a" * 32]})
+    assert status == 400 and json.loads(raw)["error"] == "batch_forbidden_kind"
+
+
+def test_round_batch_preview_rejects_individual_attention_kinds(env, tmp_path):
+    store = ledger.Ledger(str(env.live))
+    with store.db:
+        store.db.execute("UPDATE followup_items SET kind='urgent' WHERE item_id=?", ("a" * 32,))
+    store.close()
+    env.server.snapshot = ledger.publish_snapshot(str(env.live), str(tmp_path / "data" / "snapshots"))
+    status, raw = round_preview(env, {"project_id": 1, "item_ids": ["a" * 32]})
+    assert status == 400 and json.loads(raw)["error"] == "batch_forbidden_kind"
+    assert not list(env.inbox.glob("*.json"))
+
+
+def test_closing_preview_confirm_and_history_are_resident_operations(env):
+    db = sqlite3.connect(env.live)
+    db.execute("UPDATE messages SET first_seen=? WHERE message_id=100", (time.time(),))
+    db.commit()
+    db.close()
+    status, raw = call(env.server, "POST", "/api/ops/closing.preview", {}, cookie=env.cookie)
+    answer = json.loads(raw)
+    assert status == 200 and answer["operation"] == "closing"
+    assert answer["payload"]["cmd"] == "ops.daily_close"
+    assert answer["closing"]["counts"]["unconfirmed"] == 1
+    status, raw2 = call(env.server, "POST", "/api/ops/closing.confirm",
+                        {"payload": answer["payload"], "payload_hash": answer["payload_hash"]}, cookie=env.cookie)
+    assert status == 200 and json.loads(raw2)["receipt"]["outcome"] == "queued"
+    status, raw3 = call(env.server, "GET", "/api/ops/closing.history", cookie=env.cookie)
+    assert status == 200 and json.loads(raw3)["items"] == []
+    assert call(env.server, "POST", "/api/ops/closing.preview", {}, cookie=None)[0] == 403
+
+
+def test_closing_preview_and_confirm_refuse_future_and_old_dates(env):
+    from datetime import datetime, timedelta
+    import closing_view
+    today = datetime.now(closing_view.JST).date()
+    for close_date, code in (((today + timedelta(days=1)).isoformat(), "close_date_in_future"),
+                             ("1970-01-01", "close_date_too_old")):
+        status, raw = call(env.server, "POST", "/api/ops/closing.preview", {"close_date": close_date},
+                           cookie=env.cookie)
+        assert status == 400 and json.loads(raw)["error"] == code
+    answer = json.loads(call(env.server, "POST", "/api/ops/closing.preview", {}, cookie=env.cookie)[1])
+    payload = {**answer["payload"], "close_date": (today + timedelta(days=1)).isoformat()}
+    import mcs_util
+    status, raw = call(env.server, "POST", "/api/ops/closing.confirm",
+                       {"payload": payload, "payload_hash": mcs_util.payload_hash(payload)}, cookie=env.cookie)
+    assert status == 400 and json.loads(raw)["error"] == "close_date_in_future"
+    assert not list(env.inbox.glob("*.json"))
+
+
+def test_system_status_returns_counts_and_operational_lines_without_patient_names(env):
+    now = time.time()
+    (env.server.access_log_dir / "health.json").write_text(json.dumps({
+        "at": now, "overall": "ok", "unread_at": now, "collection": "incomplete",
+        "semantic_jobs": {"pending": 2, "oldest_age_s": 30},
+        "extract_qc_jobs": {"pending": 1, "oldest_age_s": 20},
+        "notify": {"pending": 3, "oldest_age_s": 10},
+        "run": {"last_interrupt": {"status": "recorded", "reason": None, "detected_at": None, "count_24h": 0}},
+        "backup": {"state": "disabled", "local": {"state": "missing"}}}))
+    status, raw = call(env.server, "GET", "/api/ops/system.status", cookie=env.cookie)
+    answer = json.loads(raw)
+    assert status == 200
+    assert answer["patients"] == {"total": 1, "not_complete": 1}
+    assert answer["operation"]["queues"]["semantic_jobs"]["pending"] == 2
+    assert answer["operation"]["queues"]["notify"]["pending"] == 3
+    assert any("意味チェック" in line for line in answer["operation"]["lines"])
+    assert "合成 花子" not in raw.decode() and "合成記録" not in raw.decode()
+    assert len(answer["operation"]["lines"]) == len(set(answer["operation"]["lines"]))
+
+
+def test_closing_carryover_returns_only_ids_and_scopes(env):
+    from datetime import datetime, timedelta
+    import closing_view
+    yesterday = (datetime.fromtimestamp(time.time(), closing_view.JST).date() - timedelta(days=1)).isoformat()
+    db = sqlite3.connect(env.live)
+    db.execute(
+        "INSERT INTO daily_closings(close_date,version,actor,command_id,input_hash,counts_json,"
+        "unconfirmed_json,uncounted_json,at) VALUES(?,1,'homecare:1','carry-command','hash','{}','[100]','[]',?)",
+        (yesterday, time.time()))
+    db.commit()
+    db.close()
+    status, raw = call(env.server, "GET", "/api/ops/closing.carryover", cookie=env.cookie)
+    answer = json.loads(raw)
+    assert status == 200 and answer["items"] == [{"message_id": 100, "project_id": 1}]
+    assert "合成記録" not in raw.decode()
+    env.server.allowed = {2}
+    answer = json.loads(call(env.server, "GET", "/api/ops/closing.carryover", cookie=env.cookie)[1])
+    assert answer["items"] == [] and answer["count"] == 0
+
+def _round_receipt(env, command_id, receipt, at, outcome="applied"):
+    db = sqlite3.connect(env.live)
+    db.execute("INSERT INTO command_receipts VALUES(?,?,?,NULL,?,?,?)",
+               (command_id, "ef" * 32, receipt.get("project_id", 1), outcome, json.dumps(receipt), at))
+    db.commit()
+    db.close()
+
+
+# Receipts sit inside the overlay's look-back window; T is the client's snapshot time.
+T = time.time() - 600
+
+
+def round_marks(env, since=T):
+    return call(env.server, "GET", f"/api/ops/round.marks?message_ids=100&since={since}", cookie=env.cookie)
+
+
+def test_round_marks_overlay_reads_only_applied_receipts(env):
+    command = "72345678-1234-4234-8234-123456789abc"
+    # A direct row in the feature table is intentionally ignored: this endpoint's live-ledger boundary is command_receipts.
+    db = sqlite3.connect(env.live)
+    db.execute("INSERT INTO round_confirmations(message_id,project_id,actor,state,command_id,at) VALUES(?,?,?,?,?,?)",
+               (100, 1, "homecare:99", "confirmed", "82345678-1234-4234-8234-123456789abc", T + 1))
+    db.commit()
+    db.close()
+    status, raw = round_marks(env)
+    assert status == 200 and json.loads(raw)["items"] == [{"message_id": 100, "confirmations": []}]
+    _round_receipt(env, command, {"outcome": "applied", "record": "round_confirmations", "message_id": 100,
+                                  "state": "confirmed", "actor": "homecare:1", "command_id": command,
+                                  "at": T + 2, "project_id": 1}, T + 2)
+    status, raw = round_marks(env)
+    answer = json.loads(raw)
+    assert status == 200
+    assert answer["items"][0]["confirmations"] == [{"actor": "homecare:1", "state": "confirmed",
+                                                    "command_id": command, "at": T + 2}]
+    assert answer["withdrawn"] == []
+    status, raw = round_marks(env, since=T + 2.5)
+    assert json.loads(raw)["items"][0]["confirmations"] == []
+
+
+def test_round_marks_reads_no_further_back_than_the_lookback_window(env):
+    import local_chat_rounds
+    command = "d2345678-1234-4234-8234-123456789abc"
+    old = time.time() - local_chat_rounds.MARKS_LOOKBACK_S - 60
+    _round_receipt(env, command, {"outcome": "applied", "record": "round_confirmations", "message_id": 100,
+                                  "state": "confirmed", "actor": "homecare:1", "command_id": command,
+                                  "at": old, "project_id": 1}, old)
+    status, raw = round_marks(env, since=0)
+    assert status == 200 and json.loads(raw)["items"][0]["confirmations"] == []
+
+
+def test_round_marks_apply_batch_and_withdrawal_receipts_in_order(env):
+    batch = "92345678-1234-4234-8234-123456789abc"
+    entry = "a2345678-1234-4234-8234-123456789abc"
+    withdraw = "b2345678-1234-4234-8234-123456789abc"
+    _round_receipt(env, batch, {"outcome": "applied", "record": "round_confirmations", "state": "confirmed",
+                                "actor": "homecare:1", "at": T + 2, "count": 1, "project_id": 1,
+                                "entries": [{"message_id": 100, "confirmation_id": 1, "command_id": entry}]}, T + 2)
+    status, raw = round_marks(env)
+    assert json.loads(raw)["items"][0]["confirmations"][0]["command_id"] == entry
+    _round_receipt(env, withdraw, {"outcome": "applied", "record": "round_confirmations", "message_id": 100,
+                                   "confirmation_command_id": entry, "withdrawn": True, "project_id": 1}, T + 3)
+    status, raw = round_marks(env)
+    answer = json.loads(raw)
+    assert answer["items"][0]["confirmations"] == []
+    assert answer["withdrawn"] == [{"message_id": 100, "command_id": entry}]
+
+
+def test_round_marks_reports_withdrawal_of_a_confirmation_already_in_the_snapshot(env):
+    withdraw = "e2345678-1234-4234-8234-123456789abc"
+    snapshot_confirmation = "f2345678-1234-4234-8234-123456789abc"
+    _round_receipt(env, withdraw, {"outcome": "applied", "record": "round_confirmations", "message_id": 100,
+                                   "confirmation_command_id": snapshot_confirmation, "withdrawn": True,
+                                   "project_id": 1}, T + 3)
+    answer = json.loads(round_marks(env)[1])
+    assert answer["items"][0]["confirmations"] == []
+    assert answer["withdrawn"] == [{"message_id": 100, "command_id": snapshot_confirmation}]
+
+
+def test_round_marks_requires_since_and_scopes_the_receipt_project(env):
+    assert round_marks(env, since="")[0] == 400
+    command = "c2345678-1234-4234-8234-123456789abc"
+    _round_receipt(env, command, {"outcome": "applied", "record": "round_confirmations", "message_id": 100,
+                                  "state": "confirmed", "actor": "homecare:1", "command_id": command,
+                                  "at": T + 2, "project_id": 1}, T + 2)
+    env.server.allowed = {2}
+    assert round_marks(env)[0] == 403
+    env.server.allowed = None
+
+
+def test_round_confirm_reruns_the_batch_guard_on_a_payload_the_preview_built(env, tmp_path):
+    status, raw = round_preview(env, {"project_id": 1, "item_ids": ["a" * 32]})
+    answer = json.loads(raw)
+    assert status == 200
+    store = ledger.Ledger(str(env.live))
+    with store.db:
+        store.db.execute("INSERT INTO followup_items(item_id,source_key,kind,project_id,message_id,priority,"
+                         "first_seen_at,last_seen_at,opened_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                         ("c" * 32, "urgent:100", "urgent", 1, 100, 3, 1000, 1000, 1000))
+    store.close()
+    env.server.snapshot = ledger.publish_snapshot(str(env.live), str(tmp_path / "data" / "snapshots"))
+    status, raw = call(env.server, "POST", "/api/ops/round.confirm",
+                       {"payload": answer["payload"], "payload_hash": answer["payload_hash"]}, cookie=env.cookie)
+    assert status == 400 and json.loads(raw)["error"] == "batch_forbidden_kind"
+    assert not list(env.cmd_int.glob("*.json")) and not list(env.inbox.glob("*.json"))
+
+
+def test_system_status_homecare_file_counts(tmp_path, monkeypatch):
+    import hashlib
+    import homecare_catalog
+    import homecare_store
+    import local_backup
+    import local_chat_system
+
+    backups = tmp_path / "backups"
+    monkeypatch.setattr(local_backup, "BACKUP_DIR", str(backups))
+    monkeypatch.setattr(local_backup, "FILES_BACKUP_DIR", str(backups / "homecare_files"))
+    monkeypatch.setattr(local_backup, "HOMECARE_DB", str(tmp_path / "missing.db"))
+
+    handler = SimpleNamespace(server=SimpleNamespace(homecare=str(tmp_path / "missing.db")))
+    assert local_chat_system._homecare_files(handler)["available"] is False
+
+    registry = homecare_catalog.registry(["pharmacy"])
+    homecare_db = tmp_path / "homecare.db"
+    db = homecare_store.connect(homecare_db, registry.modules)
+    db.close()
+    files_root = tmp_path / "homecare_files"
+    files_root.mkdir(mode=0o700)
+    digest = hashlib.sha256(b"x").hexdigest()
+    (files_root / digest).write_bytes(b"x")  # orphan: no ledger row names it
+
+    handler = SimpleNamespace(server=SimpleNamespace(homecare=str(homecare_db)))
+    info = local_chat_system._homecare_files(handler)
+    assert info["available"] is True and info["orphan_content"] == 1
+    assert info["missing_content"] == 0 and info["last_backup"] is None

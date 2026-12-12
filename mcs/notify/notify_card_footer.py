@@ -8,6 +8,7 @@ import re
 import time
 from mcs_queries import EXTRACT_FEEDBACK_KIND, JST, feedback_current
 from mcs_util import positive
+from notify_values import jst_label
 from message_observations import get_message_metadata
 from message_metadata import is_self_sender
 from stamp_format import self_stamps, stamp_counts
@@ -60,7 +61,23 @@ def actor_label(actor) -> str:
             # the runner swaps it for the configured member name before
             # a LINE WORKS card is sealed (lineworks_member_names)
             return f"<@{uid}>"
+    if kind == "homecare" and rest.isdecimal():
+        return f"在宅職員{int(rest)}"
     return UNKNOWN_ACTOR
+
+
+def homecare_actor_names(actor_refs) -> dict[int, str]:
+    """Home-care staff names for ``homecare:<id>`` actor refs, keyed by staff id."""
+    ids = sorted({int(ref.split(":", 1)[1]) for ref in actor_refs
+                  if isinstance(ref, str) and ref.startswith("homecare:")
+                  and ref.split(":", 1)[1].isdecimal()})
+    if not ids:
+        return {}
+    import notify_homecare
+    marks = ",".join("?" for _ in ids)
+    rows = notify_homecare.read(
+        lambda hc: hc.execute(f"SELECT staff_id,name FROM staff WHERE staff_id IN ({marks})", ids).fetchall(), [])
+    return {row[0]: row[1] for row in rows if isinstance(row[1], str) and row[1]}
 
 
 def current_ackers(db, card_id, generation, shown) -> list:
@@ -108,6 +125,9 @@ def open_tasks(db, card, *, legacy_scope=False) -> list:
 
 
 FOOTER_ACKERS = 8
+# 画面の記録の表示順（巡回の状態、外部対応、アラート却下）
+SHARED_RECORD_LABELS = {"confirmed": "確認", "assigned": "担当", "deferred_to_summary": "まとめ",
+                        "external_done": "MCSの外で対応", "signal_dismiss": "アラート却下"}
 
 
 def card_reactions(db, card, shown=None, *, legacy_scope=False) -> list:
@@ -224,7 +244,7 @@ def feedback_pending(db, card, *, legacy_scope=False) -> bool:
                          card["root_message_id"], own, own)).fetchone() is not None
 
 
-def _footer(db, card, shown, generation, *, stamp_details, legacy_scope=False) -> tuple:
+def _footer(db, card, shown, generation, *, stamp_details, legacy_scope=False, cfg=None) -> tuple:
     """(footer items, toggles) — ``toggles`` is the same card state the
     button faces show (acked / assigned / has_tasks), handed to
     notify_cards._action_rows so a render queries it once. Not part of
@@ -237,10 +257,7 @@ def _footer(db, card, shown, generation, *, stamp_details, legacy_scope=False) -
         who.append(f"👤 担当: {actor_label(tri['owner'])}")
     elif tri and tri["state"] == "deferred" and tri["defer_until"]:
         # legacy state — 保留 is no longer offered; the sweep reopens it
-        from datetime import datetime
-        until = datetime.fromtimestamp(
-            tri["defer_until"], JST).strftime("%m-%d %H:%M")
-        who.append(f"⏸ 保留中（〜{until}）")
+        who.append(f"⏸ 保留中（〜{jst_label(tri['defer_until'])}）")
     ackers = current_ackers(db, card["card_id"], generation, shown)
     if ackers:
         names = "・".join(actor_label(a) for a in ackers[:FOOTER_ACKERS])
@@ -249,6 +266,26 @@ def _footer(db, card, shown, generation, *, stamp_details, legacy_scope=False) -
         who.append("✅ 確認: " + names)
     if who:
         lines.append(" · ".join(who))
+    mids = [mid for mid in shown if positive(mid)]
+    if mids:
+        import confirmation_view
+        shared = {}
+        for mid in mids:
+            for record in confirmation_view.confirmations(db, [mid], as_of=time.time()).get(mid, []):
+                if record["source"] in ("local_round", "outside"):
+                    key = record.get("state") or record.get("kind") or record["source"]
+                    if key not in shared or record["at"] > shared[key]["at"]:
+                        shared[key] = record
+        staff_names = homecare_actor_names(record["actor_ref"] for record in shared.values())
+
+        def shared_actor_label(ref):
+            if isinstance(ref, str) and ref.startswith("homecare:") and ref.split(":", 1)[1].isdecimal():
+                return staff_names.get(int(ref.split(":", 1)[1]), "在宅の職員")
+            return actor_label(ref)
+        round_who = [f"{label}: {shared_actor_label(shared[key]['actor_ref'])} {jst_label(shared[key]['at'])}"
+                     for key, label in SHARED_RECORD_LABELS.items() if key in shared]
+        if round_who:
+            lines.append("画面の記録 — " + " · ".join(round_who))
     work = []
     tasks = open_tasks(db, card, **({"legacy_scope": True} if legacy_scope else {}))
     if tasks:
@@ -270,6 +307,12 @@ def _footer(db, card, shown, generation, *, stamp_details, legacy_scope=False) -
         lines.append("⚠ 履歴取得未完了")
     if card["delivery_state"] == "revoked":
         lines.append("⛔ 取り下げ済み")
+    if card["kind"] == "thread" and positive(card["root_message_id"]) and len(shown) == 1 \
+            and shown[0] == card["root_message_id"]:
+        import notify_local_link
+        link = notify_local_link.screen_link(db, cfg, card["project_id"], card["root_message_id"])
+        if link is not None:
+            lines.append(f"画面で開く: {link}")
     # one footer item: every item costs a component slot on Discord
     out = [{"type": "text", "text": "\n".join(lines)}] if lines else []
     return out, {"acked": bool(ackers), "has_tasks": bool(tasks),

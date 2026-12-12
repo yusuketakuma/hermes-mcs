@@ -1,0 +1,13 @@
+{
+  "category": "added",
+  "title": "患者の都合（曜日・時間帯の希望）の登録と、希望に合わない予定への警告",
+  "summary": "患者ごとに希望する曜日・時間帯を登録できるようになりました。希望に合わない予定を書くと警告が返ります（予定は書けます）。期間の予定チェックでも同じ規則で出ます。強制ではなく目安です。あわせて、訪問を新しく作るときに職員の稼働の警告が出ていなかった抜けを直しました。",
+  "upgrade": "更新後の最初の起動で在宅台帳に都合の表が自動で追加されます。",
+  "details": [],
+  "refs": [
+    "#640",
+    "mcs/homecare/core/migrations/0030_patient_preferences.sql",
+    "mcs/homecare/core/homecare_preferences.py",
+    "tests/homecare/test_homecare_preferences.py"
+  ]
+}

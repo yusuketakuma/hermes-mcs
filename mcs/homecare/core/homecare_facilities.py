@@ -10,9 +10,19 @@ from mcs_util import search_fold
 # The one "resident on day D" rule for scopes, counts and lists: ended_on is the last day of residence,
 # so a future start is not resident yet and a future end still is.  Bind the day twice.
 RESIDENT_ON = "r.started_on<=? AND (r.ended_on IS NULL OR r.ended_on>=?)"
-FACILITY_FIELDS = ("name", "kind", "postal_code", "address", "visit_cycle", "note")
+FACILITY_FIELDS = ("name", "kind", "kind_code", "specified", "postal_code", "address", "visit_cycle", "note")
 CONTACT_FIELDS = ("facility_id", "name", "role", "phone", "time_band", "note", "active")
 _POSTAL = re.compile(r"[0-9]{7}")
+# The fixed facility-kind choices, in display order. Their text must match the migration's exact-match move,
+# so a display here is never reworded once a ledger may carry it.
+FACILITY_KINDS = {"group_home": "認知症対応型グループホーム", "paid_home": "有料老人ホーム",
+                  "serviced_housing": "サービス付き高齢者向け住宅", "special_home": "特別養護老人ホーム",
+                  "geriatric_facility": "介護老人保健施設", "medical_care_home": "介護医療院",
+                  "care_house": "養護・軽費老人ホーム", "short_stay": "短期入所",
+                  "disability_facility": "障害者の施設", "other": "その他"}
+# Only these two kinds carry the designated-facility answer; '' means not answered yet.
+SPECIFIED_KINDS = ("paid_home", "serviced_housing")
+SPECIFIED_LABELS = {"yes": "あり", "no": "なし", "unknown": "不明"}
 
 
 def require_facility(db, facility_id):
@@ -26,12 +36,19 @@ def _clean_facility(values):
     values = values if isinstance(values, dict) else {}
     bad = records.unknown_fields(values, FACILITY_FIELDS)
     row = {field: records.text_field(values, bad, field, limit)
-           for field, limit in (("name", 100), ("kind", 30), ("postal_code", 8), ("address", 200),
-                                ("visit_cycle", 100), ("note", 500))}
+           for field, limit in (("name", 100), ("kind", 30), ("kind_code", 30), ("specified", 10),
+                                ("postal_code", 8), ("address", 200), ("visit_cycle", 100), ("note", 500))}
     if not row["name"]:
         bad.append("name")
     if row["postal_code"] and not _POSTAL.fullmatch(row["postal_code"]):
         bad.append("postal_code")
+    if row["kind_code"] not in ("", *FACILITY_KINDS):
+        bad.append("kind_code")
+    # The free text is the detail of "other" only: no guessing what a named kind or an unregistered one means.
+    if row["kind"] and row["kind_code"] != "other":
+        bad.append("kind")
+    if row["specified"] not in ("", *SPECIFIED_LABELS) or row["specified"] and row["kind_code"] not in SPECIFIED_KINDS:
+        bad.append("specified")
     if bad:
         raise records.InvalidFields(bad)
     return row
@@ -44,8 +61,8 @@ def create_facility_tx(db, values, *, actor):
     records.require_actor(db, actor)
     row, now = _clean_facility(values), time.time()
     cursor = db.execute(
-        "INSERT INTO facilities(name,kind,postal_code,address,visit_cycle,note,active,created_at,updated_at) "
-        "VALUES(?,?,?,?,?,?,1,?,?)", (*row.values(), now, now))
+        "INSERT INTO facilities(name,kind,kind_code,specified,postal_code,address,visit_cycle,note,active,created_at,updated_at) "
+        "VALUES(?,?,?,?,?,?,?,?,1,?,?)", (*row.values(), now, now))
     created = {"facility_id": cursor.lastrowid, **row, "active": 1, "version": 1}
     homecare_store.audit(db, actor, "facility.create", cursor.lastrowid, None, created)
     return created
@@ -86,7 +103,7 @@ def update_facility(db, facility_id, values, *, expected_version, actor):
         row = _clean_facility({field: before[field] for field in FACILITY_FIELDS} | values)
         if before["active"] and not active and _lives_there(db, "facility_id", facility_id):
             raise homecare_store.Conflict("facility_in_use")
-        db.execute("UPDATE facilities SET name=?,kind=?,postal_code=?,address=?,visit_cycle=?,note=?,active=?,"
+        db.execute("UPDATE facilities SET name=?,kind=?,kind_code=?,specified=?,postal_code=?,address=?,visit_cycle=?,note=?,active=?,"
                    "version=version+1,updated_at=? WHERE facility_id=? AND version=?",
                    (*row.values(), active, time.time(), facility_id, expected_version))
         after = require_facility(db, facility_id)
@@ -488,6 +505,32 @@ def update_contact(db, contact_id, values, *, expected_version, actor):
         after = dict(db.execute("SELECT * FROM facility_contacts WHERE contact_id=?", (contact_id,)).fetchone())
         homecare_store.audit(db, actor, "facility_contact.update", contact_id, before, after)
     return after
+
+
+def residencies_on(db, patient_ids, on_date):
+    """The residency visible on ``on_date`` for each requested patient, as ``{patient_id: row}``.
+
+    The row names the facility, unit and room label; ``label`` is the one-line place shared by the
+    patient sheet, visit cards and reports. Patients without a residency on that day are absent.
+    """
+    ids = sorted({patient_id for patient_id in patient_ids if type(patient_id) is int and patient_id > 0})
+    if not ids or not records.calendar_date(on_date):
+        return {}
+    marks = ",".join("?" for _ in ids)
+    rows = db.execute(
+        f"""SELECT r.patient_id,r.residency_id,r.facility_id,r.unit_id,r.started_on,r.ended_on,r.room_label,
+                   f.name AS facility_name,u.name AS unit_name
+            FROM patient_residencies r JOIN facilities f ON f.facility_id=r.facility_id
+            LEFT JOIN facility_units u ON u.unit_id=r.unit_id AND u.facility_id=r.facility_id
+            WHERE r.patient_id IN ({marks}) AND {RESIDENT_ON}
+            ORDER BY r.patient_id,r.started_on,r.residency_id""",
+        [*ids, on_date, on_date])
+    out = {}  # a stay that ends on the day another starts: the newer start wins
+    for row in rows:
+        found = dict(row)
+        found["label"] = " / ".join(part for part in (found["facility_name"], found["unit_name"], found["room_label"]) if part)
+        out[found["patient_id"]] = found
+    return out
 
 
 def list_facilities(db, *, today=None):

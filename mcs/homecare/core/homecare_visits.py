@@ -1,21 +1,19 @@
 """Visits to a patient: planned, done or cancelled, with a module-declared kind, a version check and an audit trail."""
 from __future__ import annotations
 
-import re
 import time
 from datetime import date, datetime, timedelta
 
-from homecare_records import (InvalidFields, calendar_date, get, qualifications, require_actor, text_field,
+from homecare_records import (InvalidFields, calendar_date, clock_time, get, qualifications, require_actor, text_field,
                               unknown_fields)
 from site_time import JST
 import homecare_absences
 from homecare_store import Conflict, audit, transaction
 
-FIELDS = ("patient_id", "staff_id", "kind", "visit_date", "start_time", "status", "note", "round_id")
+FIELDS = ("patient_id", "staff_id", "kind", "visit_date", "start_time", "status", "note", "round_id", "series_id")
 STATUSES = ("planned", "done", "cancelled")
 # Visit dates and times are wall-clock times at the site, which is in Japan.
 SITE_TIME = JST
-_TIME = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]")
 # Soonest first within a day: timed visits in time order, then untimed ones.
 _IN_DAY = "v.start_time IS NULL, v.start_time, v.visit_id"
 
@@ -25,9 +23,9 @@ def _clean(db, registry, values, held_kind=None, held_staff=None):
     from being refused when they are left unchanged; a new choice must be enabled and active."""
     bad = unknown_fields(values, FIELDS)
     row = {"note": text_field(values, bad, "note", 500)}
-    for field in ("patient_id", "staff_id", "round_id"):
+    for field in ("patient_id", "staff_id", "round_id", "series_id"):
         row[field] = values.get(field)
-        if row[field] in (None, "") and field in ("staff_id", "round_id"):
+        if row[field] in (None, "") and field in ("staff_id", "round_id", "series_id"):
             row[field] = None
         elif type(row[field]) is not int or row[field] <= 0:
             bad.append(field)
@@ -40,7 +38,7 @@ def _clean(db, registry, values, held_kind=None, held_staff=None):
     row["start_time"] = values.get("start_time")
     if row["start_time"] == "":
         row["start_time"] = None
-    if row["start_time"] is not None and (not isinstance(row["start_time"], str) or not _TIME.fullmatch(row["start_time"])):
+    if row["start_time"] is not None and not clock_time(row["start_time"]):
         bad.append("start_time")
     row["status"] = values.get("status", "planned")
     if row["status"] not in STATUSES:
@@ -58,6 +56,9 @@ def _clean(db, registry, values, held_kind=None, held_staff=None):
     if "round_id" not in bad and row["round_id"] is not None and db.execute(
             "SELECT 1 FROM visit_rounds WHERE round_id=?", (row["round_id"],)).fetchone() is None:
         bad.append("round_id")
+    if "series_id" not in bad and row.get("series_id") is not None and db.execute(
+            "SELECT 1 FROM visit_series WHERE series_id=?", (row["series_id"],)).fetchone() is None:
+        bad.append("series_id")
     if bad:
         raise InvalidFields(bad)
     return row

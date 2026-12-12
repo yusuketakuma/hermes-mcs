@@ -8,6 +8,8 @@ import json
 import re
 import time
 
+import homecare_facilities
+import homecare_keypersons
 import homecare_records as records
 import homecare_store
 import homecare_visits
@@ -72,28 +74,28 @@ def _clean(body):
 
 
 def _daily_rows(db, registry, scope):
-    params = [scope["date"], scope["date"], scope["date"]]
+    params = [scope["date"]]
     staff = ""
     if scope["staff_id"] is not None:
         staff = "AND v.staff_id=?"
         params.append(scope["staff_id"])
-    rows = []
-    for row in db.execute(
-            "SELECT v.*, p.name AS patient_name, p.address, p.residence, p.phone, p.preferred_contact, p.contact_phone, p.keyperson_name, p.keyperson_phone, "
-            "s.name AS staff_name, f.name AS facility_name, u.name AS unit_name, r.room_label "
-            "FROM visits v JOIN patients p USING(patient_id) "
+    found = [dict(row) for row in db.execute(
+            "SELECT v.*, p.name AS patient_name, p.address, p.residence, p.phone, p.preferred_contact, p.contact_phone, "
+            "s.name AS staff_name FROM visits v JOIN patients p USING(patient_id) "
             "LEFT JOIN staff s ON v.staff_id=s.staff_id "
-            "LEFT JOIN patient_residencies r ON r.patient_id=p.patient_id "
-            "AND r.started_on<=? AND (r.ended_on IS NULL OR r.ended_on>=?) "
-            "LEFT JOIN facilities f ON r.facility_id=f.facility_id LEFT JOIN facility_units u ON r.unit_id=u.unit_id "
             "WHERE v.visit_date=? " + staff +
-            " ORDER BY v.start_time IS NULL,v.start_time,p.kana,p.name,v.visit_id", params):
-        place = " / ".join(part for part in (row["facility_name"], row["unit_name"], row["room_label"]) if part) or row["residence"]
+            " ORDER BY v.start_time IS NULL,v.start_time,p.kana,p.name,v.visit_id", params)]
+    residencies = homecare_facilities.residencies_on(db, [row["patient_id"] for row in found], scope["date"])
+    keypersons = homecare_keypersons.first_of(db, [row["patient_id"] for row in found])
+    rows = []
+    for row in found:
+        place = (residencies.get(row["patient_id"]) or {}).get("label") or row["residence"]
         base = [row["start_time"] or "時刻未定", row["patient_name"], registry.visit_kinds.get(row["kind"], row["kind"]),
                 STATUSES[row["status"]], row["staff_name"] or "未定", place]
+        keyperson = keypersons.get(row["patient_id"], {})
         rows.append({"standard": base, "address": [*base, row["address"]],
                      "contact": [*base, row["phone"], CONTACTS.get(row["preferred_contact"], row["preferred_contact"]),
-                                 row["contact_phone"], " ".join(part for part in (row["keyperson_name"], row["keyperson_phone"]) if part)]})
+                                 row["contact_phone"], " ".join(part for part in (keyperson.get("name", ""), keyperson.get("phone", "")) if part)]})
     return rows
 
 
@@ -116,6 +118,18 @@ def _csv(rows, columns, fieldset, encoding):
         return data.encode(encoding, errors="strict")
     except UnicodeEncodeError as exc:
         raise ValueError("output_unencodable") from exc
+
+
+def record_output(db, actor, report, scope, fmt, fieldset, row_count):
+    """One append-only output event inside a caller's transaction, returning its ``output_id``; modules use this
+    for their own outputs."""
+    if not db.in_transaction:
+        raise RuntimeError("output record outside transaction")
+    records.require_actor(db, actor)
+    return db.execute("INSERT INTO output_events(at,actor_staff_id,report,scope_json,format,fieldset,row_count) "
+                      "VALUES(?,?,?,?,?,?,?)",
+                      (time.time(), actor, report, json.dumps(scope, ensure_ascii=False, separators=(",", ":")),
+                       fmt, fieldset, row_count)).lastrowid
 
 
 def output(db, registry, body, *, actor):

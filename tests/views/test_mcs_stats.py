@@ -735,3 +735,38 @@ def test_inflow_stamp_metadata_observed_after_period_end_is_uncounted(db):
     st = run(db, stat="inflow")["inflow"]
     assert st["confirmation"]["posts_without_confirmation"] == 0
     assert st["confirmation"]["uncountable_confirmation_posts"] == 1
+
+
+
+def test_daily_closing_counts_zero_unconfirmed_days(tmp_path):
+    store = ledger.Ledger(str(tmp_path / "ledger.db"))
+    try:
+        with store.db:
+            rows = [
+                ("2026-12-08", 1, {"confirmed": 2, "assigned": 0, "deferred": 0, "external_done": 0, "unconfirmed": 1}, [100], []),
+                ("2026-12-09", 1, {"confirmed": 3, "assigned": 0, "deferred": 0, "external_done": 0, "unconfirmed": 0}, [], []),
+                ("2026-12-09", 2, {"confirmed": 3, "assigned": 1, "deferred": 0, "external_done": 0, "unconfirmed": 0}, [], [2]),
+            ]
+            for index, (day, version, counts, unconfirmed, uncounted) in enumerate(rows, 1):
+                store.db.execute(
+                    "INSERT INTO daily_closings(close_date,version,actor,command_id,input_hash,counts_json,unconfirmed_json,uncounted_json,at) "
+                    "VALUES(?,?,?,?,?,?,?,?,?)",
+                    (day, version, "homecare:1", f"cmd-{index}", "0" * 64,
+                     json.dumps(counts), json.dumps(unconfirmed), json.dumps(uncounted), index))
+        result = run_stats(store.db, SNAP_TS, {"stat": "daily_closing"})["stats"]["daily_closing"]
+        assert result["status"] == "ok"
+        assert result["close_days"] == 2
+        assert result["zero_unconfirmed_days"] == {"numerator": 1, "denominator": 2, "value": 0.5, "unit": "close_days", "reason": None}
+        assert result["category_totals"]["confirmed"] == 5
+        assert result["category_totals"]["assigned"] == 1
+        assert result["days_with_uncounted_rooms"] == 1
+        assert result["closing_rows"] == 3 and result["latest_versions"] == 2
+        with store.db:
+            # a closing older than the window ending at the newest close date is not read
+            store.db.execute(
+                "INSERT INTO daily_closings(close_date,version,actor,command_id,input_hash,counts_json,unconfirmed_json,uncounted_json,at) "
+                "VALUES('2025-01-01',5,'homecare:1','cmd-old',?,'{}','[]','[]',0)", ("0" * 64,))
+        result = run_stats(store.db, SNAP_TS, {"stat": "daily_closing"})["stats"]["daily_closing"]
+        assert result["close_days"] == 2 and result["closing_rows"] == 3 and result["latest_versions"] == 2
+    finally:
+        store.close()

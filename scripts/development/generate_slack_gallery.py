@@ -398,7 +398,7 @@ def urgent_notice():
                 "full", False, 0)])
             parts = alert_view.render_parts({"project_id": 1, "message_id": 701,
                 "subject": "patient", "reasons": ["本人は息苦しいと話しています。"],
-                "observed_at": 1790816400}, ledger.db)
+                "observed_at": 1790816400}, ledger.db, now=1790816400 + 2 * 3600 + 15 * 60)
         finally:
             ledger.close()
     s = Screen(8, "再確認の理由を、該当スレッドで。",

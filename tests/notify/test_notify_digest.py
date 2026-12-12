@@ -764,3 +764,155 @@ def test_private_digest_view_keeps_new_posts_when_compact(led):
         led.db, ON, T - 100, T, notify_digest.parse_scope(""), private=False,
         snapshot_data=snapshot), "plain")
     assert "新着（患者別" in private and "新着（患者別" not in public
+
+
+def _staff_world(led, tmp_path, monkeypatch):
+    """A synthetic ledger where one staff member holds project 2 only; returns the staff id."""
+    import homecare_catalog
+    import homecare_records
+    import homecare_store
+    registry = homecare_catalog.registry(["pharmacy"])
+    hc = homecare_store.connect(tmp_path / "homecare.db", registry.modules)
+    admin = homecare_records.create(hc, "staff", {"name": "合成 職員", "qualifications": ["pharmacy.pharmacist"]},
+                                    actor=None, registry=registry)
+    own = homecare_records.create(hc, "patient", {"name": "合成 受持", "phone": "000-0000-0000"},
+                                  actor=admin["staff_id"], registry=registry)
+    other = homecare_records.create(hc, "patient", {"name": "合成 他患者", "phone": "000-0000-0000"},
+                                    actor=admin["staff_id"], registry=registry)
+    with hc:
+        hc.execute("INSERT INTO care_team(patient_id,staff_id,role,started_at,started_by) VALUES(?,?,?,?,?)",
+                   (own["patient_id"], admin["staff_id"], "core.clerk", 1000.0, admin["staff_id"]))
+        hc.execute("INSERT INTO patient_mcs_links(patient_id,project_id,action,actor_staff_id,at) VALUES(?,?,?,?,?)",
+                   (own["patient_id"], 2, "link", admin["staff_id"], 1000.0))
+        hc.execute("INSERT INTO patient_mcs_links(patient_id,project_id,action,actor_staff_id,at) VALUES(?,?,?,?,?)",
+                   (other["patient_id"], 3, "link", admin["staff_id"], 1000.0))
+    hc.close()
+    monkeypatch.setattr(notify_homecare, "open_readonly", lambda: (homecare_store.connect_readonly(tmp_path / "homecare.db"), "ok"))
+    _patient(led, pid=2)
+    _patient(led, pid=3)
+    _seen(led, 100, T - 7200, pid=2)
+    _seen(led, 101, T - 1800, pid=2)
+    _seen(led, 102, T - 1800, pid=3)
+    return admin["staff_id"]
+
+
+def test_staff_scope_uses_care_team_and_latest_confirmation_as_shift_baseline(led, tmp_path, monkeypatch):
+    staff_id = _staff_world(led, tmp_path, monkeypatch)
+    led.db.execute(
+        """INSERT INTO round_confirmations(message_id,project_id,actor,state,command_id,at)
+           VALUES(100,2,?,?,?,?)""",
+        (f"homecare:{staff_id}", "confirmed", "shift-test", T - 3600))
+    led.db.commit()
+    flt = notify_digest.parse_scope(f"staff:{staff_id}")
+    assert flt["staff"] == staff_id
+    assert notify_digest.scope_projects(led.db, flt) == {2}
+    got = notify_digest.view(led.db, {}, f"staff:{staff_id}", now=T)
+    assert "error" not in got
+    text = notify_digest.parts_text(got["parts"], "plain")
+    assert "職員ID" in text and "新着 1件" in text
+    assert "合成 他患者" not in text
+    # the window starts at the staff member's last confirmation (T - 3600)
+    assert "10-01 07:05〜10-01 08:05" in text
+    assert "前回の確認時刻を読み取れなかった" not in text
+
+
+def test_staff_shift_baseline_is_bounded_to_max_days(led, tmp_path, monkeypatch):
+    staff_id = _staff_world(led, tmp_path, monkeypatch)
+    led.db.execute(
+        """INSERT INTO round_confirmations(message_id,project_id,actor,state,command_id,at)
+           VALUES(100,2,?,?,?,?)""",
+        (f"homecare:{staff_id}", "confirmed", "shift-old", T - 30 * 86400))
+    led.db.commit()
+    text = notify_digest.parts_text(
+        notify_digest.view(led.db, {}, f"staff:{staff_id}", now=T)["parts"], "plain")
+    assert f"直近{notify_digest.MAX_DAYS}日" in text
+
+
+def test_unreadable_shift_baseline_falls_back_to_one_day_and_says_so(led, tmp_path, monkeypatch):
+    staff_id = _staff_world(led, tmp_path, monkeypatch)
+    led.db.execute(
+        """INSERT INTO round_confirmations(message_id,project_id,actor,state,command_id,at)
+           VALUES(100,2,?,?,?,?)""",
+        (f"homecare:{staff_id}", "confirmed", "shift-test", T - 3600))
+    led.db.execute("DROP TABLE daily_closings")
+    led.db.commit()
+    text = notify_digest.parts_text(
+        notify_digest.view(led.db, {}, f"staff:{staff_id}", now=T)["parts"], "plain")
+    assert "09-30 08:05〜10-01 08:05" in text
+    assert "前回の確認時刻を読み取れなかったため、直近24時間を表示" in text
+
+
+def _hc_ledger(tmp_path, *, planned=False):
+    """A synthetic home-care ledger with one patient, optionally with a far-future planned visit."""
+    import homecare_catalog
+    import homecare_records
+    import homecare_store
+    import homecare_visits
+    registry = homecare_catalog.registry(["pharmacy"])
+    path = tmp_path / "homecare.db"
+    hc = homecare_store.connect(path, registry.modules)
+    actor = homecare_records.create(hc, "staff", {"name": "合成 職員"}, actor=None, registry=registry)["staff_id"]
+    patient = homecare_records.create(hc, "patient", {"name": "合成 花子", "phone": "000"},
+                                      actor=actor, registry=registry)["patient_id"]
+    if planned:
+        homecare_visits.create(hc, registry, {"patient_id": patient, "kind": "pharmacy.home_visit",
+                                              "visit_date": "2099-01-01", "start_time": "10:00"}, actor=actor)
+    hc.close()
+    return path
+
+
+def _notice_text(led, parts):
+    return notify_digest.parts_text(parts, "plain")
+
+
+def test_homecare_notice_counts_appear_in_the_daily_digest(led, tmp_path, monkeypatch):
+    import homecare_store
+    path = _hc_ledger(tmp_path)
+    monkeypatch.setattr(notify_homecare, "open_readonly",
+                        lambda: (homecare_store.connect_readonly(path), "ok"))
+    cfg = {**ON, "daily_digest": {**ON["daily_digest"], "homecare_notices": True}}
+    text = _notice_text(led, notify_digest.daily_parts(led.db, cfg, T - 86400, T))
+    assert "台帳のお知らせ" in text
+    assert "次の訪問が決まっていない 1件" in text
+    assert "合成 花子" not in text  # counts only: never a patient name
+
+
+def test_homecare_notice_section_stays_off_by_default(led, tmp_path, monkeypatch):
+    import homecare_store
+    path = _hc_ledger(tmp_path)
+    monkeypatch.setattr(notify_homecare, "open_readonly",
+                        lambda: (homecare_store.connect_readonly(path), "ok"))
+    text = _notice_text(led, notify_digest.daily_parts(led.db, ON, T - 86400, T))
+    assert "台帳のお知らせ" not in text
+
+
+def test_zero_notices_and_a_missing_ledger_show_no_section(led, tmp_path, monkeypatch):
+    import homecare_store
+    path = _hc_ledger(tmp_path, planned=True)
+    monkeypatch.setattr(notify_homecare, "open_readonly",
+                        lambda: (homecare_store.connect_readonly(path), "ok"))
+    cfg = {**ON, "daily_digest": {**ON["daily_digest"], "homecare_notices": True}}
+    text = _notice_text(led, notify_digest.daily_parts(led.db, cfg, T - 86400, T))
+    assert "台帳のお知らせ" not in text
+    monkeypatch.setattr(notify_homecare, "open_readonly", lambda: (None, "missing"))
+    text = _notice_text(led, notify_digest.daily_parts(led.db, cfg, T - 86400, T))
+    assert "台帳のお知らせ" not in text
+
+
+def test_unreadable_ledger_is_disclosed_not_zero(led, monkeypatch):
+    broken = sqlite3.connect(":memory:")
+    monkeypatch.setattr(notify_homecare, "open_readonly", lambda: (broken, "ok"))
+    cfg = {**ON, "daily_digest": {**ON["daily_digest"], "homecare_notices": True}}
+    text = _notice_text(led, notify_digest.daily_parts(led.db, cfg, T - 86400, T))
+    assert "台帳のお知らせ: 取得できませんでした" in text
+
+
+@pytest.mark.parametrize("scope", ["project:101", "staff:1"])
+def test_narrowed_scope_hides_the_notice_section(led, tmp_path, monkeypatch, scope):
+    import homecare_store
+    path = _hc_ledger(tmp_path)
+    monkeypatch.setattr(notify_homecare, "open_readonly",
+                        lambda: (homecare_store.connect_readonly(path), "ok"))
+    cfg = {**ON, "daily_digest": {**ON["daily_digest"], "homecare_notices": True, "scope": scope}}
+    text = _notice_text(led, notify_digest.daily_parts(led.db, cfg, T - 86400, T))
+    assert "台帳のお知らせ" not in text

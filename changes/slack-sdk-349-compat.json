@@ -1,0 +1,10 @@
+{
+  "category": "fixed",
+  "title": "slack-sdk 3.49 への更新で通知が送れなくなる問題を防ぐ",
+  "summary": "slack-sdk 3.49 は応答の raise_for_status を呼ぶようになりました。Slack 接続の応答の包みがそれに応えず、この版の組合せでは通知が送れなくなっていたので、包みが応答の状態に応じて正しく答えるようにしました。あわせて収集した応答が400以上のときは従来どおり失敗として扱われます。",
+  "upgrade": "更新だけで有効になります。",
+  "details": [],
+  "refs": [
+    "adapters/slack/standalone.py"
+  ]
+}

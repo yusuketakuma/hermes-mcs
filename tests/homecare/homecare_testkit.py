@@ -116,9 +116,11 @@ def load_facility_fixture(db, actor, *, ledger_db=None, fixture_path=FIXTURE_PAT
     visit_ids = []
 
     for order, facility in enumerate(data["facilities"], 1):
+        # The fixture's kind is a synthetic slug, so it registers as the free text of "other".
         created = facilities.create_facility(db, {
             "name": facility["name"],
             "kind": facility["kind"],
+            "kind_code": "other",
             "address": f"合成市施設{order}-1",
             "visit_cycle": "隔週（合成）",
         }, actor=actor)

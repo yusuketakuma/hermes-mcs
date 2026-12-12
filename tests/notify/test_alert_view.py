@@ -1,4 +1,6 @@
 """完全合成の再確認候補で対象・引用・時点と通知形式を検証する。"""
+import json
+
 import pytest
 
 import alert_view
@@ -110,3 +112,73 @@ def test_source_preview_fields_come_from_same_patient_message_not_checked_overri
     assert "本人の息苦しさを確認します。" in parts["preview_text"]
     assert "UNTRUSTED" not in notify_render.parts_text(parts)
     assert "PRIVATE-SYNTHETIC-TAIL" not in parts["preview_text"]
+
+
+
+def test_card_fields_follow_screen_row_order(led):
+    _patient(led)
+    _msg(led, 100, body="本人は息苦しいと話しています。", ts=NOW - 3600)
+    parts = alert_view.render_parts({"project_id": 1, "message_id": 100, "subject": "patient",
+                                    "reasons": ["本人は息苦しいと話しています。"], "observed_at": NOW}, led.db)
+    text = notify_render.parts_text(parts)
+    positions = [text.index(label) for label in ("種類:", "患者:", "場所:", "理由:", "経過:", "状態:")]
+    assert positions == sorted(positions)
+    assert "状態: 再確認候補" in text
+
+
+def test_alert_link_uses_the_followup_item_identifier(led):
+    _patient(led)
+    _msg(led, 100, body="本人は息苦しいと話しています。", ts=NOW - 3600)
+    with led.db:
+        led.db.execute("INSERT INTO followup_items(item_id,source_key,kind,project_id,message_id,priority,first_seen_at,last_seen_at,opened_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                       ("d" * 32, "urgent:100", "urgent", 1, 100, 3, 1.0, 1.0, 1.0))
+    cfg = {"remote_access": {"tailnet_host": "mac-mini.example.ts.net"}, "notify": {"card_local_link": True}}
+    parts = alert_view.render_parts({"project_id": 1, "message_id": 100, "subject": "patient", "observed_at": NOW}, led.db, cfg)
+    text = notify_render.parts_text(parts)
+    assert "画面で開く: https://mac-mini.example.ts.net/#item=" + "d" * 32 in text
+    assert "#item=100" not in text
+    from adapters.slack.presentation import render_parts as slack_blocks
+    rendered = json.dumps(slack_blocks(parts), ensure_ascii=False)
+    assert "<https://mac-mini.example.ts.net/#item=" + "d" * 32 + "|画面で開く>" in rendered
+    from adapters.discord.cards import _zones
+    assert any("画面で開く" in line for line in _zones({"kind": "signal", "parts": parts}, str)[1])
+    from present_lineworks import parts_text as lineworks_text, urgent_room_head
+    assert "画面で開く" in lineworks_text(urgent_room_head(parts))
+    parts = alert_view.render_parts({"project_id": 1, "message_id": 100, "subject": "patient", "observed_at": NOW},
+                                    led.db, {"remote_access": cfg["remote_access"]})
+    assert "画面で開く" not in notify_render.parts_text(parts)
+
+
+def _item(led, item_id, source_key, kind, mid, *, closed_at=None, seen=1.0):
+    with led.db:
+        led.db.execute(
+            "INSERT INTO followup_items(item_id,source_key,kind,project_id,message_id,priority,"
+            "first_seen_at,last_seen_at,closed_at,opened_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (item_id, source_key, kind, 1, mid, 2, seen, seen, closed_at, seen))
+
+
+def test_request_notice_links_the_open_addressed_post_item(led):
+    _patient(led)
+    _msg(led, 100, body="薬剤師さん、残薬を確認してください。", ts=NOW - 3600)
+    cfg = {"remote_access": {"tailnet_host": "mac-mini.example.ts.net"}, "notify": {"card_local_link": True}}
+    checked = {"project_id": 1, "message_id": 100, "subject": "patient", "observed_at": NOW,
+               "notice_kind": "request"}
+    # a closed item is settled work: no link to it
+    _item(led, "e" * 32, "mention:100", "mention", 100, closed_at=2.0, seen=2.0)
+    assert "画面で開く" not in notify_render.parts_text(alert_view.render_parts(checked, led.db, cfg))
+    _item(led, "f" * 32, "loop:7", "loop", 100)
+    text = notify_render.parts_text(alert_view.render_parts(checked, led.db, cfg))
+    assert "画面で開く: https://mac-mini.example.ts.net/#item=" + "f" * 32 in text
+    with led.db:
+        led.db.execute("UPDATE followup_items SET closed_at=NULL WHERE item_id=?", ("e" * 32,))
+    text = notify_render.parts_text(alert_view.render_parts(checked, led.db, cfg))
+    assert "#item=" + "e" * 32 in text
+
+
+def test_untyped_link_ignores_closed_items_of_the_same_post(led):
+    import notify_local_link
+    _patient(led)
+    _msg(led, 100, body="本文", ts=NOW - 3600)
+    _item(led, "a" * 32, "mention:100", "mention", 100, closed_at=2.0)
+    _item(led, "b" * 32, "urgent:100", "urgent", 100)
+    assert notify_local_link.item_id_for_message(led.db, 1, 100) == "b" * 32

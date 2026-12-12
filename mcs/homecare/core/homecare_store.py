@@ -169,7 +169,11 @@ def read_snapshot(db):
 
 @contextmanager
 def transaction(db):
-    """BEGIN IMMEDIATE … COMMIT, rolled back on any error."""
+    """BEGIN IMMEDIATE … COMMIT, rolled back on any error. Inside an open transaction the block joins it —
+    the outermost block commits or rolls back the whole, so a batching caller and its operations stay atomic."""
+    if db.in_transaction:
+        yield db
+        return
     db.execute("BEGIN IMMEDIATE")
     try:
         yield db

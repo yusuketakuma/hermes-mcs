@@ -412,7 +412,7 @@ def _open_signals(signals, project):
 
 def patient_names(view, allowed):
     """Every MCS room in the launch scope by name, for suggesting links to pharmacy patients."""
-    rows = view.db.execute("SELECT project_id,patient_name,project_type FROM patients ORDER BY project_id")
+    rows = view.db.execute("SELECT project_id,patient_name,project_type,fetch_state FROM patients ORDER BY project_id")
     return [dict(row) for row in rows if allowed is None or row["project_id"] in allowed]
 
 
@@ -523,10 +523,12 @@ class _PageReads:
             "AND posted_at_ts IS NULL", [project, *roots])} if roots else set()
         self.revisions = (observed_revisions(db, project, message_ids=ids)
                           if ids and table_exists(db, "message_revisions") else {})
-        # who pressed each stamp on the posts the view did not already read (it reads one's own posts)
-        self.actors = reaction_actor_summaries(db, [row["message_id"] for row in rows
-                                                    if not row.get("reaction_actors")],
-                                               now=view.meta["generated_at"])
+        # The same batched actor read supplies both the stamp display and confirmation evidence.
+        self.actors = reaction_actor_summaries(db, ids, now=view.meta["generated_at"])
+        import confirmation_view
+        self.confirmations = confirmation_view.confirmation_states(
+            db, ids, as_of=view.meta["generated_at"],
+            stamp_states={mid: self.actors[mid]["state"] for mid in ids})
         self.files = {}
         for r in db.execute(f"SELECT attachment_id,message_id FROM attachments WHERE message_id IN ({marks}) "
                             "ORDER BY attachment_id", ids):
@@ -602,6 +604,9 @@ def _message(view, row, reads):
     result["stamps"] = _stamps(metadata, actors)
     result["flags"] = flags(metadata, view._identity()[0])
     result["summary_state"] = "done" if result["summary_lines"] else _summary_state(db, mid, reads)
+    confirmation_state = reads.confirmations.get(mid, {})
+    result["confirmations"] = confirmation_state.get("confirmations", [])
+    result["confirmation_indeterminate"] = confirmation_state.get("indeterminate", False)
     result["urgency"] = _urgency(urgency)
     result["last_reply"] = None if row.get("parent_id") else _last_reply(view, row, reads)
     result["attachments_ocr"] = _attachments_ocr(db, row["project_id"], [] if deleted else reads.files.get(mid, []),

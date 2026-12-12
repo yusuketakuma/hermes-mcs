@@ -111,7 +111,7 @@ def modal_fields(action: str, form: dict | None = None,
                  "required": True, "max": 100, "default": ""}]
     if action == "digest":
         return [{"id": "query", "required": False, "max": 100,
-                 "label": "絞込み（全体 / 担当 / 施設:名前 / 日数:1-7）",
+                 "label": "絞込み（全体 / 担当 / 職員:ID / 施設:名前 / 日数:1-7）",
                  "default": "全体"},
                 {"id": "name", "label": "担当の名前（担当で絞る場合）",
                  "required": False, "max": 120, "default": clicker[:120]}]

@@ -196,7 +196,7 @@ def _urgency_escalation(v):
     import notify_urgent
     if notify_urgent.settings({"urgency_escalation": v}) is None:
         return ("通知条件が不足しています。sourceは\"llm\"とし、room_cooldown_minを"
-                "指定してください。after_min/repeat_min/room_cooldown_minは"
+                "指定してください。after_min/repeat_min/request_after_min/room_cooldown_minは"
                 "正の数、max_repeats/max_per_dayは0以上の整数で指定してください")
     return None
 
@@ -342,6 +342,8 @@ def validate_notify(ntf: dict) -> list[str]:
         errors.append("notify.card_thread: true（有効）かfalse（無効）を指定してください")
     if "reply_cards" in ntf and type(ntf["reply_cards"]) is not bool:
         errors.append("notify.reply_cards: true（有効）かfalse（無効）を指定してください")
+    if "card_local_link" in ntf and type(ntf["card_local_link"]) is not bool:
+        errors.append("notify.card_local_link: true（有効）かfalse（無効）を指定してください")
     if "preview_privacy" in ntf and ntf["preview_privacy"] not in ("full", "initial", "minimal"):
         errors.append('notify.preview_privacy: "full"（氏名を表示・既定）、'
                       '"initial"（氏名の1文字目だけ）、"minimal"（患者情報なし）から選んでください')
@@ -685,6 +687,8 @@ def validate_config(cfg: dict) -> tuple[list[str], list[str]]:
                 errors.append(f"daily_digest.hour_jst: {err}")
         if "include_names" in dd and type(dd["include_names"]) is not bool:
             errors.append("daily_digest.include_names: true（有効）かfalse（無効）を指定してください")
+        if "homecare_notices" in dd and type(dd["homecare_notices"]) is not bool:
+            errors.append("daily_digest.homecare_notices: true（有効）かfalse（無効）を指定してください")
         if "scope" in dd:
             import notify_digest
             flt = (notify_digest.parse_scope(dd["scope"])

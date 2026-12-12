@@ -1,8 +1,9 @@
 """run_check のローカル保全処理: 日次 backup、DB upkeep、prune、log rotation。
 
-このモジュールは writer Ledger や sqlite3 connection を開かない。呼び出し元の
-run_check が run lock を保持したまま、既存の local_backup / maintenance 処理へ
-対象パスと期限だけを渡す。
+このモジュールは writer Ledger を開かない。開く sqlite3 connection は、取り下げた
+在宅ケアの添付を片付けるための在宅ケア DB の読取り専用 connection だけである。
+呼び出し元の run_check が run lock を保持したまま、既存の local_backup /
+maintenance 処理へ対象パスと期限だけを渡す。
 """
 from time import monotonic
 
@@ -42,6 +43,25 @@ def housekeeping(result, *, db, deadline):
         result["errors"].append(f"homecare_backup: {e}")
     except Exception as e:
         result["errors"].append(f"homecare_backup: {type(e).__name__}")
+    try:
+        import os
+        import sqlite3
+
+        import homecare_files
+
+        if os.path.exists(local_backup.HOMECARE_DB):
+            # read-only: pruning deletes files, never ledger rows, so the snapshot contract holds
+            ledger = sqlite3.connect(f"file:{local_backup.HOMECARE_DB}?mode=ro", uri=True)
+            ledger.row_factory = sqlite3.Row
+            try:
+                # raw SQL only: pruning predates any module schema and must not depend on the registry
+                removed = homecare_files.prune_withdrawn(ledger, homecare_files.root_for(ledger))
+                if removed:
+                    result["homecare_files_pruned"] = removed
+            finally:
+                ledger.close()
+    except Exception as e:
+        result["errors"].append(f"homecare_files_prune: {type(e).__name__}")
     try:
         import recovery_postcheck
         verified = recovery_postcheck.verify_pending()

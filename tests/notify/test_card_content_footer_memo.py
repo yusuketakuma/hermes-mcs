@@ -25,9 +25,9 @@ def test_each_page_footer_is_read_once_and_matches_its_shown_set(led, monkeypatc
     real_footer = notify_card_footer._footer
     calls = Counter()
 
-    def counted(db, card_row, shown, generation, *, stamp_details):
+    def counted(db, card_row, shown, generation, *, stamp_details, **kwargs):
         calls[tuple(shown)] += 1
-        return real_footer(db, card_row, shown, generation, stamp_details=stamp_details)
+        return real_footer(db, card_row, shown, generation, stamp_details=stamp_details, **kwargs)
     monkeypatch.setattr(notify_render, "_footer", counted)
     card["ui_state"] = json.dumps({"page": 0})
     first = notify_render.card_content(led.db, card)

@@ -1,0 +1,20 @@
+{
+  "category": "added",
+  "title": "システム設定の保存・監査・適用の土台",
+  "summary": "事業所の運用設定（秘密でないもの）を台帳に保存し、変更を記録に残せるようになりました。設定は決められた項目だけで、型や範囲が合わない値は拒否します。安全に関わる設定は管理者で、事業所の画面からの操作だけが変えられます。複数の項目を一度に変えるときは全部成功か全部失敗かで、途中の状態を残しません。ファイルを上げる操作の空き容量の下限と、取り下げたファイルの実体を残す期間がこの設定から読まれるようになりました。",
+  "upgrade": "更新後の最初の起動で在宅台帳（data/homecare.db）に設定の表が自動で追加されます。設定画面そのものは #456 で入ります。いまは api/hc/settings で読み、api/hc/settings.update で変えられます。",
+  "details": [
+    "設定は core.*（共通）と pharmacy.*（薬局）の項目だけ。未知の項目や使われていないモジュールの項目は拒否し、無効になったモジュールの値は消えません。",
+    "変更には理由が必須で、前の値と後の値が記録に残ります。",
+    "安全に関わる設定は、常駐モードで職員のセッションがある管理者だけが変えられます。画面や本文の入力では本人になりすませません。",
+    "秘密値はこれまでどおり台帳には入れず、設定にも移しません。"
+  ],
+  "refs": [
+    "#455",
+    "mcs/homecare/core/migrations/0021_homecare_settings.sql",
+    "mcs/homecare/core/homecare_settings.py",
+    "mcs/homecare/core/homecare_api.py",
+    "mcs/ops/local_chat/local_chat_homecare.py",
+    "tests/homecare/test_homecare_settings.py"
+  ]
+}

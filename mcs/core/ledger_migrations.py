@@ -146,6 +146,8 @@ def _migrate_body(db, cols, old_version: int):
             kind = "REAL" if col == "removed_at" else "TEXT"
             db.execute(
                 f"ALTER TABLE message_reaction_actors ADD COLUMN {col} {kind}")
+    # daily closing reads a JST day by first_seen; the reply-only partial index cannot serve it
+    db.execute("CREATE INDEX IF NOT EXISTS idx_messages_first_seen ON messages(first_seen)")
     # per-thread read acknowledgement: a reply's unread state lives
     # on its thread, not on the project flag the unread stage clears
     db.execute("""

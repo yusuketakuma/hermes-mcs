@@ -84,9 +84,13 @@ def urgent_room_head(parts) -> dict:
     """The urgency re-check notice lands in the room, not under the
     patient's card: alert_view's patient line becomes the 【】 heading
     and the 🚨 heading drops to the next line, so nothing repeats."""
-    head, patient, *rest = parts["containers"]
-    return {**parts, "containers": [{"type": "heading", "text": patient["text"]},
-                                    {"type": "text", "rule": True, "text": head["text"]}, *rest]}
+    containers = parts["containers"]
+    patient_index = next(index for index, part in enumerate(containers)
+                         if part.get("type") == "text" and part.get("text", "").startswith("患者: "))
+    patient = containers[patient_index]
+    rest = containers[1:patient_index] + containers[patient_index + 1:]
+    return {**parts, "containers": [{"type": "heading", "text": patient["text"].removeprefix("患者: ")},
+                                    {"type": "text", "rule": True, "text": containers[0]["text"]}, *rest]}
 
 POST_ACTIONS = False          # one text bubble: no per-post controls
 ACCENT_URGENT = True           # urgent: the heading on a red header band
