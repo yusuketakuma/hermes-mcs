@@ -520,42 +520,72 @@ def _fact_canonical_audit(ledger, scfg, member, pid, mid, fp, policy,
     return None, v2_doc, doc_hash
 
 
+# A facts-empty result over a shorter input is honest often enough to be
+# final on first extraction (production: cloud produced zero facts on 27%
+# of sub-50 inputs but only 1% at 50-150 and none above 150); over longer
+# input it almost always means the model failed to produce, so the empty
+# set is re-extracted once before it settles.
+_EMPTY_FACTS_BODY_MIN = 50
+
+
 def _fact_legacy(ledger, member, pid, mid, fp, policy, llm_fn, deadline):
     """Reuse or extract the legacy fact set.
 
     Returns (early, facts): early is the _fact_stage result to return
     as-is, else None with the facts."""
+    substantive = len(member["body_original"]) >= _EMPTY_FACTS_BODY_MIN
+    retry_empty = False
     prev_f = current_artifact(ledger.db, KIND_FACTS, mid, fp)
     if prev_f is not None:
         facts = prev_f["content"].get("facts", [])
-    else:
-        if time.monotonic() > deadline - 5:
-            return {"outcome": "incomplete", "v2_doc": None,
-                    "diagnostic_reason": "fact_extract_deadline"}, None
-        producer = {}
-        facts, f_complete, f_dropped, f_reason = semantic_extraction.extract_facts(
-            llm_fn, member, deadline - 5, return_reason=True,
-            ledger=ledger, source_fingerprint=fp, project_id=pid, producer_out=producer)
-        if not f_complete:
-            return {"outcome": "retryable" if f_reason == "model"
-                    else "incomplete", "v2_doc": None,
-                    "diagnostic_reason": _fact_extraction_reason(f_reason)}, None
-        ledger.artifact_add(
-            KIND_FACTS,
-            json.dumps({"facts": facts,
-                        "evidence": {f["_evidence"]["evidence_id"]:
-                                     f["_evidence"] for f in facts
-                                     if f.get("_evidence")}},
-                       ensure_ascii=False),
-            project_id=pid, message_id=mid, model=semantic_transport.llm_model(),
-            meta={VERSION_KEY: CURRENT_VERSION, "inference_requests": semantic_transport.inference_requests(), "fingerprint": fp, "policy_fingerprint": policy, "schema": SCHEMA_VERSION,
-                  "chunks_total": len(mcs_util.text_chunks(
-                      member["body_original"])),
-                  "dropped_by_cap": f_dropped,
-                  # the producers decide whether a local model change redoes these facts
-                  "provider_provenance": {"version": 1, "stage": "facts_v1",
-                                          "providers": producer.get("providers", []),
-                                          "complete": producer.get("complete") is True}})
+        if (not facts and substantive
+                and not prev_f["meta"].get("empty_final")):
+            # An empty set over substantive input is not a settled answer:
+            # re-extract once instead of reusing it. Only the retry's own
+            # empty result (marked empty_final) or a short input's empty
+            # set is reused — the retry count never exceeds one.
+            retry_empty = True
+        else:
+            return None, facts
+    if time.monotonic() > deadline - 5:
+        return {"outcome": "incomplete", "v2_doc": None,
+                "diagnostic_reason": "fact_extract_deadline"}, None
+    producer = {}
+    facts, f_complete, f_dropped, f_reason = semantic_extraction.extract_facts(
+        llm_fn, member, deadline - 5, return_reason=True,
+        ledger=ledger, source_fingerprint=fp, project_id=pid, producer_out=producer)
+    if not f_complete:
+        return {"outcome": "retryable" if f_reason == "model"
+                else "incomplete", "v2_doc": None,
+                "diagnostic_reason": _fact_extraction_reason(f_reason)}, None
+    empty_final = not facts and substantive and retry_empty
+    ledger.artifact_add(
+        KIND_FACTS,
+        json.dumps({"facts": facts,
+                    "evidence": {f["_evidence"]["evidence_id"]:
+                                 f["_evidence"] for f in facts
+                                 if f.get("_evidence")}},
+                   ensure_ascii=False),
+        project_id=pid, message_id=mid, model=semantic_transport.llm_model(),
+        meta={VERSION_KEY: CURRENT_VERSION, "inference_requests": semantic_transport.inference_requests(), "fingerprint": fp, "policy_fingerprint": policy, "schema": SCHEMA_VERSION,
+              "chunks_total": len(mcs_util.text_chunks(
+                  member["body_original"])),
+              "dropped_by_cap": f_dropped,
+              # the terminal one-retry-spent empty state — countable,
+              # and the only empty state the reuse path accepts over
+              # substantive input
+              "empty_final": empty_final or None,
+              # the producers decide whether a local model change redoes these facts
+              "provider_provenance": {"version": 1, "stage": "facts_v1",
+                                      "providers": producer.get("providers", []),
+                                      "complete": producer.get("complete") is True,
+                                      "extract_scaffold": producer.get("extract_scaffold", "none")}})
+    if not facts and substantive and not empty_final:
+        # The summary must not be generated — nor its one repair spent —
+        # over fact candidates still owed their single re-extraction;
+        # the target defers through the existing retryable path.
+        return {"outcome": "retryable", "v2_doc": None,
+                "diagnostic_reason": "fact_empty_retry_pending"}, None
     return None, facts
 
 

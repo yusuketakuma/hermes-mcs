@@ -223,7 +223,10 @@ def test_configured_local_llm_is_used_for_every_extract_probe(monkeypatch):
     assert extract_llm._llm_up()
     assert extract_llm._slots_busy(None) == {0: False}
     assert all(url.startswith("http://127.0.0.1:8089/") for url, _ in calls)
-    assert calls[0][1]["model"] == "synthetic-model"
+    # the probe is preceded by the /slots congestion observation since #896 —
+    # a bodiless GET; the model pin belongs to the first real wire call
+    posted = [body for _, body in calls if body is not None]
+    assert posted[0]["model"] == "synthetic-model"
 
 
 def test_large_admission_set_filters_before_selection_limit(db, monkeypatch):

@@ -29,6 +29,7 @@ from semantic_policy import KIND_MANIFEST
 import clinical_chunking
 from semantic_chunk_cache import _chunk_provider_binding, _read_cached_chunks
 from semantic_v1_hints import _v1_category_signals, _v1_hint_items
+import semantic_scaffold as scaffold_module
 
 
 KIND_CHUNK = "semantic_extraction_chunk"
@@ -114,9 +115,12 @@ def chunk_implementation_identity(prompt_template: str, *, chunk_size: int = 300
                                   'size': chunk_size})[:16]
 
 
-def _chunk_prompt(template, spec, manifest, source, chunk_size):
+def _chunk_prompt(template, spec, manifest, source, chunk_size, scaffold=None):
     """Expose bounded source neighbours as reference only; evidence stays in the core piece."""
     prompt = template % spec["text"]
+    if scaffold:
+        prompt = prompt.rsplit("JSON:", 1)[0] + (
+            "\n" + scaffold_module.scaffold_section(scaffold) + "JSON:")
     references = set(spec.get("context_atom_ids") or []) | set(spec.get("dependency_atom_ids") or [])
     fragments = [source[atom["start"]:atom["end"]] for atom in manifest["atoms"]
                  if atom["atom_id"] in references]
@@ -523,6 +527,17 @@ def extract_facts_resumable(llm_fn, member: dict,
     failed_dropped = 0
     failure_reason = None
     providers = {}
+    scaffold = None
+    scaffold_hash = "none"
+    if ledger is not None:
+        # Candidates are pulled only here, at extraction time: always the
+        # newest extraction-layer facts (or none). Their hash is provenance
+        # recorded in producer_evidence — never part of the fingerprint or
+        # the input generation, so redone extractions do not chain-rebuild
+        # the thread's semantic analysis.
+        scaffold, scaffold_hash = scaffold_module.message_scaffold(ledger.db, message_id)
+        if not scaffold:
+            scaffold_hash = "none"
     for spec in specs:
         index = spec["index"]
         cached_chunk = cached.get(index)
@@ -539,7 +554,8 @@ def extract_facts_resumable(llm_fn, member: dict,
             break
         with semantic_transport.trace_inference() as observed:
             parsed, reason = _chunk_llm(
-                llm_fn, _chunk_prompt(semantic_llm._FACT_PROMPT, spec, manifest, source, chunk_size), deadline)
+                llm_fn, _chunk_prompt(semantic_llm._FACT_PROMPT, spec, manifest, source, chunk_size,
+                                      scaffold=scaffold), deadline)
         if reason is not None:
             failed.append(index)
             failure_reason = reason
@@ -573,7 +589,8 @@ def extract_facts_resumable(llm_fn, member: dict,
         "facts": facts,
         "complete": complete,
         "producer_evidence": {"providers": sorted(set(providers.values())),
-                              "complete": bool(specs) and len(providers) == len(specs)},
+                              "complete": bool(specs) and len(providers) == len(specs),
+                              "extract_scaffold": scaffold_hash},
         **assembly.chunk_progress(specs, completed, reused, failed,
                           failure_reason, failed_dropped, source_fp),
     }

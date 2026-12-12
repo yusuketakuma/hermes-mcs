@@ -15,8 +15,9 @@ from semantic_testkit import _cfg, _ledger, _message, _patient
 # bundle_fingerprint of _MEMBER at the shipped defaults, pinned before the
 # local model left the fingerprint (hash compatibility for existing rows);
 # re-pinned when LP6 removed the cloud send contract from candidate identity
-# (send routing is not how a fact is read).
-GOLDEN_FINGERPRINT = "8425f0ead6bb44ad10c65d50f43ec85cfd129c42b86f897476f790ccda92b99d"
+# (send routing is not how a fact is read); re-pinned when v1.4.3 added the
+# worked examples to the fact prompt (the prompt is part of the fingerprint).
+GOLDEN_FINGERPRINT = "679d7f31c791f73cb16b30670bca40c5c26f74fde72ceced492f109158c48933"
 _MEMBER = {"project_id": 1, "message_id": 1, "parent_id": None, "revision": "r1", "source_occurrence": 1,
            "posted_at": "2026-09-19T00:00:00+09:00", "occurred_at": None,
            "sender": {"id": 1, "type": "user", "profession": ""},

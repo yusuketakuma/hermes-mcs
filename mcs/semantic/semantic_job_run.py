@@ -142,7 +142,7 @@ class JobRun:
                                ensure_ascii=False),
                     project_id=self.pid, message_id=self.root, model=jev.model_in_use(scfg),
                     meta={VERSION_KEY: CURRENT_VERSION, "inference_requests": semantic_transport.inference_requests(), "fingerprint": fp, "policy_fingerprint": self.policy, "schema": SCHEMA_VERSION,
-                          "audit_status": "STALE",
+                          "registry": jev.REGISTRY_VERSION, "audit_status": "STALE",
                           "technical_status": "stale"})
             raise
 
@@ -204,7 +204,8 @@ class JobRun:
             self.ledger.artifact_add(
                 KIND_BUNDLE, json.dumps(bundle, ensure_ascii=False, separators=(',', ':')),
                 project_id=self.pid, message_id=root, model=jev.model_in_use(scfg),
-                meta={VERSION_KEY: CURRENT_VERSION, "inference_requests": semantic_transport.inference_requests(), "fingerprint": fp, "policy_fingerprint": policy, "schema": SCHEMA_VERSION})
+                meta={VERSION_KEY: CURRENT_VERSION, "inference_requests": semantic_transport.inference_requests(), "fingerprint": fp, "policy_fingerprint": policy, "schema": SCHEMA_VERSION,
+                      })
         self.all_targets = [t for t in (self.targets or [root])
                             if any(m["message_id"] == t
                                    and m['body_state'] == 'full' and m['body_original']

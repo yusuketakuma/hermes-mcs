@@ -1,0 +1,28 @@
+{
+  "category": "changed",
+  "title": "意味解析の事実候補の抽出に、構造化抽出の結果を候補として渡すように",
+  "summary": "意味解析の事実候補（semantic facts）の抽出で、同じ投稿の構造化抽出（extract_llm）の結果を未検証の候補として指示文に添えるようにしました。あわせて指示文に合成の例を4件追加しました。小さいモデルはゼロからの生成より、候補の検証・変換のほうが確実にできるため、12/3のクラウド停止後に増えた『事実候補が0件』『要約が空』の改善を期待するものです。候補がない場合は従来の指示文のままです。",
+  "upgrade": "追加操作は不要です。更新後に実行する意味解析から適用されます。指示文は成果物の処理指紋に入りますが、job の再投入を決める source_generation と execution_generation には入りません。そのためこの変更だけでは完了済み job は自動再投入されず、既存結果の一斉作り直しや追加推論も起きません。保留中・未処理の job、本文やスレッド入力の変更、明示的な再実行、別の解釈世代変更で再び走る場合は、保存済み結果を再利用せず新しい指示文で作り直します。候補の内容は処理指紋・入力世代・候補指紋に入らないため、構造化抽出の作り直しで意味解析は連鎖しません。semantic_scaffold.py は候補指紋の対象です。承認済み（fact_source=canonical）の環境では承認更新まで意味解析が止まり、shadow では保存済み結果と品質確認の合格記録を現行として再利用しません。",
+  "details": [
+    "背景: 抽出層の構造化抽出はローカルでもクラウド並みの件数（同一入力で平均7.2対7.8件）を出せていますが、意味解析の事実候補の段階は例の無い指示文と抽象的な分類のために、ローカルでは0件や半減が多発していました（0件率はクラウド4%に対しローカル13〜27%）。同じ長さ帯で比べてもこの差は残り、過負荷や出力の途中切れでは説明できません。",
+    "候補には証拠の引用を含めず、証拠は意味解析の側で本文から取り直します（従来どおり完全一致の検査があります）。候補は最大12件に制限します。主体（本人か家族か）と否定か肯定かは候補から写さず原文から判断するよう指示文に明記しています。本人以外が主体の候補の行は、候補の段階で落とします（家族の薬が本人の事実に紛れ込むのを防ぐためです）。",
+    "候補は抽出の実行時にだけ、その時点の最新を引きます。候補の内容は指紋にも入力世代にも入らず、実際に使った候補のハッシュは結果の由来記録（facts 成果物の provider_provenance.extract_scaffold）に残るだけです。そのため構造化抽出が作り直されても意味解析は連鎖して作り直しにならず、抽出を待つ意味解析が先に走った投稿が二度走ることもありません。",
+    "指示文の例は、対象本文と同じ3連の山かっこではなく「例の本文」と【例の本文】…【例の本文終わり】で区切ります。例の本文を実際の投稿本文と取り違える危険を下げ、テストの模擬が最初の3連の山かっこを本文として読んでも対象本文だけを読むようにしました。",
+    "候補の提示方法を変える変更が過去の承認へ紛れないよう、semantic_scaffold.py は semantic_candidate._MODULES に登録しています。一方、送信ゲート内部の目印（実行時 object）は解釈の契約ではないため候補指紋の入力から外し、候補の封印が内部実装の形で失敗しないようにしました。",
+    "再処理の確認: _FACT_PROMPT を変えると thread_bundle の source_fingerprint は変わりますが、ledger._semantic_source_generation と runtime.execution_generation は変わらず、完了済み job に対する _reprocess_reasons は空になります。そのため prompt 変更だけでは再投入されません。",
+    "指示文の例のひとつ（家族の薬）では、本人以外の服用を medication_event として drug_ref 付きで出さない形に直しました。v1 の事実の形には主体の欄がなく、この形だと薬の経過などで本人の薬として扱われるおそれがあったためです。本人以外の服用は observation として主体を文に明記します。",
+    "効果の測定: 完全合成の入力30件で新旧の指示文を比べる評価スクリプト（mcs/semantic/eval/semantic_facts_prompt_eval.py）を用意しました。ローカルの生成枠を使うため、実行は夜間に1回だけ行います。"
+  ],
+  "refs": [
+    "mcs/semantic/semantic_scaffold.py",
+    "mcs/semantic/semantic_extraction.py",
+    "mcs/semantic/semantic_llm.py",
+    "mcs/semantic/eval/semantic_facts_prompt_eval.py",
+    "mcs/semantic/semantic_fact_stages.py",
+    "tests/semantic/test_scaffold_injection.py",
+    "tests/semantic/test_fact_prompt_examples.py",
+    "tests/semantic/test_empty_chunk_reuse_probe.py",
+    "mcs/semantic/semantic_candidate.py",
+    "tests/semantic/test_split_source_contract.py"
+  ]
+}
