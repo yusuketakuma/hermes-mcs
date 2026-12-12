@@ -522,7 +522,7 @@ def test_broken_backup_check_leaves_time_to_replace_it(tmp_path, monkeypatch):
     backups = tmp_path / "backups"
     backups.mkdir()
     monkeypatch.setattr(local_backup, "BACKUP_DIR", str(backups))
-    monkeypatch.setattr(local_backup, "backup_time_needed_s", lambda _p: 10.0)
+    monkeypatch.setattr(local_backup, "backup_verify_time_needed_s", lambda _p: 10.0)
     dest = backups / f"ledger-{time.strftime('%Y%m%d')}.db"
     dest.write_bytes(b"not a database")
     checked, valid = {}, local_backup._valid
