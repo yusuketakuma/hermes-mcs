@@ -716,8 +716,9 @@ def reprocess_step(ledger, cfg, *, limit=32, deadline=None):
             _state, replay, reasons = _reprocess_row_plan(
                 ledger, row, scfg, cfg, generation, priority_sources, adopt, deadline)
             if not reasons:
+                # repair_required/failed rows are unresolved evidence, not scan noise.
                 if _state in ('current', 'current_skipped', 'legacy_passed',
-                              'legacy_skipped', 'repair_required', 'failed'):
+                              'legacy_skipped'):
                     priority_review_keys.append(
                         (row['project_id'], row['parent_id'] or row['message_id']))
                 continue

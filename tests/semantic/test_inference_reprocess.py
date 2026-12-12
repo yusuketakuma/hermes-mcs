@@ -2278,6 +2278,8 @@ def test_priority_reprocess_leaves_archived_rows_to_the_bulk_cursor(store):
 
 def _legacy_done_without_repair_reason(store, mid, pid=1):
     """A terminal marker-less row whose stored evidence needs no replay."""
+    scfg = semantic_policy.runtime_config(_cfg(loop_mode='off'))[0]
+    _write_current_synthetic_pass(store, scfg, pid, mid)
     row = _job(store, mid, pid)
     payload = json.loads(row['payload'])
     payload.pop('execution_contract', None)
