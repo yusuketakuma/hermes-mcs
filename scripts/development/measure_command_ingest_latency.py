@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Measure fully synthetic human-command enqueue-to-receipt latency through the real CLI paths."""
+"""Measure fully synthetic human-command enqueue-to-receipt latency through the real CLI paths.
+
+Every run_check child gets a scrubbed environment: a temporary HOME and MCS_ROOT that this
+script created, no inherited MCS_* settings, credentials or proxy variables, and never
+``--mark-read``. The script refuses to start a child whose MCS_ROOT is anything else.
+"""
 import json
 import os
 from pathlib import Path
@@ -19,6 +24,26 @@ import mcs_requests  # noqa: E402
 
 POLL_S = 0.005
 TIMEOUT_S = 8.0
+_SECRET_MARKS = ("TOKEN", "SECRET", "PASSWORD", "API_KEY", "CREDENTIAL")
+
+
+def scrubbed_env(root):
+    """The child environment: only the temporary root and HOME, nothing that reaches a real install or service."""
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith("MCS_") and not key.lower().endswith("_proxy")
+           and not any(mark in key.upper() for mark in _SECRET_MARKS)}
+    home = root / "home"
+    home.mkdir(exist_ok=True)
+    env.update(HOME=str(home), MCS_ROOT=str(root))
+    return env
+
+
+def refuse_unless_temporary(env, root):
+    """Stop before any child runs unless MCS_ROOT is exactly the temporary root this script created."""
+    target = Path(env.get("MCS_ROOT", "")).resolve()
+    if (target != root.resolve() or not target.is_relative_to(Path(tempfile.gettempdir()).resolve())
+            or not (target / "data" / "ledger.db").is_file()):
+        raise SystemExit(f"refusing to run run_check outside the synthetic temporary root: {target}")
 
 
 def case(root, inbox):
@@ -59,13 +84,14 @@ def measure(path, iteration):
     if path == "cmd_int":
         args.append("--commands-only")
     else:
-        args += ["--download-files", "--mark-read"]
+        args.append("--download-files")
     with tempfile.TemporaryDirectory() as tmp:
         data, source_hash = case(Path(tmp), inbox)
         req = payload(source_hash)
         started = time.monotonic()
         mcs_requests.enqueue(req, str(data / inbox))
-        env = dict(os.environ, MCS_ROOT=str(Path(tmp)))
+        env = scrubbed_env(Path(tmp))
+        refuse_unless_temporary(env, Path(tmp))
         process = subprocess.Popen(args, cwd=REPO, env=env,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         outcome = None

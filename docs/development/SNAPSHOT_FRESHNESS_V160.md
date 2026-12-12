@@ -30,7 +30,7 @@
 
 ## 巡回操作の受領までの計測
 
-`scripts/development/measure_command_ingest_latency.py` は、完全合成の巡回確認をファイルに置き、実際の `run_check` CLI を起動して `command_receipts` に `applied` が見えるまでを測る。2026-12-10 にこの作業環境で `data/cmd`（通常実行）と `data/cmd_int`（commands-only）を交互に5回ずつ測った。12コア、実行時の load average は 4.41（1分）。全10回で `applied` を確認し、測定内の失敗は0だった。
+`scripts/development/measure_command_ingest_latency.py` は、完全合成の巡回確認をファイルに置き、実際の `run_check` CLI を起動して `command_receipts` に `applied` が見えるまでを測る。子プロセスには、このスクリプトが作った一時ディレクトリだけを `HOME`・`MCS_ROOT` として渡し、引き継いだ `MCS_*`・認証情報・proxy の環境変数を外し、`--mark-read` は付けない。`MCS_ROOT` がその一時ディレクトリでなければ起動を拒む。2026-12-10 にこの作業環境で `data/cmd`（通常実行）と `data/cmd_int`（commands-only）を交互に5回ずつ測った。12コア、実行時の load average は 4.41（1分）。全10回で `applied` を確認し、測定内の失敗は0だった。
 
 | 経路 | 中央値 | 範囲 |
 |---|---:|---:|
