@@ -56,6 +56,8 @@ class Module:
     drafters: dict[str, str] = field(default_factory=dict)
     outputs: dict[str, str] = field(default_factory=dict)
     event_kinds: dict[str, str] = field(default_factory=dict)
+    # Kinds of meetings linked to a patient (#796); meetings are not visits and never count in visit tallies.
+    meeting_kinds: dict[str, str] = field(default_factory=dict)
     # Event kinds during which the staff member cannot leave for a visit.
     unavailable_events: tuple[str, ...] = ()
     system_actors: dict[str, SystemActor] = field(default_factory=dict)
@@ -66,7 +68,7 @@ class Module:
             raise ValueError(f"bad module name: {self.name}")
         declared = (self.qualifications, self.roles, self.visit_kinds, self.outlook_kinds, self.done_requires,
                     self.notices, self.schedule_checks, self.importers, self.suggesters,
-                    self.drafters, self.outputs, self.event_kinds, self.system_actors)
+                    self.drafters, self.outputs, self.event_kinds, self.meeting_kinds, self.system_actors)
         for codes in declared:
             for code in codes:
                 if not code.startswith(self.name + "."):
@@ -86,6 +88,7 @@ CORE = Module("core", "共通", Path(__file__).resolve().parent / "migrations",
               qualifications={"core.clerk": "事務", "core.other": "その他"},
               visit_kinds={"core.other": "その他の訪問"},
               event_kinds={"core.leave": "休み", "core.meeting": "会議", "core.training": "研修", "core.other": "その他"},
+              meeting_kinds={"core.discharge_conference": "退院前カンファレンス"},
               unavailable_events=("core.leave", "core.meeting", "core.training"),
               system_actors={"core.import": SystemActor("取込", ("import.",)),
                              "core.suggestions": SystemActor("候補の作成", ("suggestion.",))})
@@ -105,7 +108,7 @@ class Registry:
         self.visit_kinds = {code: label for module in (*modules, CORE) for code, label in module.visit_kinds.items()}
         self.done_requires = {kind: codes for module in self.modules for kind, codes in module.done_requires.items()}
         for slot in ("outlook_kinds", "notices", "schedule_checks", "importers", "suggesters", "drafters", "outputs",
-                     "event_kinds", "system_actors"):
+                     "event_kinds", "meeting_kinds", "system_actors"):
             setattr(self, slot, {code: value for module in self.modules for code, value in getattr(module, slot).items()})
         self.unavailable_events = {code for module in self.modules for code in module.unavailable_events}
         for codes in (*(role.requires for role in self.roles.values()), *self.done_requires.values()):
@@ -128,6 +131,7 @@ class Registry:
                 "drafters": self.drafters,
                 "outputs": self.outputs,
                 "event_kinds": self.event_kinds,
+                "meeting_kinds": self.meeting_kinds,
                 "unavailable_events": sorted(self.unavailable_events)}
 
     def system_actor(self, code, kind):

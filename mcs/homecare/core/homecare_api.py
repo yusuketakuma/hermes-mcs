@@ -40,7 +40,8 @@ ERRORS = frozenset({"version_conflict", "already_linked", "not_linked", "already
                     "output_unknown", "output_unencodable", "keyperson_required", "too_many_keypersons", "allergy_rows_exist", "prescription_voided", "not_voided", "pharmacist_required", "copy_not_allowed", "coverage_overlap", "source_merged",
                     "batch_stale", "batch_already_reverted", "batch_revert_not_allowed",
                     "batch_nothing_to_revert", "identity_already_linked", "event_crosses_midnight", "bad_format", "file_too_large", "pdf_document_only", "too_many_files", "file_missing", "disk_full", "unknown_setting", "module_disabled", "resident_required", "reason_required", "already_ended",
-                    "already_reversed", "not_reversible", "period_too_long", "overlapping_period", "already_confirmed", "not_confirmed"})
+                    "already_reversed", "not_reversible", "period_too_long", "overlapping_period", "already_confirmed", "not_confirmed",
+                    "already_decided", "no_open_absence"})
 
 MAX_CHECK_DAYS = 93  # 予定チェックの期間の上限（日）: 3か月
 
@@ -80,6 +81,12 @@ def _read(db, route, params, *, registry, mcs_patients, identity_candidates, fol
             raise ValueError("bad_request")
         return {"schedule": homecare_recipient_schedules.rows(db, registry, recipient_type,
                                                               _id(params.get("recipient_id")), month)}
+    if route == "meetings":
+        import homecare_meetings as meetings
+        return {"items": meetings.of_patient(db, _id(params.get("patient")))}
+    if route == "meetings-on":
+        import homecare_meetings as meetings
+        return {"items": meetings.on_day(db, params.get("day") or "")}
     if route == "suggestions":
         import homecare_suggestions as suggestions
         patient = params.get("patient")
@@ -385,6 +392,29 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
     if not isinstance(body, dict):
         raise ValueError("bad_request")
     actor = body.get("actor")
+    if op == "meeting.create":
+        import homecare_meetings as meetings
+        with transaction(db):
+            created = meetings.create_tx(db, registry, _id(body.get("patient")), body.get("values"), actor=actor)
+        return {"record": created}
+    if op == "meeting.update":
+        import homecare_meetings as meetings
+        with transaction(db):
+            updated = meetings.update_tx(db, registry, _id(body.get("id")), body.get("values"),
+                                         expected_version=body.get("expected_version"), actor=actor)
+        return {"record": updated}
+    if op == "meeting.transfer-discharge":
+        import homecare_meetings as meetings
+        with transaction(db):
+            result = meetings.transfer_discharge_tx(db, _id(body.get("id")),
+                                                    expected_version=body.get("expected_version"), actor=actor)
+        return result
+    if op == "meeting.transfer-first-visit":
+        import homecare_meetings as meetings
+        with transaction(db):
+            result = meetings.transfer_first_visit_tx(db, registry, _id(body.get("id")), body.get("values") or {},
+                                                      expected_version=body.get("expected_version"), actor=actor)
+        return result
     if op == "suggestion.accept":
         # 採用: 候補の {op, body} を人が確かめて直した値で、同じ入口・同じ取引で実行する。
         # 資格・版・項目の検査は書込みの側の検査がそのまま効く。権限の表を候補の側に別に持たない。

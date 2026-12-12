@@ -200,6 +200,12 @@ def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon
                 continue
             day_text = current.isoformat()
             busy = []
+            import homecare_meetings as meetings
+            for meeting in meetings.staff_busy_rows(db, staff_id, day_text):
+                if meeting["start_time"] and meeting["end_time"]:
+                    busy.append((_minutes_of(meeting["start_time"]), _minutes_of(meeting["end_time"])))
+                else:
+                    busy.append((0, 24 * 60))
             for event in db.execute("SELECT * FROM staff_events WHERE staff_id=? AND event_date=?",
                                     (staff_id, day_text)):
                 if event["all_day"]:
