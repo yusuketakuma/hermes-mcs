@@ -296,6 +296,15 @@ jobs:
         run: |
           base=$(git merge-base HEAD "origin/$BASE_REF")
           python3 scripts/development/update_readme.py --check --base "$base"
+      # the candidate fingerprint ignores module code bytes: force an explicit
+      # meaning-contract decision whenever the fingerprinted modules change
+      - name: meaning-contract gate on PR
+        if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') }}
+        env:
+          BASE_REF: ${{ github.base_ref || github.event.repository.default_branch }}
+        run: |
+          base=$(git merge-base HEAD "origin/$BASE_REF")
+          python3 ci/meaning_contract_gate.py "$base"
 
   standalone-sdk:
     # runtime_mode=standalone against the exact SDK pins install.sh puts in

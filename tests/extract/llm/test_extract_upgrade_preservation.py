@@ -433,7 +433,9 @@ def test_an_update_of_any_loaded_source_keeps_the_hold_and_the_patient_complete(
         assert len(llm._LOADED_SOURCE_DIGESTS[source_label]) == 64
         _patch_loaded_digests(monkeypatch, {source_label: "synthetic-changed-loaded-source"})
         assert llm._upgrade_contract() == contract
-        assert semantic_candidate.candidate_fingerprint({}) != fingerprint     # other bindings still move
+        # Source digests no longer feed the fingerprint either (#899): updating a
+        # hashed source moves neither the hold contract nor the candidate identity.
+        assert semantic_candidate.candidate_fingerprint({}) == fingerprint
         assert not db.db.execute("SELECT 1 FROM messages m WHERE " + llm.pending_pred(db.db)).fetchone()
         assert llm.patient_extraction_complete(db, 1)
         assert len(db.artifacts(llm.UPGRADE_KIND)) == 1
@@ -546,6 +548,12 @@ def test_a_new_import_in_the_deciding_code_must_be_classified():
     assert unclassified == {}
 
 
+_CONSTANT_MEMBERS = frozenset({
+    "SCHEMA", "MANIFEST_VERSION", "SCHED_KIND", "_AMOUNT_RE", "_VITAL_UNMEASURED",
+    "MEDICATION_TOKEN", "VITAL_NUMBER_TOKEN", "_OUTPUT_BUDGET", "LONG_MIN_CALL_S",
+    "PHARMACY_STATE_KEYS"})
+
+
 @pytest.mark.parametrize("module_name,member", [
     ("semantic_notice", "origin_event_id"),
     ("semantic_notice", "record_notice_plan_tx"),
@@ -635,11 +643,15 @@ def test_moved_definition_changes_new_candidate_identity(monkeypatch, module_nam
             monkeypatch.setattr(module.Validator, "meds", changed)
         else:
             monkeypatch.setattr(module, member, changed)
-    # A running worker keeps its captured code identity; a new capture must invalidate approval.
+    # A running worker keeps its captured identity; only declarative constants
+    # still invalidate a fresh capture — code moves do not (#899).
     if member != "SCHEMA":
         assert semantic_candidate.candidate_fingerprint({}) == before
     monkeypatch.setattr(semantic_candidate, "_LOADED_SOURCES", None)
-    assert semantic_candidate.candidate_fingerprint({}) != before
+    if member in _CONSTANT_MEMBERS:
+        assert semantic_candidate.candidate_fingerprint({}) != before
+    else:
+        assert semantic_candidate.candidate_fingerprint({}) == before
 
 
 @pytest.mark.parametrize("member", ["_scope_events", "_scope_puncts"])

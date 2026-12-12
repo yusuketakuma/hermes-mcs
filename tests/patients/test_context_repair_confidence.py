@@ -3,8 +3,6 @@ import json
 
 import pytest
 
-import extract_llm
-import extract_llm_resident
 import mcs_queries
 import patient_context_artifacts
 import patient_context_plan
@@ -198,7 +196,7 @@ def _passed(scan):
 
 
 def test_an_upgrade_re_evaluates_only_the_held_source_and_keeps_the_stored_pass(runtime, source_repair, monkeypatch):
-    """Legacy fact source: the edited files' digests move, a stored PASS stays and one held source repairs once."""
+    """Legacy fact source: across a meaning-preserving upgrade a stored PASS stays and one held source repairs once."""
     led, clock, _ = runtime
     assert CFG['semantic'].get('fact_source', 'legacy') == 'legacy'
     # Message 1 (fixture) is answered surely; message 2 gets the low-confidence missing answer.
@@ -211,11 +209,10 @@ def test_an_upgrade_re_evaluates_only_the_held_source_and_keeps_the_stored_pass(
         # Setup only: the v1.3.1 rule and file digests build the stored PASS and hold.
         previous_release.setattr(patient_context_artifacts, 'SOURCE_REPAIR_RULE', 1)
         previous_release.setattr(patient_context_refresh_sources, '_source_repair_inputs', _v131_repair_inputs)
-        old = {**extract_llm._LOADED_SOURCE_DIGESTS,
-               'patient_context_artifacts': '0' * 64, 'patient_context_refresh_state': '1' * 64}
-        for module in (extract_llm, extract_llm_resident):
-            previous_release.setattr(module, '_LOADED_SOURCE_DIGESTS', old)
-        assert semantic_candidate.candidate_fingerprint({}) != fingerprint
+        # The pre-#899 digest mutation is gone: file bytes no longer move the
+        # candidate fingerprint, and the repair rule/input edits below are exactly
+        # the meaning-preserving kind the fingerprint now ignores.
+        assert semantic_candidate.candidate_fingerprint({}) == fingerprint
         # Under the legacy fact source the PASS binding ignores the candidate fingerprint.
         assert patient_context_refresh_state._quality_assessment(scfg) == assessment
         _run_until(runtime, lambda _: _scans(led).get(1, {}).get('audited') and [

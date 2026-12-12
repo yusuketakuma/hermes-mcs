@@ -169,16 +169,23 @@ def test_code_identity_ignores_position_and_file_but_not_behaviour():
         semantic_candidate.code_identity(wrapper)
 
 
-def test_non_legacy_fact_source_still_binds_all_loaded_code(monkeypatch):
-    """Pinned current behaviour; the owner has not decided the non-legacy case yet."""
+def test_non_legacy_fact_source_binds_meaning_contract_not_loaded_code(monkeypatch):
+    """Owner-decided in #899: module code bytes no longer move the candidate
+    fingerprint; the meaning-contract version and the declarative constants do."""
     cfg = {'semantic': {**POLICY_CFG['semantic'], 'fact_source': 'shadow'}}
     policy, errors = semantic_policy.semantic_config(cfg, key_present=True)
     assert not errors and policy['candidate_fingerprint']
     assessment = state._quality_assessment(policy)
-    monkeypatch.setattr(semantic_candidate, 'loaded_source_contract', lambda: {'synthetic': 'b' * 64})
+    # The code witness is no longer a fingerprint input at all: even a wholly
+    # different _sources() outcome leaves the identity untouched.
+    monkeypatch.setattr(semantic_candidate, '_sources', lambda: {'synthetic': 'b' * 64})
     moved, errors = semantic_policy.semantic_config(cfg, key_present=True)
-    assert not errors and moved['candidate_fingerprint'] != policy['candidate_fingerprint']
-    changed = state._quality_assessment(moved)
+    assert not errors and moved['candidate_fingerprint'] == policy['candidate_fingerprint']
+    monkeypatch.setattr(semantic_candidate, 'MEANING_CONTRACT_VERSION',
+                        semantic_candidate.MEANING_CONTRACT_VERSION + 1)
+    bumped, errors = semantic_policy.semantic_config(cfg, key_present=True)
+    assert not errors and bumped['candidate_fingerprint'] != policy['candidate_fingerprint']
+    changed = state._quality_assessment(bumped)
     assert changed['code'] == assessment['code'] and changed['policy'] != assessment['policy']
 
 

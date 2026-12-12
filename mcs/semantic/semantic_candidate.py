@@ -246,16 +246,44 @@ def _sources():
     return sources
 
 
+def _constants_witness():
+    """Hash only the declarative constants of the pipeline modules.
+
+    Constants are meaning parameters (rules, thresholds, patterns): position and
+    comment independent, so meaning-preserving edits never move them. Code bytes
+    are deliberately absent — behaviour changes invalidate candidates through
+    MEANING_CONTRACT_VERSION instead (owner-approved #899)."""
+    out = {}
+    for name in _MODULES:
+        module = importlib.import_module(name)
+        out[name] = payload_hash({key: _constant(value) for key, value in vars(module).items()
+                                  if key.isupper() and key not in _RUNTIME_STATE.get(name, ())})
+    return out
+
+
 _LOADED_SOURCES = None
 
 
 def loaded_source_contract():
-    """Read the loaded code witness without inspecting configuration or credentials."""
+    """Read the cached meaning witness without inspecting configuration or credentials.
+
+    Since #899 the witness holds the declarative constants, not the code bytes:
+    invalidation keeps the long-standing discipline of resetting this one cache
+    for a fresh-worker view."""
     global _LOADED_SOURCES
     if _LOADED_SOURCES is None:
-        _LOADED_SOURCES = _sources()
+        _LOADED_SOURCES = _constants_witness()
     return dict(_LOADED_SOURCES)
 
+
+# Meaning-contract version: bump this when — and only when — a change alters how
+# facts are interpreted (prompts, schemas, semantic parameters, model resolution
+# or the behaviour of the pipeline modules). Meaning-preserving edits (refactors,
+# comments, performance fixes) must NOT bump it: the candidate fingerprint reacts
+# to this constant instead of the module code bytes, so such edits no longer
+# invalidate every stored candidate (owner-approved #899). ci/meaning_contract_gate.py forces an
+# explicit decision whenever the pipeline modules change.
+MEANING_CONTRACT_VERSION = 1
 
 # Extract settings that only select which work runs, never how a fact is read.
 # Leaving them out of the fingerprint narrows when an owner-approved promotion
@@ -266,11 +294,6 @@ SELECTION_ONLY_EXTRACT = ('upgrade_scope', 'patient_context', 'patient_context_n
 
 def candidate_fingerprint(cfg: dict) -> str:
     """Hash versions, prompts, schemas, models and all interpretation settings."""
-    return _fingerprint(cfg, ())
-
-
-def narrowed_candidate_fingerprint(cfg: dict) -> str:
-    """The fingerprint without ``SELECTION_ONLY_EXTRACT``; unwired until O-11 is approved."""
     return _fingerprint(cfg, SELECTION_ONLY_EXTRACT)
 
 
@@ -281,7 +304,6 @@ def _fingerprint(cfg: dict, omitted_extract: tuple) -> str:
     import local_llm
     import semantic_jev
     import semantic_policy
-    loaded_sources = loaded_source_contract()
     sem = dict(cfg.get('semantic') or {})
     # Explicit/default spelling must identify the same deployed candidate.
     defaults, _ = semantic_policy.semantic_config({})
@@ -305,8 +327,8 @@ def _fingerprint(cfg: dict, omitted_extract: tuple) -> str:
         'plan_version': extract_llm.PLAN_VERSION,
         'patient_context_version': extract_llm.PATIENT_CONTEXT_VERSION,
         'prompt_schema': payload_hash([extract_llm._PROMPT_HEAD, extract_schema.SCHEMA]),
-        'loaded_extract': extract_llm._LOADED_SOURCE_DIGESTS,
-        'loaded_semantic': loaded_sources,
+        'meaning_contract': MEANING_CONTRACT_VERSION,
+        'module_constants': loaded_source_contract(),
         'local_model': local_llm.resolve(cfg),
         'policy_version': semantic_policy.POLICY_VERSION,
         'semantic': {k: v for k, v in defaults.items() if k != "_judge_model"},

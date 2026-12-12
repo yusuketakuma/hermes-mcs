@@ -66,7 +66,7 @@ def _reject_old_approval(approved):
     ("inference_dependency_loss", "read"),
     ("patient_context_artifacts", "selected_rows"),
 ])
-def test_changed_definition_invalidates_new_worker_approval_without_blessing_old_worker(
+def test_moved_definition_keeps_new_worker_approval_without_blessing_old_worker(
         approved, monkeypatch, owner, member):
     cfg, report, identity, _, _ = approved
     module = importlib.import_module(owner)
@@ -78,8 +78,13 @@ def test_changed_definition_invalidates_new_worker_approval_without_blessing_old
     # An existing worker keeps its original code identity; it cannot claim a new evaluation.
     assert candidate.candidate_fingerprint(cfg) == original
     assert candidate.approval_matches(cfg, report, identity)
-    monkeypatch.setattr(candidate, "_LOADED_SOURCES", None)  # simulate a fresh loaded capture
-    _reject_old_approval(approved)
+    # Meaning-preserving definition moves no longer invalidate the approval even
+    # for a fresh worker (#899): only the meaning contract, the declarative
+    # constants, prompts, schemas, models and interpretation settings do.
+    monkeypatch.setattr(candidate, "_LOADED_SOURCES", None)
+    monkeypatch.setattr(candidate, "_LOADED_SOURCES", None)
+    assert candidate.candidate_fingerprint(cfg) == original
+    assert candidate.approval_matches(cfg, report, identity)
 
 
 @pytest.mark.parametrize("owner,constant,value", [

@@ -21,7 +21,7 @@ schema・運用手順・著名リポジトリとの比較は`docs/development/RE
 `upgrade`: 必要操作・既定値・対象・適用条件を明記。「不要」も明記する。
 `refs`: PR番号・commit SHA・変更されたソースパスのいずれかを必須とする。
 性能向上・精度向上の数値は実測がある場合だけ書く。
-`mcs/semantic/semantic_candidate.py` の `_MODULES`（意味解析の候補指紋の対象）に入るファイルを変えるときは、upgrade に候補指紋が変わることと、承認済み（`fact_source=canonical`）の環境では承認を更新するまで意味解析が止まることを書く。shadow では保存済みの結果と品質確認の合格記録が現行として再利用されなくなることも書く。
+`mcs/semantic/semantic_candidate.py` の `_MODULES`（意味解析の候補指紋の対象）に入るファイルを変えるときは、意味の解釈を変える変更かどうかを必ず判断する（ci/meaning_contract_gate.py が強制する）。解釈を変える場合は `MEANING_CONTRACT_VERSION` を上げ、upgrade に候補指紋が変わることと、承認済み（`fact_source=canonical`）の環境では承認を更新するまで意味解析が止まることを書く。shadow では保存済みの結果と品質確認の合格記録が現行として再利用されなくなることも書く。解釈を変えない場合はバージョンを上げず、記録に `"meaning_contract": "unchanged"` を書く。モジュールの宣言的な定数（ルール・閾値・パターン）を変える場合は定数そのものが指紋を動かすため、同じく upgrade に無効化の影響を書く。
 
 `build`は記録をversion別の`archive/`へ移動する。archiveは履歴根拠として保持する。
 
