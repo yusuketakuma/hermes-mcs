@@ -501,7 +501,7 @@ function identityManager(person, refresh) {
   return wrap;
 }
 function officeTabBar(current) {
-  return tabs([["staff", "職員"], ["suggestions", "候補"], ["checks", "予定チェック"], ["urgent", "急な訪問"], ["closing", "締めの履歴"], ["system", "システムの状態"]], current,
+  return tabs([["staff", "職員"], ["suggestions", "候補"], ["checks", "予定チェック"], ["urgent", "急な訪問"], ["outputs", "出力・実績"], ["closing", "締めの履歴"], ["system", "システムの状態"]], current,
     key => setScreen("office", {section: key}));
 }
 
@@ -773,9 +773,109 @@ async function showUrgentStaffing() {
   hcMain(officePage("urgent", ...lines));
 }
 
+async function showOutputs() {
+  hcScreen(); closeDetail(); markPatient(null);
+  shell.heading("出力・実績", "相手ごとの予定表・渡した記録・月の実績。事実だけで、請求の判断は人が行います");
+  const lines = [];
+  const monthInput = el("input"); monthInput.type = "month"; monthInput.value = siteToday().slice(0, 7);
+  lines.push(el("p", null, "hc-inline", el("span", "月: "), monthInput));
+
+  // 月次実績
+  const reviewBox = el("div");
+  const loadReview = async () => {
+    const data = await api("hc/monthly-review", {month: monthInput.value}).catch(() => null);
+    if (!data) {reviewBox.replaceChildren(el("p", "実績を読み込めませんでした。", "state-note")); return;}
+    const review = data.review, nodes = [];
+    const anomalies = review.anomalies || [];
+    if (anomalies.length) {
+      nodes.push(el("h4", `先に確かめること（${anomalies.length}件）`));
+      const labels = {still_planned: "期限を過ぎて予定のまま", unassigned: "担当なし", same_day_overlap: "同じ日に重複"};
+      for (const item of anomalies.slice(0, 20))
+        nodes.push(el("p", `${dayLabel(item.date)}: ${labels[item.code] || item.code}`, "hc-caution"));
+    }
+    const tallies = review.tallies || {};
+    const bits = [];
+    for (const [key, value] of Object.entries(tallies.by_kind || {})) bits.push(`${key}: ${value}`);
+    const split = review.ledger_split || {};
+    if (split.home != null) bits.unshift(`個人宅 ${split.home}・施設 ${split.facility}（台帳の区分）`);
+    if (bits.length) nodes.push(el("p", bits.join("・"), "hc-quiet"));
+    if (review.reviewed) nodes.push(el("p", "今の内容で確かめた記録があります。", "hc-quiet"));
+    if (review.changed_since_review) nodes.push(el("p", "確かめた後で対象が変わっています。もう一度確かめてください。", "hc-caution"));
+    nodes.push(el("p", `患者ごとの行: ${(review.patients || []).length} 人。台帳の今の記録から数えた数です。`, "hc-quiet"));
+    const mark = el("button", "この内容を確かめた記録を残す", "btn"); mark.type = "button";
+    const state = el("span", "", "hc-quiet");
+    mark.onclick = async () => {
+      if (!confirm(`${monthInput.value} の実績を今の内容で確かめた記録を残します。対象が変わると記録は無効になります。`)) return;
+      try {
+        await hcPost("monthly-review.mark", {month: monthInput.value, hash: review.hash || ""});
+        state.textContent = "確かめた記録を残しました";
+      } catch (error) {state.textContent = error.message;}
+    };
+    nodes.push(el("p", null, "hc-actions", mark, state));
+    reviewBox.replaceChildren(...nodes);
+  };
+  monthInput.onchange = loadReview;
+  lines.push(el("h3", "月の実績"), reviewBox);
+
+  // 予定表の発行
+  const issueBox = el("div");
+  const typePicker = el("select");
+  typePicker.append(el("option", "患者・家族向け", null, {value: "patient"}), el("option", "施設向け", null, {value: "facility"}));
+  const idInput = el("input"); idInput.type = "number"; idInput.placeholder = "相手の番号"; idInput.setAttribute("aria-label", "相手の番号");
+  const issueButton = el("button", "予定表を作る", "btn"); issueButton.type = "button";
+  const issueState = el("span", "", "hc-quiet");
+  const tableBox = el("div");
+  issueButton.onclick = async () => {
+    if (!idInput.value) {issueState.textContent = "相手の番号を入れてください。"; return;}
+    try {
+      const result = await hcPost("recipient-schedule.issue", {recipient_type: typePicker.value,
+        recipient_id: parseInt(idInput.value, 10), month: monthInput.value});
+      issueState.textContent = `出した記録を残しました（${result.issued.rows.length}件。出した版は氏名なしのハッシュで台帳に残ります）`;
+      const {table, body} = rowTable(result.issued.fields || []);
+      for (const row of result.issued.rows) {
+        const line = el("tr");
+        for (const field of result.issued.fields || []) line.append(el("td", String(row[field] == null ? "" : row[field])));
+        body.append(line);
+      }
+      tableBox.replaceChildren(table);
+    } catch (error) {issueState.textContent = error.message;}
+  };
+  issueBox.append(el("div", null, "hc-inline", typePicker, idInput, issueButton), issueState, tableBox);
+  lines.push(el("h3", "相手ごとの予定表"), issueBox);
+
+  // 渡した記録
+  const handoverBox = el("div");
+  const handType = el("select");
+  handType.append(el("option", "患者・家族向け", null, {value: "patient"}), el("option", "施設向け", null, {value: "facility"}));
+  const handId = el("input"); handId.type = "number"; handId.placeholder = "相手の番号"; handId.setAttribute("aria-label", "相手の番号");
+  const methodPicker = el("select");
+  for (const [code, label] of Object.entries({hand: "手渡し", mail: "郵送", fax: "FAX", phone: "電話", noticeboard: "掲示"}))
+    methodPicker.append(el("option", label, null, {value: code}));
+  const handDate = el("input"); handDate.type = "date"; handDate.value = siteToday();
+  const handNote = el("input"); handNote.placeholder = "メモ（200字まで。電話で伝えた場合は内容を書くと「変わった相手」の一覧から消えます）"; handNote.maxLength = 200;
+  const handButton = el("button", "渡した記録を残す", "btn"); handButton.type = "button";
+  const handState = el("span", "", "hc-quiet");
+  handButton.onclick = async () => {
+    if (!handId.value) {handState.textContent = "相手の番号を入れてください。"; return;}
+    try {
+      await hcPost("handover.record", {values: {recipient_type: handType.value, recipient_id: parseInt(handId.value, 10),
+        month: monthInput.value, method: methodPicker.value, handed_on: handDate.value, note: handNote.value}});
+      handState.textContent = "渡した記録を残しました（その時点の予定のハッシュとともに）";
+      handId.value = handNote.value = "";
+    } catch (error) {handState.textContent = error.message;}
+  };
+  handoverBox.append(el("p", "渡した事実だけを追記で残します。誤りは打ち消しの行で直します。届いた・読まれたは記録しません。", "hc-quiet"),
+                     el("div", null, "hc-inline", handType, handId, methodPicker, handDate), handNote,
+                     el("div", null, "hc-actions", handButton, handState));
+  lines.push(el("h3", "渡した記録"), handoverBox);
+  await loadReview();
+  hcMain(officePage("outputs", ...lines));
+}
+
 function showOffice(options = {}) {
   const section = options.section || hc.officeSection || "staff";
   hc.officeSection = section;
+  if (section === "outputs") return showOutputs();
   if (section === "urgent") return showUrgentStaffing();
   if (section === "suggestions") return showSuggestions();
   if (section === "checks") return showScheduleChecks();
