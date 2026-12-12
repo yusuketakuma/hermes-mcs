@@ -383,7 +383,8 @@ def _round_answer(db, registry, record):
             "warnings": _event_warnings(db, registry, as_visit) + homecare_rounds.other_visits(db, record)}
 
 
-def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None, followup_items=_no_items, actor_context=None):
+def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None, followup_items=_no_items,
+          actor_context=None, room_posts=None):
     """POST api/hc/<op>; the body names its actor, and updates carry the version they edit.
 
     A new link must name an MCS room in the current snapshot and scope; an unlink only needs the scope, so a
@@ -415,6 +416,14 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
             result = meetings.transfer_first_visit_tx(db, registry, _id(body.get("id")), body.get("values") or {},
                                                       expected_version=body.get("expected_version"), actor=actor)
         return result
+    if op == "visit-suggestions.generate":
+        if room_posts is None:
+            raise ValueError("route_unavailable")
+        import homecare_post_suggestions as post_suggestions
+        from datetime import date as _date
+        upto = body.get("upto_day") or _date.today().isoformat()
+        actor = body.get("actor")
+        return post_suggestions.generate(db, registry, upto_day=upto, room_posts=room_posts, actor=actor)
     if op == "suggestion.accept":
         # 採用: 候補の {op, body} を人が確かめて直した値で、同じ入口・同じ取引で実行する。
         # 資格・版・項目の検査は書込みの側の検査がそのまま効く。権限の表を候補の側に別に持たない。

@@ -35,6 +35,43 @@ def mcs_patients(snapshot, allowed):
         view.close()
 
 
+def room_posts_reader(db, snapshot, allowed):
+    """The MCS-side reader for #706: posts of the room a patient is linked to, within a date range.
+
+    Read-only over the published snapshot; any failure means 'missing', never a guess.
+    """
+    def read_posts(patient_id, since, until):
+        try:
+            row = db.execute(
+                "SELECT project_id FROM patient_mcs_links WHERE patient_id=? ORDER BY link_id DESC LIMIT 1",
+                (patient_id,)).fetchone()
+            link = db.execute(
+                "SELECT action FROM patient_mcs_links WHERE patient_id=? ORDER BY link_id DESC LIMIT 1",
+                (patient_id,)).fetchone()
+            if row is None or link is None or link["action"] != "link":
+                return {"state": "missing", "posts": []}
+            project = row["project_id"]
+            view = View(snapshot)
+            try:
+                posts, cursor = [], None
+                for _ in range(10):
+                    page = local_chat_view.read(view, allowed, "timeline", project, cursor=cursor)
+                    for item in page["items"]:
+                        day = (item.get("posted_at") or "")[:10]
+                        if since <= day <= until:
+                            posts.append({"id": item.get("message_id"), "date": day,
+                                          "text": item.get("body_text") or "", "author": item.get("sender_name") or ""})
+                    cursor = page.get("next_cursor")
+                    if not cursor:
+                        break
+                return {"state": "ok", "posts": posts}
+            finally:
+                view.close()
+        except Exception:
+            return {"state": "missing", "posts": []}
+    return read_posts
+
+
 def identity_candidates(snapshot):
     """Observed external staff ids the administrator may copy into a verified identity."""
     view = View(snapshot)
@@ -191,7 +228,8 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
                                   mcs_patients=lambda: mcs_patients(server.snapshot, server.allowed),
                                   route_settings=server.route_settings, followup_items=items,
                                   actor_context={"staff_id": session_member, "resident": resident,
-                                                 "auth_method": "session" if resident else "none"})
+                                                 "auth_method": "session" if resident else "none"},
+                                  room_posts=room_posts_reader(db, server.snapshot, server.allowed))
     finally:
         db.close()
 

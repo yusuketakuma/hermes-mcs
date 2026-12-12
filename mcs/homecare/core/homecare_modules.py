@@ -58,6 +58,9 @@ class Module:
     event_kinds: dict[str, str] = field(default_factory=dict)
     # Kinds of meetings linked to a patient (#796); meetings are not visits and never count in visit tallies.
     meeting_kinds: dict[str, str] = field(default_factory=dict)
+    # Words in room posts that count as this occupation's own visit reports (#706);
+    # posts without them never become suggestions — wrong guesses are worse than none.
+    report_words: tuple[str, ...] = ()
     # Event kinds during which the staff member cannot leave for a visit.
     unavailable_events: tuple[str, ...] = ()
     system_actors: dict[str, SystemActor] = field(default_factory=dict)
@@ -111,6 +114,7 @@ class Registry:
         for slot in ("outlook_kinds", "notices", "schedule_checks", "importers", "suggesters", "drafters", "outputs",
                      "event_kinds", "meeting_kinds", "system_actors"):
             setattr(self, slot, {code: value for module in self.modules for code, value in getattr(module, slot).items()})
+        self.report_words = tuple(word for module in self.modules for word in module.report_words)
         self.unavailable_events = {code for module in self.modules for code in module.unavailable_events}
         for codes in (*(role.requires for role in self.roles.values()), *self.done_requires.values()):
             if not set(codes) <= set(self.qualifications):

@@ -29,4 +29,5 @@ MODULE = Module(
     done_requires={kind: ("pharmacy.pharmacist",) for kind in
                    ("pharmacy.home_visit", "pharmacy.emergency_visit", "pharmacy.emergency_joint", "pharmacy.physician_joint",
                     "pharmacy.multi_staff", "pharmacy.transition_initial", "pharmacy.online", "pharmacy.leftover_check")},
+    report_words=("薬剤師", "薬", "配薬", "服薬"),
     api=pharmacy_api)
