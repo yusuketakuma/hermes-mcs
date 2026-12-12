@@ -472,6 +472,37 @@ def test_current_residency_is_exposed_for_the_visit_day_and_patient_sheet(db):
     assert facilities.residencies_on(db, [patient], "2020-01-02")[patient]["room_label"] == "101"
     assert facilities.residencies_on(db, [patient], "2020-01-03") == {}
 
+
+def test_each_visit_in_a_patient_list_shows_the_residency_of_its_own_day(db):
+    actor = _actor(db)
+    patient = _patient(db, actor, "合成 退去")
+    facility, unit = _place(db, actor)
+    stay = _start(db, actor, patient, facility, "2020-01-01", unit=unit)
+    _write(db, "residency.end", {"id": stay["residency_id"], "ended_on": "2020-01-31", "expected_version": 1,
+                                 "actor": actor})
+    for day in ("2020-01-15", "2020-02-15"):
+        _write(db, "visit.create", {"actor": actor, "values": {"patient_id": patient, "kind": "pharmacy.home_visit",
+                                                               "visit_date": day}})
+    items = homecare_api.read(db, "visits", {"patient": str(patient)}, registry=REGISTRY, mcs_patients=list)["items"]
+    by_day = {row["visit_date"]: row["current_residency"] for row in items}
+    assert by_day["2020-01-15"]["facility_name"] == "合成施設" and by_day["2020-02-15"] is None
+
+
+def test_a_stay_starting_the_day_another_ends_is_the_one_shown(db):
+    actor = _actor(db)
+    patient = _patient(db, actor, "合成 転居")
+    first, _ = _place(db, actor)
+    second = _write(db, "facility.create", {"values": {"name": "合成第二施設"}, "actor": actor})["record"]["facility_id"]
+    # 同じ日に終わる入居と始まる入居（取り込みなどで書かれた行）: 新しく始まる方を出す
+    db.execute("INSERT INTO patient_residencies(patient_id,facility_id,started_on,ended_on) VALUES(?,?,?,?)",
+               (patient, second, "2020-01-10", None))
+    db.execute("INSERT INTO patient_residencies(patient_id,facility_id,started_on,ended_on) VALUES(?,?,?,?)",
+               (patient, first, "2020-01-01", "2020-01-10"))
+    db.commit()
+    assert facilities.residencies_on(db, [patient], "2020-01-10")[patient]["facility_id"] == second
+    assert facilities.residencies_on(db, [patient], "2020-01-09")[patient]["facility_id"] == first
+
+
 def test_facility_kind_choices_are_enforced(db):
     actor = _actor(db)
     with pytest.raises(records.InvalidFields) as raised:

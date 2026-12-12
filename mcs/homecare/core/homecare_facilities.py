@@ -522,9 +522,10 @@ def residencies_on(db, patient_ids, on_date):
                    f.name AS facility_name,u.name AS unit_name
             FROM patient_residencies r JOIN facilities f ON f.facility_id=r.facility_id
             LEFT JOIN facility_units u ON u.unit_id=r.unit_id AND u.facility_id=r.facility_id
-            WHERE r.patient_id IN ({marks}) AND {RESIDENT_ON}""",
+            WHERE r.patient_id IN ({marks}) AND {RESIDENT_ON}
+            ORDER BY r.patient_id,r.started_on,r.residency_id""",
         [*ids, on_date, on_date])
-    out = {}
+    out = {}  # a stay that ends on the day another starts: the newer start wins
     for row in rows:
         found = dict(row)
         found["label"] = " / ".join(part for part in (found["facility_name"], found["unit_name"], found["room_label"]) if part)

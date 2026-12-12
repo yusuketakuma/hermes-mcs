@@ -139,3 +139,19 @@ def test_dismiss_and_restore_need_an_actor_and_restore_needs_a_dismissal(db, wor
         homecare_checks.restore(db, "unassigned", "unassigned:1", actor=None)
     with pytest.raises(ValueError, match="not_found"):
         homecare_checks.restore(db, "unassigned", "unassigned:1", actor=actor)
+
+
+def _checks(db, params):
+    import homecare_api
+    return homecare_api.read(db, "schedule-checks", params, registry=REGISTRY, mcs_patients=list)
+
+
+def test_the_check_period_is_real_dates_and_at_most_93_days(db, world):
+    assert _checks(db, {})["check"]["start"].endswith("-01")
+    assert _checks(db, {"start": "2026-06-01", "end": "2026-09-01"})["check"]["end"] == "2026-09-01"
+    for params in ({"start": "2026-02-30", "end": "2026-03-01"}, {"start": "2026-03-01"},
+                   {"start": "2026-03-02", "end": "2026-03-01"}):
+        with pytest.raises(homecare_records.InvalidFields):
+            _checks(db, params)
+    with pytest.raises(ValueError, match="period_too_long"):
+        _checks(db, {"start": "2026-06-01", "end": "2026-09-02"})
