@@ -1,0 +1,14 @@
+{
+  "category": "added",
+  "title": "医師の往診など他の事業所の訪問予定を患者に持ち、往診同行の予定を1操作で作る",
+  "summary": "往診・訪問看護・デイサービス/ショートステイ・ヘルパーの予定を、患者または施設に登録できるようになりました。1回だけの日付にも、毎週・隔週・月1の繰り返しにも対応します。施設の予定は入居者に既定で載り、患者個別の行があるときは個別の行が優先します。往診の予定から「医師と同時の訪問」の予定を1操作で作れます。予定を変えても実施済みの訪問の記録は変わりません。カレンダーへの表示と見込み日への利用はこの続きの作業です。",
+  "upgrade": "更新後の最初の起動で在宅台帳に予定の表が自動で追加されます。",
+  "details": [],
+  "refs": [
+    "#643",
+    "mcs/homecare/core/migrations/0031_external_visits.sql",
+    "mcs/homecare/core/homecare_external_visits.py",
+    "tests/homecare/test_homecare_external_visits.py",
+    "tests/homecare/test_pharmacy_accompany.py"
+  ]
+}

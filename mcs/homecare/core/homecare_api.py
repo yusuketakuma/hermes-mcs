@@ -78,6 +78,25 @@ def _read(db, route, params, *, registry, mcs_patients, identity_candidates, fol
             raise ValueError("bad_request")
         return {"schedule": homecare_recipient_schedules.rows(db, registry, recipient_type,
                                                               _id(params.get("recipient_id")), month)}
+    if route == "visit-proposal":
+        import homecare_proposals as proposals
+        origin = None
+        if params.get("origin_lat") and params.get("origin_lon"):
+            origin = (float(params["origin_lat"]), float(params["origin_lon"]))
+        ids = [int(p) for p in str(params.get("patients") or "").split(",") if p.strip()]
+        return {"proposal": proposals.propose(db, registry, params.get("day") or "", ids,
+                                              _id(params.get("staff")), params.get("kind") or "",
+                                              depart_time=params.get("depart_time") or "09:00", origin=origin)}
+    if route == "external-visits":
+        import homecare_external_visits as external
+        return {"items": external.of_patient(db, _id(params.get("patient"))),
+                "kinds": external.KINDS, "rules": external.RULES, "sources": external.SOURCES}
+    if route == "external-visit-occurrences":
+        import homecare_external_visits as external
+        row = db.execute("SELECT * FROM external_visits WHERE external_id=?", (_id(params.get("id")),)).fetchone()
+        if row is None:
+            raise ValueError("not_found")
+        return {"dates": external.occurrences(dict(row))}
     if route == "patient-preferences":
         import homecare_preferences
         return {"preferences": homecare_preferences.of_patient(db, _id(params.get("patient")))}
@@ -358,6 +377,23 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
     if not isinstance(body, dict):
         raise ValueError("bad_request")
     actor = body.get("actor")
+    if op == "visit-proposal.confirm":
+        import homecare_proposals as proposals
+        with transaction(db):
+            written = proposals.confirm_tx(db, registry, body.get("proposal"), actor=actor,
+                                           request_key=body.get("request_key"))
+        return {"batch": written["batch"], "visits": written["visits"]}
+    if op == "external-visit.create":
+        import homecare_external_visits as external
+        with transaction(db):
+            created = external.create_tx(db, body.get("values"), actor=actor)
+        return {"record": created}
+    if op == "external-visit.update":
+        import homecare_external_visits as external
+        with transaction(db):
+            updated = external.update_tx(db, _id(body.get("id")), body.get("values"),
+                                         expected_version=body.get("expected_version"), actor=actor)
+        return {"record": updated}
     if op == "patient-preferences.update":
         import homecare_preferences
         with transaction(db):

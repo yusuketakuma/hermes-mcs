@@ -144,6 +144,25 @@ def read(db, route, params, *, registry=None):
 
 
 def write(db, op, body, *, actor, registry=None):
+    if op == "external-visit.accompany":
+        # 往診同行の予定を1操作で作る。対象は患者の行だけ（施設の行は患者が特定できない）。
+        row = db.execute("SELECT * FROM external_visits WHERE external_id=?", (_id(body.get("id")),)).fetchone()
+        if row is None or not row["active"]:
+            raise ValueError("not_found")
+        if row["patient_id"] is None or row["kind"] != "house_call":
+            raise ValueError("invalid_fields")
+        day = body.get("date")
+        import homecare_external_visits as external
+        dates = external.occurrences(dict(row), today=day)
+        if day not in dates and day != row["start_date"]:
+            raise ValueError("invalid_fields")
+        import homecare_visits as visits
+        with transaction(db):
+            created = visits.create_tx(db, registry, {"patient_id": row["patient_id"], "visit_date": day,
+                                                      "kind": "pharmacy.physician_joint",
+                                                      "staff_id": body.get("staff_id"),
+                                                      "start_time": row["start_time"] or ""}, actor=actor)
+        return {"record": created}
     if op == "building.confirm":
         import pharmacy_requirements as requirements
         with transaction(db):
