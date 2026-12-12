@@ -2,6 +2,9 @@
 
 from adapters.common import journal
 import asyncio
+import math
+
+import pytest
 
 from adapters.common.worker_parts import PartsMixin, _latest_result
 
@@ -83,3 +86,24 @@ def test_receipt_after_the_latest_result_is_not_republished(tmp_path):
     ]
     probe = _drive(rows, tmp_path)
     assert probe.republished == []
+
+
+@pytest.mark.parametrize("bad_ts", ["103.0", math.nan, math.inf])
+def test_unorderable_part_timestamp_holds_the_part_as_unknown(tmp_path, bad_ts):
+    rows = [
+        {"phase": "started", "ts": 100.0},
+        {"phase": "result", "ts": 101.0, "error_code": "channel_external_shared"},
+        {"phase": "started", "ts": bad_ts},
+    ]
+    probe = _drive(rows, tmp_path)
+    assert probe.attempted == [] and probe.republished == []
+
+
+def test_unorderable_result_is_not_a_factual_latest_result(tmp_path):
+    rows = [
+        {"phase": "result", "ts": 100.0, "result": "delivered"},
+        {"phase": "result", "ts": math.nan, "result": "not_sent"},
+    ]
+    assert _latest_result(rows)["result"] == "delivered"
+    probe = _drive(rows, tmp_path)
+    assert probe.attempted == [] and probe.republished == []
