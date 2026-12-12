@@ -1,6 +1,7 @@
 """Input-aware derive scheduling for medication mapping and jobs-only ticks."""
 import hashlib
 import json
+import sqlite3
 import time
 from copy import deepcopy
 from types import SimpleNamespace
@@ -200,3 +201,50 @@ def test_jobs_only_with_an_input_write_runs_derive(store, monkeypatch):
                                time.monotonic() + 30, "run", None, None)
     assert called == [1]
     assert result.get("derive") != {"skipped": "jobs_data_unchanged"}
+
+
+def test_jobs_only_ignores_a_resident_workers_input_write(store, monkeypatch):
+    _patch_inert_tick(monkeypatch)
+
+    def write_input_on_another_connection(*args, **kwargs):
+        path = store.db.execute('PRAGMA database_list').fetchone()[2]
+        external = sqlite3.connect(path)
+        try:
+            external.execute(
+                "INSERT INTO patients(project_id,is_archived,created_at,last_seen) "
+                "VALUES (92,0,1,1)")
+            external.commit()
+        finally:
+            external.close()
+
+    monkeypatch.setattr(run_check, "_collect_or_drain", write_input_on_another_connection)
+
+    def derive_should_not_run(*args, **kwargs):
+        raise AssertionError("derive ran for another worker's input write")
+
+    monkeypatch.setattr(run_derive, "stage_derive", derive_should_not_run)
+    result = {"errors": [], "account_mismatch": True}
+    run_check._run_tick_stages(None, store, _tick_args(), {}, result,
+                               time.monotonic() + 30, "run", None, None)
+    assert result["derive"] == {"skipped": "jobs_data_unchanged"}
+
+
+def test_input_write_probe_ignores_bookkeeping_artifacts(store):
+    import derive_inputs
+
+    with derive_inputs.input_write_probe(store.db) as probe:
+        store.artifact_add("cloud_usage_pruned_before", "{}")
+        assert not probe.wrote_input()
+        store.artifact_add("signal_policy_v1", "{}")
+        assert probe.wrote_input()
+
+def test_input_write_probe_forgets_a_rolled_back_write(store):
+    import derive_inputs
+
+    with derive_inputs.input_write_probe(store.db) as probe:
+        store.db.execute("BEGIN")
+        store.db.execute(
+            "INSERT INTO patients(project_id,is_archived,created_at,last_seen) "
+            "VALUES (93,0,1,1)")
+        store.db.rollback()
+        assert not probe.wrote_input()
