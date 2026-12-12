@@ -2276,6 +2276,83 @@ def test_priority_reprocess_leaves_archived_rows_to_the_bulk_cursor(store):
     assert _job(store, 2, 2)['state'] == 'pending'
 
 
+def _legacy_done_without_repair_reason(store, mid, pid=1):
+    """A terminal marker-less row whose stored evidence needs no replay."""
+    row = _job(store, mid, pid)
+    payload = json.loads(row['payload'])
+    payload.pop('execution_contract', None)
+    payload.pop('execution_generation', None)
+    with store.db:
+        store.db.execute('UPDATE fetch_jobs SET payload=? WHERE job_id=?',
+                         (json.dumps(payload, ensure_ascii=False, sort_keys=True), row['job_id']))
+
+
+def test_priority_reprocess_marks_no_replay_rows_and_reaches_work_behind_them(store):
+    for mid in range(1, 101):
+        _save(store, mid)
+    uncapped = _cfg(loop_mode='off', reprocess_daily_job_limit=0, reprocess_patient_daily_limit=0)
+    assert _replay(store, uncapped, limit=128)['phase'] == 'verify'
+    with store.db:
+        store.db.execute("UPDATE fetch_jobs SET state='done' WHERE kind='semantic'")
+    for mid in range(69, 101):
+        _legacy_done_without_repair_reason(store, mid)
+    _stale_done_repair(store, 68)
+
+    first = _replay(store, uncapped, limit=64)
+    assert first['priority_scan']['candidates'] == 32
+    assert first['priority_scan']['reviewed'] == 32
+    assert 'priority_processed' not in first
+    for mid in range(69, 101):
+        payload = json.loads(_job(store, mid)['payload'])
+        assert payload['priority_review']['execution_generation'] == first['execution_generation']
+
+    second = _replay(store, uncapped, limit=64)
+    assert second['priority_processed'] == 1
+    payload = json.loads(_job(store, 68)['payload'])
+    assert payload['reprocess_reasons'] == ['stale_execution_generation']
+    assert 'priority_review' not in payload
+
+
+def test_priority_review_marker_is_not_carried_into_a_reseed(store):
+    _save(store, 1)
+    uncapped = _cfg(loop_mode='off', reprocess_daily_job_limit=0, reprocess_patient_daily_limit=0)
+    assert _replay(store, uncapped, limit=2)['phase'] == 'verify'
+    with store.db:
+        store.db.execute("UPDATE fetch_jobs SET state='done' WHERE kind='semantic'")
+    _legacy_done_without_repair_reason(store, 1)
+    report = _replay(store, uncapped, limit=2)
+    payload = json.loads(_job(store, 1)['payload'])
+    assert payload['priority_review']['execution_generation'] == report['execution_generation']
+
+    with store.db:
+        store.semantic_seed_tx(
+            1, [1],
+            {'source': 'inference_reprocess', 'notification_free': True,
+             'inference_generation': report['execution_generation']},
+            _source_generation=payload['source_generation'],
+            _reprocess_reasons=['legacy_registry'])
+    reseeded = json.loads(_job(store, 1)['payload'])
+    assert reseeded['reprocess_reasons'] == ['legacy_registry']
+    assert 'priority_review' not in reseeded
+
+
+def test_priority_scan_skip_is_recorded(store, monkeypatch):
+    _save(store, 1)
+    uncapped = _cfg(loop_mode='off', reprocess_daily_job_limit=0, reprocess_patient_daily_limit=0)
+    assert _replay(store, uncapped, limit=2)['phase'] == 'verify'
+
+    rows, skip = semantic_reprocess._priority_reprocess_rows(
+        store.db, 1, '0' * 64, deadline=time.monotonic() - 1)
+    assert rows == [] and skip == 'deadline'
+
+    monkeypatch.setattr(semantic_reprocess, '_priority_reprocess_rows',
+                        lambda *args, **kwargs: ([], 'deadline'))
+    report = _replay(store, uncapped, limit=2)
+    assert report['priority_scan']['status'] == 'deadline'
+    progress = drain._sched_state(store)['inference_reprocess']
+    assert progress['priority_scan']['status'] == 'deadline'
+
+
 def test_reprocess_patient_cap_defers_later_roots_until_the_next_window(store):
     for mid in (1, 2, 3):
         _save(store, mid)
