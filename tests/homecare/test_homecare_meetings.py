@@ -98,3 +98,20 @@ def test_care_team_meeting_fields(world):
         with homecare_store.transaction(db):
             meetings.create_tx(db, REGISTRY, pid, {"kind": "core.care_team_meeting", "meeting_date": "2026-01-20",
                                                    "meeting_reason": "bogus"}, actor=actor)
+
+
+def test_meeting_answer_document_renders_and_records_the_output(world):
+    db, actor, pid = world
+    with homecare_store.transaction(db):
+        meeting = meetings.create_tx(db, REGISTRY, pid,
+                                     {"kind": "core.care_team_meeting", "meeting_date": "2026-01-08",
+                                      "meeting_reason": "new", "attendance": "absent_with_reply",
+                                      "conveyed_note": "合成の服薬の状況を伝えた"}, actor=actor)
+    document = meetings.issue_answer_document(db, meeting["meeting_id"], actor=actor)
+    assert "合成の服薬の状況を伝えた" in document["html"] and "照会回答書" in document["html"]
+    rows = db.execute("SELECT * FROM output_events WHERE report='meeting-answer-document'").fetchall()
+    assert len(rows) == 1
+    # 読取りは何も書かない
+    before = db.execute("SELECT count(*) AS n FROM output_events").fetchone()["n"]
+    meetings.render_answer_html(db, meeting["meeting_id"])
+    assert db.execute("SELECT count(*) AS n FROM output_events").fetchone()["n"] == before

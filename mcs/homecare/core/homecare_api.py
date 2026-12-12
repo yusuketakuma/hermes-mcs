@@ -445,6 +445,9 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
             result = meetings.transfer_first_visit_tx(db, registry, _id(body.get("id")), body.get("values") or {},
                                                       expected_version=body.get("expected_version"), actor=actor)
         return result
+    if op == "meeting.answer-document":
+        import homecare_meetings as meetings
+        return {"document": meetings.issue_answer_document(db, _id(body.get("id")), actor=actor)}
     if op == "visit-suggestions.generate":
         if room_posts is None:
             raise ValueError("route_unavailable")

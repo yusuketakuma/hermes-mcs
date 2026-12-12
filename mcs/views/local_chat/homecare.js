@@ -1847,6 +1847,17 @@ async function patientMeetings(box, patientId, reload, current) {
       };
       actions.append(make, picker);
     }
+    if (meeting.conveyed_note || meeting.attendance === "absent_with_reply") {
+      const document = el("button", "回答の書類を出す", "text-button"); document.type = "button";
+      document.onclick = async () => {
+        try {
+          const answer = await hcPost("meeting.answer-document", {id: meeting.meeting_id});
+          const win = window.open("", "_blank");
+          if (win) {win.document.write(answer.document.html || ""); win.document.close();}
+        } catch (error) {note.replaceChildren(el("p", error.message, "state-note"));}
+      };
+      actions.append(document);
+    }
     row.append(actions);
     entry.append(row, note);
     rows.push(entry);

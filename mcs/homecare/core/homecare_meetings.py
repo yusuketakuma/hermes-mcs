@@ -190,3 +190,47 @@ def transfer_first_visit_tx(db, registry, meeting_id, values, *, expected_versio
                                 "note": "退院前カンファレンスで決まった最初の訪問"}, actor=actor)
     audit(db, actor, "meeting.transfer_first_visit", meeting_id, None, {"visit_id": created["visit_id"]})
     return {"visit": created}
+
+
+def render_answer_html(db, meeting_id):
+    """照会への回答の書類（#797）: 会議の記録だけから作る。推論は使わない。読取りだけで何も書かない。"""
+    import html
+    meeting = db.execute("SELECT * FROM patient_meetings WHERE meeting_id=?", (meeting_id,)).fetchone()
+    if meeting is None:
+        raise ValueError("not_found")
+    patient = db.execute("SELECT name FROM patients WHERE patient_id=?", (meeting["patient_id"],)).fetchone()
+    org = None
+    if meeting["caremanager_organization_id"]:
+        org = db.execute("SELECT name FROM organizations WHERE organization_id=?",
+                         (meeting["caremanager_organization_id"],)).fetchone()
+
+    def cell(value):
+        return html.escape(str(value)) if value else '<span class="missing">未記入</span>'
+    rows = [
+        ("患者", cell(patient["name"] if patient else "")),
+        ("会議の日", cell(meeting["meeting_date"])),
+        ("開催の理由", cell(REASONS.get(meeting["meeting_reason"], meeting["meeting_reason"]))),
+        ("主催のケアマネジャー", cell(org["name"] if org else "")),
+        ("出欠", cell(ATTENDANCE.get(meeting["attendance"], meeting["attendance"]))),
+        ("伝えたことの要点", cell(meeting["conveyed_note"])),
+        ("決まったことの要点", cell(meeting["decided_note"])),
+    ]
+    body = "".join(f"<tr><th>{html.escape(label)}</th><td>{value}</td></tr>" for label, value in rows)
+    doc = f"""<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><title>サービス担当者会議 照会回答書</title>
+<style>body{{font-family:sans-serif;margin:2em}}table{{border-collapse:collapse;width:100%}}td,th{{border:1px solid #888;padding:.4em;text-align:left}}.missing{{color:#a33}}</style>
+</head><body><h1>サービス担当者会議 照会回答書</h1><table>{body}</table></body></html>"""
+    return {"html": doc, "confirmed": True, "watermark": ""}
+
+
+def issue_answer_document(db, meeting_id, *, actor):
+    """回答の書類を出し、その出力を記録する。記録が書けないときは書類を返さない。"""
+    import homecare_outputs as outputs
+    from homecare_store import transaction
+    rendered = render_answer_html(db, meeting_id)
+    meeting = db.execute("SELECT patient_id FROM patient_meetings WHERE meeting_id=?", (meeting_id,)).fetchone()
+    with transaction(db):
+        records.require_actor(db, actor)
+        outputs.record_output(db, actor, "meeting-answer-document",
+                              {"meeting_id": meeting_id, "patient_id": meeting["patient_id"]}, "print", "document", 1)
+        audit(db, actor, "meeting.answer_document", meeting_id, None, {"patient_id": meeting["patient_id"]})
+    return rendered
