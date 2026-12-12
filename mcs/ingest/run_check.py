@@ -92,7 +92,8 @@ import run_check_housekeeping
 import run_snapshot_gate
 import session_recovery
 from run_stage_budget import (
-    RUN_DEADLINE_S, TickTransactionOpen, _defer_stage, _require_closed_transaction, _run_stage)
+    RUN_DEADLINE_S, TickTransactionOpen, _defer_stage, _require_closed_transaction,
+    _run_stage, _stage_timer)
 
 # canonical run-lock path lives in writer_lock; the local alias keeps the
 # module attribute names (monkeypatch surface for tests) unchanged
@@ -737,6 +738,67 @@ def _overdue_housekeeping(result) -> None:
         run_housekeeping=_housekeeping, rotate_logs=_rotate_logs)
 
 
+def _backup_followup_needed(result) -> bool:
+    return (result.get("backup_staged") is True
+            or result.get("backup_skipped") == "deadline")
+
+
+def _backup_followup_deadline(deadline: float | None) -> float | None:
+    """Use time left in the ordinary run budget, never the health publish reserve."""
+    snapshot_deadline = _snapshot_deadline()
+    if deadline is None:
+        return snapshot_deadline
+    if snapshot_deadline is None:
+        return deadline
+    return min(deadline, snapshot_deadline)
+
+
+def _note_backup_followup(result, skipped) -> None:
+    if skipped == "staged":
+        result["backup_staged"] = True
+        result["backup_skipped"] = "deadline"
+        return
+    result.pop("backup_staged", None)
+    if skipped in ("skipped_disk_low", "skipped_deadline"):
+        result["backup_skipped"] = skipped.removeprefix("skipped_")
+    elif skipped is None:
+        result.pop("backup_skipped", None)
+
+
+def _finish_backup_validation(ledger, result, run_id, status: str, deadline: float | None) -> str:
+    """Finish a staged daily backup after the snapshot, when the copy could fit
+    housekeeping but its verification could not."""
+    if not _backup_followup_needed(result):
+        return status
+    backup_deadline = _backup_followup_deadline(deadline)
+    error = None
+    try:
+        if deadline is None:
+            started = time.monotonic()
+            try:
+                skipped = local_backup.daily_backup(DB, deadline=backup_deadline)
+            finally:
+                durations = result.setdefault("stage_elapsed_s", {})
+                durations["backup_validation"] = round(max(0, time.monotonic() - started), 3)
+        else:
+            with _stage_timer(result, "backup_validation", deadline):
+                skipped = local_backup.daily_backup(DB, deadline=backup_deadline)
+    except maintenance.MaintenanceError as e:
+        error = f"backup: {e}"
+    except Exception as e:
+        error = f"backup: {type(e).__name__}"
+    else:
+        _note_backup_followup(result, skipped)
+    if error is None:
+        return status
+    result["errors"].append(error)
+    try:
+        ledger.finish_run(run_id, "partial", "; ".join(result["errors"][:8]))
+    except Exception as record_error:
+        result["errors"].append(f"run_record_failed: {type(record_error).__name__}")
+    return "partial"
+
+
 def _finish_run(ledger, cfg, result, run_id, deadline, *, run_lock_fd=None,
                 db_baseline=None) -> str:
     """Tail drain, run record and snapshot publish — returns the final
@@ -1081,7 +1143,7 @@ def _run_tick_stages(adapter, ledger, args, cfg, result, deadline, run_id,
                      lock_fd, db_baseline):
     """Stage ORDER of one tick after its run row exists: collection,
     jobs, derive, delivery, summaries, semantic, metadata, housekeeping,
-    finish and the health write."""
+    finish, post-finish backup validation and the health write."""
     sem_on = _semantic_enabled(ledger, cfg, result)
     seed_on = sem_on and _semantic_seeding(cfg)
     notify_max_age_s = _notify_max_age_s(cfg, result)
@@ -1149,6 +1211,7 @@ def _run_tick_stages(adapter, ledger, args, cfg, result, deadline, run_id,
                         run_lock_fd=lock_fd, db_baseline=db_baseline,
                         required=True)
     assert isinstance(status, str)
+    status = _finish_backup_validation(ledger, result, run_id, status, deadline)
     _require_closed_transaction(ledger, result)
     _write_health(ledger, result, status, run_id=run_id, cfg=cfg)
     _require_closed_transaction(ledger, result)

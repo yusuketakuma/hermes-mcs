@@ -290,6 +290,38 @@ def test_consent_hold_tick_freezes_all_but_approve(tmp_path, monkeypatch,
     assert len(left) == 1                      # pause stayed queued
 
 
+def test_backup_validation_is_the_independent_step_after_finish(tmp_path, monkeypatch):
+    calls = []
+    result = {"errors": []}
+    args = SimpleNamespace(jobs_only=False, metadata_shadow=False)
+    adapter = SimpleNamespace()
+    store = SimpleNamespace(db=SimpleNamespace(in_transaction=False))
+    monkeypatch.setattr(run_check, "_semantic_enabled", lambda *a: False)
+    monkeypatch.setattr(run_check, "_notify_max_age_s", lambda *a: 0)
+    monkeypatch.setattr(run_check, "_collect_or_drain", lambda *a, **k: None)
+    monkeypatch.setattr(run_check, "_code_changed", lambda *a: False)
+    monkeypatch.setattr(run_check, "_rotate_logs", lambda _result: None)
+    monkeypatch.setattr(run_check.local_backup, "backup_overdue", lambda: False)
+
+    def stage(_result, name, _deadline, function, *args, **kwargs):
+        calls.append(("stage", name))
+        return "ok" if name == "finish" else None
+    monkeypatch.setattr(run_check, "_run_stage", stage)
+
+    def validate(_store, _result, _run_id, status, _deadline):
+        calls.append(("validate", status))
+        return "partial"
+    monkeypatch.setattr(run_check, "_finish_backup_validation", validate)
+    monkeypatch.setattr(run_check, "_write_health",
+                        lambda _store, _result, status, **_: calls.append(("health", status)))
+
+    run_check._run_tick_stages(adapter, store, args, {}, result, 100.0, 1, None, None)
+
+    assert ("stage", "finish") in calls
+    assert calls[calls.index(("stage", "finish")) + 1] == ("validate", "ok")
+    assert calls[-1] == ("health", "partial")
+
+
 def test_overdue_tick_defers_later_stages_but_records_run_and_health(
         tmp_path, monkeypatch, capsys):
     import sqlite3
@@ -301,6 +333,7 @@ def test_overdue_tick_defers_later_stages_but_records_run_and_health(
     monkeypatch.setattr(run_check, "_config", lambda: {})
     monkeypatch.setattr(run_check, "_semantic_enabled", lambda *args: False)
     monkeypatch.setattr(run_check, "_code_changed", lambda *args: False)
+    monkeypatch.setattr(run_check.local_backup, "backup_overdue", lambda: False)
     monkeypatch.setattr(health_report, 'attachment_free_mb', lambda path=None: 10000)
     monkeypatch.setattr(run_check, "MCSAdapter",
                         lambda **kwargs: SimpleNamespace(set_deadline=lambda deadline: None))
@@ -339,6 +372,7 @@ def test_overdue_tick_defers_later_stages_but_records_run_and_health(
     assert interruption["detected_at"] is None
     stages = health["run"].pop("stage_elapsed_s")
     assert stages["fetch"] == 481.0 and set(result["deferred_stages"]).isdisjoint(stages)
+    assert "backup_validation" not in stages
     assert health["run"] == {
         "elapsed_s": 481, "overshoot_s": 1, "slowest_stage": "fetch",
         "deferred_stages": result["deferred_stages"]}

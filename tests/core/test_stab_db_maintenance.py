@@ -576,6 +576,305 @@ def test_backup_skips_when_time_left_cannot_cover_the_ledger(tmp_path, monkeypat
     assert len(list(backups.glob("ledger-*.db"))) == 1
 
 
+def _split_backup_clock(monkeypatch):
+    clock = {"now": time.monotonic()}
+    monkeypatch.setattr(local_backup, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(local_backup, "backup_time_needed_s", lambda _p: 100.0)
+    monkeypatch.setattr(local_backup, "backup_copy_time_needed_s", lambda _p: 2.0,
+                        raising=False)
+    monkeypatch.setattr(local_backup, "backup_verify_time_needed_s", lambda _p: 100.0,
+                        raising=False)
+    return clock
+
+
+def test_backup_copy_is_staged_when_only_the_copy_fits_the_window(tmp_path, monkeypatch):
+    """A ledger whose copy fits but whose copy+verify does not must not be
+    written and thrown away: the completed copy remains staged instead."""
+    _ledger(tmp_path).close()
+    backups = tmp_path / "backups"
+    monkeypatch.setattr(local_backup, "BACKUP_DIR", str(backups))
+    clock0 = _split_backup_clock(monkeypatch)["now"]
+    path = str(tmp_path / "ledger.db")
+
+    assert local_backup.daily_backup(path, deadline=clock0 + 10.0) == "staged"
+
+    staged = list(backups.glob("ledger-*.staged.db.tmp"))
+    assert len(staged) == 1
+    assert staged[0].stat().st_mode & 0o777 == 0o600
+    assert not list(backups.glob("ledger-*.db"))
+
+
+def test_backup_does_not_start_a_copy_that_cannot_fit_the_window(tmp_path, monkeypatch):
+    _ledger(tmp_path).close()
+    backups = tmp_path / "backups"
+    monkeypatch.setattr(local_backup, "BACKUP_DIR", str(backups))
+    clock0 = _split_backup_clock(monkeypatch)["now"]
+    monkeypatch.setattr(local_backup, "backup_copy_time_needed_s", lambda _p: 10.0,
+                        raising=False)
+
+    assert local_backup.daily_backup(str(tmp_path / "ledger.db"), deadline=clock0 + 5.0) \
+        == "skipped_deadline"
+
+    assert not backups.exists() or list(backups.iterdir()) == []
+
+
+def test_a_verify_deadline_after_the_copy_keeps_the_completed_copy(tmp_path, monkeypatch):
+    """An estimate can only bound the scan; if verification still meets the
+    deadline, the finished copy must remain staged instead of being thrown away."""
+    _ledger(tmp_path).close()
+    backups = tmp_path / "backups"
+    monkeypatch.setattr(local_backup, "BACKUP_DIR", str(backups))
+    clock = {"now": time.monotonic()}
+    monkeypatch.setattr(local_backup, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(local_backup, "backup_time_needed_s", lambda _p: 1.0)
+    monkeypatch.setattr(local_backup, "backup_verify_time_needed_s", lambda _p: 0.0,
+                        raising=False)
+    valid = local_backup._valid
+
+    def verify_timeout(candidate, deadline):
+        if str(candidate).endswith(local_backup.BACKUP_COPY_TMP_SUFFIX):
+            clock["now"] = deadline + 1.0
+            return False
+        return valid(candidate, deadline)
+    monkeypatch.setattr(local_backup, "_valid", verify_timeout)
+    deadline = clock["now"] + 10.0
+
+    assert local_backup.daily_backup(str(tmp_path / "ledger.db"), deadline=deadline) == "staged"
+
+    assert len(list(backups.glob("ledger-*.staged.db.tmp"))) == 1
+
+
+def test_staged_backup_survives_a_verify_deadline_and_is_not_recopied(tmp_path, monkeypatch):
+    """Verification cannot resume mid-scan, but the completed copy can:
+    a deadline during verify leaves the same staged file for the next window."""
+    _ledger(tmp_path).close()
+    backups = tmp_path / "backups"
+    monkeypatch.setattr(local_backup, "BACKUP_DIR", str(backups))
+    clock = _split_backup_clock(monkeypatch)
+    clock0 = clock["now"]
+    path = str(tmp_path / "ledger.db")
+    assert local_backup.daily_backup(path, deadline=clock0 + 10.0) == "staged"
+    (staged,) = backups.glob("ledger-*.staged.db.tmp")
+    staged_ino = staged.stat().st_ino
+    monkeypatch.setattr(local_backup, "backup_verify_time_needed_s", lambda _p: 0.0,
+                        raising=False)
+    valid = local_backup._valid
+
+    def verify_timeout(candidate, deadline):
+        if str(candidate) == str(staged):
+            clock["now"] = deadline + 1.0
+            return False
+        return valid(candidate, deadline)
+    monkeypatch.setattr(local_backup, "_valid", verify_timeout)
+    clock["now"] = clock0
+
+    assert local_backup.daily_backup(path, deadline=clock0 + 20.0) == "staged"
+
+    assert staged.exists() and staged.stat().st_ino == staged_ino
+    assert len(list(backups.glob("ledger-*.staged.db.tmp"))) == 1
+    monkeypatch.setattr(local_backup, "_valid", valid)
+    clock["now"] = clock0
+    assert local_backup.daily_backup(path, deadline=clock0 + 30.0) is None
+    assert not staged.exists()
+    today = backups / f"ledger-{time.strftime('%Y%m%d')}.db"
+    assert local_backup.valid_mcs_db(str(today))
+    assert local_backup.marker_matches(str(today))
+
+
+def test_staged_backup_publishes_under_the_copy_date_after_midnight(tmp_path, monkeypatch):
+    _ledger(tmp_path).close()
+    backups = tmp_path / "backups"
+    monkeypatch.setattr(local_backup, "BACKUP_DIR", str(backups))
+    clock0 = _split_backup_clock(monkeypatch)["now"]
+    day = {"stamp": "20261230"}
+    monkeypatch.setattr(local_backup.time, "strftime", lambda _fmt: day["stamp"])
+    path = str(tmp_path / "ledger.db")
+    assert local_backup.daily_backup(path, deadline=clock0 + 10.0) == "staged"
+    day["stamp"] = "20261231"
+    monkeypatch.setattr(local_backup, "backup_verify_time_needed_s", lambda _p: 0.0,
+                        raising=False)
+
+    assert local_backup.daily_backup(path, deadline=clock0 + 30.0) is None
+
+    assert (backups / "ledger-20261230.db").exists()
+    assert not (backups / "ledger-20261231.db").exists()
+
+
+def test_a_newer_verified_backup_makes_staged_copy_obsolete(tmp_path, monkeypatch):
+    _ledger(tmp_path).close()
+    backups = tmp_path / "backups"
+    backups.mkdir()
+    monkeypatch.setattr(local_backup, "BACKUP_DIR", str(backups))
+    today = backups / f"ledger-{time.strftime('%Y%m%d')}.db"
+    today.write_bytes(b"synthetic published backup")
+    local_backup._write_ok_marker(str(today))
+    staged = backups / f"ledger-{time.strftime('%Y%m%d')}-abc.staged.db.tmp"
+    staged.write_bytes(b"synthetic staged copy")
+
+    assert local_backup.daily_backup(str(tmp_path / "ledger.db")) is None
+
+    assert not staged.exists() and today.exists()
+
+
+def test_verify_that_cannot_fit_is_not_started_and_staged_remains(tmp_path, monkeypatch):
+    _ledger(tmp_path).close()
+    backups = tmp_path / "backups"
+    monkeypatch.setattr(local_backup, "BACKUP_DIR", str(backups))
+    clock = _split_backup_clock(monkeypatch)
+    monkeypatch.setattr(local_backup, "backup_verify_time_needed_s", lambda _p: 100.0,
+                        raising=False)
+    path = str(tmp_path / "ledger.db")
+    assert local_backup.daily_backup(path, deadline=clock["now"] + 10.0) == "staged"
+    (staged,) = backups.glob("ledger-*.staged.db.tmp")
+
+    def forbidden(_path, _deadline):
+        pytest.fail("verification started without its estimated window")
+    monkeypatch.setattr(local_backup, "_valid", forbidden)
+
+    assert local_backup.daily_backup(path, deadline=clock["now"] + 20.0) == "staged"
+    assert staged.exists()
+
+
+def test_only_the_newest_staged_copy_is_kept(tmp_path, monkeypatch):
+    _ledger(tmp_path).close()
+    backups = tmp_path / "backups"
+    backups.mkdir()
+    monkeypatch.setattr(local_backup, "BACKUP_DIR", str(backups))
+    monkeypatch.setattr(local_backup, "backup_verify_time_needed_s", lambda _p: 100.0,
+                        raising=False)
+    today = time.strftime("%Y%m%d")
+    older = backups / f"ledger-{today}-older.staged.db.tmp"
+    newer = backups / f"ledger-{today}-newer.staged.db.tmp"
+    older.write_bytes(b"old")
+    newer.write_bytes(b"new")
+    now = time.time()
+    os.utime(older, (now - 10, now - 10))
+    os.utime(newer, (now, now))
+
+    assert local_backup.daily_backup(str(tmp_path / "ledger.db"),
+                                    deadline=time.monotonic() + 20.0) == "staged"
+
+    assert not older.exists() and newer.exists()
+
+
+def test_stale_staged_copy_is_discarded_instead_of_published(tmp_path, monkeypatch):
+    source = tmp_path / "ledger.db"
+    _ledger(tmp_path).close()
+    backups = tmp_path / "backups"
+    backups.mkdir()
+    monkeypatch.setattr(local_backup, "BACKUP_DIR", str(backups))
+    staged = backups / f"ledger-{time.strftime('%Y%m%d')}-abc.staged.db.tmp"
+    with closing(sqlite3.connect(source)) as src, closing(sqlite3.connect(staged)) as dst:
+        src.backup(dst)
+    os.utime(staged, (1000.0, 1000.0))
+
+    assert local_backup.daily_backup(str(source)) is None
+
+    assert not staged.exists()
+
+
+def test_a_sidecar_appearing_during_staged_verify_discards_the_copy(tmp_path, monkeypatch):
+    _ledger(tmp_path).close()
+    backups = tmp_path / "backups"
+    monkeypatch.setattr(local_backup, "BACKUP_DIR", str(backups))
+    clock = _split_backup_clock(monkeypatch)
+    path = str(tmp_path / "ledger.db")
+    assert local_backup.daily_backup(path, deadline=clock["now"] + 10.0) == "staged"
+    (staged,) = backups.glob("ledger-*.staged.db.tmp")
+    monkeypatch.setattr(local_backup, "backup_verify_time_needed_s", lambda _p: 0.0,
+                        raising=False)
+    valid = local_backup._valid
+
+    def add_sidecar(candidate, deadline):
+        if str(candidate) == str(staged):
+            with open(str(staged) + "-wal", "wb") as sidecar:
+                sidecar.write(b"synthetic wal")
+        return valid(candidate, deadline)
+    monkeypatch.setattr(local_backup, "_valid", add_sidecar)
+
+    with pytest.raises(maintenance.MaintenanceError, match="backup_static_snapshot_required"):
+        local_backup.daily_backup(path, deadline=clock["now"] + 30.0)
+
+    assert not staged.exists() and not list(backups.glob("ledger-*.db"))
+
+
+def test_corrupt_staged_copy_is_discarded_and_reported(tmp_path, monkeypatch):
+    _ledger(tmp_path).close()
+    backups = tmp_path / "backups"
+    backups.mkdir()
+    monkeypatch.setattr(local_backup, "BACKUP_DIR", str(backups))
+    staged = backups / f"ledger-{time.strftime('%Y%m%d')}-abc.staged.db.tmp"
+    staged.write_bytes(b"not a database")
+
+    with pytest.raises(maintenance.MaintenanceError, match="backup_verify_failed"):
+        local_backup.daily_backup(str(tmp_path / "ledger.db"))
+
+    assert not staged.exists()
+
+
+def test_successful_backup_records_copy_and_verify_measurements(tmp_path, monkeypatch):
+    backups = tmp_path / "backups"
+    monkeypatch.setattr(local_backup, "BACKUP_DIR", str(backups))
+    monkeypatch.setattr(local_backup, "BACKUP_MEASURE_MIN_BYTES", 0, raising=False)
+    path = tmp_path / "ledger.db"
+    _ledger(tmp_path).close()
+
+    assert local_backup.daily_backup(str(path)) is None
+
+    performance = tmp_path / "ledger-backup-performance.json"
+    state = json.loads(performance.read_text())
+    size = path.stat().st_size
+    assert state["copy"]["bytes"] == size and state["copy"]["seconds"] >= 0
+    assert state["verify"]["bytes"] == size and state["verify"]["seconds"] >= 0
+    assert performance.stat().st_mode & 0o777 == 0o600
+    assert local_backup.backup_time_needed_s(str(path)) == pytest.approx(
+        local_backup.backup_copy_time_needed_s(str(path))
+        + local_backup.backup_verify_time_needed_s(str(path)))
+
+
+def test_backup_estimates_use_fresh_measurements_and_fall_back_when_state_is_bad(
+        tmp_path, monkeypatch):
+    backups = tmp_path / "backups"
+    monkeypatch.setattr(local_backup, "BACKUP_DIR", str(backups))
+    path = tmp_path / "ledger.db"
+    _ledger(tmp_path).close()
+    size = path.stat().st_size
+    performance = tmp_path / "ledger-backup-performance.json"
+
+    def fallback():
+        return (size / local_backup.BACKUP_RATE_BPS * local_backup.BACKUP_COPY_MEASURE_FACTOR
+                + local_backup.BACKUP_MARGIN_S,
+                size / local_backup.BACKUP_RATE_BPS * local_backup.BACKUP_VERIFY_MEASURE_FACTOR
+                + local_backup.BACKUP_VERIFY_MARGIN_S)
+
+    copy_fallback, verify_fallback = fallback()
+    assert local_backup.backup_copy_time_needed_s(str(path)) == pytest.approx(copy_fallback)
+    assert local_backup.backup_verify_time_needed_s(str(path)) == pytest.approx(verify_fallback)
+    performance.write_text("{broken")
+    assert local_backup.backup_copy_time_needed_s(str(path)) == pytest.approx(copy_fallback)
+    now = time.time()
+    stale = {"copy": {"bytes": size * 2, "seconds": 4, "at": now},
+             "verify": {"bytes": size * 2, "seconds": 8, "at": now}}
+    performance.write_text(json.dumps(stale))
+    assert local_backup.backup_copy_time_needed_s(str(path)) == pytest.approx(
+        2.0 * local_backup.BACKUP_COPY_MEASURE_FACTOR + local_backup.BACKUP_MARGIN_S)
+    assert local_backup.backup_verify_time_needed_s(str(path)) == pytest.approx(
+        4.0 * local_backup.BACKUP_VERIFY_MEASURE_FACTOR + local_backup.BACKUP_VERIFY_MARGIN_S)
+    stale["copy"]["at"] = now - 10
+    stale["copy_failed"] = {"bytes": size * 2, "seconds": 4, "at": now}
+    performance.write_text(json.dumps(stale))
+    assert local_backup.backup_copy_time_needed_s(str(path)) == pytest.approx(
+        2.0 * local_backup.BACKUP_COPY_FAILURE_FACTOR + local_backup.BACKUP_MARGIN_S)
+    stale["copy_failed"]["at"] = now - local_backup.BACKUP_COPY_FAILURE_MAX_AGE_S - 1
+    performance.write_text(json.dumps(stale))
+    assert local_backup.backup_copy_time_needed_s(str(path)) == pytest.approx(
+        2.0 * local_backup.BACKUP_COPY_MEASURE_FACTOR + local_backup.BACKUP_MARGIN_S)
+    stale["copy"]["at"] = stale["verify"]["at"] = (
+        now - local_backup.BACKUP_MEASUREMENT_MAX_AGE_S - 1)
+    performance.write_text(json.dumps(stale))
+    assert local_backup.backup_copy_time_needed_s(str(path)) == pytest.approx(copy_fallback)
+    assert local_backup.backup_verify_time_needed_s(str(path)) == pytest.approx(verify_fallback)
+
 
 def test_validated_backup_without_marker_rearms_the_fast_path(tmp_path, monkeypatch):
     backups = tmp_path / "backups"

@@ -90,13 +90,13 @@ def test_overdue_backup_still_runs_when_mcs_fails(tmp_path, monkeypatch, capsys,
 
 
 @pytest.mark.parametrize("kind", sorted(FAILURES))
-def test_failed_tick_without_an_overdue_backup_adds_nothing(tmp_path, monkeypatch,
-                                                            capsys, kind):
+def test_failed_tick_without_a_backup_makes_the_first_copy(tmp_path, monkeypatch,
+                                                           capsys, kind):
     failure, code = FAILURES[kind]
     calls, backups = _tick_world(tmp_path, monkeypatch, failure, overdue=False)
     assert run_check.main() == code                   # exit codes unchanged
     capsys.readouterr()
-    assert backups == []          # no backup yet is not overdue (first install)
+    assert backups == [run_check.DB]  # no backup yet means the first copy is due
     assert calls == ["/projects"]
 
 
