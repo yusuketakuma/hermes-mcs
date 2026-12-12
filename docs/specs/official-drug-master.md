@@ -288,3 +288,12 @@ searchは名称・別名・識別子の正規化部分一致で参照候補を�
   辞書の候補数・bytesはstatus policy確定後の運用者操作で評価する。
 - 旧20260930版・20261013版・20261112版の原本・manifestは`resources/drug-master/`に残し、削除しない。
 - 私有辞書の作成・承認・config有効化は、引き続き運用者の操作で、本更新の範囲外。
+
+## 2026-12-12追記: 1.4.3準備の公式照合（更新なし）
+
+1.4.3準備でdownload menuを再確認し、令和8年度版の医薬品マスターは20261203版のままだった。固定URLの`yFile`をno-proxy/no-redirectで取得し、ZIP bytes・SHA-256は同梱manifestと一致した（2026-12-12 19:09 JST）。今回の同梱原本の更新は不要で、converterのpinとlayoutも変更しない。
+
+| 項目 | 確認値 |
+|---|---|
+| member / edition | `y_20261203.csv` / `20261203` |
+| ZIP bytes / SHA-256 | 840,803 / `78a5dd7167d4155d974da06bd041048718819b782d3985f99d161ad289e1f0bb` |
