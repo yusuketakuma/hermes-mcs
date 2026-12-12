@@ -248,8 +248,11 @@ def test_backup_rotation_removes_markers(tmp_path, monkeypatch):
                         lambda _f: next(stamps))
     for _ in range(local_backup.BACKUP_KEEP + 2):
         local_backup.daily_backup(str(source))
-    dbs = sorted(p.name for p in backup_dir.glob("ledger-*.db"))
-    oks = sorted(p.name[:-3] for p in backup_dir.glob("ledger-*.db.ok"))
+    # older retained generations are compressed: count copies in either form,
+    # each with the verification marker of its own form
+    dbs = sorted(p.name for p in backup_dir.glob("ledger-*.db*")
+                 if p.name.endswith((".db", ".db.xz")))
+    oks = sorted(p.name[:-3] for p in backup_dir.glob("ledger-*.db*.ok"))
     assert len(dbs) == local_backup.BACKUP_KEEP
     assert oks == dbs
 
@@ -268,7 +271,8 @@ def test_backup_rotation_keeps_hand_made_copies(tmp_path, monkeypatch):
     monkeypatch.setattr(local_backup.time, "strftime", lambda _f: next(stamps))
     for _ in range(local_backup.BACKUP_KEEP + 2):
         local_backup.daily_backup(str(source))
-    daily = sorted(p.name for p in backup_dir.glob("ledger-2026*.db"))
+    daily = sorted(p.name for p in backup_dir.glob("ledger-2026*.db*")
+                   if p.name.endswith((".db", ".db.xz")))
     assert len(daily) == local_backup.BACKUP_KEEP
     assert manual.read_bytes() == b"manual copy"
 
