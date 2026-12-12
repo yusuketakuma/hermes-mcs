@@ -95,7 +95,7 @@ def of_day(db, day, *, limit=50, offset=0):
                     limit=limit, offset=offset)
 
 
-def of_batch(db, batch_id, *, limit=200):
+def of_batch(db, batch_id):
     """The batch's own row plus every visit it wrote, so one can move across the batch's other visits."""
     rows = db.execute(
         "SELECT a.*, s.name AS actor_name FROM audit_events a LEFT JOIN staff s ON s.staff_id=a.actor_staff_id "
