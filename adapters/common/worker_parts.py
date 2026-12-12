@@ -15,7 +15,12 @@ from . import spec as spec_mod
 
 def _journal_key(row, order):
     """Causal sort key across per-worker journal files: timestamp, then scan order."""
-    return (row.get("ts", 0), order)
+    return journal._phase_key(row, order)
+
+
+def _has_invalid_timestamp(rows) -> bool:
+    """Whether any journal row is unorderable, making part causality unknown."""
+    return any(not journal.valid_timestamp(row.get("ts", 0)) for row in rows)
 
 
 def _latest_result_entry(rows):
@@ -25,7 +30,7 @@ def _latest_result_entry(rows):
     not causal order once a delivery is resumed by another worker.
     """
     results = [(order, row) for order, row in enumerate(rows)
-               if row.get("phase") == "result"]
+               if row.get("phase") == "result" and journal.valid_timestamp(row.get("ts", 0))]
     if not results:
         return None
     return max(results, key=lambda item: _journal_key(item[1], item[0]))
@@ -175,6 +180,10 @@ class PartsMixin:
             aid = envelopes.part_attempt_id(spec["delivery_id"],
                                             part["part_id"])
             rows = records.get(aid, [])
+            if _has_invalid_timestamp(rows):
+                # A corrupt timestamp makes the send's causal order unknowable;
+                # hold it as unknown rather than resending or treating it as final.
+                continue
             phases = {r["phase"] for r in rows if r.get("phase") in journal.PHASES}
             latest_entry = _latest_result_entry(rows)
             latest = latest_entry[1] if latest_entry is not None else None
@@ -245,6 +254,8 @@ class PartsMixin:
                 continue
             rows = records.get(envelopes.part_attempt_id(
                 spec["delivery_id"], part["part_id"]), ())
+            if _has_invalid_timestamp(rows):
+                return True
             latest = _latest_result(rows)
             return latest is not None and latest.get("result") != "delivered" \
                 and not self._part_result_deferred(latest)

@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "壊れた時刻を持つ配送記録で依存partの再開が止まる問題を修正",
+  "summary": "本文・添付・threadの依存partを再開するとき、時刻が数値でない、またはNaN・Infinityの記録があっても例外で毎回止まらず、順序を誤って古い結果を最新と見なしません。順序を確かめられないpartは再送せず、結果不明のまま保留します。",
+  "upgrade": "追加操作は不要です。壊れた時刻を持つpartは自動では再送されず、記録を修復するまで保留されます。",
+  "details": [
+    "依存partのjournal順序付けを、配送journal本体と同じ時刻検査に揃えました。",
+    "時刻を順序付けできないresultは事実上の最新結果として使いません。",
+    "thread partの時刻が壊れている場合は、依存partを送らずに止めます。"
+  ],
+  "refs": [
+    "adapters/common/journal.py",
+    "adapters/common/worker_parts.py",
+    "#897"
+  ]
+}
