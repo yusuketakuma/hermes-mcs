@@ -31,9 +31,9 @@ def _elapsed_label(start, now):
 
 
 def render_parts(checked, db=None, cfg=None, now=None):
-    """検証済み候補を、見出し → 対象 → 理由の引用 → 発信者・時点 → 注記の順で表示する。
+    """検証済み候補を、見出し → 種類 → 患者 → 場所 → 理由の引用 → 経過 → 状態 → 発信者・時点 → 注記の順で表示する。
 
-    患者名と投稿日時は1回だけ出し、理由（原文引用）を発信者より先に置く。"""
+    患者名と投稿日時は1回だけ出し、理由（原文引用）を発信者より先に置く。注記（footer）は原本・画面へのリンク。"""
     pid, mid = checked.get("project_id"), checked.get("message_id")
     message = None
     if db is not None and positive(pid) and positive(mid):
@@ -83,7 +83,8 @@ def render_parts(checked, db=None, cfg=None, now=None):
         parts["footer"].append({"type": "text", "text":
             f"原本確認: MCSで開く {project_url(pid)} · 投稿 #{mid}"})
         import notify_local_link
-        kinds = ("urgent",) if not request_notice else ("mention", "task")
+        # items that carry the post id: a request is an addressed post, or an Open Loop candidate
+        kinds = ("urgent",) if not request_notice else ("mention", "loop")
         link = notify_local_link.screen_link(db, cfg, pid, mid, kinds=kinds) if db is not None else None
         if link is not None:
             parts["footer"].append({"type": "text", "text": f"画面で開く: {link}"})

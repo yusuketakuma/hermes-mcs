@@ -1,8 +1,9 @@
 """run_check のローカル保全処理: 日次 backup、DB upkeep、prune、log rotation。
 
-このモジュールは writer Ledger や sqlite3 connection を開かない。呼び出し元の
-run_check が run lock を保持したまま、既存の local_backup / maintenance 処理へ
-対象パスと期限だけを渡す。
+このモジュールは writer Ledger を開かない。開く sqlite3 connection は、取り下げた
+在宅ケアの添付を片付けるための在宅ケア DB の読取り専用 connection だけである。
+呼び出し元の run_check が run lock を保持したまま、既存の local_backup /
+maintenance 処理へ対象パスと期限だけを渡す。
 """
 import local_backup
 import maintenance
