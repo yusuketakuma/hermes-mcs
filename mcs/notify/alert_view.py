@@ -1,20 +1,12 @@
 """再確認候補の対象・根拠・時点を短い通知に表示する。"""
-from datetime import datetime
 import time
 
 from mcs_contract import project_url
-from mcs_queries import JST
 from mcs_util import positive
 import notify_preview
 import notify_signal_text
 import notify_card_identity
-from notify_values import valid_epoch
-
-
-def _when(value):
-    if not valid_epoch(value):
-        return "日時未取得"
-    return datetime.fromtimestamp(value, JST).strftime("%m-%d %H:%M")
+from notify_values import jst_label, valid_epoch
 
 
 def _elapsed_label(start, now):
@@ -31,9 +23,9 @@ def _elapsed_label(start, now):
 
 
 def render_parts(checked, db=None, cfg=None, now=None):
-    """検証済み候補を、見出し → 対象 → 理由の引用 → 発信者・時点 → 注記の順で表示する。
+    """検証済み候補を、見出し → 種類 → 患者 → 場所 → 理由の引用 → 経過 → 状態 → 発信者・時点 → 注記の順で表示する。
 
-    患者名と投稿日時は1回だけ出し、理由（原文引用）を発信者より先に置く。"""
+    患者名と投稿日時は1回だけ出し、理由（原文引用）を発信者より先に置く。注記（footer）は原本・画面へのリンク。"""
     pid, mid = checked.get("project_id"), checked.get("message_id")
     message = None
     if db is not None and positive(pid) and positive(mid):
@@ -75,7 +67,7 @@ def render_parts(checked, db=None, cfg=None, now=None):
     # the same stored post time (and missing-time word) the preview header shows
     posted = notify_card_identity.posted_time_label(message["posted_at"] if message else None)
     parts["containers"].append({"type": "text", "text":
-        f"{sender}（{organization}） · 投稿 {posted} · 判定 {_when(checked.get('observed_at'))}"})
+        f"{sender}（{organization}） · 投稿 {posted} · 判定 {jst_label(checked.get('observed_at'))}"})
     if message is not None and message["body_state"] == "full" and notify_preview.structured_block(db, mid) is None:
         pending = "要約作成失敗" if notify_preview.extraction_failed(db, mid) else "要約処理待ち"
         parts["containers"].append({"type": "text", "text": pending})
@@ -83,7 +75,8 @@ def render_parts(checked, db=None, cfg=None, now=None):
         parts["footer"].append({"type": "text", "text":
             f"原本確認: MCSで開く {project_url(pid)} · 投稿 #{mid}"})
         import notify_local_link
-        kinds = ("urgent",) if not request_notice else ("mention", "task")
+        # items that carry the post id: a request is an addressed post, or an Open Loop candidate
+        kinds = ("urgent",) if not request_notice else ("mention", "loop")
         link = notify_local_link.screen_link(db, cfg, pid, mid, kinds=kinds) if db is not None else None
         if link is not None:
             parts["footer"].append({"type": "text", "text": f"画面で開く: {link}"})

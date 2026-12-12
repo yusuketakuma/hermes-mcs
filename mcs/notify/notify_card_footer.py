@@ -8,6 +8,7 @@ import re
 import time
 from mcs_queries import EXTRACT_FEEDBACK_KIND, JST, feedback_current
 from mcs_util import positive
+from notify_values import jst_label
 from message_observations import get_message_metadata
 from message_metadata import is_self_sender
 from stamp_format import self_stamps, stamp_counts
@@ -124,6 +125,9 @@ def open_tasks(db, card, *, legacy_scope=False) -> list:
 
 
 FOOTER_ACKERS = 8
+# 画面の記録の表示順（巡回の状態、外部対応、アラート却下）
+SHARED_RECORD_LABELS = {"confirmed": "確認", "assigned": "担当", "deferred_to_summary": "まとめ",
+                        "external_done": "MCSの外で対応", "signal_dismiss": "アラート却下"}
 
 
 def card_reactions(db, card, shown=None, *, legacy_scope=False) -> list:
@@ -253,10 +257,7 @@ def _footer(db, card, shown, generation, *, stamp_details, legacy_scope=False, c
         who.append(f"👤 担当: {actor_label(tri['owner'])}")
     elif tri and tri["state"] == "deferred" and tri["defer_until"]:
         # legacy state — 保留 is no longer offered; the sweep reopens it
-        from datetime import datetime
-        until = datetime.fromtimestamp(
-            tri["defer_until"], JST).strftime("%m-%d %H:%M")
-        who.append(f"⏸ 保留中（〜{until}）")
+        who.append(f"⏸ 保留中（〜{jst_label(tri['defer_until'])}）")
     ackers = current_ackers(db, card["card_id"], generation, shown)
     if ackers:
         names = "・".join(actor_label(a) for a in ackers[:FOOTER_ACKERS])
@@ -272,18 +273,17 @@ def _footer(db, card, shown, generation, *, stamp_details, legacy_scope=False, c
         for mid in mids:
             for record in confirmation_view.confirmations(db, [mid], as_of=time.time()).get(mid, []):
                 if record["source"] in ("local_round", "outside"):
-                    key = record.get("state") or record["source"]
+                    key = record.get("state") or record.get("kind") or record["source"]
                     if key not in shared or record["at"] > shared[key]["at"]:
                         shared[key] = record
-        labels = {"confirmed": "確認", "assigned": "担当", "deferred_to_summary": "まとめ", "external_done": "MCSの外で対応"}
         staff_names = homecare_actor_names(record["actor_ref"] for record in shared.values())
 
         def shared_actor_label(ref):
             if isinstance(ref, str) and ref.startswith("homecare:") and ref.split(":", 1)[1].isdecimal():
                 return staff_names.get(int(ref.split(":", 1)[1]), "在宅の職員")
             return actor_label(ref)
-        round_who = [f"{labels.get(key, '確認')}: {shared_actor_label(record['actor_ref'])}"
-                     for key, record in sorted(shared.items())]
+        round_who = [f"{label}: {shared_actor_label(shared[key]['actor_ref'])} {jst_label(shared[key]['at'])}"
+                     for key, label in SHARED_RECORD_LABELS.items() if key in shared]
         if round_who:
             lines.append("画面の記録 — " + " · ".join(round_who))
     work = []
