@@ -104,7 +104,7 @@ def test_accept_marks_visit_done_through_the_write_path(world):
     post_suggestions.generate(db, REGISTRY, upto_day="2026-01-10", room_posts=lambda *a: posts, actor=actor)
     row = db.execute("SELECT * FROM suggestions").fetchone()
     import homecare_api
-    result = homecare_api.write(db, "suggestion.accept",
+    homecare_api.write(db, "suggestion.accept",
                                 {"id": row["suggestion_id"], "expected_version": row["version"], "actor": actor},
                                 registry=REGISTRY, allowed=None, mcs_patients=lambda: [])
     status = db.execute("SELECT status FROM visits").fetchone()["status"]
