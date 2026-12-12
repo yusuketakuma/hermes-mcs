@@ -703,7 +703,7 @@ async function loadUnifiedPatients() {
     label.append(person.name);
     if (person.kana) label.append(el("small", person.kana));
     if (!person.ledger) notes.append(chip("台帳なし", "muted"));
-    if (!person.mcs) notes.append(chip(person.linked_project_id ? "MCS 範囲外" : "MCS なし", "muted"));
+    if (!person.mcs) notes.append(chip(person.mcs_state === "out_of_scope" ? "MCS 範囲外" : "MCS なし", "muted"));
     if (person.link_kind === "facility_group") notes.append(chip("施設グループ", "info"));
     if (person.status && person.status !== "active" && PATIENT_STATUS[person.status]) notes.append(chip(PATIENT_STATUS[person.status], "muted"));
     label.append(notes);

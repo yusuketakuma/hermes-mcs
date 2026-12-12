@@ -4,7 +4,7 @@
 // Occupation-specific error wording lives here, not in the core screen.
 Object.assign(HC_ERRORS, {
   already_ended: "この期間はすでに終わっています。",
-  pharmacist_required: "服用期間の確定は薬剤師が行います。薬剤師の資格のある職員でやり直してください。",
+  pharmacist_required: "この確定は薬剤師が行います。薬剤師の資格のある職員でやり直してください。",
   prescription_voided: "取り消し済みの処方は直せません。先に取消しを戻してください。",
   source_merged: "この処方元はすでに別の処方元にまとめられています。まとめ先を選んでください。",
 });
@@ -194,7 +194,7 @@ function rxForm(patientId, record, onSaved, copiedFrom = null) {
       go.onclick = async () => {
         go.disabled = true;
         try {
-          await hcPost("pharmacy/prescription.confirm-periods", {id: record.prescription_id});
+          await hcPost("pharmacy/prescription.confirm-periods", {id: record.prescription_id, expected_version: record.version});
           await onSaved(record);
         } catch (error) { fail(error); go.disabled = false; }
       };
