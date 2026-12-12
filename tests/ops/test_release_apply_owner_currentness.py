@@ -221,3 +221,14 @@ def test_existing_backup_observation_only_reads_a_verified_unchanged_static_file
         with pytest.raises(release_apply_owner.ReleaseApplyError, match='BACKUP_UNVERIFIED'):
             release_apply_owner._observe_existing_backup(directory, deadline=deadline)
         assert not Path(str(backup) + '.ok').exists()
+
+
+def test_staged_daily_backup_copy_is_not_an_existing_backup(tmp_path):
+    directory = tmp_path / 'backups'
+    directory.mkdir(mode=0o700)
+    staged = directory / 'ledger-20261026-ab.staged.db.tmp'
+    ledger.Ledger(str(staged)).close()
+    staged.chmod(0o600)
+
+    with pytest.raises(release_apply_owner.ReleaseApplyError, match='BACKUP_UNVERIFIED'):
+        release_apply_owner._observe_existing_backup(directory, deadline=time.monotonic() + 10)

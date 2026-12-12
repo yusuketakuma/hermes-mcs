@@ -63,9 +63,9 @@ def test_preupdate_backup_refuses_when_disk_is_low(tmp_path, monkeypatch):
     assert os.listdir(tmp_path / "backups") == []
 
 
-def test_backup_overdue_only_with_a_stale_newest_backup(tmp_path, monkeypatch):
+def test_backup_overdue_with_no_backup_or_a_stale_newest_backup(tmp_path, monkeypatch):
     monkeypatch.setattr(local_backup, "BACKUP_DIR", str(tmp_path))
-    assert local_backup.backup_overdue() is False          # fresh install
+    assert local_backup.backup_overdue() is True           # no copy yet: the first one is due
     old = tmp_path / "ledger-20260101.db"
     old.write_bytes(b"x")
     _old(old, local_backup.BACKUP_OVERDUE_S + 60)
@@ -198,12 +198,13 @@ def test_prune_leftovers_removes_stranded_backup_and_snapshot_copies(tmp_path, m
     backups.mkdir()
     snaps.mkdir()
     for f in (backups / "ledger-20260101.db.tmp", backups / "preupdate-x-1.db.tmp",
+              backups / "ledger-20260101-ab.staged.db.tmp",
               backups / "ledger-20260101.db", backups / "preupdate-x-2.db",
               snaps / ".snapshot.abc.tmp", snaps / "ledger-snapshot.db"):
         f.write_bytes(b"x")
     assert maintenance.prune_leftovers() == 0               # in-flight copies stay
     monkeypatch.setattr(maintenance, "LEFTOVER_KEEP_S", -60)
-    assert maintenance.prune_leftovers() == 3
+    assert maintenance.prune_leftovers() == 4
     assert sorted(p.name for p in backups.iterdir()) == [
         "ledger-20260101.db", "preupdate-x-2.db"]
     assert sorted(p.name for p in snaps.iterdir()) == [".snapshot.lock", "ledger-snapshot.db"]
