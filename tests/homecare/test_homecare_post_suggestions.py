@@ -94,3 +94,37 @@ def test_visits_never_written_by_generation(world):
                               room_posts=lambda *a: posts, actor=actor)
     status = db.execute("SELECT status FROM visits").fetchone()["status"]
     assert status == "planned", "生成は訪問を書き換えない"
+
+
+def test_accept_marks_visit_done_through_the_write_path(world):
+    db, actor, pid = world
+    _visit(db, actor, pid, "2026-01-08")
+    _link(db, pid, actor)
+    posts = {"state": "ok", "posts": [{"id": 55, "date": "2026-01-08", "text": "薬剤師が実施しました"}]}
+    post_suggestions.generate(db, REGISTRY, upto_day="2026-01-10", room_posts=lambda *a: posts, actor=actor)
+    row = db.execute("SELECT * FROM suggestions").fetchone()
+    import homecare_api
+    result = homecare_api.write(db, "suggestion.accept",
+                                {"id": row["suggestion_id"], "expected_version": row["version"], "actor": actor},
+                                registry=REGISTRY, allowed=None, mcs_patients=lambda: [])
+    status = db.execute("SELECT status FROM visits").fetchone()["status"]
+    assert status == "done", "採用は訪問を実施済みにする"
+    decided = db.execute("SELECT status, adopted_record_json FROM suggestions").fetchone()
+    assert decided["status"] == "adopted" and "visit_id" in decided["adopted_record_json"]
+
+
+def test_unqualified_staff_cannot_adopt(world):
+    db, actor, pid = world
+    helper = homecare_records.create(db, "staff", {"name": "合成 無資格"}, actor=actor, registry=REGISTRY)["staff_id"]
+    _visit(db, actor, pid, "2026-01-08")
+    _link(db, pid, actor)
+    posts = {"state": "ok", "posts": [{"id": 55, "date": "2026-01-08", "text": "薬剤師が実施しました"}]}
+    post_suggestions.generate(db, REGISTRY, upto_day="2026-01-10", room_posts=lambda *a: posts, actor=actor)
+    row = db.execute("SELECT * FROM suggestions").fetchone()
+    import homecare_api
+    with pytest.raises(Exception):
+        homecare_api.write(db, "suggestion.accept",
+                           {"id": row["suggestion_id"], "expected_version": row["version"], "actor": helper},
+                           registry=REGISTRY, allowed=None, mcs_patients=lambda: [])
+    assert db.execute("SELECT status FROM visits").fetchone()["status"] == "planned"
+    assert db.execute("SELECT status FROM suggestions").fetchone()["status"] == "pending", "失敗は何も書かない"

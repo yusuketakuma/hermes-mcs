@@ -72,7 +72,8 @@ def generate(db, registry, *, upto_day, room_posts, actor=None):
                 dedupe = f"{kind}:{visit['visit_id']}:{post.get('id')}"
                 outcome = suggestions.propose_tx(
                     db, kind, pid,
-                    {"op": op, "body": {"id": visit["visit_id"], "values": value}},
+                    {"op": op, "body": {"id": visit["visit_id"], "values": value,
+                                        "expected_version": visit["version"]}},
                     {"post_id": post.get("id"), "post_date": post.get("date"), "visit_id": visit["visit_id"],
                      "project_id": links[pid]},
                     dedupe, mechanism="rules", actor=actor)

@@ -501,7 +501,7 @@ function identityManager(person, refresh) {
   return wrap;
 }
 function officeTabBar(current) {
-  return tabs([["staff", "職員"], ["checks", "予定チェック"], ["closing", "締めの履歴"], ["system", "システムの状態"]], current,
+  return tabs([["staff", "職員"], ["suggestions", "候補"], ["checks", "予定チェック"], ["closing", "締めの履歴"], ["system", "システムの状態"]], current,
     key => setScreen("office", {section: key}));
 }
 
@@ -682,9 +682,77 @@ async function showScheduleChecks() {
   hcMain(officePage("checks", ...lines));
 }
 
+const SUGGESTION_KINDS = {core_visit_done: "実施済みにする", core_visit_cancelled: "取消にする"};
+function suggestionKindLabel(kind) {
+  if (kind === "core.visit_done_from_post") return "実施済みにする";
+  if (kind === "core.visit_cancelled_from_post") return "取消にする";
+  return kind;
+}
+
+async function showSuggestions() {
+  hcScreen(); closeDetail(); markPatient(null);
+  shell.heading("候補", "台帳や部屋の投稿から出た確認待ちの提案。採用も不採用も人が決めます");
+  const data = await api("hc/suggestions", {}).catch(() => null);
+  const lines = [];
+  const generate = el("button", "部屋の投稿から候補を作る", "btn");
+  const state = el("span", "", "hc-quiet");
+  generate.onclick = async () => {
+    generate.disabled = true; state.textContent = "読んでいます…";
+    try {
+      const result = await hcPost("visit-suggestions.generate", {});
+      state.textContent = `新しい候補 ${result.made} 件（部屋なし ${result.no_room} 件・未取得 ${result.missing} 件）`;
+      if (result.made) showSuggestions();
+    } catch (error) {state.textContent = error.message;}
+    generate.disabled = false;
+  };
+  lines.push(el("p", null, "hc-actions", generate, " ", state));
+  if (!data) {lines.push(el("p", "読み込めませんでした。", "state-note")); hcMain(officePage("suggestions", ...lines)); return;}
+  if (!data.items.length) lines.push(el("p", "確認待ちの候補はありません。", "state-note"));
+  for (const item of data.items) {
+    const card = el("div", null, "hc-card");
+    const title = el("strong", suggestionKindLabel(item.kind));
+    card.append(title);
+    if (item.patient_name) card.append(el("span", ` ${item.patient_name}`, "hc-quiet"));
+    const evidence = item.evidence || {};
+    if (evidence.post_id) card.append(el("p", `根拠: 部屋の投稿（${evidence.post_date || "日付不明"}）。「投稿に訪問の記載があります」`, "hc-quiet"));
+    const payload = item.payload || {};
+    if (payload.body && payload.body.values) {
+      const values = payload.body.values;
+      const bits = Object.entries(values).map(([key, value]) => `${key}: ${value}`);
+      card.append(el("p", `採用すると: ${bits.join("、")}`, "hc-quiet"));
+    }
+    const accept = el("button", "採用する", "btn primary");
+    const reject = el("button", "不採用にする", "btn");
+    const outcome = el("span", "", "hc-quiet");
+    accept.onclick = async () => {
+      accept.disabled = reject.disabled = true;
+      try {
+        await hcPost("suggestion.accept", {id: item.suggestion_id, expected_version: item.version});
+        outcome.textContent = "採用しました"; card.classList.add("hc-decided");
+      } catch (error) {outcome.textContent = error.message; accept.disabled = reject.disabled = false;}
+    };
+    reject.onclick = async () => {
+      const reasons = data.reject_reasons || {};
+      const keys = Object.keys(reasons);
+      const choice = prompt(`不採用の理由を選んでください（${keys.map((key, index) => `${index + 1}: ${reasons[key]}`).join("、")}）`, "1");
+      const picked = keys[parseInt(choice, 10) - 1];
+      if (!picked) return;
+      accept.disabled = reject.disabled = true;
+      try {
+        await hcPost("suggestion.reject", {id: item.suggestion_id, expected_version: item.version, reason: picked});
+        outcome.textContent = "不採用にしました"; card.classList.add("hc-decided");
+      } catch (error) {outcome.textContent = error.message; accept.disabled = reject.disabled = false;}
+    };
+    card.append(el("p", null, "hc-actions", accept, " ", reject, " ", outcome));
+    lines.push(card);
+  }
+  hcMain(officePage("suggestions", ...lines));
+}
+
 function showOffice(options = {}) {
   const section = options.section || hc.officeSection || "staff";
   hc.officeSection = section;
+  if (section === "suggestions") return showSuggestions();
   if (section === "checks") return showScheduleChecks();
   if (section === "closing") return showClosingHistory();
   if (section === "system") return showOfficeSystem();
