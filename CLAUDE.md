@@ -96,7 +96,7 @@ python3 ci/mine_gates.py --check
 ドキュメントと既存のコードが食い違うときはコードの書き方に従い、見つけた食い違いを最後の返答ですべて挙げること
 ## Model contract — Claude Fable 5.2
 
-この節は Claude Fable 5.2 向け（Opus 5.5 にも概ね適用できる）で、ほかのモデルは本文の規約を正本とする。対の `AGENTS.md` は GPT-6 Astra 向け。
+この節は Claude Fable 5.2 向け（Opus 5.5 にも概ね適用できる）で、ほかのモデルは本文の規約を正本とする。対の `AGENTS.md` は GPT-6.3 Astra 向け。
 一般的な作業規約は利用者の全体設定（`~/.claude/CLAUDE.md`）に従う。
 
 ### Claude Code harness notes
