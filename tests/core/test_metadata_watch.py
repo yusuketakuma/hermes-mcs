@@ -111,6 +111,12 @@ def test_signal_branch_matches_correlated_reference(led):
     assert expected == [1, 2, 3, 7, 8, 9, 11, 12, 13]
     assert got == [m for m in expected if m != 9]
     assert got == [1, 2, 3, 7, 8, 11, 12, 13]
+    # past the last tier an open request stays watched at that tier's interval
+    later = NOW - 1800 + message_observations.METADATA_REFRESH_TIERS[-1][1]
+    assert 9 not in [r["message_id"] for r in message_observations.metadata_watch_targets(
+        led.db, limit=-1, now=later - 1)]
+    assert 9 in [r["message_id"] for r in message_observations.metadata_watch_targets(
+        led.db, limit=-1, now=later)]
 
 
 def test_priority_posts_are_read_before_never_read_and_overdue_posts(led):

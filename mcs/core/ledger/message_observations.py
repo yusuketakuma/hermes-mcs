@@ -14,6 +14,8 @@ METADATA_SHADOW_INTERVAL_S = 30 * 60
 # Unacked cards and open pharmacist requests are re-read at the short interval
 # only while their thread is this young; older ones fall back to the tiered
 # intervals so a growing backlog of stale cards cannot starve the tick cap.
+# Past the last tier they stay watched at that tier's interval: an open request
+# on an old post must still be able to observe its answer.
 METADATA_PRIORITY_FORCE_WINDOW_S = 7 * 86400
 METADATA_REFRESH_TIERS = ((2 * 3600, 10 * 60), (24 * 3600, 30 * 60),
                           (3 * 86400, 2 * 3600), (7 * 86400, 6 * 3600),
@@ -108,7 +110,8 @@ def metadata_watch_targets(db, limit=None, *, now=None):
             WHERE p.is_archived=0 AND m.body_state IS NOT 'deleted'
               AND (m.posted_at_ts IS NULL OR m.posted_at_ts<=?)),
           due AS (
-            SELECT *, CASE WHEN priority AND ?-last<? THEN MIN(COALESCE(tier,?),?) ELSE tier END AS iv
+            SELECT *, CASE WHEN priority AND ?-last<? THEN MIN(COALESCE(tier,?),?)
+                           WHEN priority THEN COALESCE(tier,?) ELSE tier END AS iv
             FROM w),
           ready AS (
             SELECT *, COUNT(*) OVER() AS due_total,
@@ -126,6 +129,7 @@ def metadata_watch_targets(db, limit=None, *, now=None):
           now, *[now] * len(METADATA_REFRESH_TIERS), now,
           now, METADATA_PRIORITY_FORCE_WINDOW_S,
           METADATA_SHADOW_INTERVAL_S, METADATA_SHADOW_INTERVAL_S,
+          METADATA_REFRESH_TIERS[-1][1],
           now, METADATA_SHADOW_BACKOFF_S, priority_share, limit)).fetchall()
 
 
