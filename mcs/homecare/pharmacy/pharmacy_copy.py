@@ -25,7 +25,7 @@ def _line_text(line):
 
 
 def full_text(rx):
-    """The whole prescription as copyable text; a voided one says so first. Names and birthdates stay out."""
+    """The whole prescription as copyable text; a voided one says so first. The patient's name is added at the copy boundary."""
     lines = []
     if rx["voided_at"] is not None:
         lines.append(_voided_head(rx))
@@ -120,6 +120,8 @@ def copy_text_tx(db, prescription_id, fmt, position=None, *, actor):
         text = line_text(rx, position or 1)
     else:
         text = diff_text(db, rx)
+    patient = db.execute("SELECT name FROM patients WHERE patient_id=?", (rx["patient_id"],)).fetchone()
+    text = f"患者名 {patient['name']}\n" + text
     # The record writes the patient, prescription, copy format (as the fieldset), actor and time; the text itself
     # is not kept. The output format column only knows print and csv: a copy is a print-like output.
     homecare_outputs.record_output(db, actor, "pharmacy.prescription.copy-text",

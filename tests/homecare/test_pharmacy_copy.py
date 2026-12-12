@@ -44,14 +44,14 @@ def test_the_three_formats_are_fixed_and_repeatable(db):
     assert "処方日 2026-11-01" in full and "合成病院" in full
     assert "合成錠A 1回1錠" not in full  # the new dose is in, the old is not
     assert "合成錠A 1回2錠 1日3回 朝昼夕食後 14日分" in full and "合成錠B 7日分" in full
-    assert "合成 花子" not in full  # names stay out
+    assert full.startswith("患者名 合成 花子\n")  # the copy says whose it is (#684 decision)
     diff = copying.copy_text(db, current["prescription_id"], "diff", actor=actor)["text"]
     assert "変更 合成錠A" in diff and "1回1錠 → 1回2錠" in diff
     assert "追加 合成錠B" in diff
     first = copying.copy_text(db, previous["prescription_id"], "diff", actor=actor)["text"]
     assert "比べる前回の処方はありません" in first
     line = copying.copy_text(db, current["prescription_id"], "line", position=2, actor=actor)["text"]
-    assert line == "合成錠B 7日分"
+    assert line == "患者名 合成 花子\n合成錠B 7日分"
     # the output record carries ids, format, actor and time — never the text
     events = db.execute("SELECT * FROM output_events WHERE report='pharmacy.prescription.copy-text'").fetchall()
     assert len(events) == 5
@@ -65,7 +65,8 @@ def test_voided_prescriptions_say_so_and_copies_dont_change_records(db):
     rx = _rx(db, patient, actor)
     prescriptions.void(db, rx["prescription_id"], "wrong_patient", "別の患者", expected_version=1, actor=actor)
     after = prescriptions.prescription(db, rx["prescription_id"])
-    assert copying.copy_text(db, rx["prescription_id"], "full", actor=actor)["text"].startswith("取消し済み（患者の取り違え）")
+    text = copying.copy_text(db, rx["prescription_id"], "full", actor=actor)["text"]
+    assert text.startswith("患者名 ") and "\n取消し済み（患者の取り違え）" in text
     # copying never moves the record
     assert prescriptions.prescription(db, rx["prescription_id"])["version"] == after["version"]
     with pytest.raises(RuntimeError):
