@@ -54,7 +54,10 @@ def expected_next(db, patient_id):
 
     Lines without a period, and as-needed, topical or injection lines, don't count. No expectation without a
     computable line."""
-    prescriptions = _effective(db, patient_id)
+    return _next(_effective(db, patient_id))
+
+
+def _next(prescriptions):
     if not prescriptions:
         return None
     latest_issued = prescriptions[-1]["issued_on"]
@@ -68,7 +71,10 @@ def variance(db, patient_id):
 
     Pairs each prescription with the one before it: expectation from the earlier one's lines,
     actual is the later one's issued_on. Needs at least two pairs to say anything."""
-    prescriptions = _effective(db, patient_id)
+    return _variance(_effective(db, patient_id))
+
+
+def _variance(prescriptions):
     gaps = []
     for previous, current in zip(prescriptions, prescriptions[1:]):
         expected = _expected_after(previous["lines"], previous["issued_on"])
@@ -85,10 +91,11 @@ def variance(db, patient_id):
 
 def expected_with_width(db, patient_id):
     """The expected next date with the width from the patient's own history (#714)."""
-    expected = expected_next(db, patient_id)
+    prescriptions = _effective(db, patient_id)  # read once for both
+    expected = _next(prescriptions)
     if expected is None:
         return None
-    stats = variance(db, patient_id)
+    stats = _variance(prescriptions)
     result = {"expected": expected}
     if stats:
         day = datetime.date.fromisoformat(expected) + datetime.timedelta(days=int(stats["median_gap"]))
