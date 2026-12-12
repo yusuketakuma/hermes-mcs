@@ -501,7 +501,7 @@ function identityManager(person, refresh) {
   return wrap;
 }
 function officeTabBar(current) {
-  return tabs([["staff", "職員"], ["suggestions", "候補"], ["checks", "予定チェック"], ["closing", "締めの履歴"], ["system", "システムの状態"]], current,
+  return tabs([["staff", "職員"], ["suggestions", "候補"], ["checks", "予定チェック"], ["urgent", "急な訪問"], ["closing", "締めの履歴"], ["system", "システムの状態"]], current,
     key => setScreen("office", {section: key}));
 }
 
@@ -749,9 +749,34 @@ async function showSuggestions() {
   hcMain(officePage("suggestions", ...lines));
 }
 
+async function showUrgentStaffing() {
+  hcScreen(); closeDetail(); markPatient(null);
+  shell.heading("急な訪問の人員", "空いている職員を早い順に。提案は読取りだけで、連絡は人が行います");
+  const lines = [];
+  const dayInput = el("input"); dayInput.type = "date"; dayInput.value = siteToday();
+  const minutesInput = el("input"); minutesInput.type = "number"; minutesInput.min = 15; minutesInput.max = 240; minutesInput.value = 60;
+  minutesInput.setAttribute("aria-label", "必要な時間（分）");
+  const body = el("div");
+  const load = async () => {
+    const data = await api("hc/urgent-staffing", {day: dayInput.value, minutes: minutesInput.value || 60}).catch(() => null);
+    if (!data) {body.replaceChildren(el("p", "読み込めませんでした。", "state-note")); return;}
+    if (!data.proposals.length) {body.replaceChildren(el("p", `${dayLabel(data.day)}に${data.minutes}分の空きのある職員はいません。`, "state-note")); return;}
+    const rows = data.proposals.map(person => el("div", null, "hc-inline",
+      el("span", person.name),
+      el("span", `${person.free_from || "—"}〜${person.free_until || "—"}`, "hc-quiet"),
+      el("span", `その日の訪問 ${person.visits_that_day} 件`, "hc-quiet")));
+    body.replaceChildren(el("p", "どなたに連絡するかは人が決めます。回数の確認は予定チェックを確かめてください。", "hc-quiet"), ...rows);
+  };
+  dayInput.onchange = load; minutesInput.onchange = load;
+  lines.push(el("p", null, "hc-inline", dayInput, el("span", "の"), minutesInput, el("span", "分の訪問に出られる職員")), body);
+  await load();
+  hcMain(officePage("urgent", ...lines));
+}
+
 function showOffice(options = {}) {
   const section = options.section || hc.officeSection || "staff";
   hc.officeSection = section;
+  if (section === "urgent") return showUrgentStaffing();
   if (section === "suggestions") return showSuggestions();
   if (section === "checks") return showScheduleChecks();
   if (section === "closing") return showClosingHistory();
