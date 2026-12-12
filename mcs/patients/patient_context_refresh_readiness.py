@@ -1291,7 +1291,7 @@ def _message_ready_scoped(ledger, row, cfg, policy, *, deadline, attachment_mode
             return True
         state = semantic_store.reprocess_target_state(ledger, row, policy, cfg=cfg,
             **({'deadline': deadline} if policy['summary_mode'] == 'off' and policy['loop_mode'] != 'off' else {}))
-        if state in ('current', 'current_skipped'):
+        if state in ('current', 'current_skipped', 'legacy_passed', 'legacy_skipped'):
             return True
         if state != 'pending':
             return False
@@ -1311,7 +1311,7 @@ def _message_ready_scoped(ledger, row, cfg, policy, *, deadline, attachment_mode
     if not consumed:
         return _raw_extraction_current(db, row, cfg, allow_partial=True)[0]
     return semantic_store.reprocess_target_state(ledger, row, policy, cfg=cfg,
-        **({'deadline': deadline} if policy['summary_mode'] == 'off' and policy['loop_mode'] != 'off' else {})) in ('current', 'current_skipped')
+        **({'deadline': deadline} if policy['summary_mode'] == 'off' and policy['loop_mode'] != 'off' else {})) in ('current', 'current_skipped', 'legacy_passed', 'legacy_skipped')
 
 
 def _ocr_parent_ready(db, row, *, deadline):
