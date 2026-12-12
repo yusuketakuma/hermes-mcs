@@ -23,6 +23,15 @@ fi
 
 cd "$repo_root"
 
+# The live checkout holds the original ledger; tests there compete with the
+# resident jobs for CPU and disk (owner decision 2026-12-08: no pytest on the
+# running Mac's checkout). Worktrees and CI checkouts have no data/ledger.db.
+if [ -e "$repo_root/data/ledger.db" ] && [ "${MCS_ALLOW_LIVE_CHECKOUT_TESTS:-}" != "1" ]; then
+    echo "Refusing to run tests in the live checkout ($repo_root has data/ledger.db)." >&2
+    echo "Use a git worktree, or set MCS_ALLOW_LIVE_CHECKOUT_TESTS=1 when the owner allows it." >&2
+    exit 2
+fi
+
 if [ "$#" -eq 0 ]; then
     set -- tests integration
 fi

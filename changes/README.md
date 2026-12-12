@@ -1,6 +1,6 @@
 # 日本語の変更記録
 
-実行時の挙動を変えるPRでは、`changes/<課題番号または短い識別子>.json`を追加する。
+実行時の挙動を変えるPRでは、`changes/<課題番号または短い識別子>.json`を追加する。PRのCIが記録を求める範囲は挙動の変化と一致しない（`scripts/development/release_notes.py` の `require_fragment`、`docs/development/RELEASE_NOTES.md`）。
 PRを使わないエージェント作業でも、変更と同じcommitで記録する。説明は
 「何を実装したか」より「利用者にとって何が変わるか」を先に書く。
 schema・運用手順・著名リポジトリとの比較は`docs/development/RELEASE_NOTES.md`を参照。
