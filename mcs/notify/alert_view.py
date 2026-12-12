@@ -1,20 +1,12 @@
 """再確認候補の対象・根拠・時点を短い通知に表示する。"""
-from datetime import datetime
 import time
 
 from mcs_contract import project_url
-from mcs_queries import JST
 from mcs_util import positive
 import notify_preview
 import notify_signal_text
 import notify_card_identity
-from notify_values import valid_epoch
-
-
-def _when(value):
-    if not valid_epoch(value):
-        return "日時未取得"
-    return datetime.fromtimestamp(value, JST).strftime("%m-%d %H:%M")
+from notify_values import jst_label, valid_epoch
 
 
 def _elapsed_label(start, now):
@@ -75,7 +67,7 @@ def render_parts(checked, db=None, cfg=None, now=None):
     # the same stored post time (and missing-time word) the preview header shows
     posted = notify_card_identity.posted_time_label(message["posted_at"] if message else None)
     parts["containers"].append({"type": "text", "text":
-        f"{sender}（{organization}） · 投稿 {posted} · 判定 {_when(checked.get('observed_at'))}"})
+        f"{sender}（{organization}） · 投稿 {posted} · 判定 {jst_label(checked.get('observed_at'))}"})
     if message is not None and message["body_state"] == "full" and notify_preview.structured_block(db, mid) is None:
         pending = "要約作成失敗" if notify_preview.extraction_failed(db, mid) else "要約処理待ち"
         parts["containers"].append({"type": "text", "text": pending})
