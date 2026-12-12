@@ -88,6 +88,9 @@ def test_backup_publication_failure_cleans_only_staging(tmp_path, monkeypatch, o
 
     def fail_publication(tmp, dest, mode=None):
         targets.append(Path(dest))
+        if operation == 'daily_backup' and str(dest).endswith(local_backup.LEDGER_STAGED_SUFFIX):
+            real_publish(tmp, dest, mode=mode)
+            return
         if published:
             real_publish(tmp, dest, mode=mode)
         raise error('synthetic publication failure')
@@ -95,8 +98,32 @@ def test_backup_publication_failure_cleans_only_staging(tmp_path, monkeypatch, o
     monkeypatch.setattr(local_backup, 'publish_tmp', fail_publication)
     with pytest.raises(error):
         getattr(local_backup, operation)(str(source))
-    assert list(backup_dir.glob('*.tmp')) == []
+    if operation == 'daily_backup' and not published:
+        assert [p.name for p in backup_dir.glob('*.tmp')] == [targets[0].name]
+    else:
+        assert list(backup_dir.glob('*.tmp')) == []
     assert existing.read_bytes() == b'synthetic-prior'
-    assert targets and (targets[0].is_file() is published)
+    final = targets[-1]
+    assert final.is_file() is published
     if published:
-        assert ledger.valid_mcs_db(str(targets[0]))
+        assert ledger.valid_mcs_db(str(final))
+
+
+def test_daily_staging_publication_failure_cleans_incomplete_staging(tmp_path, monkeypatch):
+    import ledger
+    source = tmp_path / 'synthetic.db'
+    writer = ledger.Ledger(str(source))
+    writer.close()
+    backup_dir = tmp_path / 'backups'
+    backup_dir.mkdir()
+    monkeypatch.setattr(local_backup, 'BACKUP_DIR', str(backup_dir))
+    real_publish = local_backup.publish_tmp
+
+    def fail_staging(tmp, dest, mode=None):
+        real_publish(tmp, dest, mode=mode)
+        raise OSError('synthetic staging publication failure')
+
+    monkeypatch.setattr(local_backup, 'publish_tmp', fail_staging)
+    with pytest.raises(OSError):
+        local_backup.daily_backup(str(source))
+    assert list(backup_dir.glob('*.tmp')) == []

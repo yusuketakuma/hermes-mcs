@@ -68,10 +68,9 @@ def test_a_failed_daily_attempt_keeps_the_previous_verified_backup(backups, monk
     db = tmp_path / "ledger.db"
     db.write_bytes(b"synthetic")
     monkeypatch.setattr(local_backup, "_valid", lambda *_: False)
-    def broken(_db, tmp, _dest, deadline=None, **_kw):
-        os.unlink(tmp)
+    def broken(_db, _stamp, _deadline):
         raise maintenance.MaintenanceError("backup_verify_failed")
-    monkeypatch.setattr(local_backup, "publish_backup", broken)
+    monkeypatch.setattr(local_backup, "_stage_ledger_copy", broken)
     with pytest.raises(maintenance.MaintenanceError):
         local_backup.daily_backup(str(db))
     assert _status()["state"] == "verified"
@@ -162,9 +161,10 @@ def test_a_deadline_abort_then_the_next_run_publishes_a_verified_backup(tmp_path
         con.executemany("INSERT INTO t VALUES(?)", [("x" * 2000,)] * 200)
     con.close()
     monkeypatch.setattr(local_backup, "BACKUP_STEP_PAGES", 1)
-    monkeypatch.setattr(local_backup, "backup_time_needed_s", lambda _p: 0)
+    monkeypatch.setattr(local_backup, "backup_copy_time_needed_s", lambda _p: 0.0,
+                        raising=False)
     monkeypatch.setattr(local_backup, "_valid", lambda p, d: os.path.exists(p))
-    clock = iter([0.0])
+    clock = iter([0.0, 0.0])
     monkeypatch.setattr(local_backup, "monotonic", lambda: next(clock, 100.0))
     with pytest.raises(maintenance.MaintenanceError, match="backup_deadline_exceeded"):
         local_backup.daily_backup(str(src), deadline=50.0)
