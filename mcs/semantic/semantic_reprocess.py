@@ -3,6 +3,7 @@ from __future__ import annotations
 import mcs_util
 import semantic_store
 import copy
+import json
 import math
 import sqlite3
 import time
@@ -73,6 +74,7 @@ def _reprocess_patient_state(ledger, row, cfg, scfg, witness=None):
 
 
 _REPROCESS_PROOF_CONTRACT = 1
+_HASH64_GLOB = '[0-9a-f]' * 64
 
 
 def _reprocess_proof_generation(ledger, cfg, scfg):
@@ -294,15 +296,15 @@ def _priority_reprocess_rows(db, limit, generation, deadline=None):
     """Row- and time-bounded active-patient replay candidates in context priority order."""
     import sql_deadline
     if deadline is not None and time.monotonic() >= deadline:
-        return []
+        return [], 'deadline'
     if deadline is None:
-        return _priority_reprocess_sql(db, limit, generation)
+        return _priority_reprocess_sql(db, limit, generation), None
     if db.in_transaction:
         # shortcut: a mid-transaction caller needs the shared connection's
         # uncommitted state, which cannot take our deadline handler (it may
         # carry a caller-owned one); skipping only loses prioritisation for
         # this pass — the bulk walk in reprocess_step is the backstop.
-        return []
+        return [], 'transaction_active'
     # The shared write connection may carry a caller-owned cancellation
     # handler (same contract as the cloud selection scan): only a separate
     # read-only connection owns our deadline handler.
@@ -312,31 +314,32 @@ def _priority_reprocess_rows(db, limit, generation, deadline=None):
     try:
         path = db.execute('PRAGMA database_list').fetchone()[2]
         if not path:
-            return []
+            return [], 'unavailable'
         before = os.stat(path)
         reader = sqlite3.connect(Path(path).absolute().as_uri() + '?mode=ro',
                                  uri=True, timeout=0)
     except (sqlite3.OperationalError, OSError):
-        return []
+        return [], 'unavailable'
     with closing(reader):
         try:
             after = os.stat(path)
         except OSError:
-            return []
+            return [], 'unavailable'
         if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
-            return []
+            return [], 'source_changed'
         reader.row_factory = sqlite3.Row
         sql_deadline.stop_at(reader, deadline)
         try:
-            return _priority_reprocess_sql(reader, limit, generation)
+            return _priority_reprocess_sql(reader, limit, generation), None
         except sqlite3.OperationalError as error:
             # Only our own deadline interruption and the zero-timeout
             # reader's busy/locked are a skipped scan; anything else is a
             # real failure and must surface as before.
             code = getattr(error, "sqlite_errorcode", 0) & 0xFF
-            if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) \
-                    or time.monotonic() >= deadline:
-                return []
+            if time.monotonic() >= deadline:
+                return [], 'deadline'
+            if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                return [], 'busy'
             raise
 
 
@@ -349,15 +352,57 @@ def _priority_reprocess_sql(db, limit, generation):
         'JOIN patients p ON p.project_id=j.project_id AND COALESCE(p.is_archived,0)=0 '
         'JOIN messages m ON m.project_id=j.project_id AND COALESCE(m.parent_id,m.message_id)=j.message_id '
         "WHERE j.kind=? AND j.state IN ('pending','done','failed') "
-        "AND (CASE WHEN json_valid(j.payload) "
-        "THEN COALESCE(json_extract(j.payload,'$.execution_generation'),'') ELSE '' END !=? "
-        "OR CASE WHEN json_valid(j.payload) "
-        "THEN COALESCE(json_extract(j.payload,'$.inference_engine_version'),'') ELSE '' END !=?) "
+        "AND COALESCE(CASE WHEN json_valid(j.payload) THEN ("
+        "(json_type(j.payload,'$.execution_contract')='integer' "
+        "AND json_extract(j.payload,'$.execution_contract')=1 "
+        "AND json_type(j.payload,'$.execution_generation')='text' "
+        "AND length(json_extract(j.payload,'$.execution_generation'))=64 "
+        "AND json_extract(j.payload,'$.execution_generation') GLOB ? "
+        "AND json_extract(j.payload,'$.execution_generation')!=?) "
+        "OR (json_type(j.payload,'$.execution_contract') IS NULL "
+        "AND json_type(j.payload,'$.execution_generation') IS NULL "
+        "AND (j.state IN ('done','failed') "
+        "OR (j.state='pending' "
+        "AND COALESCE(json_extract(j.payload,'$.inference_engine_version'),'')!=?)))"
+        ") ELSE 0 END, 0) "
+        "AND NOT COALESCE(CASE WHEN json_valid(j.payload) THEN "
+        "json_extract(j.payload,'$.priority_review.contract')=1 "
+        "AND json_extract(j.payload,'$.priority_review.execution_generation')=? "
+        "AND json_extract(j.payload,'$.priority_review.job_state')=j.state "
+        "ELSE 0 END, 0) "
         "AND (m.body_state IS NULL OR m.body_state='full') "
         "AND m.body_text IS NOT NULL AND m.body_text!='' "
         'ORDER BY ' + patient_priority.latest_activity_sql('p.project_id') + ' DESC,p.project_id ASC,'
         'm.posted_at_ts DESC,m.message_id DESC LIMIT ?',
-            (JOB_KIND, generation, CURRENT_VERSION, limit)).fetchall()
+            (JOB_KIND, _HASH64_GLOB, generation, CURRENT_VERSION, generation, limit)).fetchall()
+
+
+def _mark_priority_reviewed(ledger, key, generation):
+    """Mark a terminal job the priority scan evaluated as needing no replay.
+
+    The mark is only an optimisation hint for this exact interpretation and
+    terminal job state. Pending jobs are never rewritten; the bulk keyset
+    remains the correctness backstop whenever input or evidence changes.
+    """
+    pid, root = key
+    row = ledger.db.execute(
+        "SELECT job_id,payload,state FROM fetch_jobs WHERE kind=? "
+        "AND project_id=? AND message_id=?", (JOB_KIND, pid, root)).fetchone()
+    if row is None or row['state'] not in ('done', 'failed'):
+        return False
+    pl = mcs_util.loads_dict(row['payload'])
+    if pl is None:
+        return False
+    pl['priority_review'] = {
+        'contract': 1,
+        'execution_generation': generation,
+        'job_state': row['state'],
+    }
+    raw = json.dumps(pl, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+    if len(raw.encode('utf-8')) > _REPROCESS_JOB_MAX_BYTES:
+        return False
+    return ledger.db.execute(
+        "UPDATE fetch_jobs SET payload=? WHERE job_id=?", (raw, row['job_id'])).rowcount == 1
 
 
 def _reprocess_next_day(now):
@@ -655,9 +700,11 @@ def reprocess_step(ledger, cfg, *, limit=32, deadline=None):
     # backstop for archived patients and anything this bounded slice did not reach.
     adopt = primary_verdicts_consumed(scfg)
     priority_limit = limit // 2
-    priority_rows = (_priority_reprocess_rows(ledger.db, min(priority_limit, 32), generation, deadline)
-                     if adopt and priority_limit else [])
+    priority_rows, priority_scan_skip = (_priority_reprocess_rows(
+        ledger.db, min(priority_limit, 32), generation, deadline)
+        if adopt and priority_limit else ([], None))
     priority_planned, priority_sources, priority_seen = [], {}, set()
+    priority_review_keys = []
     if priority_rows:
         for row in priority_rows:
             if deadline is not None and time.monotonic() >= deadline:
@@ -669,6 +716,11 @@ def reprocess_step(ledger, cfg, *, limit=32, deadline=None):
             _state, replay, reasons = _reprocess_row_plan(
                 ledger, row, scfg, cfg, generation, priority_sources, adopt, deadline)
             if not reasons:
+                # repair_required/failed rows are unresolved evidence, not scan noise.
+                if _state in ('current', 'current_skipped', 'legacy_passed',
+                              'legacy_skipped'):
+                    priority_review_keys.append(
+                        (row['project_id'], row['parent_id'] or row['message_id']))
                 continue
             daily_limit = scfg.get('reprocess_daily_job_limit', 0)
             patient_limit = scfg.get('reprocess_patient_daily_limit', 0)
@@ -721,6 +773,9 @@ def reprocess_step(ledger, cfg, *, limit=32, deadline=None):
         if not _reprocess_adoption_fences(ledger, sched, old_progress=old_progress,
                                           epochs=epochs, version=version, changes=changes):
             return {'status': 'source_changed', 'complete': False, 'processed': 0}
+        priority_reviewed = 0
+        for key in priority_review_keys:
+            priority_reviewed += int(_mark_priority_reviewed(ledger, key, generation))
         for row, replay in priority_planned:
             _reprocess_adopt(ledger, row['project_id'], [row['message_id']],
                              generation, replay[1], replay[0], replay[2])
@@ -753,6 +808,11 @@ def reprocess_step(ledger, cfg, *, limit=32, deadline=None):
                     patient_upper=ledger.db.execute('SELECT COALESCE(MAX(project_id),0) FROM patients').fetchone()[0])
         progress['complete'] = False
         progress['tail_pending'] = progress['future_upper'] > progress['seed_cursor']
+        priority_scan = {'status': priority_scan_skip or 'ok', 'candidates': len(priority_rows),
+                         'observed_at': time.time()}
+        if priority_reviewed:
+            priority_scan['reviewed'] = priority_reviewed
+        progress['priority_scan'] = priority_scan
         progress['remaining_stages'] = ['patient_context', 'rollup', 'karte']
         sched['inference_reprocess'] = progress
     processed_keys = {(row['project_id'], row['message_id']) for row, _state, _replay in planned}
