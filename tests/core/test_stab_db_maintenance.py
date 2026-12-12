@@ -504,7 +504,7 @@ def test_backup_copy_stops_at_the_deadline(tmp_path, monkeypatch):
     monkeypatch.setattr(local_backup, "BACKUP_STEP_PAGES", 1)
     monkeypatch.setattr(local_backup, "backup_copy_time_needed_s", lambda _p: 0.0,
                         raising=False)
-    clock = iter([0.0])   # the pre-copy budget check sees time left
+    clock = iter([0.0, 0.0])   # revalidation preflight and copy budget see time left
     monkeypatch.setattr(local_backup, "monotonic", lambda: next(clock, 100.0))
     verified, valid = [], local_backup._valid
     monkeypatch.setattr(local_backup, "_valid",

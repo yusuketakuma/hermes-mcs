@@ -164,7 +164,7 @@ def test_a_deadline_abort_then_the_next_run_publishes_a_verified_backup(tmp_path
     monkeypatch.setattr(local_backup, "backup_copy_time_needed_s", lambda _p: 0.0,
                         raising=False)
     monkeypatch.setattr(local_backup, "_valid", lambda p, d: os.path.exists(p))
-    clock = iter([0.0])
+    clock = iter([0.0, 0.0])
     monkeypatch.setattr(local_backup, "monotonic", lambda: next(clock, 100.0))
     with pytest.raises(maintenance.MaintenanceError, match="backup_deadline_exceeded"):
         local_backup.daily_backup(str(src), deadline=50.0)
