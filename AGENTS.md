@@ -94,9 +94,3 @@ python3 ci/mine_gates.py --check
 - GitHub 上の AI 実装は `docs/development/AUTOMATION.md` に従う。所有者が Issue に付けた `担当:*` ラベルは、その Issue の範囲で `agent/`・`copilot/`・`codex/` ブランチへ push しPRを作る明示指示とみなす。PRは下書きにしない（所有者 2026-11-17）。merge・tag・Release・配備の許可は含まない。
 
 ドキュメントと既存のコードが食い違うときはコードの書き方に従い、見つけた食い違いを最後の返答ですべて挙げること
-## Model contract — GPT-6.3 Astra
-
-この節は GPT-6.3 Astra（`gpt-6.3-astra`）向けの最適化。他のモデル・エージェント（GPT-6.2 以前、Devin・Gemini・Claude系など）で読む場合は、本文の規約を正本とする。対の `CLAUDE.md` は Fable 5.2 向け。
-一般的な作業規約は利用者の全体設定（`~/.codex/AGENTS.md`）に従う。
-
-<!-- Codex は ~/.codex/AGENTS.md と合わせて project_doc_max_bytes（既定32KiB）までしか読まない。追記は短くし、詳細は docs/ に置く。 -->
