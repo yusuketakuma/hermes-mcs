@@ -1,6 +1,6 @@
 """MCSの更新 — 新しい版の確認・適用・元の版への復帰・中断した更新の復旧。
 
-Drives the update lifecycle documented in docs/dev-records/auto-update-plan.md:
+Drives the update lifecycle documented in docs/specs/lifecycle-spec.md:
 
   check     (also with no subcommand) daily cron driver: detect latest
             tag, notify once, scan the command_receipts approval queue,

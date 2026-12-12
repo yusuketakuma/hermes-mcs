@@ -1,5 +1,7 @@
-"""v3 service drain deps面: stop_new_intake/managed_services/request_stop/
-await_retirement/retirement_complete/restart_same_versionの orchestration。
+"""v3 のサービスの drain（新規受付の停止から退役の証明・同一版の再起動まで）の orchestration。
+
+対象: stop_new_intake/managed_services/request_stop/
+await_retirement/retirement_complete/restart_same_version。
 
 spec 02 §6: 新規受付停止→各管理processへ安全停止要求→全員退役を
 process instance/native birth/boot witness/generation/Q共有holderで証明
