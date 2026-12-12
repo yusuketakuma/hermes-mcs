@@ -352,3 +352,15 @@ button.summary-count[aria-pressed="true"] { border-color: var(--accent); box-sha
   .hc-modes > .nav-other { display: block; flex: 1; }
   .hc-modes button { display: flex; flex-direction: column; align-items: center; justify-content: center; }
 }
+
+/* 時間の軸（#694）: 30分刻みの表。位置は class だけで決める（CSP にインラインの style は書けない）。 */
+.time-grid { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 12px; }
+.time-grid th, .time-grid td { border: 1px solid var(--line); padding: 2px 4px; vertical-align: top; text-align: left; }
+.time-grid th { background: var(--bg-soft); font-weight: 600; position: sticky; top: 0; }
+.time-grid .time-grid-hour { width: 44px; color: var(--ink-soft); font-weight: 400; white-space: nowrap; }
+.time-grid .time-grid-visit { display: block; width: 100%; margin: 1px 0; padding: 1px 4px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); font-size: 11px; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.time-grid .time-grid-visit:hover { background: var(--bg-soft); }
+.time-grid .time-grid-event { display: block; margin: 1px 0; padding: 1px 4px; font-size: 11px; color: var(--ink-soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.visit-move { border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 14px; background: var(--bg-soft); }
+.visit-move .hc-inline { flex-wrap: wrap; gap: 6px; }
+.visit-move-slots button { margin: 2px 4px 2px 0; }

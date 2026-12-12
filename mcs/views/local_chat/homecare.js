@@ -2390,6 +2390,132 @@ function roundInScope(round) {
   if (hc.scope.startsWith("unit:")) return Number(round.unit_id) === Number(hc.scope.slice(5));
   return (round.visits || []).some(visit => scopeAllowsPatient(visit.patient_id));
 }
+// 予定の移動（#694）: 空きの検索と警告の読取りを確かめてから、版つきで書き込む
+function visitMoveWrap(visit, reload) {
+  const wrap = el("div", null, "visit-wrap");
+  wrap.append(visitCard(visit));
+  if (visit.status !== "planned") return wrap;
+  const toggle = el("button", "移す", "text-button visit-move-toggle"); toggle.type = "button";
+  const formBox = el("div", null, "visit-move"); formBox.hidden = true;
+  toggle.onclick = event => {event.stopPropagation(); formBox.hidden = !formBox.hidden;};
+  wrap.append(toggle, formBox);
+  const dayInput = el("input"); dayInput.type = "date"; dayInput.value = visit.visit_date;
+  const timeInput = el("input"); timeInput.type = "time"; timeInput.value = visit.start_time || "";
+  const staffPick = el("select");
+  for (const person of hc.staff.filter(s => s.active)) {const node = el("option", person.name); node.value = String(person.staff_id); staffPick.append(node);}
+  if (visit.staff_id) staffPick.value = String(visit.staff_id);
+  const slotsButton = el("button", "空きを検索", "btn"); slotsButton.type = "button";
+  const checkButton = el("button", "警告を確かめる", "btn"); checkButton.type = "button";
+  const moveButton = el("button", "この先に移す", "btn primary"); moveButton.type = "button"; moveButton.disabled = true;
+  const state = el("span", "", "hc-quiet");
+  const slotsBox = el("div", null, "visit-move-slots");
+  const warningsBox = el("div", null);
+  slotsButton.onclick = async () => {
+    state.textContent = "";
+    const data = await api("hc/free-slots", {day: dayInput.value, minutes: 60, kind: visit.kind}).catch(() => null);
+    if (!data) {state.textContent = "空きを読み込めませんでした。"; return;}
+    const buttons = [];
+    for (const [staffId, windows] of Object.entries(data.slots || {})) {
+      const person = hc.staff.find(s => String(s.staff_id) === String(staffId));
+      for (const window of windows) {
+        const pick = el("button", `${person ? person.name : staffId} ${window.start}〜`, "btn"); pick.type = "button";
+        pick.onclick = () => {staffPick.value = String(staffId); timeInput.value = window.start; state.textContent = "";};
+        buttons.push(pick);
+      }
+    }
+    slotsBox.replaceChildren(...(buttons.length ? buttons : [el("span", "入る時間帯はありませんでした。", "hc-quiet")]));
+  };
+  checkButton.onclick = async () => {
+    state.textContent = "";
+    const data = await api("hc/visit-move-preview", {id: visit.visit_id, visit_date: dayInput.value,
+      staff_id: staffPick.value, start_time: timeInput.value}).catch(() => null);
+    if (!data) {state.textContent = "警告を読み込めませんでした。"; return;}
+    const notes = (data.warnings || []).map(w => el("p", w.label || w.code, "hc-caution"));
+    warningsBox.replaceChildren(...(notes.length ? notes : [el("p", "警告はありません。", "hc-quiet")]));
+    moveButton.disabled = false;
+  };
+  moveButton.onclick = async () => {
+    moveButton.disabled = true;
+    try {
+      const answer = await hcPost("visit.update", {id: visit.visit_id, expected_version: visit.version,
+        values: {visit_date: dayInput.value, start_time: timeInput.value || null, staff_id: Number(staffPick.value)}});
+      state.textContent = "移しました。";
+      const notes = (answer.warnings || []).map(w => el("p", w.label || w.code, "hc-caution"));
+      if (notes.length) warningsBox.replaceChildren(...notes);
+      setTimeout(() => reload(), 600);
+    } catch (error) {
+      state.textContent = error.code === "version_conflict"
+        ? "先に変わりました。面を読み直して、もう一度確かめてください。"
+        : error.message;
+      moveButton.disabled = false;
+    }
+  };
+  formBox.append(el("div", null, "hc-inline", dayInput, timeInput, staffPick),
+                 el("div", null, "hc-actions", slotsButton, checkButton, moveButton),
+                 slotsBox, warningsBox, el("div", null, "hc-inline", state));
+  return wrap;
+}
+// 時間の軸（#694）: 30分刻みの表に職員ごとの列。時刻のない予定は下の行にまとめる
+function timeGrid(data, roundsData, events, who) {
+  const staffEntries = [...new Map([...data.items.map(v => [v.staff_id ?? "none", v.staff_name || "担当なし"]),
+    ...(roundsData?.items || []).map(r => [r.staff_id ?? "none", r.staff_name || "担当なし"]),
+    ...events.map(e => [e.staff_id, e.staff_name])])]
+    .filter(([key]) => who === "all" || key === who);
+  if (!staffEntries.length) return null;
+  const grid = el("table", null, "time-grid");
+  const head = el("tr");
+  head.append(el("th", "時刻", "time-grid-hour"));
+  for (const [, name] of staffEntries) head.append(el("th", name));
+  grid.append(head);
+  const place = (row, visit, label) => {
+    const col = staffEntries.findIndex(([key]) => key === (visit.staff_id ?? "none"));
+    if (col < 0) return;
+    const cell = row.children[col + 1];
+    if (!cell) return;
+    if (visit.patient_id) {
+      const mini = el("button", `${visit.start_time || ""} ${label}`, "time-grid-visit"); mini.type = "button";
+      mini.onclick = () => openPatient(visit.patient_id);
+      cell.append(mini);
+    } else {
+      cell.append(el("span", label, "time-grid-event"));
+    }
+  };
+  const rows = {};
+  for (let hour = 7; hour <= 19; hour++) {
+    for (const half of ["00", "30"]) {
+      const key = `${String(hour).padStart(2, "0")}:${half}`;
+      const row = el("tr");
+      row.append(el("th", half === "00" ? key : "", "time-grid-hour"));
+      for (const _ of staffEntries) row.append(el("td"));
+      rows[key] = row; grid.append(row);
+    }
+  }
+  const untimed = el("tr");
+  untimed.append(el("th", "未定", "time-grid-hour"));
+  for (const _ of staffEntries) untimed.append(el("td"));
+  const slotOf = time => {
+    if (!time) return null;
+    const [hour, minute] = time.split(":").map(Number);
+    if (hour < 7 || hour >= 20) return null;
+    return `${String(hour).padStart(2, "0")}:${minute < 30 ? "00" : "30"}`;
+  };
+  for (const visit of data.items) {
+    const key = slotOf(visit.start_time);
+    place(key ? rows[key] : untimed, visit, visit.patient_name || "訪問");
+  }
+  for (const round of roundsData?.items || []) {
+    const key = slotOf(round.start_time);
+    place(key ? rows[key] : untimed, {staff_id: round.staff_id}, `${round.start_time || ""} 巡回 ${round.facility_name || ""}`.trim());
+  }
+  for (const event of events) {
+    if (event.all_day) {place(untimed, event, `終日 ${event.title}`); continue;}
+    const key = slotOf(event.start_time);
+    place(key ? rows[key] : untimed, event, event.title);
+  }
+  grid.append(untimed);
+  return grid;
+}
+
 function dayBoard(date, data, roundsData) {
   if (data) data = {...data, items: scopedRows(data.items, "patient")};
   if (roundsData) roundsData = {...roundsData, items: (roundsData.items || []).filter(roundInScope)};
@@ -2426,11 +2552,16 @@ function dayBoard(date, data, roundsData) {
     // One order with the server's events: all-day first (""), then by time, untimed last.
     const entries = [
       ...rounds.map(round => ({time: round.start_time, card: roundCard(round)})),
-      ...shown.filter(visit => roundsFailed || !visit.round_id).map(visit => ({time: visit.start_time, card: visitCard(visit)})),
+      ...shown.filter(visit => roundsFailed || !visit.round_id).map(visit => ({time: visit.start_time, card: visitMoveWrap(visit, () => showDay(date))})),
       ...shownEvents.map(event => ({time: event.all_day ? "" : event.start_time, card: eventCard(event, date)}))];
     entries.sort((a, b) => (a.time ?? "99:99").localeCompare(b.time ?? "99:99"));
     const cards = entries.map(entry => entry.card);
-    list.replaceChildren(bar, ...roundNote, addEvent, ...(cards.length ? cards : [el("p", data.items.length || roundsData?.items?.length || events.length ? "この職員の訪問はこの日に登録されていません。" : "この日の訪問は登録されていません。", "empty")]));
+    const axisDetails = el("details", null, "card");
+    axisDetails.append(el("summary", "時間の軸"));
+    const grid = timeGrid({items: shown}, roundsData ? {items: rounds} : null, shownEvents, "all");
+    if (grid) axisDetails.append(grid);
+    else axisDetails.append(el("p", "この日の予定はありません。", "hc-quiet"));
+    list.replaceChildren(bar, ...roundNote, axisDetails, addEvent, ...(cards.length ? cards : [el("p", data.items.length || roundsData?.items?.length || events.length ? "この職員の訪問はこの日に登録されていません。" : "この日の訪問は登録されていません。", "empty")]));
   };
   draw();
   return board;

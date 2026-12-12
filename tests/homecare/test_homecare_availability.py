@@ -96,3 +96,28 @@ def test_writing_availability_needs_an_active_actor(db, world):
     with pytest.raises(ValueError, match="actor_required"):
         with homecare_store.transaction(db):
             availability.set_tx(db, actor, dict(availability.DEFAULTS), expected_version=0, actor=None)
+
+
+def test_visit_move_preview_reads_warnings_without_writing(db, world):
+    import homecare_api
+    actor, pid = world
+    with homecare_store.transaction(db):
+        availability.set_tx(db, actor, {"weekdays": "0", "start_time": "09:00", "end_time": "17:00",
+                                        "daily_target": 2}, expected_version=0, actor=actor)
+    monday = datetime.date.today() + datetime.timedelta(days=(7 - datetime.date.today().weekday()) % 7 or 7)
+    tuesday = monday + datetime.timedelta(days=1)
+    created = homecare_visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                                    "visit_date": monday.isoformat(), "start_time": "10:00"},
+                                     actor=actor)
+    # moving to Tuesday warns about the working day; nothing is written
+    answer = homecare_api.read(db, "visit-move-preview",
+                               {"id": str(created["visit_id"]), "visit_date": tuesday.isoformat(),
+                                "staff_id": str(actor), "start_time": "10:00"},
+                               registry=REGISTRY, mcs_patients=[])
+    assert "outside_working_day" in [w["code"] for w in answer["warnings"]]
+    row = homecare_visits.visit(db, created["visit_id"])
+    assert row["visit_date"] == monday.isoformat() and row["version"] == created["version"]
+    # omitting the new values previews the visit as it stands: no warning on Monday
+    answer = homecare_api.read(db, "visit-move-preview", {"id": str(created["visit_id"])},
+                               registry=REGISTRY, mcs_patients=[])
+    assert "outside_working_day" not in [w["code"] for w in answer["warnings"]]

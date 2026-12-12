@@ -159,6 +159,33 @@ def _read(db, route, params, *, registry, mcs_patients, identity_candidates, fol
             raise ValueError("bad_request")
         kind = params.get("kind") or None
         return {"slots": homecare_schedule.free_slots(db, registry, day, minutes, kind=kind)}
+    if route == "visit-move-preview":
+        # 移す前の警告の読取り（#694）: 書込みはしない。仮の行に既存の警告の規則をそのまま掛ける。
+        import homecare_availability
+        import homecare_preferences
+        visit_id = params.get("id") or ""
+        try:
+            visit_id = int(visit_id)
+        except (TypeError, ValueError):
+            raise ValueError("bad_request") from None
+        row = visits.visit(db, visit_id)
+        day = params.get("visit_date") or row["visit_date"]
+        if not records.calendar_date(day):
+            raise ValueError("bad_request")
+        staff = params.get("staff_id")
+        try:
+            staff = int(staff) if staff not in (None, "", "none") else row["staff_id"]
+        except (TypeError, ValueError):
+            raise ValueError("bad_request") from None
+        start_time = params.get("start_time")
+        if start_time in (None, ""):
+            start_time = row["start_time"]
+        elif not records.clock_time(start_time):
+            raise ValueError("bad_request")
+        hypothetical = dict(row, visit_date=day, staff_id=staff, start_time=start_time)
+        return {"warnings": _event_warnings(db, registry, hypothetical)
+                + homecare_availability.warnings_for_visit(db, hypothetical)
+                + homecare_preferences.warnings_for_visit(db, hypothetical)}
     if route == "schedule-checks":
         import datetime
         import homecare_checks
