@@ -472,7 +472,8 @@ def _proven_offsite_times(names: list[str] | None, proofs) -> tuple[list[float] 
 def generation_methods(state_dir: str, policy: BackupPolicy, state) -> dict:
     """Redacted per-medium generation evidence without opening databases or network sockets."""
     records = open_records(state_dir, policy)
-    local_times = _scan_generation_files(Path(state_dir) / "backups", r"ledger-[0-9]{8}\.db")
+    # older daily generations are kept compressed; they still count as local generations
+    local_times = _scan_generation_files(Path(state_dir) / "backups", r"ledger-[0-9]{8}\.db(\.xz)?")
     offsite_names = _scan_generation_names(
         Path(policy.destination), r"snapshot-[0-9a-f]{32}\.mcsb")
     generation_evidence_error = False

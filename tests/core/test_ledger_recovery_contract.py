@@ -248,10 +248,15 @@ def test_backup_rotation_removes_markers(tmp_path, monkeypatch):
                         lambda _f: next(stamps))
     for _ in range(local_backup.BACKUP_KEEP + 2):
         local_backup.daily_backup(str(source))
-    dbs = sorted(p.name for p in backup_dir.glob("ledger-*.db"))
-    oks = sorted(p.name[:-3] for p in backup_dir.glob("ledger-*.db.ok"))
+    # older generations are kept compressed (.db.xz); only the newest stays a plain .db
+    dbs = sorted(p.name for p in backup_dir.iterdir()
+                 if p.name.endswith((".db", ".db.xz")))
+    oks = sorted(p.name[:-3] for p in backup_dir.glob("ledger-*.ok"))
     assert len(dbs) == local_backup.BACKUP_KEEP
     assert oks == dbs
+    assert [name for name in dbs if name.endswith(".db")] == [dbs[-1]]
+    proofs = sorted(p.name[:-len(".sha256")] for p in backup_dir.glob("ledger-*.sha256"))
+    assert proofs == [name for name in dbs if name.endswith(".xz")]
 
 
 def test_backup_rotation_keeps_hand_made_copies(tmp_path, monkeypatch):
@@ -268,7 +273,8 @@ def test_backup_rotation_keeps_hand_made_copies(tmp_path, monkeypatch):
     monkeypatch.setattr(local_backup.time, "strftime", lambda _f: next(stamps))
     for _ in range(local_backup.BACKUP_KEEP + 2):
         local_backup.daily_backup(str(source))
-    daily = sorted(p.name for p in backup_dir.glob("ledger-2026*.db"))
+    daily = sorted(p.name for p in backup_dir.iterdir()
+                   if p.name.startswith("ledger-2026") and p.name.endswith((".db", ".db.xz")))
     assert len(daily) == local_backup.BACKUP_KEEP
     assert manual.read_bytes() == b"manual copy"
 
