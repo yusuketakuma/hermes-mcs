@@ -1,13 +1,6 @@
-# CLAUDE.md — hermes-mcs
-
 @AGENTS.md
 
-## Model contract — Claude Fable 5.2
-
-共通の開発規約は、上の行で取り込んだ `AGENTS.md` が唯一の正本で、どのエージェントにも同じものが適用される。この節は Claude Fable 5.2 向け（Opus 5.5 にも概ね適用できる）の差分で、ほかのエージェントがこのファイルを読む場合は適用しない。
-一般的な作業規約は利用者の全体設定（`~/.claude/CLAUDE.md`）に従う。
-
-### Claude Code harness notes
+## Claude Code
 
 - Bashツールの `grep` は ugrep ラッパーで `.gitignore` 対象を飛ばす。改名・削除の呼出元網羅は `git grep` を使う。
 - auto mode は共有資源への merge・fast-forward を拒否することがある。拒否されたら回避せずユーザーの明示承認を得る。
