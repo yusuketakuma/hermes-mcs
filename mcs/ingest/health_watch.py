@@ -174,6 +174,8 @@ def _optional_blocks(h: dict) -> dict:
         age = local.get("newest_age_s")
         backup_local = {"state": local["state"],
                         "newest_age_s": age if finite_number(age) and age >= 0 else None}
+        if type(local.get("staged")) is bool:
+            backup_local["staged"] = local["staged"]
     run = h.get("run") if isinstance(h.get("run"), dict) else {}
     last = run.get("last_interrupt")
     interrupt = None
