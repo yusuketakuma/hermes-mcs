@@ -427,13 +427,13 @@ def _v_round_confirmation_withdraw(req: dict, base: set) -> str | None:
 
 # MCSの外で済んだ対応の手段。自由文ではなく集計できる固定語だけを保存する。
 HANDLED_OUTSIDE_CHANNELS = ("phone", "fax", "in_person", "other")
-HANDLED_OUTSIDE_TARGETS = ("signal", "loop", "task")
+HANDLED_OUTSIDE_TARGETS = ("signal", "loop", "task", "message")
 
 
 def _v_handled_outside(req: dict, base: set) -> str | None:
     allowed = base | {"target_kind", "channel", "reason", "note", "signal_key",
                       "expected_signal_artifact_id", "loop_artifact_id",
-                      "request_id", "expected_revision"}
+                      "request_id", "expected_revision", "message_id"}
     if req.keys() - allowed:
         return "unknown_field"
     if req.get("target_kind") not in HANDLED_OUTSIDE_TARGETS:
@@ -446,10 +446,11 @@ def _v_handled_outside(req: dict, base: set) -> str | None:
         return "bad_note"
     target = req["target_kind"]
     for field in ("signal_key", "expected_signal_artifact_id", "loop_artifact_id",
-                  "request_id", "expected_revision"):
+                  "request_id", "expected_revision", "message_id"):
         required = (target == "signal" and field in ("signal_key", "expected_signal_artifact_id")) \
             or (target == "loop" and field == "loop_artifact_id") \
-            or (target == "task" and field in ("request_id", "expected_revision"))
+            or (target == "task" and field in ("request_id", "expected_revision")) \
+            or (target == "message" and field == "message_id")
         present = field in req
         if required and not present:
             return "bad_" + field
@@ -463,9 +464,11 @@ def _v_handled_outside(req: dict, base: set) -> str | None:
     elif target == "loop":
         if not positive(req.get("loop_artifact_id")):
             return "bad_loop_artifact_id"
-    else:
+    elif target == "task":
         if not positive(req.get("request_id")) or not positive(req.get("expected_revision")):
             return "bad_revision_or_id"
+    elif not positive(req.get("message_id")):
+        return "bad_message_id"
     return None
 
 

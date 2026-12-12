@@ -2543,7 +2543,7 @@ async function submitExternalDoneAction(item, button, status) {
   button.disabled = true;
   if (status) status.textContent = "";
   const approve = preview => {
-    const target = preview.payload.target_kind === "signal" ? "シグナル" : preview.payload.target_kind === "task" ? "期限のある作業" : "Loop候補";
+    const target = {signal: "シグナル", task: "期限のある作業", loop: "Loop候補", message: "投稿"}[preview.payload.target_kind] || "対象";
     return globalThis.confirm(`${target}をMCSの外で対応済みとして記録します。\n手段: ${channelInput.trim()}\n理由: ${reason.trim()}\n\nこの内容で送信しますか？`);
   };
   try {

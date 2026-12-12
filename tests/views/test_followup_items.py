@@ -173,6 +173,9 @@ def test_followups_page_exposes_pins_only_for_supported_targets(tmp_path):
             for item_id, source_key, kind, signal_key, priority in rows:
                 store.db.execute("INSERT INTO followup_items(item_id,source_key,kind,project_id,signal_key,priority,first_seen_at,last_seen_at) "
                                  "VALUES(?,?,?,?,?,?,1,1)", (item_id, source_key, kind, 1, signal_key, priority))
+            store.db.execute("UPDATE followup_items SET message_id=77 WHERE kind='mention'")
+            store.db.execute("INSERT INTO messages(message_id,project_id,sender_name,posted_at_ts,body_text,body_state) "
+                             "VALUES(77,1,'試験 花子',1000,'合成の投稿本文','full')")
         snapshot = ledger.publish_snapshot(str(path), str(tmp_path / "snapshots"))
     finally:
         store.close()
@@ -183,7 +186,7 @@ def test_followups_page_exposes_pins_only_for_supported_targets(tmp_path):
     assert by_kind["task"]["external_target"] == {
         "target_kind": "task", "request_id": request_id, "expected_revision": 3}
     assert by_kind["loop"]["external_target"] == {"target_kind": "loop", "loop_artifact_id": loop_id}
-    assert "external_target" not in by_kind["mention"]
+    assert by_kind["mention"]["external_target"] == {"target_kind": "message", "message_id": 77}
     assert all("source_key" not in item for item in answer["items"])
 
 

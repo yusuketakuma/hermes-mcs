@@ -603,6 +603,17 @@ def _apply_handled_outside_tx(db, req: dict, now: float) -> tuple[str | None, di
         message_id = row["message_id"]
         details["loop_artifact_id"] = row["artifact_id"]
         target_ref = {"loop_artifact_id": row["artifact_id"]}
+    elif target == "message":
+        # A post has no generation to pin: the record suppresses that message's follow-up rows for good.
+        row = db.execute("SELECT message_id,project_id FROM messages WHERE message_id=?",
+                         (req["message_id"],)).fetchone()
+        if row is None:
+            return "message_not_found", details
+        if row["project_id"] != req["project_id"]:
+            return "project_mismatch", details
+        message_id = row["message_id"]
+        details["message_id"] = row["message_id"]
+        target_ref = {"message_id": row["message_id"]}
     else:
         row = db.execute("SELECT request_id,project_id,status,revision,source_message_id "
                          "FROM requests WHERE request_id=?", (req["request_id"],)).fetchone()
@@ -623,9 +634,9 @@ def _apply_handled_outside_tx(db, req: dict, now: float) -> tuple[str | None, di
         message_id = row["source_message_id"]
         details.update(request_id=row["request_id"], status="done")
         target_ref = {"request_id": row["request_id"], "expected_revision": req["expected_revision"]}
-    if type(message_id) is not int or db.execute(
+    if target != "message" and (type(message_id) is not int or db.execute(
             "SELECT 1 FROM messages WHERE project_id=? AND message_id=?",
-            (req["project_id"], message_id)).fetchone() is None:
+            (req["project_id"], message_id)).fetchone() is None):
         message_id = None
     record = {"type": "external_handling_v1", "target_kind": target, **target_ref,
               "channel": req["channel"], "reason": req["reason"], "note": req.get("note"),

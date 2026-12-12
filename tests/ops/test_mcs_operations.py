@@ -1488,6 +1488,43 @@ def test_handled_outside_task_requires_the_displayed_revision(tmp_path):
         db.close()
 
 
+def test_handled_outside_message_records_the_off_mcs_handling_of_a_post(tmp_path):
+    db = Ledger(str(tmp_path / "ledger.db"))
+    try:
+        db.db.execute(
+            """INSERT INTO messages(message_id,project_id,sender_name,profession,organization,posted_at,posted_at_ts,
+                                  body_text,content_hash,body_state,parent_id)
+               VALUES(100,1,'合成 職員','','', '2026-01-01T09:00',1000,'合成 本文',?, 'full',NULL)""",
+            ("h" * 64,))
+        db.db.commit()
+        missing = _command("ops.handled_outside", target_kind="message", message_id=999,
+                           channel="phone", reason="電話で伝えた")
+        assert mcs_requests.apply_command(db, missing)["error"] == "message_not_found"
+        wrong_project = _command("ops.handled_outside", target_kind="message", message_id=100,
+                                 channel="phone", reason="電話で伝えた", project_id=2)
+        assert mcs_requests.apply_command(db, wrong_project)["error"] == "project_mismatch"
+        command = _command("ops.handled_outside", target_kind="message", message_id=100,
+                           channel="in_person", reason="対面で説明した")
+        receipt = mcs_requests.apply_command(db, command)
+        assert receipt["outcome"] == "applied"
+        assert mcs_requests.apply_command(db, command) == receipt
+        rows = db.artifacts("external_handling_v1", project_id=1)
+        assert len(rows) == 1
+        record = json.loads(rows[0]["content"])
+        assert record["target_kind"] == "message" and record["message_id"] == 100
+        assert record["channel"] == "in_person"
+        assert rows[0]["message_id"] == 100
+        import followup_items
+        handled = followup_items.external_handled_targets(db.db)
+        assert 100 in handled[3]
+        # The contract refuses pins of other kinds on a message target.
+        bad = _command("ops.handled_outside", target_kind="message", message_id=100,
+                       signal_key="x", channel="phone", reason="電話で伝えた")
+        assert mcs_requests.validate(bad) is not None
+    finally:
+        db.close()
+
+
 def test_handled_outside_loop_requires_the_current_effective_candidate(tmp_path):
     import semantic_policy
     import semantic_store
