@@ -272,8 +272,12 @@ def test_unacked_remains_unacked_and_partitions_within_patient(led, pinned_clock
 
 def test_shadow_watch_uses_current_ack_generation(led, pinned_clock):
     _delivered_card(led)
-    with led.db:   # older than the activity tiers: only the unacked card keeps it watched
-        led.db.execute("UPDATE messages SET posted_at_ts=?", (NOW - 40 * 86400,))
+    # inside the 7-day forcing window but re-read 30 minutes ago: the tiered
+    # interval is not due, so only the unacked card keeps the posts watched
+    with led.db:
+        led.db.execute("UPDATE messages SET posted_at_ts=?", (NOW - 5 * 86400,))
+        led.db.execute("INSERT OR REPLACE INTO message_metadata(message_id,source,content,checked_at) "
+                       "SELECT message_id,'shadow','{}',? FROM messages", (NOW - 1800,))
     manifest = led.db.execute(
         "SELECT * FROM notification_view_manifests ORDER BY manifest_id DESC LIMIT 1"
     ).fetchone()

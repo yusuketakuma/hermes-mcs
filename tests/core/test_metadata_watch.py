@@ -105,8 +105,12 @@ def test_signal_branch_matches_correlated_reference(led):
     cutoff = NOW - resolved_thresholds(db)["fyi_max_age_d"] * DAY
     expected = [r[0] for r in db.execute(OLD_SIGNAL_BRANCH, (NOW, cutoff,))]
     got = [r["message_id"] for r in message_observations.metadata_watch_targets(led.db, limit=-1, now=NOW)]
-    assert got == expected
-    assert got == [1, 2, 3, 7, 8, 9, 11, 12, 13]
+    # 9's thread is 400 days old: outside the 7-day forcing window its priority
+    # no longer compresses the interval to 30 minutes, so it is not due yet.
+    # Every younger signal-priority post still matches the correlated reference.
+    assert expected == [1, 2, 3, 7, 8, 9, 11, 12, 13]
+    assert got == [m for m in expected if m != 9]
+    assert got == [1, 2, 3, 7, 8, 11, 12, 13]
 
 
 def test_priority_posts_are_read_before_never_read_and_overdue_posts(led):
