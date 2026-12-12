@@ -1,10 +1,9 @@
 """No automatic press/post path into MCS (ROADMAP 1.1.0 #28 acceptance:
-"自動押下経路が無いことをテストで固定する"; stamps.md §7: "自動経路から
-POSTを呼べないことをテストで固定する").
+"自動押下経路が無いことをテストで固定する").
 
 Every API call is a GET except one human-approved write: the own-stamp
 add/cancel POST in ``MCSAdapter.write_reaction``, reached only from
-``stamp_write._execute`` after its receipt check (stamps.md). Read state
+``stamp_write._execute`` after its receipt check (docs/specs/stamp-management.md). Read state
 clears only as a side effect of the snapshot-gated message GET, and the
 only DOM interaction is the login form in ``_auto_login`` (behind
 ``auto_login``). These tests pin that, so any further write has to arrive
@@ -115,7 +114,7 @@ def _calls_to(attr):
                 yield rel, node
 
 
-# The single human-approved write and its single caller (stamps.md).
+# The single human-approved write and its single caller (docs/specs/stamp-management.md).
 STAMP_WRITE = (ADAPTER, "write_reaction")
 STAMP_CALLER = (Path("mcs/stamps/stamp_write.py"), "_execute")
 

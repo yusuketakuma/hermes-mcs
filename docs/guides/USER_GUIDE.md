@@ -60,7 +60,7 @@ DBの状態や取得済み範囲を手作業で書き換えないでください
 現在の障害と断定せず、管理者が用意した読取り専用snapshotを
 `"$PY" mcs/ops/mcs_repair.py plan --snapshot PATH`で確認します。
 `PATH`はそのsnapshotのパスです。出力の`job_kind_state_reasons`にある
-`history/failed/window_stalled`を確認してください。[復旧計画の手順](../roadmap/acquisition.md)も参照できます。
+`history/failed/window_stalled`を確認してください。
 
 緊急度が高い履歴も初回の個別通知には含めません。既存のアラート検知は従来の条件で続けます。
 更新前に届いた履歴カードは通知先に残ります。

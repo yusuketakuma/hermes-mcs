@@ -669,7 +669,7 @@ def gate_records_isolation() -> list[str]:
     return bad
 
 
-# C1 export layer (connector.md C1 deliverables): the contract/schema
+# C1 export layer: the contract/schema
 # modules stay pure transforms, and the 10-minute tick never loads them.
 # Both gates check direct imports/references only: mcs_util (imported by
 # ext_contract/c1_receiver) loads urllib.request transitively.
@@ -738,19 +738,17 @@ _TOP_LEVEL_DIRS = frozenset({
     "hermes_plugin", "integration", "lineworks_adapter", "mcs", "mcs_standalone",
     "resources", "scripts", "tests"})
 _DOCS_DIRS = frozenset({
-    "assets", "development", "guides", "prototypes", "releases", "roadmap",
+    "assets", "dev-records", "development", "guides", "prototypes", "releases", "roadmap",
     "screenshots", "specs"})
 _PLAN_DIR_NAMES = frozenset({
     "archive", "archives", "audit", "audit-working", "dev-records", "plans",
     "planning", "notes", "records", "worklog", "work-logs"})
 # Archives read by code or the release procedure (release_notes.py build/export),
 # and code packages, whose directory names are module names (mcs/core/records).
-_PLAN_DIR_ALLOWED = ("changes/archive/", "docs/releases/", "mcs/", "mcs_standalone/",
+# docs/dev-records keeps only the records whose incident IDs ci/mine_gates.py mines.
+_PLAN_DIR_ALLOWED = ("changes/archive/", "docs/releases/", "docs/dev-records/", "mcs/", "mcs_standalone/",
                      "adapters/", "hermes_plugin/", "lineworks_adapter/", "tests/",
                      "integration/", "ci/", "scripts/")
-# Removed by the document audit (#906) in the same change set; drop each entry
-# with its directory.
-_PLAN_DIR_PENDING_REMOVAL = ("audit/", "audit-working/", "docs/dev-records/")
 
 
 def _tracked_files() -> list[str] | None:
@@ -771,8 +769,6 @@ def gate_repo_layout() -> list[str]:
         return ["git ls-files unavailable"]
     bad = set()
     for path in files:
-        if path.startswith(_PLAN_DIR_PENDING_REMOVAL):
-            continue
         parts = path.split("/")
         if len(parts) > 1 and parts[0] not in _TOP_LEVEL_DIRS:
             bad.add(f"{parts[0]}/: top-level directory not in the layout")
