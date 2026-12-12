@@ -281,7 +281,7 @@ def test_the_registry_key_is_absent_while_the_registry_is_the_marked_one():
         before_registry_key = payload_hash({VERSION_KEY: CURRENT_VERSION, "schema": semantic_policy.SCHEMA_VERSION,
                                             "policy": semantic_policy.policy_fingerprint(policy),
                                             "extraction": v2_generation(None)})
-        assert jev.REGISTRY_VERSION == runtime._MARKED_REGISTRY_VERSION
+        assert jev.REGISTRY_VERSION == jev.UNRECORDED_REGISTRY_VERSION
         assert runtime.execution_generation(scfg) == before_registry_key
 
 

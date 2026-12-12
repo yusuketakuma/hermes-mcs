@@ -84,6 +84,12 @@ def test_split_fixed_interpretation_and_bounds_remain_bound(monkeypatch, name, k
     assert candidate._sources() != before
 
 
+def test_scaffold_prompt_builder_is_a_candidate_source(monkeypatch):
+    before = candidate._sources()
+    monkeypatch.setattr(importlib.import_module('semantic_scaffold'), 'MAX_CANDIDATES', 13)
+    assert candidate._sources() != before
+
+
 def test_helper_function_change_changes_candidate_identity(monkeypatch):
     import extract_llm_call_context as context
     monkeypatch.setattr(candidate, '_LOADED_SOURCES', None)

@@ -469,7 +469,8 @@ def _carry_canonical(doc: dict, out: dict, evidence_by_id: dict) -> None:
 
 
 def projection_transition(meta, *, off: bool, enabled: bool, policy: str,
-                          source_fingerprint: str | None, revivable: bool) -> tuple[str, str | None]:
+                          source_fingerprint: str | None, revivable: bool,
+                          input_matches: bool = False) -> tuple[str, str | None]:
     """Plan expiry/revival after source and audited-document observations, without I/O."""
     from inference_version import is_current
     if meta is None or not is_current(meta):
@@ -479,7 +480,7 @@ def projection_transition(meta, *, off: bool, enabled: bool, policy: str,
     reason = "off" if off else "fact_source" if not enabled else "policy"
     if enabled and meta.get("policy_fingerprint") == policy:
         reason = "source"
-        if source_fingerprint is not None and meta.get("fingerprint") == source_fingerprint:
+        if source_fingerprint is not None and (meta.get("fingerprint") == source_fingerprint or input_matches):
             if not meta.get("invalidated"):
                 return "keep", None
             if revivable:

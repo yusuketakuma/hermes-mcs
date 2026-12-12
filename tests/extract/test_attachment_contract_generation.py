@@ -113,7 +113,7 @@ REVIEWED = {
     'extract_validation': '30643f0c3376675362387810d074672bfc64d745e1ead36c6d9f253406c4a2b3',
     'extract_validation_vocab': '563e2ddf40c6daa4db60c3d37bbd0c443dbfe844a09c681d12d9d3d5fb1029ad',
     'extraction_medications': '7dc4e4ee48756d850523cf4f5adf6343a21db7a84624018c86f8c1be63eca62f',
-    'inference_version': '11642404f30a83d2162a9e1f8203b4f1442aa8b09558e8e54ebe308970fc1068',
+    'inference_version': 'fc32dbfd82cb1a0c3788a01d0206b647b268dc94de25ecf4647c4b32662562da',
     'intervention_schedule': '264bb5b3c8832e45a0922900320127eee7a855a203f002285d6fa862d5cc14d6',
     'patient_context': '41b678bd9123c4e12f99cbcc546f44a51177209a1060357829bde08c2cfa03b8',
     'patient_state_context': 'c58587e4f8a245d8b430448ad843d390982939d38de060187ed043ac50384573',
@@ -128,9 +128,9 @@ REVIEWED = {
 # downgrade order), the parse of its answer, the rule hints put into the prompt and the chunk size.
 # An edit of one is classified like an edit of a bound source.
 PINNED = {
-    ('local_llm', 'chat'): 'b9091da6506a2566dc6adb7a78632c592fbde7fe5ed31d595905f31847924b27',
+    ('local_llm', 'chat'): 'aae358d9adfb0222812f0373d30cd76b4c1ecd8890239d70734f150a2ac2618f',
     ('local_llm', 'probe_format'): '889e153234c0d11258997e1bb90e343645c35a78625eb30370ac27c4807c1e4e',
-    ('extract_llm_provider', '_llm_call'): '94c6f01999933f00cf1681567577882821a638d0c82a80797faf75e1a60bf614',
+    ('extract_llm_provider', '_llm_call'): '4a8c6bfea0487a80811108dd4b68450060cc337efdcc26684bda9f177117d5bb',
     ('extract_llm_provider', '_probe_format'): '3f5d79fe514eda2b2c5f2fb287d4a52ce235bfdbf333bac8c72902f060194a55',
     ('mcs_util', 'json_object'): '47c9893fcfc1df06d2d1c77b5a4ca166f1eaf0b6d753b9de5417a3ccfcc379c6',
     ('extract_llm_source_contract', '_rule_hints'): 'b54446d3f1d322a060e236f42c4918b83c58469a53b054ca5bfed82cd3ac3354',

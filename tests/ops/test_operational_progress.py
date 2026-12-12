@@ -359,7 +359,13 @@ def test_shared_snapshot_text_budget_also_counts_udf_payloads(led, tmp_path, mon
                            (json.dumps({"unused": "x" * 600}), metric["job_id"]))
     monkeypatch.setattr(semantic_observe, "OBSERVE_MAX_TEXT", 8192)
     out = semantic_observe.observe(str(tmp_path / "synthetic.db"), _cfg())
-    assert out["status"] == "unavailable" and out["reason"] == "observation_size_exceeded"
+    # since #894 the budget breach degrades the sections that read the fat
+    # payloads instead of failing the whole observation: the text budget still
+    # charges udf payload bytes — without them the run completes — and the
+    # payload-reading sections are the ones marked unavailable.
+    assert out["observation"]["status"] == "partial"
+    unavailable = out["observation"]["unavailable_components"]
+    assert "pipeline_progress" in unavailable
 
 
 def test_unhashable_legacy_generation_cannot_verify_completion(led):

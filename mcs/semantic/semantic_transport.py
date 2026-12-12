@@ -1073,7 +1073,8 @@ def llm_chat(prompt: str, timeout: int = LLM_TIMEOUT,
             if kind == "transport":
                 # the probe left and died in transport — work was consumed;
                 # a model failure, never a not-sent defer
-                return _failed("transport")
+                detail = {"congested": True} if probe_err.get("congested") else None
+                return _failed("transport", detail)
             _failed("probe_unsent")
             raise runtime.LLMNotSent("probe_unsent")
         if result.outcome == "send_blocked":
@@ -1128,6 +1129,11 @@ def llm_chat(prompt: str, timeout: int = LLM_TIMEOUT,
         detail = {"backend": "local"}
         if acceptance == "length_stop":
             detail["length_level"] = level
+        if acceptance == "transport" and err_out.get("congested"):
+            # /slots observed another slot mid-work during this send: the
+            # timeout is congestion evidence, not model misbehavior — the
+            # drain reads this detail to spare the attempt
+            detail["congested"] = True
         return _failed(acceptance, detail)
     _record_inference("local")
     return response["text"]

@@ -67,13 +67,19 @@ def current_meta_pred(meta_column: str = 'a.meta', *, target: str = CURRENT_VERS
     if not isinstance(meta_column, str) or _COLUMN.fullmatch(meta_column) is None:
         raise ValueError('invalid inference metadata column')
     path = f"'$.{VERSION_KEY}'"
-    kind = f'json_type({meta_column},{path})'
-    value = f'json_extract({meta_column},{path})'
+    # wrapped leaves match idx_artifacts_extract_probe's precomputed
+    # expressions exactly, so the extraction probes can answer from the
+    # covering index instead of fetching every candidate row (#898).
+    # Inside the json_valid guard the wrapper is transparent; outside it
+    # every use is already guarded, so the meaning is unchanged.
+    wrapped = f'CASE WHEN json_valid({meta_column}) THEN {meta_column} END'
+    kind = f'json_type({wrapped},{path})'
+    value = f'json_extract({wrapped},{path})'
     missing_matches = int(target == LEGACY_VERSION)
     # Nested CASE gates every JSON access even under arbitrary query plans.
     # json_type returns SQL NULL for absence and the string 'null' for JSON null.
     return (f'(CASE WHEN json_valid({meta_column}) THEN '
-            f"CASE WHEN json_type({meta_column})='object' THEN "
+            f"CASE WHEN json_type({wrapped})='object' THEN "
             f'CASE WHEN {kind} IS NULL THEN {missing_matches} '
             f"WHEN {kind}='text' THEN ({value} COLLATE BINARY='{target}') "
             'ELSE 0 END ELSE 0 END ELSE 0 END)')

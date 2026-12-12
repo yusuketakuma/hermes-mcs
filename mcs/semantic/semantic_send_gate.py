@@ -5,7 +5,7 @@ import semantic_store
 import semantic_transport
 import json
 import sqlite3
-from mcs_util import payload_hash, positive, strict_json, valid_hash
+from mcs_util import loads_dict, payload_hash, positive, strict_json, valid_hash
 
 
 
@@ -143,20 +143,104 @@ def _degraded_receipt_current(db, project_id, payload):
         return False
 
 
-def _paired_summary(db, project_id, message_id, fingerprint, policy, revision, mode, status):
+def _receipt_from_row(row):
+    if row is None:
+        return None
+    try:
+        content, meta = strict_json(row["content"]), strict_json(row["meta"])
+    except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
+        return None
+    if not isinstance(content, dict) or not isinstance(meta, dict):
+        return None
+    model = row["model"] if "model" in row.keys() else None
+    return {"artifact_id": row["artifact_id"], "content": content, "meta": meta, "model": model}
+
+
+def _receipt_by_id(db, kind, project_id, message_id, artifact_id):
+    if type(artifact_id) is not int or artifact_id <= 0:
+        return None
+    try:
+        row = db.execute("SELECT * FROM artifacts WHERE kind=? AND project_id=? "
+                         "AND message_id=? AND artifact_id=?",
+                         (kind, project_id, message_id, artifact_id)).fetchone()
+    except sqlite3.Error:
+        return None
+    return _receipt_from_row(row)
+
+
+_ANY = object()
+
+
+def _pair_meta_consistent(summary_meta, audit_meta, *, fingerprint, policy,
+                          revision, mode, status, registry=None):
+    """Input-independent metadata requirements of a verified summary/audit pair.
+
+    One implementation backs both the full pair validation and the lazy
+    pre-check, so the pre-check cannot drift stricter than the validation and
+    silently hide a usable summary.  Only the lazy pre-check uses ``_ANY``:
+    before the input bundle is resolved the pre-check knows neither the
+    generation (fingerprint) nor the revision, so it only requires the two
+    receipts to agree with each other.  The registry constraint mirrors the
+    adoption boundary the stacking resolver owns; the full validation leaves
+    it unset because the resolver applies it during selection."""
     from inference_version import is_current
-    summary = _latest_receipt(db, semantic_policy.KIND_SUMMARY, project_id, message_id)
-    audit = _latest_receipt(db, semantic_policy.KIND_AUDIT, project_id, message_id)
+    if not isinstance(summary_meta, dict) or not isinstance(audit_meta, dict):
+        return False
+    for meta in (summary_meta, audit_meta):
+        if (not is_current(meta) or not _receipt_not_invalidated(meta)
+                or meta.get("schema") != semantic_policy.SCHEMA_VERSION):
+            return False
+    agreed = ("fingerprint", "policy_fingerprint", "target_revision",
+              "publication_mode", "audit_status")
+    if any(summary_meta.get(key) != audit_meta.get(key) for key in agreed):
+        return False
+    if status is _ANY:
+        if audit_meta.get("audit_status") not in ("PASS", "SKIPPED"):
+            return False
+    elif audit_meta.get("audit_status") != status:
+        return False
+    fixed = (("fingerprint", fingerprint), ("policy_fingerprint", policy),
+             ("target_revision", revision), ("publication_mode", mode))
+    if any(want is not _ANY and audit_meta.get(key) != want for key, want in fixed):
+        return False
+    if registry is not None and audit_meta.get("registry", semantic_jev.UNRECORDED_REGISTRY_VERSION) != registry:
+        return False
+    return True
+
+
+def _summary_referenced_by_audit(db, project_id, message_id, summary_artifact_id) -> bool:
+    """Whether any audit row claims the given summary artifact."""
+    try:
+        row = db.execute(
+            "SELECT 1 FROM artifacts WHERE kind=? AND project_id=? AND message_id=? "
+            "AND json_extract(meta,'$.summary_artifact_id')=? LIMIT 1",
+            (semantic_policy.KIND_AUDIT, project_id, message_id, summary_artifact_id)).fetchone()
+    except sqlite3.Error:
+        return False
+    return row is not None
+
+
+def _paired_summary(db, project_id, message_id, fingerprint, policy, revision, mode, status,
+                    *, audit_row=None):
+    if audit_row is None:
+        summary = _latest_receipt(db, semantic_policy.KIND_SUMMARY, project_id, message_id)
+        audit = _latest_receipt(db, semantic_policy.KIND_AUDIT, project_id, message_id)
+    else:
+        audit = _receipt_from_row(audit_row)
+        summary = (_receipt_by_id(db, semantic_policy.KIND_SUMMARY, project_id, message_id,
+                                  audit["meta"].get("summary_artifact_id"))
+                   if audit is not None else None)
+        latest_summary = _latest_receipt(db, semantic_policy.KIND_SUMMARY, project_id, message_id)
+        if (summary is not None and latest_summary is not None
+                and latest_summary["artifact_id"] != summary["artifact_id"]
+                and not _summary_referenced_by_audit(db, project_id, message_id,
+                                                     latest_summary["artifact_id"])):
+            return None
     if summary is None or audit is None:
         return None
-    for receipt in (summary, audit):
-        meta = receipt["meta"]
-        if (not is_current(meta) or not _receipt_not_invalidated(meta)
-                or meta.get("schema") != semantic_policy.SCHEMA_VERSION
-                or meta.get("fingerprint") != fingerprint or meta.get("policy_fingerprint") != policy
-                or meta.get("target_revision") != revision or meta.get("publication_mode") != mode
-                or meta.get("audit_status") != status):
-            return None
+    if not _pair_meta_consistent(summary["meta"], audit["meta"], fingerprint=fingerprint,
+                                 policy=policy, revision=revision, mode=mode, status=status):
+        return None
     # The audit is Jev's; the summary is current only while its producer is
     # accepted (a locally produced summary is pinned to its local model).
     if not semantic_store.producer_current(semantic_policy.KIND_SUMMARY, summary["model"], summary["meta"]):
@@ -183,6 +267,24 @@ def _paired_summary(db, project_id, message_id, fingerprint, policy, revision, m
             ("claim_quantity_", "medication_detail_")) for item in findings):
         return None
     return summary, audit
+
+
+def _latest_receipt_for_generation(db, kind, project_id, message_id, fingerprint, policy=None):
+    """Newest receipt of one processing generation, ignoring unrelated newer generations."""
+    try:
+        rows = db.execute("SELECT * FROM artifacts WHERE kind=? AND project_id=? "
+                          "AND message_id=? ORDER BY artifact_id DESC",
+                          (kind, project_id, message_id)).fetchall()
+    except sqlite3.Error:
+        return None
+    for row in rows:
+        receipt = _receipt_from_row(row)
+        if receipt is None:
+            continue
+        meta = receipt["meta"]
+        if meta.get("fingerprint") == fingerprint and (policy is None or meta.get("policy_fingerprint") == policy):
+            return receipt
+    return None
 
 
 def _resolve_fact_source(db, project_id, message_id, fingerprint, policy, fact_source):
@@ -217,7 +319,7 @@ def _binding_facts(db, project_id, message_id, fingerprint, policy, member, fact
     if fact_source is None:
         return None
     kind = semantic_policy.KIND_FACTS_V2 if fact_source == "canonical" else semantic_policy.KIND_FACTS
-    receipt = _latest_receipt(db, kind, project_id, message_id)
+    receipt = _latest_receipt_for_generation(db, kind, project_id, message_id, fingerprint)
     if receipt is None:
         return None
     meta, content = receipt["meta"], receipt["content"]
@@ -242,10 +344,13 @@ def _canonical_chain_current(db, project_id, message_id, fingerprint, policy, me
     import semantic_publication
     from inference_dependency_loss import source_binding
 
-    facts = _latest_receipt(db, semantic_policy.KIND_FACTS_V2, project_id, message_id)
-    audit = _latest_receipt(db, semantic_policy.KIND_FACT_AUDIT, project_id, message_id)
-    projection = _latest_receipt(db, semantic_publication.KIND_V4_SKIPPED if status == "SKIPPED"
-                                 else semantic_publication.KIND_V4, project_id, message_id)
+    facts = _latest_receipt_for_generation(db, semantic_policy.KIND_FACTS_V2, project_id, message_id,
+                                           fingerprint)
+    audit = _latest_receipt_for_generation(db, semantic_policy.KIND_FACT_AUDIT, project_id, message_id,
+                                           fingerprint, policy)
+    projection = _latest_receipt_for_generation(
+        db, semantic_publication.KIND_V4_SKIPPED if status == "SKIPPED" else semantic_publication.KIND_V4,
+        project_id, message_id, fingerprint, policy)
     if not all((facts, audit, projection)):
         return False
     for item in (facts, audit, projection):
@@ -281,6 +386,25 @@ def _canonical_chain_current(db, project_id, message_id, fingerprint, policy, me
             and projection["content"] == semantic_projection.project_v2_doc_legacy(doc))
 
 
+def canonical_projection_verified(db, project_id, message_id, fingerprint, policy) -> bool:
+    """Per-generation projection validity shared by the send gate and readiness.
+
+    The newest canonical projection row of one processing generation (fp,
+    policy) must still reproject the audited v2 document it binds.  This is
+    the same per-generation lookup the chain check uses, never a max-id scan
+    across generations."""
+    import semantic_publication
+    row = _latest_receipt_for_generation(db, semantic_publication.KIND_V4, project_id, message_id,
+                                         fingerprint, policy)
+    if row is None:
+        return False
+    meta = row["meta"]
+    from inference_version import is_current
+    if not is_current(meta) or not _receipt_not_invalidated(meta):
+        return False
+    return semantic_publication.reproject_doc(db, message_id, meta)[0] is not None
+
+
 def _claim_binding_current(db, project_id, message_id, fingerprint, policy, revision,
                            summary, audit, member, fact_source):
     try:
@@ -293,10 +417,11 @@ def _claim_binding_current(db, project_id, message_id, fingerprint, policy, revi
         return False
 
 
-def skipped_summary_current(db, project_id, message_id, fingerprint, policy, revision, mode):
+def skipped_summary_current(db, project_id, message_id, fingerprint, policy, revision, mode, *, audit_row=None):
     """Validate a skipped summary against its current, separately stored receipt."""
     try:
-        pair = _paired_summary(db, project_id, message_id, fingerprint, policy, revision, mode, "SKIPPED")
+        pair = _paired_summary(db, project_id, message_id, fingerprint, policy, revision, mode, "SKIPPED",
+                               audit_row=audit_row)
     except (sqlite3.Error, ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
         return False
     if pair is None:
@@ -318,8 +443,10 @@ def skipped_summary_current(db, project_id, message_id, fingerprint, policy, rev
 
 
 def _verified_pair(db, project_id, message_id, fingerprint, policy, revision, mode, status,
-                   bundle, fact_source):
-    if not isinstance(bundle, dict) or bundle.get("source_fingerprint") != fingerprint:
+                   bundle, fact_source, *, audit_row=None, input_cache=None):
+    if (not isinstance(bundle, dict)
+            or not semantic_store.fingerprint_input_matches(db, project_id, bundle, fingerprint,
+                                                            cache=input_cache)):
         return None
     members = bundle.get("members")
     if not isinstance(members, list):
@@ -331,9 +458,10 @@ def _verified_pair(db, project_id, message_id, fingerprint, policy, revision, mo
         resolved_source = _resolve_fact_source(db, project_id, message_id, fingerprint, policy, fact_source)
         if resolved_source is None:
             return None
-        pair = _paired_summary(db, project_id, message_id, fingerprint, policy, revision, mode, status)
+        pair = _paired_summary(db, project_id, message_id, fingerprint, policy, revision, mode, status,
+                               audit_row=audit_row)
         if (pair is None or status == "SKIPPED" and not skipped_summary_current(
-                db, project_id, message_id, fingerprint, policy, revision, mode)
+                db, project_id, message_id, fingerprint, policy, revision, mode, audit_row=audit_row)
                 or not _claim_binding_current(db, project_id, message_id, fingerprint, policy,
                                               revision, *pair, target, resolved_source)
                 or resolved_source == "canonical" and not _canonical_chain_current(
@@ -342,6 +470,27 @@ def _verified_pair(db, project_id, message_id, fingerprint, policy, revision, mo
         return pair
     except (sqlite3.Error, ValueError, TypeError, UnicodeError, KeyError, RecursionError, OverflowError):
         return None
+
+
+def usable_summary_verification(db, project_id, message_id, revision, mode, *,
+                                bundle, fact_source=None, status=None, policy=None):
+    """Newest verified PASS/SKIPPED pair whose input generation is unchanged.
+
+    ``policy`` (the caller's own policy fingerprint) bounds adoption across
+    generations: a pair assessed under different rules never stands in, while
+    generation-side fingerprint changes (prompts, scaffold) may be crossed."""
+    if mode not in ("shadow", "assist", "enforce") or not isinstance(bundle, dict):
+        return None
+
+    def verify(fp, candidate_policy, candidate_revision, candidate_mode, candidate_status, audit_row,
+               input_cache=None):
+        return _verified_pair(db, project_id, message_id, fp, candidate_policy,
+                              candidate_revision, candidate_mode, candidate_status,
+                              bundle, fact_source, audit_row=audit_row, input_cache=input_cache)
+
+    return semantic_store.usable_summary_pair(
+        db, project_id, message_id, bundle, revision, mode, verify, status=status,
+        policy=policy, registry=semantic_jev.REGISTRY_VERSION)
 
 
 def passed_summary_current(db, project_id, message_id, fingerprint, policy, revision, mode, *,
@@ -378,26 +527,80 @@ def verified_skipped_summary_current(db, project_id, message_id, fingerprint, po
                           bundle, fact_source) is not None
 
 
+def _lazy_pair_possible(db, project_id: int, message_id: int, policy: str) -> bool:
+    """Whether artifact metadata leaves any enforce-mode verified pair possible."""
+    try:
+        rows = db.execute(
+            "SELECT artifact_id,content,meta FROM artifacts WHERE kind=? AND project_id=? AND message_id=? "
+            "ORDER BY artifact_id DESC LIMIT 100",
+            (semantic_policy.KIND_AUDIT, project_id, message_id)).fetchall()
+        latest_summary = db.execute(
+            "SELECT artifact_id FROM artifacts WHERE kind=? AND project_id=? AND message_id=? "
+            "ORDER BY artifact_id DESC LIMIT 1",
+            (semantic_policy.KIND_SUMMARY, project_id, message_id)).fetchone()
+    except sqlite3.Error:
+        return False
+    if not rows:
+        return False
+    if (latest_summary is not None
+            and not _summary_referenced_by_audit(db, project_id, message_id,
+                                                 latest_summary["artifact_id"])):
+        return False
+    first = True
+    for row in rows:
+        if loads_dict(row["meta"]) is None or loads_dict(row["content"]) is None:
+            if first:
+                return False
+            continue
+        first = False
+        try:
+            meta = strict_json(row["meta"])
+            content = strict_json(row["content"])
+        except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
+            continue
+        if not isinstance(meta, dict) or not isinstance(content, dict):
+            continue
+        summary_id = meta.get("summary_artifact_id")
+        if type(summary_id) is not int:
+            continue
+        try:
+            summary = db.execute(
+                "SELECT meta FROM artifacts WHERE kind=? AND project_id=? AND message_id=? AND artifact_id=?",
+                (semantic_policy.KIND_SUMMARY, project_id, message_id, summary_id)).fetchone()
+        except sqlite3.Error:
+            return False
+        if summary is None:
+            continue
+        try:
+            smeta = strict_json(summary["meta"])
+        except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
+            continue
+        # The generation and revision stay existential here: the same shared
+        # predicate the full validation uses decides what metadata can pair,
+        # so this scan can never be stricter than the validation itself.
+        if _pair_meta_consistent(smeta, meta, fingerprint=_ANY, policy=policy,
+                                 revision=_ANY, mode="enforce", status=_ANY,
+                                 registry=semantic_jev.REGISTRY_VERSION):
+            return True
+    return False
+
+
 def current_summary(db, project_id: int, message_id: int,
                      bundle, policy: str, *, fact_source=None):
-    """The newest semantic_summary for this message when it is publishable
-    on the CURRENT generation (PASS or SKIPPED, not stale, enforce, same
-    policy, whole-thread fingerprint and target revision), else None. The single
-    predicate shared by the send gate, render state and summary block.
-    Returns ``{artifact_id, content, meta}``. ``bundle`` may be a dict or
-    a zero-arg callable resolved only after the cheap row/meta checks pass
-    (thread_bundle reads the whole thread); a raising callable -> None."""
-    row = _latest_receipt(db, semantic_policy.KIND_SUMMARY, project_id, message_id)
-    if row is None:
-        return None
-    meta = row["meta"]
-    from inference_version import is_current
-    if (meta.get("audit_status") not in ("PASS", "SKIPPED")
-            or not is_current(meta) or not _receipt_not_invalidated(meta)
-            or meta.get("publication_mode") != "enforce"
-            or meta.get("policy_fingerprint") != policy):
-        return None
+    """The newest publishable verified summary whose input is unchanged.
+
+    Exact-current generations are preferred by artifact order through the
+    shared stacking resolver; older processing generations remain usable until
+    a verified replacement exists. Legacy adoption is bounded to the caller's
+    policy fingerprint and the current registry; only the generation side of
+    the fingerprint may differ. A callable bundle stays lazy until artifact
+    metadata leaves an enforce-mode verified pair possible."""
     if callable(bundle):
+        # Cheap metadata rejection stays ahead of the lazy source: when no
+        # input-independent verified pair can exist, the costly bundle
+        # resolution must never run.
+        if not _lazy_pair_possible(db, project_id, message_id, policy):
+            return None
         try:
             bundle = bundle()
         except Exception:
@@ -409,14 +612,14 @@ def current_summary(db, project_id: int, message_id: int,
         return None
     target = next((m for m in members
                    if isinstance(m, dict) and m.get("message_id") == message_id), None)
-    if (meta.get("fingerprint") != bundle.get("source_fingerprint")
-            or target is None or meta.get("target_revision") != target.get("revision")):
+    if target is None:
         return None
-    pair = _verified_pair(db, project_id, message_id, bundle["source_fingerprint"], policy,
-                          target["revision"], "enforce", meta["audit_status"], bundle, fact_source)
-    if pair is None or pair[0]["artifact_id"] != row["artifact_id"]:
+    pair = usable_summary_verification(
+        db, project_id, message_id, target.get("revision"), "enforce",
+        bundle=bundle, fact_source=fact_source, policy=policy)
+    if pair is None:
         return None
-    return row
+    return pair[0]
 
 
 def _summary_superseded(db, project_id, message_id, summary_id, fingerprint, policy) -> bool:
