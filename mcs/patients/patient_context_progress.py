@@ -88,7 +88,7 @@ def _local_sources_ready_scoped(db, pid, cfg):
         if semantic_policy.primary_verdicts_consumed(policy) and (db.execute(
                 "SELECT 1 FROM fetch_jobs WHERE kind=? AND project_id=? AND message_id=? AND state!='done' LIMIT 1",
                 (semantic_policy.JOB_KIND, pid, root)).fetchone() or semantic_store.reprocess_target_state(
-                    SimpleNamespace(db=db), row, policy, cfg=cfg, deadline=db.scan_until, observe_paused=True) not in ('current', 'current_skipped')):
+                    SimpleNamespace(db=db), row, policy, cfg=cfg, deadline=db.scan_until, observe_paused=True) not in ('current', 'current_skipped', 'legacy_passed', 'legacy_skipped')):
             return False
     return (policy['mode'] == 'off' or policy['extract_qc'] != 'annotate'
             or readiness._extraction_qc_ready(db, pid, policy, deadline=db.scan_until + state.COMMIT_MARGIN))

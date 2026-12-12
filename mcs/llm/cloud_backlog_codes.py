@@ -129,6 +129,7 @@ _SEMANTIC_STOP_REASONS = frozenset({
     "fact_repaired_producer_unverified", "fact_repaired_contract_changed",
     "fact_cached_rebuild_unverified",
     "fact_extract_deadline", "fact_extract_model", "fact_extract_incomplete",
+    "fact_empty_retry_pending",
     "fact_coverage_incomplete", "fact_audit_incomplete", "fact_audit_deadline",
     "fact_audit_wait", "fact_repair_deadline", "empty_repair_unverified",
     "empty_repair_marker_missing", "empty_repair_marker_invalid",

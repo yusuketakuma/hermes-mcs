@@ -47,7 +47,8 @@ class _FakeLedger:
         self.db.row_factory = sqlite3.Row
         self.db.execute("CREATE TABLE artifacts(artifact_id INTEGER PRIMARY KEY,kind TEXT,"
                         "project_id INTEGER,message_id TEXT,model TEXT,content TEXT,meta TEXT)")
-        self.db.execute("CREATE TABLE messages(message_id TEXT, project_id INTEGER, parent_id TEXT)")
+        self.db.execute("CREATE TABLE messages(message_id TEXT, project_id INTEGER, parent_id TEXT, "
+                        "body_state TEXT, content_hash TEXT)")
         self.db.execute("CREATE TABLE fetch_jobs(kind TEXT, project_id INTEGER, message_id TEXT, payload TEXT)")
 
     @property

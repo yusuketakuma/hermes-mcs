@@ -365,6 +365,9 @@ _SQLITE_RW_OK = {"local_backup.py", "maintenance.py", "llm_admission.py"}
 _SPLIT_LEDGER_WRITERS = {
     "extract/llm/extract_llm_resident.py": {"_open_current_ledger", "_main"},
     "ops/update/update_execution.py": {"_postcheck"},
+    # The pre-restart write-mode open builds additive indexes while writers
+    # are still quiesced, so the build never stalls restarted writers (#898).
+    "ops/update/update_runtime_migration.py": {"_ledger_prepare_write_open"},
     "ops/update/update_lifecycle_context.py": {"_enqueue_notice", "_NOTICE_CHILD"},
     "ops/update/update_restore.py": {"_reconcile_restored"},
     # run_check's consent-only, commands-only and snapshot-only modes open the writer Ledger.
