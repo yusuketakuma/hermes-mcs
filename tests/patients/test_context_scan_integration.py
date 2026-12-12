@@ -90,6 +90,7 @@ def test_malformed_bookmark_is_held_without_reset(runtime):
 
 
 def test_partial_pass_never_reports_complete(runtime, monkeypatch):
+    monkeypatch.setattr(refresh_selection, '_CANDIDATE_LIMIT', 8)
     led, _, _ = runtime
     for pid in range(1, 14):
         seed(led, mid=pid, pid=pid)
@@ -265,6 +266,7 @@ def test_scan_bookmark_failure_counts_as_an_interrupt(runtime, monkeypatch):
 
 
 def test_finite_slice_incompletion_is_not_an_interrupt(runtime, monkeypatch):
+    monkeypatch.setattr(refresh_selection, '_CANDIDATE_LIMIT', 8)
     led, _, _ = runtime
     for pid in range(1, 14):
         seed(led, mid=pid, pid=pid)
@@ -473,6 +475,7 @@ def test_select_scan_refusal_separates_lock_waits_from_read_faults(runtime, monk
 
 
 def test_select_scan_refusal_absent_on_finite_completion(runtime, monkeypatch):
+    monkeypatch.setattr(refresh_selection, '_CANDIDATE_LIMIT', 8)
     led, _, _ = runtime
     for pid in range(1, 14):
         seed(led, mid=pid, pid=pid)
@@ -631,6 +634,7 @@ def test_a_partial_slice_with_nothing_due_does_not_back_off(runtime, monkeypatch
     The fair turn re-yields already-checked patients within one pass, so 2 of the 8
     candidate slots are spent on repeats and 6 patients are scanned."""
     import cloud_backlog_codes
+    monkeypatch.setattr(refresh_selection, '_CANDIDATE_LIMIT', 8)
     led, _, _ = runtime
     posted_at = '2026-09-19T00:00:00+09:00'
     for pid in range(1, 10):
@@ -649,3 +653,59 @@ def test_a_partial_slice_with_nothing_due_does_not_back_off(runtime, monkeypatch
     assert (result['status'], result['reason']) == ('deferred', 'patient_context_scan_incomplete'), result
     assert result['scanned'] == 6 and not result['covered'] and not result['waiting']
     assert cloud_backlog_codes._context_retry_delay(result) == 5
+
+
+def test_extraction_waiting_patients_do_not_hide_a_progressable_patient(runtime, monkeypatch):
+    led, _, _ = runtime
+    for pid in range(1, 22):
+        seed(led, mid=pid, pid=pid)
+    original = patient_context_refresh_readiness._eligible_source_keys
+
+    def eligible(reader, pid, cfg, snapshot, **kwargs):
+        if pid < 21:
+            return ()
+        return original(reader, pid, cfg, snapshot, **kwargs)
+
+    monkeypatch.setattr(patient_context_refresh_readiness, '_eligible_source_keys', eligible)
+    result = step(runtime)
+    assert result['status'] == 'progressed', result
+    assert result['wait_no_eligible_sources'] == 20
+
+
+@pytest.mark.parametrize('blocked', [set(range(1, 7)), set(), {1, 3, 5}])
+def test_waiting_prefix_reaches_seventh_patient_in_one_pass(runtime, monkeypatch, blocked):
+    led, _, calls = runtime
+    for pid in range(1, 8):
+        seed(led, mid=pid, pid=pid, proof=pid not in blocked)
+    original = patient_context_refresh_readiness._pending
+
+    def pending(db, pid, cfg, **kwargs):
+        snapshot, progress, due = original(db, pid, cfg, **kwargs)
+        if pid < 7:
+            snapshot['unfinished'] = True
+            due = dict.fromkeys(due, False)
+        return snapshot, progress, due
+
+    monkeypatch.setattr(patient_context_refresh_readiness, '_pending', pending)
+    result = step(runtime)
+    assert result['status'] == 'progressed', result
+    assert document(led, patient_context_refresh_state.PROGRESS, pid=7)['last_attempt_unit'] == 1
+    assert result['wait_no_eligible_sources'] == len(blocked)
+    assert result['wait_no_due_lane'] == 6 - len(blocked)
+    assert len(calls) == 1
+
+
+def test_default_scan_budget_resumes_after_repeated_fair_turns(runtime):
+    import cloud_backlog_codes
+    led, _, calls = runtime
+    for pid in range(1, 50):
+        seed(led, mid=pid, pid=pid, proof=pid == 49)
+    # Activity and ID order coincide. Sixteen of the 64 turns revisit patients.
+    first = step(runtime)
+    assert not calls and not first['covered'] and not first['scan_interrupts']
+    record = cloud_backlog_codes._context_pass_observation(first)
+    assert record['scanned'] == record['wait_no_eligible_sources'] == 48
+    assert global_state(led)['patient_scan']['fair_after'] == 16
+    second = step(runtime)
+    assert second['status'] == 'progressed' and second['scanned'] == 1
+    assert document(led, patient_context_refresh_state.PROGRESS, pid=49)['last_attempt_unit'] == 1

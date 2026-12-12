@@ -5,6 +5,8 @@ import patient_priority
 
 _MAX_ID = 2**63 - 1
 _VERSION = 1
+CANDIDATE_LIMIT = 64
+ROLE_SKIP_LIMIT = 64
 
 
 def _integer(value, *, minimum=0, maximum=_MAX_ID):
