@@ -83,3 +83,16 @@ def test_review_deadline_follows_the_site_day(world, monkeypatch):
     monkeypatch.setattr(homecare_visits, "site_today", lambda: "2026-02-21")
     status = care_plans.review_status(db, pid)
     assert status["deadline"] == "2026-02-28" and status["days"] == 7 and status["state"] == "due_soon"
+
+
+def test_care_plan_review_reads_the_comparison_without_writing(world):
+    import pharmacy_api
+    db, pharmacist, clerical, pid = world
+    with homecare_store.transaction(db):
+        plan = care_plans.create_tx(db, {"patient_id": pid, "disease": "合成の病"}, actor=pharmacist)
+    answer = pharmacy_api.read(db, "care-plan-review", {"id": str(plan["plan_id"])}, registry=REGISTRY)
+    assert answer["base"]["plan_id"] == plan["plan_id"]
+    assert answer["prescription_diff"] == "処方は未登録です。"
+    assert answer["record_highlights"] == []
+    row = care_plans.current(db, pid) or care_plans.of_patient(db, pid)[0]
+    assert row["version"] == plan["version"]

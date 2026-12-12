@@ -9,12 +9,31 @@ Object.assign(HC_ERRORS, {
   source_merged: "この処方元はすでに別の処方元にまとめられています。まとめ先を選んでください。",
 });
 function carePlanForm(patientId, record, onSaved, revise = false) {
+  const form = el("form", null, "hc-form");
+  // 見直しの横並び（#795）: 前の版の内容と、処方の違い・前の版の後に入った訪問の記録の要点を隣に出す
+  if (revise && record) {
+    const panel = el("div", null, "hc-quiet careplan-review");
+    api("hc/pharmacy/care-plan-review", {id: record.plan_id}).then(data => {
+      if (!data) return;
+      const bits = [];
+      const diff = (data.prescription_diff || "").trim();
+      const diffHead = el("p"); diffHead.append(el("b", "処方の違い")); bits.push(diffHead);
+      for (const line of diff.split("\n").filter(Boolean)) bits.push(el("p", line));
+      const notes = (data.record_highlights || []);
+      const recHead = el("p"); recHead.append(el("b", "前の版の後に入った訪問の記録")); bits.push(recHead);
+      if (!notes.length) bits.push(el("p", "まだありません。"));
+      for (const note of notes) bits.push(el("p", `${note.summary}${note.status === "draft" ? "（下書き）" : ""}`));
+      panel.replaceChildren(...bits);
+    }).catch(() => {});
+    const wrap = el("details", null, "card");
+    wrap.append(el("summary", "前の版との違い"), panel);
+    form.append(wrap);
+  }
   const FIELDS = [["disease", "病名", 200], ["policy", "薬学的管理の方針", 500], ["instructed_by", "指示した医師", 100],
     ["instructed_on", "指示の日", "date"], ["instruction_note", "指示の内容", 500], ["consent_on", "同意の日", "date"],
     ["consent_note", "同意の記録", 200], ["first_explanation_on", "最初の説明の日", "date"],
     ["emergency_doc_on", "緊急時の文書の日", "date"], ["management", "管理の内容", 500], ["guidance", "指導の内容", 1000],
     ["frequency", "頻度", 100], ["valid_from", "有効な期間の始まり", "date"]];
-  const form = el("form", null, "hc-form");
   const inputs = {};
   for (const [key, label, kind] of FIELDS) {
     const wrap = el("label", null, "hc-field");

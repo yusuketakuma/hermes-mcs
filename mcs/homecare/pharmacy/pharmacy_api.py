@@ -108,6 +108,31 @@ def read(db, route, params, *, registry=None):
     if route == "care-plan-revisions":
         import pharmacy_care_plans as care_plans
         return {"revisions": care_plans.revisions(db, int(params.get("id") or 0))}
+    if route == "care-plan-review":
+        # 見直しの横並びの読取り（#795）: 前の版・処方の違い・前の版の後に入った訪問の記録。書込みはしない。
+        import pharmacy_copy as copying
+        import pharmacy_prescriptions as prescriptions
+        import pharmacy_records_reports as records_reports
+        plan_id = int(params.get("id") or 0)
+        base = None
+        for candidate in db.execute("SELECT * FROM pharmacy_care_plans WHERE plan_id=?", (plan_id,)).fetchall():
+            base = dict(candidate)
+        if base is None:
+            raise ValueError("not_found")
+        patient_id = base["patient_id"]
+        meds = prescriptions.effective_for_patient(db, patient_id, limit=2)
+        diff = copying.diff_text(db, meds[0]) if meds else "処方は未登録です。"
+        since = base["updated_at"]
+        highlights = []
+        for row in records_reports.of_patient(db, patient_id):
+            if row["created_at"] <= since:
+                continue
+            bits = [f"{label}: {row[field]}" for field, label in
+                    (("adherence", "服薬"), ("condition_change", "体調"), ("leftover", "残薬"), ("guidance", "指導"))
+                    if row[field]]
+            highlights.append({"record_id": row["record_id"], "visit_id": row["visit_id"],
+                               "status": row["status"], "summary": "。".join(bits) or "記入なし"})
+        return {"base": base, "prescription_diff": diff, "record_highlights": highlights}
     if route == "staff-week-counts":
         import pharmacy_module
         week = params.get("week") or ""
