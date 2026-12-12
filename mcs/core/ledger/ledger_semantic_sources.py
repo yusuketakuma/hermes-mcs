@@ -450,6 +450,9 @@ class LedgerSemanticSourcesMixin:
                         self.db, project_id, sorted(old_targets))
                         is not None)
                 pl = dict(old_pl)
+                # A terminal-pass review mark describes the old terminal row,
+                # never the re-seeded job it is now being merged into.
+                pl.pop('priority_review', None)
                 pl["targets"] = sorted(old_targets | set(ids))
                 # once a job descends from a notify intent it keeps that
                 # provenance — a later history/replay merge must not

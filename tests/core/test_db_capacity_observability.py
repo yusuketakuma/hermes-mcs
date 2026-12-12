@@ -24,6 +24,7 @@ def test_backup_bytes_are_classified_by_their_owner(backups, tmp_path):
     (backups / "ledger-20260101.db.ok").write_bytes(b"k" * 2)
     (backups / "preupdate-1.0.28-20260101.db").write_bytes(b"p" * 5)
     (backups / "ledger-20260102.db.tmp-wal").write_bytes(b"s" * 3)
+    (backups / "ledger-20260102-ab.staged.db.tmp").write_bytes(b"s" * 4)
     (backups / "hand-copy.db").write_bytes(b"m" * 7)
     (backups / "patient-context-reset-20261115-120000-ab12.db").write_bytes(b"r" * 4)
     (backups / "homecare-20260101.db").write_bytes(b"h" * 6)
@@ -35,13 +36,14 @@ def test_backup_bytes_are_classified_by_their_owner(backups, tmp_path):
     (backups / "linked.db").symlink_to(outside)
     assert local_backup.backup_bytes_by_class() == {
         "daily": 10, "daily_ok": 2, "preupdate": 5, "patient_context_reset": 4, "operation": 0,
-        "homecare_daily": 6, "homecare_daily_ok": 1, "homecare_preupdate": 8, "staging": 3, "manual": 7}
+        "homecare_daily": 6, "homecare_daily_ok": 1, "homecare_preupdate": 8, "staging": 7, "manual": 7}
     assert local_backup.manual_backup_bytes() == 7
     assert sorted(os.listdir(backups)) == sorted([      # observation never deletes
         "ledger-20260101.db", "ledger-20260101.db.ok", "preupdate-1.0.28-20260101.db",
         "patient-context-reset-20261115-120000-ab12.db",
         "homecare-20260101.db", "homecare-20260101.db.ok", "homecare-preupdate-20260101-000000-ab12.db",
-        "ledger-20260102.db.tmp-wal", "hand-copy.db", "subdir", "linked.db"])
+        "ledger-20260102.db.tmp-wal", "ledger-20260102-ab.staged.db.tmp",
+        "hand-copy.db", "subdir", "linked.db"])
 
 
 def test_missing_directory_is_zero_and_an_unbounded_scan_is_unknown(backups, monkeypatch):

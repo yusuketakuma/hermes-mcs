@@ -73,3 +73,80 @@ def fingerprint(db) -> str:
         "patients": [patient_count, patient_hash.hexdigest()],
     }
     return json.dumps(payload, sort_keys=True, separators=(",", ":"))
+
+
+_PROBE_TABLE = "mcs_derive_input_writes"
+_ARTIFACT_KIND_SQL = ",".join("'%s'" % kind.replace("'", "''") for kind in SOURCE_ARTIFACT_KINDS)
+
+
+def _probe_trigger(name, event, table, input_name, when=None):
+    condition = f"WHEN {when}" if when else ""
+    return f"""
+        CREATE TEMP TRIGGER {name} AFTER {event} ON main.{table}
+        {condition} BEGIN
+          INSERT INTO {_PROBE_TABLE}(input) VALUES ('{input_name}');
+        END"""
+
+
+_PROBE_TRIGGER_SPECS = (
+    ("mcs_di_artifacts_i", "INSERT", "artifacts", "artifact", f"NEW.kind IN ({_ARTIFACT_KIND_SQL})"),
+    ("mcs_di_artifacts_d", "DELETE", "artifacts", "artifact", f"OLD.kind IN ({_ARTIFACT_KIND_SQL})"),
+    ("mcs_di_messages_i", "INSERT", "messages", "message", None),
+    ("mcs_di_messages_d", "DELETE", "messages", "message", None),
+    ("mcs_di_revisions_i", "INSERT", "message_revisions", "message_revision", None),
+    ("mcs_di_revisions_d", "DELETE", "message_revisions", "message_revision", None),
+    ("mcs_di_requests_i", "INSERT", "requests", "request", None),
+    ("mcs_di_requests_u", "UPDATE OF revision,updated_at", "requests", "request", None),
+    ("mcs_di_requests_d", "DELETE", "requests", "request", None),
+    ("mcs_di_patients_i", "INSERT", "patients", "patient", None),
+    ("mcs_di_patients_u", "UPDATE OF is_archived", "patients", "patient", None),
+    ("mcs_di_patients_d", "DELETE", "patients", "patient", None),
+    ("mcs_di_sched_i", "INSERT", "fetch_jobs", "semantic_epoch",
+     "NEW.kind='semantic_sched' AND NEW.project_id=0 AND NEW.message_id=0"),
+    ("mcs_di_sched_u", "UPDATE OF payload", "fetch_jobs", "semantic_epoch",
+     "OLD.kind='semantic_sched' AND OLD.project_id=0 AND OLD.message_id=0"),
+    ("mcs_di_sched_d", "DELETE", "fetch_jobs", "semantic_epoch",
+     "OLD.kind='semantic_sched' AND OLD.project_id=0 AND OLD.message_id=0"),
+)
+_PROBE_TRIGGERS = {name: _probe_trigger(name, event, table, input_name, when)
+                   for name, event, table, input_name, when in _PROBE_TRIGGER_SPECS}
+
+
+class InputWriteProbe:
+    """Connection-local record of derive-input rows this run actually writes.
+
+    SQLite temp triggers on main tables fire only for the connection that owns
+    them. That separates this jobs-only run's writes from the resident workers'
+    concurrent writes, which share the same global fingerprint but must not wake
+    the deep derive scan by themselves.
+    """
+
+    def __init__(self, db):
+        self.db = db
+
+    def __enter__(self):
+        self.db.execute(f"CREATE TEMP TABLE {_PROBE_TABLE}(input TEXT)")
+        try:
+            for sql in _PROBE_TRIGGERS.values():
+                self.db.execute(sql)
+        except Exception:
+            self.close()
+            raise
+        return self
+
+    def wrote_input(self) -> bool:
+        return self.db.execute(
+            f"SELECT 1 FROM temp.{_PROBE_TABLE} LIMIT 1").fetchone() is not None
+
+    def close(self):
+        for name in _PROBE_TRIGGERS:
+            self.db.execute(f"DROP TRIGGER IF EXISTS temp.{name}")
+        self.db.execute(f"DROP TABLE IF EXISTS temp.{_PROBE_TABLE}")
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close()
+        return False
+
+
+def input_write_probe(db):
+    return InputWriteProbe(db)
