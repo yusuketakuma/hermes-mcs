@@ -6,6 +6,7 @@ import llm_availability
 import health_report
 import health_alert_text
 import json
+import os
 import time
 
 import pytest
@@ -253,6 +254,224 @@ def test_a_stale_daily_backup_degrades_health_whatever_the_cause(
         db.db, {"errors": [], "notify": {}, "backup_skipped": "deadline"}, "ok", cfg={})
     assert "backup_local_overdue" not in health["state_reasons"]
     db.close()
+
+def test_missing_daily_backup_becomes_overdue_only_after_the_episode(
+        tmp_path, health_file, monkeypatch):
+    """A fresh install with no backup is not immediately stale, but a
+    continuously missing daily backup becomes visible on the existing
+    backup_local_overdue path."""
+    db = _ledger(tmp_path)
+    monkeypatch.setattr(local_backup, "local_backup_status", lambda *, now: {
+        "state": "missing", "newest_age_s": None, "observed_at": now})
+    health = health_report.build_health(db.db, {"errors": [], "notify": {}}, "ok", cfg={})
+    assert "backup_local_overdue" not in health["state_reasons"]
+    assert health["stall_marks"]["backup_local_missing_since"] is not None
+
+    health_file(stall_marks={
+        "backup_local_missing_since": time.time() - local_backup.BACKUP_OVERDUE_S - 60})
+    health = health_report.build_health(db.db, {"errors": [], "notify": {}}, "ok", cfg={})
+    assert "backup_local_overdue" in health["state_reasons"]
+    assert health["overall"] == "degraded"
+    db.close()
+
+
+def test_staged_daily_backup_is_progress_until_the_verified_copy_is_overdue(
+        tmp_path, monkeypatch):
+    """A completed copy waiting for verification is progress, not a skipped
+    backup; the existing overdue threshold still bounds the wait."""
+    db = _ledger(tmp_path)
+    backups = tmp_path / "backups"
+    backups.mkdir()
+    monkeypatch.setattr(local_backup, "BACKUP_DIR", str(backups))
+    published = backups / f"ledger-{time.strftime('%Y%m%d')}.db"
+    published.write_bytes(b"synthetic published backup")
+    staged = backups / f"ledger-{time.strftime('%Y%m%d')}-ab.staged.db.tmp"
+    staged.write_bytes(b"synthetic staged copy")
+
+    def age_published(age):
+        at = time.time() - age
+        os.utime(published, (at, at))
+        local_backup._write_ok_marker(str(published))
+
+    try:
+        age_published(86400 + 60)       # past the one-tick deferral grace
+        health = health_report.build_health(
+            db.db, {"errors": [], "notify": {}, "backup_skipped": "deadline"}, "ok", cfg={})
+        assert health["backup"]["local"]["staged"] is True
+        assert "backup_deferred_deadline" not in health["state_reasons"]
+        assert "backup_local_overdue" not in health["state_reasons"]
+
+        age_published(local_backup.BACKUP_OVERDUE_S + 60)
+        health = health_report.build_health(
+            db.db, {"errors": [], "notify": {}, "backup_skipped": "deadline"}, "ok", cfg={})
+        assert health["backup"]["local"]["staged"] is True
+        assert "backup_local_overdue" in health["state_reasons"]
+    finally:
+        db.close()
+
+
+def test_backup_followup_note_clears_staged_when_no_copy_remains():
+    result = {"backup_staged": True, "backup_skipped": "deadline"}
+    run_check._note_backup_followup(result, "skipped_disk_low")
+    assert result == {"backup_skipped": "disk_low"}
+
+
+@pytest.mark.parametrize("present", [False, True, None])
+def test_finish_backup_validation_matches_the_staged_flag_to_the_copy(
+        tmp_path, monkeypatch, present):
+    db = _ledger(tmp_path)
+    try:
+        result = {"errors": [], "notify": {}, "backup_staged": True,
+                  "backup_skipped": "deadline"}
+
+        def failed_backup(_path, **kw):
+            raise maintenance.MaintenanceError("backup_verify_failed")
+        monkeypatch.setattr(run_check.local_backup, "daily_backup", failed_backup)
+        monkeypatch.setattr(run_check.local_backup, "ledger_staged_backup_present",
+                            lambda: present)
+        run_id = db.begin_run(None)
+
+        status = run_check._finish_backup_validation(db, result, run_id, "ok", None)
+
+        assert status == "partial"
+        assert ("backup_staged" in result) is (present is not False)
+        assert result["backup_skipped"] == "deadline"
+        assert result["errors"] == ["backup: backup_verify_failed"]
+    finally:
+        db.close()
+
+
+def test_finish_backup_validation_leaves_return_margin_without_run_overshoot(
+        tmp_path, monkeypatch):
+    """The post-finish copy/verify deadline is inside the run deadline, so a
+    bounded stop can return before overshoot is recorded."""
+    db = _ledger(tmp_path)
+    try:
+        started = time.monotonic()
+        clock = {"now": started}
+        deadline = started + run_check.RUN_DEADLINE_S
+        result = {"errors": [], "notify": {}, "backup_staged": True,
+                  "backup_skipped": "deadline"}
+        seen = []
+
+        def backup(_path, **kw):
+            seen.append(kw.get("deadline"))
+            clock["now"] = deadline - 0.1
+            return "staged"
+
+        with monkeypatch.context() as patch:
+            patch.setattr(run_check.time, "monotonic", lambda: clock["now"])
+            patch.setattr(run_check.local_backup, "daily_backup", backup)
+            status = run_check._finish_backup_validation(db, result, None, "ok", deadline)
+
+        assert status == "ok"
+        assert seen == [pytest.approx(deadline - 10.0)]
+        assert result["run"]["overshoot_s"] == 0
+        health = health_report.build_health(db.db, result, "ok", cfg={})
+        assert health["run"]["overshoot_s"] == 0
+        assert "run_deadline_exceeded" not in health["state_reasons"]
+    finally:
+        db.close()
+
+
+def test_finish_snapshot_then_backup_validation_uses_the_run_budget_rest(
+        tmp_path, monkeypatch):
+    """A backup deferred by the housekeeping window is retried after the
+    finish snapshot, before the ordinary run deadline rather than past it."""
+    db = _ledger(tmp_path)
+    try:
+        import notify_cards
+        import notify_cmds
+        import notify_spool
+        import snapshots
+        source = db.db.execute("PRAGMA database_list").fetchone()[2]
+        _patch_run_check(monkeypatch, "DB", source)
+        started = time.monotonic()
+        finish_deadline = started + 480.0
+        monkeypatch.setattr(run_check, "_WATCHDOG_EXIT_AT", started + 540.0)
+        backup_deadlines = []
+
+        def backup(_path, **kw):
+            backup_deadlines.append(kw.get("deadline"))
+            return "skipped_deadline" if len(backup_deadlines) == 1 else None
+        monkeypatch.setattr(local_backup, "daily_backup", backup)
+        monkeypatch.setattr(local_backup, "daily_homecare_backup", lambda **_: None)
+        monkeypatch.setattr(maintenance, "db_maintenance", lambda *a, **k: None)
+        monkeypatch.setattr(maintenance, "prune_attachments", lambda *a: 0)
+        monkeypatch.setattr(maintenance, "prune_leftovers", lambda: 0)
+        result = {"errors": [], "incomplete": [], "notify": {}}
+        run_check._housekeeping(result)
+        assert result["backup_skipped"] == "deadline"
+
+        monkeypatch.setattr(notify_cmds, "drain_int_commands", lambda *a, **k: None)
+        monkeypatch.setattr(notify_spool, "publish_flags", lambda *a, **k: None)
+        monkeypatch.setattr(notify_spool, "publish_restore_holds", lambda *a, **k: None)
+        monkeypatch.setattr(notify_cards, "snapshot_dirty", lambda _l: False)
+        monkeypatch.setattr(maintenance, "refresh_snapshot", lambda *a, **k: "unchanged")
+        run_id = db.begin_run(None)
+        status = run_check._finish_run(db, {}, result, run_id, finish_deadline)
+        status = run_check._finish_backup_validation(
+            db, result, run_id, status, finish_deadline)
+
+        assert status == "ok"
+        assert len(backup_deadlines) == 2
+        snapshot_deadline = (started + 540.0 - run_check.HARD_DEADLINE_MARGIN_S
+                             - health_report.HEALTH_SQL_BUDGET_S
+                             - run_check.HEALTH_PUBLISH_RESERVE_S)
+        assert backup_deadlines[0] == pytest.approx(
+            snapshots.snapshot_work_deadline(snapshot_deadline, source))
+        assert backup_deadlines[1] == pytest.approx(finish_deadline - 10.0)
+        assert "backup_skipped" not in result
+        assert "backup_validation" in result["stage_elapsed_s"]
+    finally:
+        db.close()
+
+
+def test_finish_backup_validation_publishes_a_real_staged_copy(tmp_path, monkeypatch):
+    db = _ledger(tmp_path)
+    try:
+        import notify_cards
+        import notify_cmds
+        import notify_spool
+        source = db.db.execute("PRAGMA database_list").fetchone()[2]
+        backups = tmp_path / "backups"
+        _patch_run_check(monkeypatch, "DB", source)
+        monkeypatch.setattr(local_backup, "BACKUP_DIR", str(backups))
+        started = time.monotonic()
+        monkeypatch.setattr(run_check, "_WATCHDOG_EXIT_AT", started + 540.0)
+        monkeypatch.setattr(local_backup, "backup_verify_time_needed_s", lambda _p: 1000.0,
+                            raising=False)
+        monkeypatch.setattr(local_backup, "daily_homecare_backup", lambda **_: None)
+        monkeypatch.setattr(maintenance, "db_maintenance", lambda *a, **k: None)
+        monkeypatch.setattr(maintenance, "prune_attachments", lambda *a: 0)
+        monkeypatch.setattr(maintenance, "prune_leftovers", lambda: 0)
+        result = {"errors": [], "incomplete": [], "notify": {}}
+        run_check._housekeeping(result)
+        assert result["backup_staged"] is True
+        (staged,) = backups.glob("ledger-*.staged.db.tmp")
+
+        monkeypatch.setattr(local_backup, "backup_verify_time_needed_s", lambda _p: 0.0,
+                            raising=False)
+        monkeypatch.setattr(notify_cmds, "drain_int_commands", lambda *a, **k: None)
+        monkeypatch.setattr(notify_spool, "publish_flags", lambda *a, **k: None)
+        monkeypatch.setattr(notify_spool, "publish_restore_holds", lambda *a, **k: None)
+        monkeypatch.setattr(notify_cards, "snapshot_dirty", lambda _l: False)
+        monkeypatch.setattr(maintenance, "refresh_snapshot", lambda *a, **k: "unchanged")
+        run_id = db.begin_run(None)
+        status = run_check._finish_run(db, {}, result, run_id, started + 480.0)
+        status = run_check._finish_backup_validation(
+            db, result, run_id, status, started + 480.0)
+
+        published = backups / f"ledger-{time.strftime('%Y%m%d')}.db"
+        assert status == "ok"
+        assert local_backup.valid_mcs_db(str(published))
+        assert local_backup.marker_matches(str(published))
+        assert not staged.exists()
+        assert "backup_staged" not in result and "backup_skipped" not in result
+        assert "backup_validation" in result["stage_elapsed_s"]
+    finally:
+        db.close()
+
 
 def test_disarm_clears_the_hard_deadline(monkeypatch):
     run_check._arm_watchdog(time.monotonic() + 600, 60)
