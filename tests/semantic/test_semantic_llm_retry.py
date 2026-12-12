@@ -428,21 +428,32 @@ def test_semantic_llm_chat_requests_json_object_after_probe(monkeypatch):
     monkeypatch.setattr(semantic_transport, '_FMT_TS', 0.0)
     bodies, timeouts = [], []
 
+    deadlines = []
+
     def send(endpoint, method, body, timeout, deadline=None):
-        bodies.append(body)
         timeouts.append(timeout)
+        deadlines.append(deadline)
+        if body is None:
+            return 200, {}, b'{"slots": []}'
+        bodies.append(body)
         text = '{"ok": true}' if "Reply with" in body["messages"][0]["content"] \
             else '{"facts": []}'
         return 200, {}, json.dumps(_response(text)).encode()
 
     monkeypatch.setattr(local_llm, "bounded_request", send)
     # timeout=5 leaves floor(2.5s)+probe margin(2s) inside the window —
-    # the probe still spends the caller's budget instead of adding to it
+    # the probe still spends the caller's budget instead of adding to it:
+    # every send shares the one absolute deadline sized from that budget.
+    # (socket timeouts themselves are work-proportional since #896 — the wire
+    # floor — so their magnitude no longer measures the caller's budget)
     assert semantic_transport.llm_chat("抽出 JSON:", timeout=5) == '{"facts": []}'
     assert semantic_transport._FMT_MODE == "object"
     assert bodies[-1]["response_format"] == {"type": "json_object"}
     assert bodies[-1]["id_slot"] == local_llm.BACKGROUND_SLOT
-    assert len(timeouts) == 2 and all(t <= 5 for t in timeouts)
+    # probe turn and the first body share one absolute deadline — the probe
+    # spends the caller's budget, never a fresh one
+    real = [d for d in deadlines if d is not None]
+    assert len(real) >= 2 and real[0] == real[1]
     # cached: a second call does not re-probe
     semantic_transport.llm_chat("次 JSON:")
     assert sum("Reply with" in b["messages"][0]["content"] for b in bodies) == 1
@@ -479,8 +490,11 @@ def test_semantic_llm_chat_reject_retry_shares_remaining_budget(monkeypatch):
     monkeypatch.setattr(semantic.time, "monotonic", lambda: clock[0])
     timeouts = []
 
+    deadlines = []
+
     def send(endpoint, method, body, timeout, deadline=None):
         timeouts.append(timeout)
+        deadlines.append(deadline)
         clock[0] += 1.5
         if body.get("response_format"):
             return 422, {}, b""
@@ -488,7 +502,11 @@ def test_semantic_llm_chat_reject_retry_shares_remaining_budget(monkeypatch):
 
     monkeypatch.setattr(local_llm, "bounded_request", send)
     assert semantic_transport.llm_chat("p JSON:", timeout=4) == "{}"
-    assert timeouts == [4, 2.5]
+    # the budget contract lives in the shared absolute deadline: one deadline
+    # for the retry chain, exactly the call time plus the caller's timeout.
+    # (the socket timeout itself is work-proportional since #896 — the wire
+    # floor keeps slow healthy work alive, and the deadline caps it either way)
+    assert deadlines == [1004.0, 1004.0]
 
 
 def _long_send(bodies, long_ok):

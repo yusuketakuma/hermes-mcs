@@ -37,17 +37,23 @@ def _source_extract_pred(art: str = "a", msg: str = "m", *,
                          content: bool = True,
                          error_check: bool = True,
                          current_implies_valid: bool = False) -> str:
+    # the json leaves go through the json_or_null wrapper so they textually
+    # match idx_artifacts_extract_probe's precomputed expressions: the probes
+    # then answer from the covering index instead of fetching every candidate
+    # row (#898). Inside the json_valid guards the wrapper is transparent, and
+    # every use is guarded, so the meaning is unchanged.
+    wmeta = json_or_null(f"{art}.meta")
     guards = [f"json_valid({art}.meta)"]
     parts = []
     if not current_implies_valid:
-        parts.append(f"json_type({art}.meta)='object'")
+        parts.append(f"json_type({wmeta})='object'")
     if content:
         guards.append(f"json_valid({art}.content)")
-        parts.append(f"json_type({art}.content)='object'")
+        parts.append(f"json_type({json_or_null(f'{art}.content')})='object'")
     if error_check:
-        parts.append(f"COALESCE(json_extract({art}.meta,'$.error'),0)=0")
-    parts.append(f"COALESCE(json_extract({art}.meta,'$.invalidated'),0)=0")
-    parts.append(f"json_extract({art}.meta,'$.hash')={msg}.content_hash")
+        parts.append(f"COALESCE(json_extract({wmeta},'$.error'),0)=0")
+    parts.append(f"COALESCE(json_extract({wmeta},'$.invalidated'),0)=0")
+    parts.append(f"json_extract({wmeta},'$.hash')={msg}.content_hash")
     # Legacy message artifacts may omit project_id (the public ledger API
     # permits it); their globally unique message_id supplies the scope.
     # An explicitly conflicting project must never supply this patient's facts.

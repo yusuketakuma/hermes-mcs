@@ -334,6 +334,7 @@ def cloud_lane_sql(now: float) -> tuple[str, tuple]:
              ELSE COALESCE(qc_src,0)=0 AND COALESCE(thin_src,0)=0
                   AND NOT EXISTS ({_qc_fixed_sql()}) END)
         AND COALESCE(human_src,0)=0 AND attempts=0
+        AND NOT EXISTS (SELECT 1 {_ERROR_ROWS_SQL})
         AND NOT EXISTS ({_hold_sql()})""", params)
 
 

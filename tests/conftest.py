@@ -540,6 +540,43 @@ def _no_leftover_watchdog_deadline():
                     "disarm it or set _WATCHDOG_EXIT_AT through monkeypatch")
 
 
+def _shared_update_state_path():
+    """The update journal every update module defaults to: the shared test
+    HOME's data/update_state.json (mcs_util.HOME is the session's temp HOME)."""
+    mcs_util = sys.modules.get("mcs_util")
+    if mcs_util is None:
+        return None
+    return os.path.join(mcs_util.HOME, "data", "update_state.json")
+
+
+def _file_identity(path):
+    try:
+        st = os.stat(path)
+    except FileNotFoundError:
+        return None
+    return (st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+@pytest.fixture(autouse=True)
+def _no_shared_update_state_write():
+    """An update test that runs _post_merge or save_state without pointing
+    STATE_PATH at tmp_path writes the shared HOME's update journal; later
+    tests in the same process then load that state, see a writer hold and
+    refuse their scans, so the damage shows up far from its cause
+    (CI 48863395625). Fail the test that wrote it and remove the file for the
+    ones that follow."""
+    path = _shared_update_state_path()
+    before = _file_identity(path) if path else None
+    yield
+    path = path or _shared_update_state_path()
+    if path is None or _file_identity(path) == before:
+        return
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(path)
+    pytest.fail("this test wrote the shared test HOME's data/update_state.json; "
+                "point STATE_PATH at tmp_path (mcs_update_testkit's updater fixture)")
+
+
 @pytest.fixture
 def legacy_chat_format():
     """Suites written before chat_format_version keep the legacy Discord/
