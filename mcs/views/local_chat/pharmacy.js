@@ -696,7 +696,85 @@ hc.modules.pharmacy = {
       if (!rows.length) rows.push(el("p", "訪問の記録はまだありません。確定は薬剤師だけができ、確定した記録は訂正でしか変わりません。", "state-note"));
       box.replaceChildren(...rows);
     }, {label: "＋ 訪問の記録を書く", form: added => visitRecordForm(patientId, null, added)});
-    return [previsit, prescriptions, requirements, visitRecords];
+    const reports = registerSection("医師・ケアマネジャーへの報告", async (box, reload) => {
+      const [data, recordsData] = await Promise.all([
+        api("hc/pharmacy/reports", {patient_id: patientId}).catch(() => null),
+        api("hc/pharmacy/visit-records", {patient_id: patientId}).catch(() => null)]);
+      if (!current()) return;
+      if (!data) {box.replaceChildren(el("p", "報告の記録を読み込めませんでした。", "state-note")); return;}
+      const METHOD_LABELS = {hand: "手渡し", fax: "FAX", mail: "郵送", electronic: "電磁的方法", other: "その他"};
+      const rows = [];
+      const confirmedRecords = (recordsData?.records || []).filter(record => record.status === "confirmed");
+      for (const report of data.reports) {
+        const entry = el("div", null, "hc-absence"), head = el("div", null, "hc-inline");
+        head.append(el("span", `${report.recipient_kind === "physician" ? "医師" : "ケアマネジャー"}${report.recipient ? `: ${report.recipient}` : ""}`),
+                    el("span", report.provided_on ? `${dayLabel(report.provided_on)}に提供（${METHOD_LABELS[report.provided_method] || report.provided_method}）`
+                      : report.status === "confirmed" ? "確定・未提供" : "下書き", "hc-quiet"));
+        entry.append(head);
+        const actions = el("div", null, "hc-actions"), state = el("span", "", "hc-quiet");
+        if (report.status === "draft") {
+          const confirmButton = el("button", "確定する（薬剤師）", "btn"); confirmButton.type = "button";
+          confirmButton.onclick = async () => {
+            try {
+              await hcPost("pharmacy/report.confirm", {id: report.report_id, expected_version: report.version});
+              await reload();
+            } catch (error) {state.textContent = error.message;}
+          };
+          actions.append(confirmButton);
+        } else if (!report.provided_on) {
+          const print = el("button", "書面を開く", "text-button"); print.type = "button";
+          print.onclick = async () => {
+            const doc = await api("hc/pharmacy/report-document", {id: report.report_id}).catch(() => null);
+            if (!doc) {state.textContent = "書面を読み込めませんでした。"; return;}
+            const win = window.open("", "_blank");
+            if (win) {win.document.write(doc.document); win.document.close();}
+          };
+          const provided = el("button", "提供したことを記録", "text-button"); provided.type = "button";
+          provided.onclick = async () => {
+            const method = prompt("方法を選んでください（1: 手渡し、2: FAX、3: 郵送、4: 電磁的方法、5: その他）", "2");
+            const methods = {1: "hand", 2: "fax", 3: "mail", 4: "electronic", 5: "other"};
+            if (!methods[method]) return;
+            const day = prompt("提供した日（YYYY-MM-DD）", siteToday());
+            if (!day) return;
+            try {
+              await hcPost("pharmacy/report.provided", {id: report.report_id, expected_version: report.version,
+                values: {provided_method: methods[method], provided_on: day}});
+              await reload();
+            } catch (error) {state.textContent = error.message;}
+          };
+          actions.append(print, provided);
+        }
+        entry.append(actions, state);
+        rows.push(entry);
+      }
+      if (confirmedRecords.length) {
+        const draftRow = el("div", null, "hc-inline");
+        const recordPicker = el("select");
+        recordPicker.append(el("option", "どの記録から作るか選ぶ", null, {value: ""}));
+        for (const record of confirmedRecords) {
+          const node = el("option", `記録 ${record.record_id}（${dayLabel((record.visit_date || "").slice(0, 10)) || ""}）`);
+          node.value = String(record.record_id); recordPicker.append(node);
+        }
+        const kindPicker = el("select");
+        kindPicker.append(el("option", "医師", null, {value: "physician"}), el("option", "ケアマネジャー", null, {value: "caremanager"}));
+        const recipientInput = el("input"); recipientInput.placeholder = "相手の名前・施設（100字まで）"; recipientInput.maxLength = 100;
+        const draftButton = el("button", "報告の下書きを作る", "btn"); draftButton.type = "button";
+        const state = el("span", "", "hc-quiet");
+        draftButton.onclick = async () => {
+          if (!recordPicker.value) {state.textContent = "記録を選んでください。"; return;}
+          try {
+            await hcPost("pharmacy/report.draft", {record_id: parseInt(recordPicker.value, 10), recipient_kind: kindPicker.value,
+              recipient: recipientInput.value});
+            await reload();
+          } catch (error) {state.textContent = error.message;}
+        };
+        draftRow.append(recordPicker, kindPicker, recipientInput, draftButton, state);
+        rows.push(el("h4", "新しい報告"), draftRow);
+      }
+      if (!rows.length) rows.push(el("p", "確定した訪問の記録から報告を作れます。提供の事実だけを記録し、送信は人が行います。", "state-note"));
+      box.replaceChildren(...rows);
+    });
+    return [previsit, prescriptions, requirements, visitRecords, reports];
   },
   // The visit-sheet card: today's insurance first (unregistered stays unregistered), then the latest prescriptions.
   sheet(part) {
