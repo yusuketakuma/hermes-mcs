@@ -1891,16 +1891,23 @@ def test_round_confirmation_withdraw_marks_the_same_actor_record_without_deletin
         db.close()
 
 
+def _round_batch_posts(db, mids, kind="mention"):
+    for mid in mids:
+        db.db.execute(
+            """INSERT INTO messages(message_id,project_id,sender_name,posted_at,posted_at_ts,body_text,content_hash,body_state)
+               VALUES(?,1,'合成 職員','2026-01-01T09:00',1000,'合成 本文',?, 'full')""",
+            (mid, f"{mid:064x}"))
+        db.db.execute(
+            """INSERT INTO followup_items(item_id,source_key,kind,project_id,message_id,priority,first_seen_at,last_seen_at)
+               VALUES(?,?,?,1,?,10,1,1)""", (f"{kind[:1]}{mid:031x}", f"{kind}:{mid}", kind, mid))
+    db.db.commit()
+
+
 def test_round_confirmation_batch_writes_one_receipted_row_per_post(tmp_path):
     db = Ledger(str(tmp_path / "ledger.db"))
     try:
         db.ensure_patient(1)
-        for mid in (100, 101):
-            db.db.execute(
-                """INSERT INTO messages(message_id,project_id,sender_name,posted_at,posted_at_ts,body_text,content_hash,body_state)
-                   VALUES(?,1,'合成 職員','2026-01-01T09:00',1000,'合成 本文',?, 'full')""",
-                (mid, f"{mid:064x}"))
-        db.db.commit()
+        _round_batch_posts(db, (100, 101))
         entries = [{"message_id": mid, "source_hash": f"{mid:064x}", "entry_command_id": str(uuid.uuid4())}
                    for mid in (100, 101)]
         req = _command("ops.round_confirmation_batch", entries=entries, reason="まとめて確認")
@@ -1911,6 +1918,58 @@ def test_round_confirmation_batch_writes_one_receipted_row_per_post(tmp_path):
         assert [row["command_id"] for row in rows] == [entry["entry_command_id"] for entry in entries]
         assert all(row["receipt_ref"] == req["command_id"] for row in rows)
         assert mcs_requests.apply_command(db, req) == receipt
+    finally:
+        db.close()
+
+
+def test_round_confirmation_batch_rejects_a_crafted_entry_the_preview_would_refuse(tmp_path):
+    db = Ledger(str(tmp_path / "ledger.db"))
+    try:
+        db.ensure_patient(1)
+        _round_batch_posts(db, (100,))
+        # 101: a plain post with no mention row; 102: a mention post that also has an open urgent row
+        _round_batch_posts(db, (101,), kind="own_unreacted")
+        _round_batch_posts(db, (102,))
+        db.db.execute(
+            """INSERT INTO followup_items(item_id,source_key,kind,project_id,message_id,priority,first_seen_at,last_seen_at)
+               VALUES('u' || printf('%031d', 102),'urgent:102','urgent',1,102,1,1,1)""")
+        db.db.commit()
+        for forbidden in (101, 102):
+            entries = [{"message_id": mid, "source_hash": f"{mid:064x}", "entry_command_id": str(uuid.uuid4())}
+                       for mid in (100, forbidden)]
+            req = _command("ops.round_confirmation_batch", entries=entries, reason="まとめて確認")
+            receipt = mcs_requests.apply_command(db, req)
+            assert receipt["outcome"] == "rejected" and receipt["error"] == "batch_forbidden_kind"
+        assert db.db.execute("SELECT count(*) FROM round_confirmations").fetchone()[0] == 0
+    finally:
+        db.close()
+
+
+def test_round_confirmation_withdraw_undoes_one_batch_entry_and_checks_the_target(tmp_path):
+    import confirmation_view
+    db = Ledger(str(tmp_path / "ledger.db"))
+    try:
+        db.ensure_patient(1)
+        db.ensure_patient(2)
+        _round_batch_posts(db, (100, 101))
+        entries = [{"message_id": mid, "source_hash": f"{mid:064x}", "entry_command_id": str(uuid.uuid4())}
+                   for mid in (100, 101)]
+        batch = _command("ops.round_confirmation_batch", entries=entries, reason="まとめて確認")
+        assert mcs_requests.apply_command(db, batch)["outcome"] == "applied"
+        entry_id = entries[0]["entry_command_id"]
+        for wrong in ({"message_id": 101}, {"project_id": 2, "message_id": 100}):
+            fields = {"message_id": 100, "project_id": 1, **wrong}
+            mismatch = _command("ops.round_confirmation_withdraw", confirmation_command_id=entry_id,
+                                reason="対象違い", **fields)
+            rejected = mcs_requests.apply_command(db, mismatch)
+            assert rejected["outcome"] == "rejected" and rejected["error"] == "confirmation_not_found"
+        undo = _command("ops.round_confirmation_withdraw", confirmation_command_id=entry_id, message_id=100,
+                        reason="押し間違い")
+        receipt = mcs_requests.apply_command(db, undo)
+        assert receipt["outcome"] == "applied" and receipt["withdrawn"] is True
+        assert receipt["record"] == "round_confirmations" and receipt["message_id"] == 100
+        found = confirmation_view.confirmations(db.db, [100, 101], as_of=time.time() + 1)
+        assert found[100] == [] and [row["state"] for row in found[101]] == ["confirmed"]
     finally:
         db.close()
 

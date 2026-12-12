@@ -534,7 +534,11 @@ def _round_receipt(env, command_id, receipt, at, outcome="applied"):
     db.close()
 
 
-def round_marks(env, since=1000):
+# Receipts sit inside the overlay's look-back window; T is the client's snapshot time.
+T = time.time() - 600
+
+
+def round_marks(env, since=T):
     return call(env.server, "GET", f"/api/ops/round.marks?message_ids=100&since={since}", cookie=env.cookie)
 
 
@@ -543,21 +547,33 @@ def test_round_marks_overlay_reads_only_applied_receipts(env):
     # A direct row in the feature table is intentionally ignored: this endpoint's live-ledger boundary is command_receipts.
     db = sqlite3.connect(env.live)
     db.execute("INSERT INTO round_confirmations(message_id,project_id,actor,state,command_id,at) VALUES(?,?,?,?,?,?)",
-               (100, 1, "homecare:99", "confirmed", "82345678-1234-4234-8234-123456789abc", 1001))
+               (100, 1, "homecare:99", "confirmed", "82345678-1234-4234-8234-123456789abc", T + 1))
     db.commit()
     db.close()
     status, raw = round_marks(env)
     assert status == 200 and json.loads(raw)["items"] == [{"message_id": 100, "confirmations": []}]
     _round_receipt(env, command, {"outcome": "applied", "record": "round_confirmations", "message_id": 100,
                                   "state": "confirmed", "actor": "homecare:1", "command_id": command,
-                                  "at": 1002, "project_id": 1}, 1002)
+                                  "at": T + 2, "project_id": 1}, T + 2)
     status, raw = round_marks(env)
     answer = json.loads(raw)
     assert status == 200
     assert answer["items"][0]["confirmations"] == [{"actor": "homecare:1", "state": "confirmed",
-                                                    "command_id": command, "at": 1002}]
-    status, raw = round_marks(env, since=1002.5)
+                                                    "command_id": command, "at": T + 2}]
+    assert answer["withdrawn"] == []
+    status, raw = round_marks(env, since=T + 2.5)
     assert json.loads(raw)["items"][0]["confirmations"] == []
+
+
+def test_round_marks_reads_no_further_back_than_the_lookback_window(env):
+    import local_chat_rounds
+    command = "d2345678-1234-4234-8234-123456789abc"
+    old = time.time() - local_chat_rounds.MARKS_LOOKBACK_S - 60
+    _round_receipt(env, command, {"outcome": "applied", "record": "round_confirmations", "message_id": 100,
+                                  "state": "confirmed", "actor": "homecare:1", "command_id": command,
+                                  "at": old, "project_id": 1}, old)
+    status, raw = round_marks(env, since=0)
+    assert status == 200 and json.loads(raw)["items"][0]["confirmations"] == []
 
 
 def test_round_marks_apply_batch_and_withdrawal_receipts_in_order(env):
@@ -565,14 +581,27 @@ def test_round_marks_apply_batch_and_withdrawal_receipts_in_order(env):
     entry = "a2345678-1234-4234-8234-123456789abc"
     withdraw = "b2345678-1234-4234-8234-123456789abc"
     _round_receipt(env, batch, {"outcome": "applied", "record": "round_confirmations", "state": "confirmed",
-                                "actor": "homecare:1", "at": 1002, "count": 1, "project_id": 1,
-                                "entries": [{"message_id": 100, "confirmation_id": 1, "command_id": entry}]}, 1002)
+                                "actor": "homecare:1", "at": T + 2, "count": 1, "project_id": 1,
+                                "entries": [{"message_id": 100, "confirmation_id": 1, "command_id": entry}]}, T + 2)
     status, raw = round_marks(env)
     assert json.loads(raw)["items"][0]["confirmations"][0]["command_id"] == entry
     _round_receipt(env, withdraw, {"outcome": "applied", "record": "round_confirmations", "message_id": 100,
-                                   "confirmation_command_id": entry, "withdrawn": True, "project_id": 1}, 1003)
+                                   "confirmation_command_id": entry, "withdrawn": True, "project_id": 1}, T + 3)
     status, raw = round_marks(env)
-    assert json.loads(raw)["items"][0]["confirmations"] == []
+    answer = json.loads(raw)
+    assert answer["items"][0]["confirmations"] == []
+    assert answer["withdrawn"] == [{"message_id": 100, "command_id": entry}]
+
+
+def test_round_marks_reports_withdrawal_of_a_confirmation_already_in_the_snapshot(env):
+    withdraw = "e2345678-1234-4234-8234-123456789abc"
+    snapshot_confirmation = "f2345678-1234-4234-8234-123456789abc"
+    _round_receipt(env, withdraw, {"outcome": "applied", "record": "round_confirmations", "message_id": 100,
+                                   "confirmation_command_id": snapshot_confirmation, "withdrawn": True,
+                                   "project_id": 1}, T + 3)
+    answer = json.loads(round_marks(env)[1])
+    assert answer["items"][0]["confirmations"] == []
+    assert answer["withdrawn"] == [{"message_id": 100, "command_id": snapshot_confirmation}]
 
 
 def test_round_marks_requires_since_and_scopes_the_receipt_project(env):
@@ -580,11 +609,27 @@ def test_round_marks_requires_since_and_scopes_the_receipt_project(env):
     command = "c2345678-1234-4234-8234-123456789abc"
     _round_receipt(env, command, {"outcome": "applied", "record": "round_confirmations", "message_id": 100,
                                   "state": "confirmed", "actor": "homecare:1", "command_id": command,
-                                  "at": 1002, "project_id": 1}, 1002)
+                                  "at": T + 2, "project_id": 1}, T + 2)
     env.server.allowed = {2}
     assert round_marks(env)[0] == 403
     env.server.allowed = None
 
+
+def test_round_confirm_reruns_the_batch_guard_on_a_payload_the_preview_built(env, tmp_path):
+    status, raw = round_preview(env, {"project_id": 1, "item_ids": ["a" * 32]})
+    answer = json.loads(raw)
+    assert status == 200
+    store = ledger.Ledger(str(env.live))
+    with store.db:
+        store.db.execute("INSERT INTO followup_items(item_id,source_key,kind,project_id,message_id,priority,"
+                         "first_seen_at,last_seen_at,opened_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                         ("c" * 32, "urgent:100", "urgent", 1, 100, 3, 1000, 1000, 1000))
+    store.close()
+    env.server.snapshot = ledger.publish_snapshot(str(env.live), str(tmp_path / "data" / "snapshots"))
+    status, raw = call(env.server, "POST", "/api/ops/round.confirm",
+                       {"payload": answer["payload"], "payload_hash": answer["payload_hash"]}, cookie=env.cookie)
+    assert status == 400 and json.loads(raw)["error"] == "batch_forbidden_kind"
+    assert not list(env.cmd_int.glob("*.json")) and not list(env.inbox.glob("*.json"))
 
 
 def test_system_status_homecare_file_counts(tmp_path, monkeypatch):
