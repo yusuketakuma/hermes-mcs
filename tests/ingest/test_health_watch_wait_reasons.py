@@ -37,6 +37,10 @@ def test_blocks_are_read_and_rendered(tmp_path):
         "intent_card_delivery_unknown": 1, "hold_reason:delivery_held": 1}}
     assert report["backup_local"] == {"state": "verified", "newest_age_s": 5400.0}
     assert report["last_interrupt"] == {"reason": "unknown", "detected_at": 880.0}
+    staged = dict(GOOD)
+    staged["backup"] = {"state": "disabled", "reasons": [], "local": {
+        "state": "verified", "newest_age_s": 5400.0, "staged": True}}
+    assert _health(tmp_path, **staged)["backup_local"]["staged"] is True
     text = "\n".join(health_alert_text._alert_lines({**report, "alert": True, "disk_alert": False}))
     assert "内訳: 送信を保留 1件、カードの配信結果が不明 1件、要確認 1件" in text
     assert "日次ローカルバックアップ: 1.5時間前の保存ファイルと検証記録が一致" in text
