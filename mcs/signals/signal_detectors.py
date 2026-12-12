@@ -9,7 +9,9 @@ from datetime import datetime
 import clinical_scope
 
 
-from mcs_queries import DAY_S, JST
+from mcs_queries import DAY_S, JST, REPLY_GAP
+import fetch_job_kinds
+from health_policy import COVERAGE_STALL_S
 from extraction_predicates import FACT_KINDS_SQL, current_fact_pred, json_or_null
 from medication_queries import (CHANGE_ACTIONS, CHANGE_ACTIONS_SQL, ITEM_CONFIRMED_SQL, JSON_OBJECT_SQL,
                                 MED_NOT_CAPABILITY_SQL, MED_PATIENT_CURRENT_SQL, TRANSITION_EVENTS_SQL,
@@ -157,23 +159,99 @@ def _med_followup(db, now, th, sig_cfg):
             "note": _med_followup_note([med], th["followup_days"])}
 
 
-def concentration_threshold(db, pid, now, th):
-    """(threshold, baseline posts) for one room: the fixed minimum, raised when
-    the same-length rate in the patient's preceding baseline window makes a
-    larger multiple meaningful. A missing baseline never lowers the fixed floor."""
+def _median(values):
+    ordered = sorted(values)
+    if not ordered:
+        return 0
+    middle = len(ordered) // 2
+    return ordered[middle] if len(ordered) % 2 else (ordered[middle - 1] + ordered[middle]) / 2
+
+
+def concentration_baselines(db, project_ids, now, th):
+    """{project_id: (threshold, baseline posts, median same-window count)} with one baseline read."""
+    pids = sorted({pid for pid in project_ids if type(pid) is int})
+    if not pids:
+        return {}
     window_s = th["conc_window_h"] * 3600
     baseline_s = th["conc_baseline_days"] * DAY_S
-    baseline = db.execute(
-        "SELECT COUNT(*) FROM messages WHERE project_id=? AND posted_at_ts>=? AND posted_at_ts<?",
-        (pid, now - window_s - baseline_s, now - window_s)).fetchone()[0]
-    expected = baseline * window_s / baseline_s
-    threshold = max(th["conc_min_posts"], -(-expected * th["conc_baseline_ratio"] // 1))
-    return int(threshold), baseline
+    end = now - window_s
+    full_windows = int(baseline_s // window_s)
+    window_start = end - full_windows * window_s
+    marks = ",".join("?" for _ in pids)
+    rows = db.execute(
+        "SELECT project_id,posted_at_ts FROM messages WHERE project_id IN (" + marks + ") "
+        "AND posted_at_ts>=? AND posted_at_ts<? AND body_state IS NOT 'deleted'",
+        (*pids, end - baseline_s, end)).fetchall()
+    totals = {pid: 0 for pid in pids}
+    counts = {pid: [0] * full_windows for pid in pids}
+    for row in rows:
+        pid, posted = row["project_id"], row["posted_at_ts"]
+        if type(posted) not in (int, float):
+            continue
+        totals[pid] += 1
+        if full_windows:
+            bucket = int((posted - window_start) // window_s)
+            if 0 <= bucket < full_windows:
+                counts[pid][bucket] += 1
+    out = {}
+    for pid in pids:
+        expected = (_median(counts[pid]) if full_windows
+                    else totals[pid] * window_s / baseline_s)
+        threshold = max(th["conc_min_posts"], -(-expected * th["conc_baseline_ratio"] // 1))
+        out[pid] = (int(threshold), totals[pid], expected)
+    return out
+
+
+def concentration_threshold(db, pid, now, th):
+    """(threshold, baseline posts, median same-window count) for one room.
+
+    The patient's baseline is the median of non-overlapping windows of the
+    current window's length in the preceding baseline period. A missing
+    baseline never lowers the fixed floor."""
+    return concentration_baselines(db, [pid], now, th).get(
+        pid, (th["conc_min_posts"], 0, 0))
+
+
+def _profession_expansions(db, project_ids, now, th):
+    """{project_id: professions in the current window but absent from the baseline} in one read."""
+    pids = sorted({pid for pid in project_ids if type(pid) is int})
+    if not pids:
+        return {}
+    window_s = th["conc_window_h"] * 3600
+    baseline_s = th["conc_baseline_days"] * DAY_S
+    end = now - window_s
+    marks = ",".join("?" for _ in pids)
+    rows = db.execute(
+        "SELECT project_id,profession,posted_at_ts FROM messages WHERE project_id IN (" + marks + ") "
+        "AND posted_at_ts>=? AND posted_at_ts<? AND body_state IS NOT 'deleted' "
+        "AND profession IS NOT NULL AND TRIM(profession)<>''",
+        (*pids, end - baseline_s, now)).fetchall()
+    baseline = {pid: set() for pid in pids}
+    current = {pid: set() for pid in pids}
+    for row in rows:
+        if type(row["posted_at_ts"]) not in (int, float):
+            continue
+        profession = " ".join(row["profession"].split())
+        if not profession:
+            continue
+        target = current if row["posted_at_ts"] >= end else baseline
+        target[row["project_id"]].add(profession)
+    return {pid: sorted(current[pid] - baseline[pid]) if baseline[pid] else []
+            for pid in pids}
+
+
+def _profession_expansion(db, pid, now, th):
+    """Professions present in the current window but absent from the preceding baseline.
+
+    An empty baseline profession set means the room's ordinary mix is unknown, not that
+    every current profession is new."""
+    return _profession_expansions(db, [pid], now, th).get(pid, [])
 
 
 def _comm_concentration(db, now, th, sig_cfg):
-    """Non-archived rooms whose post count in the last 72h is both above the
-    fixed minimum and above the patient-specific baseline ratio. Volume is not severity."""
+    """Non-archived rooms whose recent volume exceeds the patient baseline, or whose
+    current window brings at least two professions absent from the preceding baseline.
+    Volume is not severity."""
     # fetchall kept: GROUP BY project_id yields at most one row per room
     rows = db.execute(
         """SELECT m.project_id, COUNT(*) FROM messages m
@@ -181,59 +259,115 @@ def _comm_concentration(db, now, th, sig_cfg):
            WHERE m.posted_at_ts >= ? AND m.posted_at_ts < ?
              AND m.body_state IS NOT 'deleted'
              AND COALESCE(p.is_archived,0)=0
-           GROUP BY m.project_id HAVING COUNT(*) >= ?""",
-        (now - th["conc_window_h"] * 3600, now,
-         th["conc_min_posts"])).fetchall()
+           GROUP BY m.project_id""",
+        (now - th["conc_window_h"] * 3600, now)).fetchall()
+    pids = [pid for pid, _n in rows]
+    baselines = concentration_baselines(db, pids, now, th)
+    expansions = _profession_expansions(db, pids, now, th)
     for pid, n in rows:
-        threshold, baseline = concentration_threshold(db, pid, now, th)
-        if n < threshold:
+        threshold, baseline, median_window_posts = baselines.get(
+            pid, (th["conc_min_posts"], 0, 0))
+        expanded_professions = expansions.get(pid, [])
+        new_professions = expanded_professions if len(expanded_professions) >= 2 else []
+        volume_reason = n >= threshold
+        profession_reason = len(new_professions) >= 2
+        if not volume_reason and not profession_reason:
             continue
+        reasons = []
+        if volume_reason:
+            reasons.append("volume_above_baseline")
+        if profession_reason:
+            reasons.append("profession_expansion")
+        note_parts = []
+        if volume_reason:
+            if baseline and median_window_posts:
+                comparison = (f"（いつもは{median_window_posts:g}件前後。"
+                              f"平常の{th['conc_baseline_ratio']:g}倍を超えています）")
+            else:
+                comparison = "（比較できる過去の記録がまだ少ない部屋です）"
+            note_parts.append(f"直近{th['conc_window_h']}時間の記録が{n}件です{comparison}")
+        if profession_reason:
+            note_parts.append("直前の記録になかった職種"
+                              f"（{'・'.join(new_professions)}）が直近{th['conc_window_h']}時間に現れています")
         yield _key("comm_concentration", pid, "current"), {
             "type": "comm_concentration", "project_id": pid,
             "evidence": {"project_id": pid},
             "context": {"posts": n, "window_hours": th["conc_window_h"],
                         "threshold": threshold, "fixed_minimum": th["conc_min_posts"],
                         "baseline_posts": baseline, "baseline_days": th["conc_baseline_days"],
-                        "baseline_ratio": th["conc_baseline_ratio"]},
-            "note": f"直近{th['conc_window_h']}時間の記録が{n}件で、この患者の平常の{th['conc_baseline_ratio']}倍を超えています"}
+                        "baseline_window_median": median_window_posts,
+                        "baseline_ratio": th["conc_baseline_ratio"],
+                        "new_professions": new_professions, "reasons": reasons},
+            "note": "。".join(note_parts)}
+
+
+def _coverage_gap_projects(db, now):
+    """Rooms with any recorded acquisition gap; never proof of missing source posts."""
+    job_marks = ",".join("?" for _ in fetch_job_kinds.SOURCE_GAP_JOB_KINDS)
+    gaps = {row[0] for row in db.execute(
+        "SELECT DISTINCT project_id FROM fetch_jobs WHERE "
+        f"(kind IN ({job_marks}) AND state IN ('pending','failed')) "
+        "OR (kind='history_head' AND (state='failed' OR "
+        "(state='pending' AND COALESCE(updated_at,0)<?)))",
+        (*fetch_job_kinds.SOURCE_GAP_JOB_KINDS, now - COVERAGE_STALL_S))}
+    gaps.update(row[0] for row in db.execute(
+        "SELECT DISTINCT project_id FROM messages WHERE COALESCE(body_state,'') NOT IN ('full','deleted')"))
+    gaps.update(row[0] for row in db.execute(
+        f"SELECT DISTINCT project_id FROM messages m WHERE {REPLY_GAP}"))
+    return gaps
 
 
 def _posting_silence(db, now, th, sig_cfg):
     """Patients with an established posting rhythm whose observed posts have stopped
-    for at least twice their ordinary gap. Only a complete fetch whose history walk has
+    for at least the configured multiple of their ordinary gap. Only a complete fetch whose history walk has
     reached the floor is observed zero; pending, incomplete, failed, forbidden and
     partially backfilled acquisition are not silence."""
     baseline_s = th["silence_baseline_days"] * DAY_S
+    coverage_gaps = _coverage_gap_projects(db, now)
     for row in db.execute(
             "SELECT project_id,fetch_state,history_floor FROM patients WHERE COALESCE(is_archived,0)=0"):
         if row["fetch_state"] != "complete" or row["history_floor"] != -1:
             continue
         pid = row["project_id"]
+        if pid in coverage_gaps:
+            continue
         last = db.execute(
-            "SELECT MAX(posted_at_ts) FROM messages WHERE project_id=? AND posted_at_ts<?",
+            "SELECT MAX(posted_at_ts) FROM messages WHERE project_id=? AND posted_at_ts<? "
+            "AND body_state IS NOT 'deleted'",
             (pid, now)).fetchone()[0]
         if last is None:
             continue
         # The baseline ends at the last observed post; counting the silent days as part of
         # the ordinary rhythm would dilute exactly the cessation this detector looks for.
-        baseline = db.execute(
-            "SELECT COUNT(*) FROM messages WHERE project_id=? AND posted_at_ts>=? AND posted_at_ts<=?",
-            (pid, last - baseline_s, last)).fetchone()[0]
-        if baseline < th["silence_min_posts"]:
+        rows = db.execute(
+            "SELECT posted_at_ts FROM messages WHERE project_id=? AND posted_at_ts>=? AND posted_at_ts<=? "
+            "AND body_state IS NOT 'deleted' ORDER BY posted_at_ts",
+            (pid, last - baseline_s, last)).fetchall()
+        if len(rows) < th["silence_min_posts"]:
             continue
-        silence_days = (now - last) / DAY_S
-        ordinary_gap = th["silence_baseline_days"] / baseline
+        post_days = sorted({datetime.fromtimestamp(row[0], JST).date()
+                            for row in rows if type(row[0]) in (int, float)})
+        gaps = [(post_days[index] - post_days[index - 1]).days
+                for index in range(1, len(post_days))]
+        if not gaps:
+            continue
+        gaps.sort()
+        middle = len(gaps) // 2
+        ordinary_gap = gaps[middle] if len(gaps) % 2 else (gaps[middle - 1] + gaps[middle]) / 2
+        silence_days = int((now - last) / DAY_S)
         needed = max(th["silence_min_days"], ordinary_gap * th["silence_ratio"])
         if silence_days < needed:
             continue
+        ordinary_text = str(int(ordinary_gap)) if ordinary_gap == int(ordinary_gap) else str(ordinary_gap)
         yield _key("posting_silence", pid, "current"), {
             "type": "posting_silence", "project_id": pid,
             "evidence": {"project_id": pid, "last_posted_at": last},
-            "context": {"silence_days": int(silence_days), "needed_days": needed,
-                        "baseline_posts": baseline, "baseline_days": th["silence_baseline_days"],
+            "context": {"silence_days": silence_days, "needed_days": needed,
+                        "baseline_posts": len(rows), "baseline_days": th["silence_baseline_days"],
+                        "ordinary_gap_days": ordinary_gap,
                         "fetch_state": "complete", "observed_zero": True},
-            "note": f"いつもの投稿間隔の{th['silence_ratio']}倍以上、投稿の記録がありません"
-                    "（取得完了済みの範囲で観測された0件です）"}
+            "note": f"直近の投稿の記録が{silence_days}日ありません（いつもは{ordinary_text}日ごと）。"
+                    "取得完了済みの範囲で観測された0件です"}
 
 
 def _request_overdue(db, now, th, sig_cfg):
@@ -628,7 +762,7 @@ def _pharmacist_inquiry(db, now, th, sig_cfg):
             "context": {"days_unanswered": days},
             "note": f"薬局から医師への照会・提案の言及（「{'」「'.join(acts)}」）から"
                     f"{th['request_response_days']}日以上経過し、記録上の返答を確認できませんでした"
-                    "（電話・FAXなど記録外の返答は含みません）"}
+                    "（電話・FAXなど記録外の返答は含みません。MCSの外で対応済みなら記録できます）"}
 
 
 # body phrases that flag adherence/management difficulty even when the

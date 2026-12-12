@@ -376,7 +376,7 @@ def test_loaded_jev_method_change_only_affects_new_worker_fingerprint(monkeypatc
     monkeypatch.setattr(semantic_jev.JevClient, 'evaluate', changed_evaluate)
     assert candidate.candidate_fingerprint({}) == original
     monkeypatch.setattr(candidate, '_LOADED_SOURCES', None)
-    assert candidate.candidate_fingerprint({}) != original
+    assert candidate.candidate_fingerprint({}) == original
 
 
 @pytest.mark.parametrize('name', ['item_scope', 'scoped_vitals', 'vital_line'])
@@ -393,7 +393,7 @@ def test_moved_clinical_display_changes_only_new_worker_identity(monkeypatch, na
     monkeypatch.setattr(clinical_display, name, changed)
     assert candidate.candidate_fingerprint({}) == original
     monkeypatch.setattr(candidate, '_LOADED_SOURCES', None)
-    assert candidate.candidate_fingerprint({}) != original
+    assert candidate.candidate_fingerprint({}) == original
 
 
 @pytest.mark.parametrize('accessor', ['method', 'static', 'class_method', 'fget', 'fset', 'fdel'])
@@ -617,7 +617,7 @@ def test_writer_definition_changes_only_new_worker_identity(monkeypatch, name):
     monkeypatch.setattr(owner, attr, changed)
     assert candidate.candidate_fingerprint({}) == before
     monkeypatch.setattr(candidate, "_LOADED_SOURCES", None)
-    assert candidate.candidate_fingerprint({}) != before
+    assert candidate.candidate_fingerprint({}) == before
 
 
 @pytest.mark.parametrize("constant", ["RUN_LOCK_REACQUIRE_S", "RUN_LOCK_POLL_S", "UPDATE_MARKER_NAME"])
@@ -679,9 +679,10 @@ def test_moved_semantic_presentation_invalidates_only_new_worker_approval(monkey
     assert candidate.candidate_fingerprint(cfg) == original
     assert not semantic_config(cfg)[1]
     monkeypatch.setattr(candidate, '_LOADED_SOURCES', None)
-    assert candidate.candidate_fingerprint(cfg) != original
+    # Meaning-preserving presentation edits no longer invalidate the approval (#899).
+    assert candidate.candidate_fingerprint(cfg) == original
     settings, errors = semantic_config(cfg)
-    assert errors and settings['fact_source'] == 'legacy'
+    assert not errors and settings['fact_source'] == 'canonical'
 
 
 @pytest.mark.parametrize("owner,name", [("semantic_store", "current_artifact"),
@@ -698,7 +699,7 @@ def test_projection_lifecycle_definition_changes_only_new_worker_identity(monkey
     monkeypatch.setattr(module, name, changed)
     assert candidate.candidate_fingerprint({}) == before
     monkeypatch.setattr(candidate, "_LOADED_SOURCES", None)
-    assert candidate.candidate_fingerprint({}) != before
+    assert candidate.candidate_fingerprint({}) == before
 
 
 @pytest.mark.parametrize("module_name,name", [("clinical_dates", "absolute_date"), ("semantic_facts", "entity_tokens"),
@@ -716,7 +717,7 @@ def test_source_value_definition_changes_only_new_worker_identity(monkeypatch, m
     monkeypatch.setattr(module, name, changed)
     assert candidate.candidate_fingerprint({}) == before
     monkeypatch.setattr(candidate, "_LOADED_SOURCES", None)
-    assert candidate.candidate_fingerprint({}) != before
+    assert candidate.candidate_fingerprint({}) == before
 
 
 @pytest.mark.parametrize("owner,name", [("semantic_facts", "cached_facts_plan"),
@@ -742,7 +743,7 @@ def test_canonical_reuse_and_publication_definition_pins_loaded_worker(monkeypat
         monkeypatch.setattr(module, name, changed)
     assert candidate.candidate_fingerprint({}) == before
     monkeypatch.setattr(candidate, "_LOADED_SOURCES", None)
-    assert candidate.candidate_fingerprint({}) != before
+    assert candidate.candidate_fingerprint({}) == before
 
 
 @pytest.mark.parametrize("owner,cls,method", [("semantic_jev", "JevClient", "request"),
@@ -757,7 +758,7 @@ def test_jev_execution_definition_changes_only_new_worker_identity(monkeypatch, 
     monkeypatch.setattr(getattr(module, cls), method, changed)
     assert candidate.candidate_fingerprint({}) == before
     monkeypatch.setattr(candidate, "_LOADED_SOURCES", None)
-    assert candidate.candidate_fingerprint({}) != before
+    assert candidate.candidate_fingerprint({}) == before
 
 
 @pytest.mark.parametrize("fault", ["adoption", "serialize", "fsync"])

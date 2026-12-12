@@ -112,6 +112,9 @@ def _drain_stages(ledger, cfg, generation, deadline, reasons, observed, *, live_
                     return result
             remaining = deadline - 5 - time.monotonic()
             raw_budget = cfg['attachment_ocr'].get('timeout_seconds', 120) + 5
+            if stage == 'local' and remaining < LOCAL_CALL_S:
+                active['local'], limited = False, True
+                continue
             if stage == 'local' and active['ocr'] and raw_budget <= remaining < raw_budget + LOCAL_CALL_S:
                 continue
             if stage == 'ocr' and remaining < raw_budget:

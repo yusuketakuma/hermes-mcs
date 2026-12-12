@@ -130,7 +130,7 @@ def test_loaded_code_contract_never_reads_credentials_and_does_not_lend_mutable_
         captures.append(True)
         return {'synthetic_module': 'a' * 64}
     monkeypatch.setattr(candidate, '_LOADED_SOURCES', None)
-    monkeypatch.setattr(candidate, '_sources', sources)
+    monkeypatch.setattr(candidate, '_constants_witness', sources)
     monkeypatch.setattr(cloud_policy, 'api_key', lambda *_: pytest.fail('code witness read a credential'))
     monkeypatch.setattr(semantic_jev, 'api_key', lambda *_: pytest.fail('code witness read a credential'))
     first = candidate.loaded_source_contract()

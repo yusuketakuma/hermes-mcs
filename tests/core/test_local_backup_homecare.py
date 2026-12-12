@@ -74,8 +74,9 @@ def test_daily_copy_includes_wal_writes_and_rotates_only_its_own_files(world, mo
     finally:
         live.close()
     names = sorted(os.listdir(backups))
-    assert [n for n in names if n.startswith("homecare-") and n.endswith(".db")] == [
-        "homecare-20261103.db", "homecare-20261104.db", "homecare-20261105.db"]
+    # rotation keeps the newest three days; older retained copies are compressed
+    assert [n for n in names if n.startswith("homecare-") and n.endswith((".db", ".db.xz"))] == [
+        "homecare-20261103.db.xz", "homecare-20261104.db.xz", "homecare-20261105.db"]
     assert "ledger-20261101.db" in names and "homecare-20261105.db.ok" in names
     assert _notes(backups / "homecare-20261105.db") == ["合成メモ"]
     assert oct(os.stat(backups / "homecare-20261105.db").st_mode & 0o777) == "0o600"
@@ -159,11 +160,12 @@ def test_rotation_waits_for_three_current_markers_before_pruning_older_copies(wo
     for day in ("20261104", "20261105"):
         _stamp(monkeypatch, day)
         local_backup.daily_homecare_backup()
-        assert good.is_file()
+        # compression rewrites the verified copy in place but never drops the generation
+        assert good.is_file() or backups.joinpath(good.name + ".xz").is_file()
     _stamp(monkeypatch, "20261106")
     local_backup.daily_homecare_backup()
-    assert {p.name for p in backups.glob("*.db")} == {
-        "homecare-20261104.db", "homecare-20261105.db", "homecare-20261106.db"}
+    assert {p.name for p in backups.glob("*.db*") if p.name.endswith((".db", ".db.xz"))} == {
+        "homecare-20261104.db.xz", "homecare-20261105.db.xz", "homecare-20261106.db"}
 
 
 def test_a_file_that_is_not_home_care_records_is_refused(world):

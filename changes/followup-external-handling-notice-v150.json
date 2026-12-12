@@ -1,0 +1,20 @@
+{
+  "category": "changed",
+  "title": "MCS外対応の記録を通知カードと照会案内へ反映する",
+  "summary": "MCSの外で対応済みと記録したシグナルについて、通知カードには記録した世代に限り手段と日時だけを表示します。理由・メモは再掲しません。薬局から医師への照会で返答を確認できない案内にも、記録外で済んだ場合にMCS外対応として記録できることを表示します。",
+  "upgrade": "通知カードで使うには、Hermes経由の環境ではHermes gatewayとworkerを、LINE WORKS独立アダプターの環境ではそのアダプターを再起動してください。常駐画面からは、この版を適用した画面で操作できます。",
+  "details": [
+    "通知カードの表示は external_handling_v1 の対象種別・signal_key・signal_artifact_idが一致した世代だけに付きます。対象が新しい世代へ変わった場合は表示せず、改めて対応待ちとして扱います。",
+    "表示するのは「電話で対応済みの記録あり（日時）」など手段と日時だけです。理由・メモ・操作者は通知カードへ再掲しません。",
+    "照会の返答未記録の案内は、電話やFAXなど記録外の返答を返答として扱わないことを変えず、その場合に人の対応記録を残せることを案内します。"
+  ],
+  "refs": [
+    "#525",
+    "#526",
+    "mcs/notify/notify_render.py",
+    "mcs/notify/notify_signal_text.py",
+    "mcs/signals/signal_detectors.py",
+    "tests/notify/test_notify_render.py",
+    "tests/ops/test_signal_pharmacist_inquiry.py"
+  ]
+}

@@ -208,3 +208,81 @@ def test_restore_accepts_the_copy_taken_before_a_patient_context_reset(world, ca
     assert code == 0 and report["restore_pending"] is True
     assert report["sha256"] == file_sha256(reset)
     assert notify_spool.restore_awaiting_consent(str(target))
+
+
+def test_restore_of_a_compressed_copy_places_the_same_held_bytes(world, capsys):
+    source, backups, parent = world
+    plain = backups / "ledger-20261003.db"
+    plain_sha256 = file_sha256(plain)
+    plain_size = plain.stat().st_size
+    assert local_backup.compress_rotation_copy(str(plain)) == "compressed"
+    assert not plain.exists()
+    live = file_sha256(source)
+    target = parent / "data"
+    code, report = _cli(capsys, "restore", "--backup", "ledger-20261003.db.xz",
+                        "--destination", str(target))
+    assert code == 0 and report["restore_pending"] is True
+    assert report["sha256"] == plain_sha256
+    assert file_sha256(target / "ledger.db") == report["plain_sha256"] == plain_sha256
+    assert (target / "ledger.db").stat().st_size == plain_size
+    assert notify_spool.restore_awaiting_consent(str(target))
+    assert file_sha256(source) == live
+    assert sorted(os.listdir(parent)) == ["data"]
+    final = parent / "live-data"
+    target.rename(final)
+    plan = mcs_restore.plan(str(final), source_sha256=report["sha256"])
+    approval = mcs_restore.approve(
+        str(final), source_sha256=report["sha256"], plan_sha256=plan["plan_sha256"],
+        confirm_human=True, actor="synthetic-operator", reason="synthetic drill",
+        custody_ref="synthetic-ref", delivery_policy="hold_all")
+    resumed = mcs_restore.resume(
+        str(final), receipt_sha256=approval["receipt_sha256"], confirm_human=True,
+        actor="synthetic-operator", reason="synthetic drill")
+    assert resumed["writers_resumed"] is True
+
+
+def test_verify_of_a_compressed_copy_reports_the_proven_digest(world, capsys):
+    _, backups, _ = world
+    plain = backups / "ledger-20261003.db"
+    plain_sha256 = file_sha256(plain)
+    assert local_backup.compress_rotation_copy(str(plain)) == "compressed"
+    code, out = _cli(capsys, "list", "--verify")
+    [row] = out["backups"]
+    assert code == 0 and row["name"] == "ledger-20261003.db.xz"
+    assert row["check"] == "ok" and row["sha256"] == plain_sha256
+
+
+def test_restore_of_a_compressed_copy_without_a_valid_proof_is_refused(world, capsys):
+    _, backups, parent = world
+    plain = backups / "ledger-20261003.db"
+    assert local_backup.compress_rotation_copy(str(plain)) == "compressed"
+    (backups / "ledger-20261003.db.xz.sha256").write_text("0" * 64)
+    code, out = _cli(capsys, "restore", "--backup", "ledger-20261003.db.xz",
+                     "--destination", str(parent / "data"))
+    assert code == 1 and out == {"error": "backup_payload_invalid"}
+    assert not (parent / "data").exists()
+
+
+def test_restore_disk_check_uses_the_proven_plaintext_size(world, capsys, monkeypatch):
+    _, backups, parent = world
+    import lzma
+    # a highly compressible synthetic payload: the old compressed-size guess
+    # passes where the real plaintext requirement must fail
+    payload = b"\x00" * (4 * 1024 * 1024) + b"ledger-ish tail"
+    xz = backups / "ledger-20261004.db.xz"
+    xz.write_bytes(lzma.compress(payload, preset=1))
+    import hashlib
+    (backups / "ledger-20261004.db.xz.sha256").write_text(hashlib.sha256(payload).hexdigest())
+    xz_size = xz.stat().st_size
+    floor_mb = mcs_local_backup.disk_floor_mb()
+    usage = mcs_local_backup.shutil.disk_usage(str(parent))
+    # free room the obsolete 8x-compressed guess would accept but two full
+    # plaintext copies plus the floor cannot fit in
+    free = int(2 * len(payload) + floor_mb * 1024 * 1024) - 1
+    assert free > 8 * xz_size + floor_mb * 1024 * 1024
+    monkeypatch.setattr(mcs_local_backup.shutil, "disk_usage",
+                        lambda _: type(usage)(usage.total, usage.used, free))
+    code, out = _cli(capsys, "restore", "--backup", "ledger-20261004.db.xz",
+                     "--destination", str(parent / "data"))
+    assert code == 1 and out == {"error": "backup_restore_disk_low"}
+    assert not (parent / "data").exists()

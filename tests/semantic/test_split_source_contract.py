@@ -90,7 +90,7 @@ def test_scaffold_prompt_builder_is_a_candidate_source(monkeypatch):
     assert candidate._sources() != before
 
 
-def test_helper_function_change_changes_candidate_identity(monkeypatch):
+def test_helper_function_change_keeps_candidate_identity(monkeypatch):
     import extract_llm_call_context as context
     monkeypatch.setattr(candidate, '_LOADED_SOURCES', None)
     before = candidate.candidate_fingerprint(CFG)
@@ -99,16 +99,20 @@ def test_helper_function_change_changes_candidate_identity(monkeypatch):
     replacement = types.FunctionType(function_code, context._choose_slot.__globals__, '_choose_slot')
     monkeypatch.setattr(context, '_choose_slot', replacement)
     monkeypatch.setattr(candidate, '_LOADED_SOURCES', None)
-    assert candidate.candidate_fingerprint(CFG) != before
+    # Meaning-preserving edits no longer move the candidate identity (#899):
+    # the fingerprint reacts to the meaning-contract version instead.
+    assert candidate.candidate_fingerprint(CFG) == before
 
 
 @pytest.mark.parametrize('key', ['extract_llm_engine', 'clinical_allergies'])
-def test_loaded_helper_digest_change_changes_candidate_identity(monkeypatch, key):
+def test_loaded_helper_digest_change_keeps_candidate_identity(monkeypatch, key):
     monkeypatch.setattr(candidate, '_LOADED_SOURCES', None)
     before = candidate.candidate_fingerprint(CFG)
     replacement = 'a' * 64 if extract_llm._LOADED_SOURCE_DIGESTS[key] != 'a' * 64 else 'b' * 64
     monkeypatch.setitem(extract_llm._LOADED_SOURCE_DIGESTS, key, replacement)
-    assert candidate.candidate_fingerprint(CFG) != before
+    # Extract source digests no longer feed the identity either: the extract
+    # contract versions (EXTRACT/PLAN/PATIENT_CONTEXT_VERSION) carry meaning.
+    assert candidate.candidate_fingerprint(CFG) == before
 
 
 def test_allergy_helper_is_a_loaded_source_whose_edits_are_classified_for_holds():

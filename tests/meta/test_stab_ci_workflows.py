@@ -52,7 +52,7 @@ def test_ci_has_a_macos_lane_with_the_pinned_actions():
 
 def test_parallel_test_lanes_keep_diagnostics_and_pinned_dependency_caches():
     jobs = _jobs((ROOT / ".github/workflows/ci.yml").read_text())
-    setup_uv = "astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d"
+    setup_uv = "astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951"
     for name in ("lint", "pytest-linux", "pytest-macos", "standalone-sdk", "hermes-integration"):
         assert setup_uv in jobs[name]
         assert 'version: "0.13.6"' in jobs[name]
@@ -131,7 +131,16 @@ def test_fast_documentation_step_checks_against_the_merge_base(tmp_path, generat
     # Execute the unchanged workflow shell against a synthetic generator/repo.
     workflow = (ROOT / ".github/workflows/ci.yml").read_text()
     step = workflow.split("      - name: check generated docs on PR\n", 1)[1]
-    block = step.split("        run: |\n", 1)[1].split("\n  standalone-sdk:", 1)[0]
+    lines = step.split("        run: |\n", 1)[1].splitlines()
+    shell = []
+    for line in lines:
+        if line.startswith("          "):
+            shell.append(line[10:])
+        elif not line.strip():
+            shell.append("")
+        else:
+            break
+    block = "\n".join(shell) + "\n"
     generator = tmp_path / "scripts/development/update_readme.py"
     generator.parent.mkdir(parents=True)
     generator.write_text("import sys\nfrom pathlib import Path\n"

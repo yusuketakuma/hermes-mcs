@@ -295,6 +295,7 @@ def _reprocess_spy(monkeypatch, seen):
 
     def stub(ledger, cfg, *, deadline=None, **kw):
         seen["deadline"] = deadline
+        seen["limit"] = kw.get("limit")
         seen["calls"] = seen.get("calls", 0) + 1
         return {"status": "off", "complete": False}
     monkeypatch.setattr(semantic_drain, "reprocess_step", stub)
@@ -314,6 +315,7 @@ def test_reprocess_step_gets_a_five_second_sub_budget(tmp_path, monkeypatch):
                                llm_fn=_llm, lane="backlog", max_jobs=1)
         assert seen["deadline"] is not None
         assert before < seen["deadline"] <= before + semantic_drain.REPROCESS_STEP_BUDGET_S + 0.5
+        assert seen["limit"] == semantic_drain.REPROCESS_STEP_LIMIT == 128
         assert out["preamble_s"] >= 0 and "floor_skipped" in out
     finally:
         db.close()

@@ -58,6 +58,22 @@ a.tel { color: var(--accent-ink); font-weight: 550; white-space: nowrap; }
 .hc-register > .card { scroll-margin-top: 8px; }
 .hc-jumps { display: flex; flex-wrap: wrap; gap: 6px; }
 .hc-jumps .chip { padding: 2px 12px; font-size: var(--fs-sm); }
+.tabbed-panels { display: grid; gap: 12px; }
+.tabbed-panels > .tabs { padding: 0 4px; border-bottom: 1px solid var(--line); }
+.tabbed-panel { display: grid; gap: 12px; }
+.tabbed-panel[hidden] { display: none; }
+.hc-details { padding: 8px 0; border-top: 1px solid var(--line); }
+.hc-details > summary { display: flex; align-items: baseline; gap: 8px; min-height: 32px; cursor: pointer; font-weight: 650; list-style: none; }
+.hc-details > summary::before { content: "▸"; width: 12px; color: var(--muted); font-size: var(--fs-xs); }
+.hc-details[open] > summary::before { content: "▾"; }
+.hc-details > summary .hc-quiet { font-weight: 400; }
+.hc-details > *:not(summary) { margin-top: 8px; }
+.hc-details .hc-form { margin-top: 10px; }
+.hc-overview { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin-bottom: 12px; }
+.hc-metric { padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg); }
+.hc-metric b { display: block; font-size: var(--fs-xl); font-variant-numeric: tabular-nums; }
+.hc-metric span { font-size: var(--fs-xs); color: var(--muted); }
+.hc-metric.warn b { color: var(--warn-ink); }
 .hc-adder > .text-button { margin-top: 6px; }
 .hc-adder { margin-bottom: 12px; padding: 12px; border: 1px dashed var(--line-strong); border-radius: var(--radius-sm); background: var(--bg-soft); }
 .hc-more .load-more { margin: 10px 0 0; }
@@ -113,6 +129,8 @@ a.tel { color: var(--accent-ink); font-weight: 550; white-space: nowrap; }
 /* Inline forms (care team, MCS link, route) */
 .hc-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
 .hc-card-list { display: grid; gap: 8px; margin-top: 12px; }
+.hc-participation-section + .hc-participation-section { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--line); }
+.hc-participation-section h3 { margin: 0 0 4px; font-size: var(--fs); }
 .hc-card-list .text-button { padding-left: 0; text-align: left; overflow-wrap: anywhere; }
 .hc-card-list .card-actions { margin-top: 6px; }
 .hc-inline input { width: 160px; }
@@ -156,6 +174,7 @@ a.tel { color: var(--accent-ink); font-weight: 550; white-space: nowrap; }
 
 .day-board { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 380px); gap: 16px; align-items: start; }
 .day-visits { display: grid; gap: 8px; min-width: 0; }
+.day-rail { display: grid; gap: 12px; min-width: 0; }
 .day-filters { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 16px; }
 .chip-filter { border: 1px solid var(--line-strong); background: var(--bg); color: var(--ink-2); }
 .chip-filter[aria-pressed="true"] { border-color: var(--accent); background: var(--accent); color: #fff; }

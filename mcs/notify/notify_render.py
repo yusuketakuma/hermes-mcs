@@ -772,7 +772,8 @@ def _card_content(db, card, *, cfg=None, waiting=frozenset(), visible_providers=
                 groups.append((pid, []))
             groups[gidx[pid]][1].append(k)
         rendered = [_signal_compact(
-            db, pid, [sigs[k]["content"] for k in ks], plain=layout >= 2)
+            db, pid, [sigs[k]["content"] for k in ks], plain=layout >= 2,
+            signal_keys=ks, artifact_ids=[sigs[k]["artifact_id"] for k in ks])
             for pid, ks in groups]
         sig_cfg = cfg.get("signals") if isinstance(cfg, dict) else None
         urgent = any(_signal_tier(sig_cfg, sigs[k]["content"].get("type")) == "immediate"

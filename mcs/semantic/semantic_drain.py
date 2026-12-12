@@ -266,6 +266,10 @@ class _LateLockRetake(BaseException):
 # cursor, so a short slice each drain still advances it without letting one
 # pass consume the window the model jobs and the snapshot tail need.
 REPROCESS_STEP_BUDGET_S = 5.0
+# The same hard time cap bounds every pass; use the widest keyset slice the
+# resumable walker allows so the wait between maintenance passes is not spent
+# re-reading tiny fixed pages.
+REPROCESS_STEP_LIMIT = 128
 # A backlog worker releases the run lock around every model/Jev call and
 # must retake it before persisting the result. The tick (run_check) can
 # hold that lock for its whole RUN_DEADLINE_S (480 s) after waiting
@@ -381,7 +385,7 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
         _phase_t = time.perf_counter()
         try:
             out['inference_reprocess'] = reprocess_step(
-                ledger, cfg,
+                ledger, cfg, limit=REPROCESS_STEP_LIMIT,
                 deadline=min(deadline,
                              time.monotonic() + REPROCESS_STEP_BUDGET_S))
         except Exception as error:

@@ -38,7 +38,7 @@ receipt条件が揃わない場合は、復元せずに構造化JSONの `expired
 
 | 保存物 | 内容と用途 | 限界 |
 |---|---|---|
-| ローカル日次 backup | [daily_backup](../../mcs/core/local_backup.py) が静的な `ledger-YYYYMMDD.db` を PRAGMA quick_check と schema の検査を経て保存。検証が1回の保守時間に収まらないときは、完成した写しを検証待ち（staged）として残し、後の時間に検証して公開。MCS 訪問薬剤管理の台帳 `data/homecare.db` があれば `homecare-YYYYMMDD.db` も同様に保存。現行 `BACKUP_KEEP=3`。一覧・検査・保留付き復元は[ローカル日次 backup の確認と復元](#local) | 同じ端末の平文 DB。端末喪失の対策ではない |
+| ローカル日次 backup | [daily_backup](../../mcs/core/local_backup.py) が静的な `ledger-YYYYMMDD.db` を PRAGMA quick_check と schema の検査を経て保存。検証が1回の保守時間に収まらないときは、完成した写しを検証待ち（staged）として残し、後の時間に検証して公開。MCS 訪問薬剤管理の台帳 `data/homecare.db` があれば `homecare-YYYYMMDD.db` も同様に保存。現行 `BACKUP_KEEP=3`。最新の世代以外はlzma圧縮（`ledger-YYYYMMDD.db.xz`、伸長バイト列のSHA-256をサイドカーで照合）で保存し、占有を縮小する。`mcs_local_backup.py restore` は圧縮済みの名前をそのまま指定でき、伸長は自動。一覧・検査・保留付き復元は[ローカル日次 backup の確認と復元](#local) | 同じ端末の平文 DB。端末喪失の対策ではない |
 | 暗号化 offsite | 静的な ledger DB を gzip、固定 `/usr/bin/openssl`、encrypt-then-MAC で `.mcsb` へ。新規作成は v3。homecare 利用がある場合は同じ日付の `homecare-YYYYMMDD.db` を ledger と同じ grouped payload に入れ、現行保存形式の添付本体も入れる。公開前の復号検証と公開後の SHA 照合を実施 | 明示したディレクトリへ書くのみ。mount・同期先への転送完了・媒体の存続は別確認 |
 | SHA receipt | `bundle`、全ファイル `sha256`、時刻、`policy_id`、最後の正常 run 時刻。v3 の stdout receipt では format、世代（あれば）、ledger/homecare/添付各 member の SHA も入る | 暗号化媒体と独立に保管しなければ、媒体ごとの置換や古い正当な世代への差替えを検出できない |
 | 鍵 escrow | `keygen` が人の明示操作で表示する 64 桁の小文字 hex（32 バイト） | Keychain は端末と共に失われる。外部保管者・回復手段が必要 |
@@ -86,6 +86,7 @@ OCR 失敗の受付と通知の取消が適用の前に作る `op-ocr_ack-*.db`�
 まだ作っていないときは、台帳のバックアップは作りません。
 
 日次コピーは直近3世代の検証が済むまで、それより古い世代も残します。MCS 訪問薬剤管理の台帳では、記録が参照する患者や職員などが台帳に存在することも確認します。日次コピーの横に SQLite の作業ファイル（`-wal`、`-shm`、`-journal`）がある間は、そのコピーを検証済みとして扱わず、上書きや削除も見合わせます。
+残された日次コピーのうち最新の世代以外は、検証済みのバイト列であることを伸長と SHA-256 で確かめたうえで、lzma 圧縮の `ledger-YYYYMMDD.db.xz`（MCS 訪問薬剤管理の台帳では `homecare-YYYYMMDD.db.xz`）に置き換わります。横の `.sha256` は伸長したバイト列の SHA-256 で、これが無い・壊れている世代は検証済みとして扱いません。最新の世代は圧縮されません。どちらの形も `list` と `restore` でそのまま指定できます。
 
 原本 DB の日次 backup では、64 MiB 以上の台帳について、写しと検査に掛かった時間を `data/ledger-backup-performance.json` に記録し、次の開始可否の見積りに使います。検証待ちの写しは `.staged.db.tmp` で終わる一時ファイルとして同時1本だけ残り、`list` や `restore` の対象ではなく、公開済み backup としても数えません。検証が終わるまで台帳1本分の容量を使い、作成から1日を過ぎた写しは破棄します。
 
@@ -94,8 +95,10 @@ OCR 失敗の受付と通知の取消が適用の前に作る `op-ocr_ack-*.db`�
 "$PY" "$REPO/mcs/ops/mcs_local_backup.py" list --verify   # 世代ごとに読取り専用で完全検査
 ```
 
-`list` は DB を開きません。`--verify` は各世代に `integrity_check`・`foreign_key_check`・
+`list` は DB を開きません。`--verify` は圧縮されていない各世代に `integrity_check`・`foreign_key_check`・
 schema の照合を行い、`check`・`sha256`・`schema`・`last_successful_run` を返します。
+圧縮された世代（`.db.xz`）は DB として開かず、伸長したバイト列の SHA-256 が `.sha256` の証明と一致することだけを確認し、`check` とその `sha256` を返します
+（このバイト列は圧縮の前に完全検査を通過したものです。DB としての完全検査は復元のときに行います）。
 台帳の世代は `schema`・`last_successful_run` の代わりに、適用済みの migration 番号（`migrations`）を返します。
 1世代でも `check` が `ok` でなければ終了コード 1 です。患者名・本文・パスは出力しません。
 
@@ -108,9 +111,9 @@ schema の照合を行い、`check`・`sha256`・`schema`・`last_successful_run
   --backup ledger-YYYYMMDD.db --destination "$NEW_DATA_DIR"
 ```
 
-受け付けるのは `ledger-YYYYMMDD.db`・`preupdate-*.db`・`patient-context-reset-*.db` と、[台帳の世代](#homecare-restore)の名前だけです（`op-*.db` は受け付けません）。symlink・SQLite の
-sidecar 付き・壊れたファイルは拒否します。親ディレクトリ内の一時コピーで SHA-256 と完全検査を
-行ってから、原本 DB の世代は同意待ちのマーカーと `restore.json` を DB より先に置き、`ledger.db` を排他的に配置します
+受け付けるのは `ledger-YYYYMMDD.db`・`preupdate-*.db`・`patient-context-reset-*.db` と、[台帳の世代](#homecare-restore)の名前だけです（`op-*.db` は受け付けません）。圧縮された日次の世代は `.db.xz` まで付けた名前を指定します。symlink・SQLite の
+sidecar 付き・壊れたファイルは拒否します。復元先のボリュームには、伸長後の平文2つ分と保守の下限の空きが必要です（圧縮された世代は、証明と照合した伸長後の実サイズで判定します）。親ディレクトリ内の一時コピーで SHA-256 と完全検査を
+行ってから（圧縮された世代は伸長・検証のうえで同じ完全検査を行います）、原本 DB の世代は同意待ちのマーカーと `restore.json` を DB より先に置き、`ledger.db` を排他的に配置します
 （台帳の世代はマーカーを置きません。[台帳を戻す](#homecare-restore)を参照）。
 稼働中の `data/ledger.db` と backup は置換・削除しません。サービスの停止・起動もしません。
 
@@ -142,7 +145,7 @@ sidecar 付き・壊れたファイルは拒否します。親ディレクトリ
   --backup homecare-YYYYMMDD.db --destination "$NEW_DIR"
 ```
 
-`homecare-YYYYMMDD.db`・`homecare-preupdate-YYYYMMDD-HHMMSS-<英数字と_>.db` を指定すると、完全検査と台帳の基盤 migration の
+`homecare-YYYYMMDD.db`・`homecare-YYYYMMDD.db.xz`・`homecare-preupdate-YYYYMMDD-HHMMSS-<英数字と_>.db` を指定すると、完全検査と台帳の基盤 migration の
 確認のあと、`NEW_DIR/homecare.db` だけを置きます。配送とは関係しないので同意待ちのマーカーは置かず、
 `mcs_restore.py` の承認も使いません。稼働中の `data/homecare.db` は置換・削除しません。
 
@@ -180,7 +183,7 @@ CLI の `--policy` はアプリの `config.json` とは別の、明示した JSO
 | `key_custody_confirmed` | JSON の `true` | 端末外の鍵保管と回復責任を確認済みであること |
 | `allow_os_openssl` | JSON の `true` | 固定 OS OpenSSL の利用を承認済みであること |
 | `max_snapshots` | 1 以上の整数 | 保存数の容量上限。自動削除する保持数ではない |
-| `deletion` | `"manual"` | 削除は人が範囲を承認して実施 |
+| `deletion` | `"manual"` | 既定の削除方針。`ssd_prune` を明示しない限り、削除は人が範囲を承認して実施 |
 | `max_rpo_seconds` | 1 以上の整数 | bundle 作成時刻と最後の正常 run 時刻の鮮度上限 |
 | `max_snapshot_bytes` | 1 以上の整数 | 元DB・復号DB・添付本体に許可する最大サイズ。v3ではledger・homecare・添付本体を加えた平文合計 |
 
@@ -232,9 +235,9 @@ homecare台帳がある環境で固定ファイルを選ぶときは、同日の
 既存の `keygen` が対話端末へ一度だけ鍵を表示し、紙への控えと外部escrow訓練を案内する。
 鍵を生成しない場合は、後から下記のCLI手順を使える。
 
-対話setupはローカル媒体のpolicyだけを作り、クラウドのendpoint・bucket・認証情報変数名は設定しません。
-クラウド保存を使う場合は、施設の契約と承認を確認した本人が後述の `cloud` 項目をpolicy JSONへ明示し、
-`.env`（0600）へwrite専用・read専用の値を分けて登録します。
+対話setupで「ローカル媒体とクラウド」を選ぶと、クラウドのendpoint・bucket・国内region・URL形式・
+write専用/read専用の認証情報変数名・timeout・Object Lock条件もpolicyへ保存できます。認証情報の値そのものは
+setupに入力せず、policyにも保存しません。施設の契約と承認を確認した本人が、`.env`（0600）へwrite専用・read専用の値を分けて登録します。
 
 ### アプリ側の接続設定
 

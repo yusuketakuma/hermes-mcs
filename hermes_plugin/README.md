@@ -123,7 +123,7 @@ preview／confirm／原本適用時に原文・スレッド指紋・設定世代
 
 対応actionは `scan` / `retry` / `pause` / `resume` / `adopt_summary` /
 `update_apply` / `update_rollback` / `restore_approve` / `signal_dismiss` /
-`extract_feedback` / `signal_policy` / `refstat_approve` / `card_resolve` です。
+`handled_outside` / `extract_feedback` / `signal_policy` / `refstat_approve` / `card_resolve` です。
 全操作をpreview/confirmで実行し、理由が必要な操作ではreasonを省略できません。
 配送の手動解決は保存された配送scopeと患者権限を照合します。Discordでは
 カード設定のapplication_id・guild_idも設定してください。
@@ -319,9 +319,9 @@ SDK や設定がなくても `/mcs` 側は動く。
   「メンバー」）に置き換え、フッターを plain_text で送る — Slack の
   カードはメンション構文を一切含まず、再投稿でも通知は鳴らない。`MCSで開く` は
   DiscordではURLボタン、Slackではカード下部のテキストリンク。いずれもtokenを持たず、状態を変更しない。
-- `タスク作成`/`却下`/`誤りを報告` は runner が返す pin 済み
+- `タスク作成`/`却下`/`MCSの外で対応済み`/`誤りを報告` は runner が返す pin 済み
   params + render context から `request.create` / `ops.signal_dismiss` /
-  `ops.extract_feedback` を組み立て、preview → 本人確認
+  `ops.handled_outside` / `ops.extract_feedback` を組み立て、preview → 本人確認
   → enqueue の順で、既存の human_confirmed ゲートを通す。📝 のフォームは
   クリック結果の `form`（抽出済み依頼の下書き・担当者候補）で作る。
   担当者候補は runner の `notify_action_context.assignee_choices()`（MCS の自局
@@ -342,6 +342,10 @@ SDK や設定がなくても `/mcs` 側は動く。
   対象外 / その他）＋任意メモ。`ops.signal_dismiss` に `reason_code` を付け、
   メモが空なら区分名を `reason` にする。更新前に開いたフォーム（自由記述の
   `reason` だけ）は `reason_code` なしで送る。
+- `MCSの外で対応済み` のフォームは手段の選択（電話・FAX・対面・その他）＋理由＋任意メモ。
+  `ops.handled_outside` は却下ではなく外部対応の記録として保存し、signal・Loop候補・
+  期限のある作業の表示 pin を確かめます。LINE WORKS はカード内モーダルを使わず、
+  共通の `forms.modal_fields()` を対話形式へ写します。
 - `自分のタスク`・`未確認一覧`・`この患者を検索` は view 操作
   （ephemeral 応答のみ、状態を変えない）。runner は `action:"list"` と
   `list`（`title`/`head`/`items[{project_id, group?, text}]`/`more`/`empty`/

@@ -62,13 +62,13 @@ hermes-mcs だけが持つのは、全投稿の台帳・抽出結果・操作の
 | 確認の記録 | カードの確認 `notification_acknowledgements`（カードと表示内容の版に紐づく、`notify_actions._act_ack`）、カードの担当 `notification_triage`、MCS の既読は `thread_read_marks`・`messages.is_unread`（職員の閲覧記録ではない） | 投稿単位の確認の判定は緊急の再確認にだけある（`notify_urgent._confirmed`。確認したカードの表示に投稿が含まれ、表示内容の版が今と一致するか）。受信箱・締め・統計が共通で使う読取りがなく、ローカル画面での閲覧も残らない |
 | 依頼の宛先 | 抽出（`extract_llm`）の依頼欄は `to` を持つ。意味解析 v2 の `request_pending` は投影時に宛先を `不明` にし、宛先・依頼者・条件を持つ「依頼追従」の候補は段受領（PENDING）に留まる（`semantic_request_following.py` の `required_promotion_gates`）。通常の Loop 候補は `assignee_text` を持たず、段受領の候補（`request_details=True`）だけが未検証の値として持つ（`semantic_projection.project_v2_facts`） | 宛先が空なのは不具合ではなく、昇格ゲートを通っていないため。LLM に頼らない宛先の手がかりとして MCS のメンション（`message_metadata` の `mentions`、type は user・station・project）がある |
 | 自事業所宛ての判定 | 宛先文字列に「薬剤師」「薬局」「調剤」を含むか（`signal_detectors.PHARM_TARGET_SQL`）、設定 `signals.request_targets`、本人メンション（`views/message_metadata.mentions_self`）が別々にある。`self_organizations`・`self_professions` は宛先ではなく、応答した投稿が自事業所のものかを見分ける設定 | 宛先の判定が3か所に散り、職種を変えると全部直す必要がある |
-| 患者一覧 | ローカル画面の一覧は最終投稿の新しい順、60件ずつ。返信の確認は、1回の取得で新しく計算するのが12人分まで（計算済みの患者は枠を使わず再利用、未計算は「未計算」と表示。`mcs/views/local_chat_view.py` の `patients`・`LIST_REPLY_BUILDS`・`_replies`）。経路は `mcs/ops/mcs_local_chat.py` の `response` | 対応が必要な患者が上に来るわけではない |
+| 患者一覧 | ローカル画面の一覧は60件ずつで、既定は最終投稿の新しい順。対応待ちあり・自分の担当・台帳未連携・まとめなし/古い・ステーションで絞り込め、対応待ちの多い順にも並べられる（`mcs/views/local_chat_view.py` の `patients`）。返信の確認は、1回の取得で新しく計算するのが12人分まで（計算済みの患者は枠を使わず再利用、未計算は「未計算」と表示）。経路は `mcs/ops/mcs_local_chat.py` の `response` | 台帳を入れていない事業所では担当での絞り込みがなく、未計算の範囲は確認が要る |
 | 日次一覧 | `notify_digest.build` が1関数（約230行）で、緊急・期限・アラート・自分宛て・処方期限・スタンプ・取得状況を組み立てる | 同じ集計を画面で使うと二重実装になる |
-| シグナル | 13種（`mcs_signals.DETECTORS`）。`comm_concentration` は72時間の投稿数が10件以上かだけを見る。72時間と10件は既定値で、承認済みの `signal_policy_v1` で 6〜336時間・2〜200件の範囲に変えられる（`signal_policy.THRESHOLDS`）が、全患者に同じ値がかかる。シグナルは `artifacts(kind='signal_v1')` の行 | 患者ごとの平常との差、沈黙を見ない |
-| 運用通知 | 更新系は `_enqueue_notice` の `notice_code`（`update_lifecycle_context.py`）、稼働監視は `health_watch.py`。`SYSTEM_ALERT_KINDS` は `notify_system_target` へ向かい、Slack では患者の通知先と別の送り先が必須（同じなら送らない、`notify_sender.target`）。Discord・LINE WORKS は未設定なら患者と同じ通知先。LINE WORKS へ送る通知先は接続設定のトークルーム1つに限られ（`mcs_config` の検証）、LINE WORKS の中で運用通知だけを別のルームへは分けられない | 送り先の分離は Slack では済んでいる。LINE WORKS では別のサービスへ送る形でしか分けられない。どの接続先でも足りないのは、同じ種類の繰り返しをまとめること |
+| シグナル | 14種（`mcs_signals.DETECTORS`）。`comm_concentration` は、72時間の投稿数が固定の下限と患者ごとの平常との比をどちらも超える場合、または直前の記録になかった職種が2種類以上現れた場合に開く。72時間・10件・平常比較の窓と倍率は既定値で、承認済みの `signal_policy_v1` で変えられる（`signal_policy.THRESHOLDS`）。`posting_silence` は取得完了済みの患者の平常の投稿日間隔からの途絶えを見る。シグナルは `artifacts(kind='signal_v1')` の行 | シグナル量と優先度の調整は継続課題 |
+| 運用通知 | 更新系は `_enqueue_notice` の `notice_code`（`update_lifecycle_context.py`）、稼働監視は `health_watch.py`。`SYSTEM_ALERT_KINDS` は `notify_system_target` へ向かい、Slack では患者の通知先と別の送り先が必須（同じなら送らない、`notify_sender.target`）。Discord・LINE WORKS は未設定なら患者と同じ通知先。LINE WORKS へ送る通知先は接続設定のトークルーム1つに限られ（`mcs_config` の検証）、LINE WORKS の中で運用通知だけを別のルームへは分けられない | 送り先の分離は Slack では済んでおり、同じ種類の繰り返しは `notify_ops_aggregation` が日次要約へまとめる。LINE WORKS では別のサービスへ送る形でしか分けられない |
 | 統計 | `mcs_stats.REGISTRY` に名前・tier・needs・関数を登録し、`mcs_refstats.py capture --stat` で取る。曜日×時間帯（`st_workload`）、患者別件数（`st_patient_activity`）がある | 流入を「締め」の観点で数える統計がない |
 | 施設のグループ | 患者の単位は `patients.project_id`（主キー）。グループ部屋は対象者を `unknown` として扱う（`structured_view.py:163`・`clinical_urgency.py:232`）。台帳の紐づけは1患者:1部屋をアプリ側で強制（`homecare_links.link`） | 施設単位のグループでは、患者コンテキストもシグナルも部屋単位になる |
-| 患者コンテキスト | 1患者1日4回・3時間おき（`patient_context_quota.py`）。3時間の間隔は、追いつき生成（catch-up）のときと、同じ入力の生成を再開するとき（数え済みの枠を使う）には待たない。候補の患者を選ぶ順番は、走査4回のうち3回がアーカイブしていない患者を先にした活動順で、4回目に患者ID順の一巡を1人分だけ進める（`patient_context_schedule.plan`。数えているのは候補の走査で、生成の回数ではない） | 訪問予定を見ない |
+| 患者コンテキスト | 1患者1日4回・3時間おき（`patient_context_quota.py`）。3時間の間隔は、追いつき生成（catch-up）のときと、同じ入力の生成を再開するとき（数え済みの枠を使う）には待たない。候補の患者を選ぶ順番は、走査4回のうち3回がアーカイブしていない患者だけを対象にした活動順で、4回目にアーカイブ済みを含む患者ID順の一巡を1人分だけ進める（`patient_context_schedule.plan`。数えているのは候補の走査で、生成の回数ではない） | 訪問予定を見ない |
 
 ## 発想の中心と機能の一覧
 
@@ -233,7 +233,7 @@ work item の表には書き込まず、画面の入口だけを #446・#450 の
 | MP-24 | [#535](https://github.com/yusuketakuma/hermes-mcs/issues/535) | 2 締める | v1.6.0 | M | 対応状態をチームで共有し、確認の記録がない依頼・緊急を再通知する（F5） |
 | MP-25 | [#536](https://github.com/yusuketakuma/hermes-mcs/issues/536) | 2 締める | v1.6.0 | M | 全患者ボード（患者×直近7日、変化だけ色が付く）を作る（N5） |
 | MP-26 | [#537](https://github.com/yusuketakuma/hermes-mcs/issues/537) | 2 締める | v1.6.0 | M | 勤務開始時に「前回見た時点から」の差分を1通にまとめる（F7） |
-| MP-30 | [#538](https://github.com/yusuketakuma/hermes-mcs/issues/538) | 並行 施設 | v1.5.0 | M | 患者の単位（部屋か、部屋＋入居者か）を1か所で決める（N4 の前提） |
+| MP-30 | [#538](https://github.com/yusuketakuma/hermes-mcs/issues/538) | 並行 施設 | v1.13.0 | M | 患者の単位（部屋か、部屋＋入居者か）を1か所で決める（N4 の前提） |
 | MP-31 | [#539](https://github.com/yusuketakuma/hermes-mcs/issues/539) | 並行 施設 | v1.5.0 | S | 施設グループの入居者照合を完全合成データで評価する |
 | MP-32 | [#540](https://github.com/yusuketakuma/hermes-mcs/issues/540) | 並行 施設 | v1.13.0 | L | 投稿に「入居者の参照」を足す（抽出世代の改版） |
 | MP-33 | [#541](https://github.com/yusuketakuma/hermes-mcs/issues/541) | 並行 施設 | v1.13.0 | M | 施設グループと入居者の紐づけを1部屋:多患者へ広げ、仕分けを画面に影で出す |

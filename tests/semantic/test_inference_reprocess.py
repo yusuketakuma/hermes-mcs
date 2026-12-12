@@ -2459,8 +2459,8 @@ def test_implementation_only_prompt_edit_gives_no_new_attempt_budget(store, monk
 
 def test_reprocess_cap_config_is_validated():
     scfg, errors = semantic_policy.runtime_config(_cfg(loop_mode='off'))
-    assert not errors and scfg['reprocess_daily_job_limit'] == 200
-    assert scfg['reprocess_patient_daily_limit'] == 20
+    assert not errors and scfg['reprocess_daily_job_limit'] == 1000
+    assert scfg['reprocess_patient_daily_limit'] == 50
     for key, value in (('reprocess_daily_job_limit', -1), ('reprocess_patient_daily_limit', 1001),
                        ('reprocess_daily_job_limit', 1.5)):
         _scfg, errors = semantic_policy.runtime_config(_cfg(loop_mode='off', **{key: value}))

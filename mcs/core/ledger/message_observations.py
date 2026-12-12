@@ -11,6 +11,12 @@ from snapshot_access import table_exists
 from stamp_contract import REACTION_LABELS, valid_stored_reactions
 
 METADATA_SHADOW_INTERVAL_S = 30 * 60
+# Unacked cards and open pharmacist requests are re-read at the short interval
+# only while their thread is this young; older ones fall back to the tiered
+# intervals so a growing backlog of stale cards cannot starve the tick cap.
+# Past the last tier they stay watched at that tier's interval: an open request
+# on an old post must still be able to observe its answer.
+METADATA_PRIORITY_FORCE_WINDOW_S = 7 * 86400
 METADATA_REFRESH_TIERS = ((2 * 3600, 10 * 60), (24 * 3600, 30 * 60),
                           (3 * 86400, 2 * 3600), (7 * 86400, 6 * 3600),
                           (30 * 86400, 24 * 3600))
@@ -39,7 +45,9 @@ def metadata_watch_targets(db, limit=None, *, now=None):
         follows the thread's newest post (METADATA_REFRESH_TIERS): a new
         reply brings the whole thread back to short intervals. Unacked
         delivered cards and open pharmacist requests are re-read at least
-        every 30 minutes whatever their age; failures back off."""
+        every 30 minutes while their thread saw a post inside
+        METADATA_PRIORITY_FORCE_WINDOW_S; past that window they follow the
+        normal tiers. Failures back off."""
     from signal_policy import resolved_thresholds
     now = time.time() if now is None else now
     limit = metadata_tick_cap(now) if limit is None else limit
@@ -84,7 +92,7 @@ def metadata_watch_targets(db, limit=None, *, now=None):
             WHERE body_state IS NOT 'deleted' AND posted_at_ts<=? GROUP BY 1,2),
           w AS (
             SELECT m.message_id,m.project_id,m.parent_id,
-                   md.checked_at,md.last_error,
+                   md.checked_at,md.last_error,act.last,
                    CASE {tiers} END AS tier,
                    (EXISTS(SELECT 1 FROM notification_cards c
                      WHERE c.project_id=m.project_id AND c.root_message_id=COALESCE(m.parent_id,m.message_id)
@@ -104,7 +112,8 @@ def metadata_watch_targets(db, limit=None, *, now=None):
             WHERE p.is_archived=0 AND m.body_state IS NOT 'deleted'
               AND (m.posted_at_ts IS NULL OR m.posted_at_ts<=?)),
           due AS (
-            SELECT *, CASE WHEN priority THEN MIN(COALESCE(tier,?),?) ELSE tier END AS iv
+            SELECT *, CASE WHEN priority AND ?-last<? THEN MIN(COALESCE(tier,?),?)
+                           WHEN priority THEN COALESCE(tier,?) ELSE tier END AS iv
             FROM w),
           ready AS (
             SELECT *, COUNT(*) OVER() AS due_total,
@@ -120,7 +129,9 @@ def metadata_watch_targets(db, limit=None, *, now=None):
           LIMIT ?
         """, (now - resolved_thresholds(db)["fyi_max_age_d"] * 86400,
           now, *[now] * len(METADATA_REFRESH_TIERS), now,
+          now, METADATA_PRIORITY_FORCE_WINDOW_S,
           METADATA_SHADOW_INTERVAL_S, METADATA_SHADOW_INTERVAL_S,
+          METADATA_REFRESH_TIERS[-1][1],
           now, METADATA_SHADOW_BACKOFF_S, priority_share, limit)).fetchall()
 
 

@@ -1207,6 +1207,7 @@ async function checkFacilityRounds() {
   await tick();
   const text = content(box);
   assert.match(text, /現在の入居者 3 件（うち入院・外泊・休止中 1 件）/);
+  assert.match(text, /ユニット・連絡先（3件）/);
   assert.match(text, /今日不在: 合成 花子（1940\/01\/02）（入院中）/);
   assert.match(text, /合成 花子（1942\/03\/04）/);
   assert.match(text, /施設の情報を編集/);
@@ -1860,6 +1861,27 @@ async function checkSnapshotGenerationRefresh() {
   input.remove();
 }
 
+async function checkParticipationCard() {
+  const run = code => vm.runInContext(code, sandbox), panel = document.getElementById("panel-view");
+  run('hc.enabled = true; hc.scope = "all"; hc.scopeResolved = null; hc.mode = "patients"; hc.patientView = "register"; hc.patient = null');
+  sandbox.api = async kind => {
+    if (kind === "hc/participation") return {
+      window_days: 30,
+      unlinked: [{patient_id: 7, name: "合成 未参加", kana: "ゴウセイ ミサンカ", next_visit: {visit_date: "2026-12-11", start_time: "09:00"}}],
+      narrow: [{patient_id: 8, name: "合成 偏り", kana: "ゴウセイ カタヨリ", project_id: 11, profession: "医師", posts: 4}],
+      unmeasured: {out_of_scope: 0, incomplete: 1, no_posts: 0, profession_unknown: 0, shared_room: 0},
+      projects: [11]};
+    return {items: [], next_cursor: null};
+  };
+  await run("showPatientsScreen({})");
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.match(content(panel), /MCS 未参加/);
+  assert.match(content(panel), /MCS のグループとの紐づけがありません/);
+  assert.match(content(panel), /直近30日の投稿の記録は医師のみです/);
+  assert.match(content(panel), /取得未完了1件/);
+  assert.doesNotMatch(content(panel), /未対応|見ていない/);
+}
+
 async function checkScopeBar() {
   const run = code => vm.runInContext(code, sandbox);
   run('hc.enabled = true; hc.actor = 3; hc.user = null; hc.scope = "all"; hc.scopeResolved = null; hc.mode = "today"');
@@ -1892,7 +1914,7 @@ async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); aw
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkOpenMcsMissingKeepsTarget(); await checkSummaryScreen(); await checkFivePlaceDisplayConditions(); checkSharedItemRow(); await checkTodayScreen(); await checkSnapshotGenerationRefresh();
   await checkGroupLinkScreens();
-  await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); await checkScopeBar();
+  await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); await checkParticipationCard(); await checkScopeBar();
   assert.deepEqual(storageUses, [], "browser storage used");
   console.log("local chat DOM contracts passed");}
 main().catch(error => {console.error(error); process.exitCode = 1;});

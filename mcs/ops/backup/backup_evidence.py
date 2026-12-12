@@ -415,7 +415,10 @@ def _method_report(times: list[float] | None, immutable_times: list[float],
 def _scan_generation_files(root: Path, pattern: str, *, limit: int = 10000) -> list[float] | None:
     try:
         require_private_directory(root)
-        times = []
+        # one generation per rotation day: an interrupted compression leaves
+        # both the plain copy and its .xz form, and the plain copy is the one
+        # whose freshness the rotation itself reports
+        by_day = {}
         with os.scandir(root) as entries:
             for count, entry in enumerate(entries, 1):
                 if count > limit:
@@ -424,8 +427,10 @@ def _scan_generation_files(root: Path, pattern: str, *, limit: int = 10000) -> l
                     continue
                 st = entry.stat(follow_symlinks=False)
                 if stat.S_ISREG(st.st_mode):
-                    times.append(st.st_mtime)
-        return times
+                    key = entry.name.removesuffix(".xz")
+                    if key not in by_day or not entry.name.endswith(".xz"):
+                        by_day[key] = st.st_mtime
+        return list(by_day.values())
     except (OSError, BackupError):
         return None
 
@@ -472,7 +477,8 @@ def _proven_offsite_times(names: list[str] | None, proofs) -> tuple[list[float] 
 def generation_methods(state_dir: str, policy: BackupPolicy, state) -> dict:
     """Redacted per-medium generation evidence without opening databases or network sockets."""
     records = open_records(state_dir, policy)
-    local_times = _scan_generation_files(Path(state_dir) / "backups", r"ledger-[0-9]{8}\.db")
+    # older daily generations are kept compressed; they still count as local generations
+    local_times = _scan_generation_files(Path(state_dir) / "backups", r"ledger-[0-9]{8}\.db(\.xz)?")
     offsite_names = _scan_generation_names(
         Path(policy.destination), r"snapshot-[0-9a-f]{32}\.mcsb")
     generation_evidence_error = False
@@ -1460,7 +1466,7 @@ def plan(policy_path: str | Path, *, snapshot: str | None = None,
             "confirm_scratch_not_cloud_synced_and_plaintext_cleanup",
             "confirm_separate_key_escrow_custody_and_recovery_access",
             "retain_trusted_receipt_separately_from_backup_medium",
-            "approve_manual_retention_pruning_without_automatic_deletion",
+            "approve_generation_pruning_policy_and_retention_counts",
             "choose_explicit_schedule_and_restore_drill_cadence",
             "complete_authenticated_drill_before_restore_consent",
         ]}

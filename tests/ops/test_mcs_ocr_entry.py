@@ -216,7 +216,7 @@ def test_local_inference_deadline_uses_the_extended_page_budget(tmp_path, monkey
     assert received == [mcs_ocr.LOCAL_CALL_S]
 
 
-def test_local_inference_deadline_never_exceeds_the_remaining_job_budget(monkeypatch):
+def test_local_inference_waits_for_a_full_call_window_near_the_job_deadline(monkeypatch):
     now = [1000.0]
     monkeypatch.setattr(mcs_ocr.time, "monotonic", lambda: now[0])
     monkeypatch.setattr(mcs_ocr.writer_lock, "updater_state", lambda: (False, 1))
@@ -232,9 +232,9 @@ def test_local_inference_deadline_never_exceeds_the_remaining_job_budget(monkeyp
     cfg = {"attachment_ocr": {"enabled": True, "timeout_seconds": 120}}
     result = mcs_ocr._drain(SimpleNamespace(), cfg, (False, 1), now[0] + 120,
                             live_config=False)
-    assert received == [115]
-    assert result["local_deferred"] == 1
-    assert result["local_deferred_reasons"] == {"unclassified": 1}
+    assert received == []
+    assert result["local_deferred"] == 0
+    assert result["queue_status"] == "partial"
 
 
 def test_large_raw_timeout_runs_original_ocr_before_local_inference(tmp_path, monkeypatch):

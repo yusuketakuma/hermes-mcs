@@ -145,7 +145,7 @@ def semantic_config(cfg: dict, *, key_present=False, root=None,
            "nomatch_threshold": jev.NOMATCH_THRESHOLD,
            "delayed_notice_seconds": 900,
            "project_ids": [], "until": None,
-           "reprocess_daily_job_limit": 200, "reprocess_patient_daily_limit": 20,
+           "reprocess_daily_job_limit": 1000, "reprocess_patient_daily_limit": 50,
            "extra_propositions": []}
     block = cfg.get("semantic", {})
     if not isinstance(block, dict):

@@ -85,6 +85,34 @@ def test_signal_evidence_cannot_read_another_patient(led):
     assert "SYNTHETIC-OTHER-PATIENT" not in json.dumps(face) + body + text
 
 
+def test_signal_face_shows_external_handling_only_for_the_recorded_generation(led):
+    _patient(led)
+    _msg(led, 100)
+    key = "synthetic-external-signal"
+    _signal_row(led, key, mids=[100])
+    row = led.db.execute(
+        "SELECT artifact_id,content FROM artifacts WHERE kind='signal_v1' "
+        "ORDER BY artifact_id DESC LIMIT 1").fetchone()
+    led.db.execute(
+        "INSERT INTO artifacts(kind,project_id,content,model,meta,created_at) "
+        "VALUES('external_handling_v1',1,?,'test',?,?)",
+        (json.dumps({"type": "external_handling_v1", "target_kind": "signal",
+                     "signal_key": key, "signal_artifact_id": row["artifact_id"],
+                     "channel": "phone", "reason": "SECRET-REASON", "note": "SECRET-NOTE",
+                     "actor": "synthetic", "handled_at": NOW}),
+         json.dumps({"type": "external_handling_v1"}), NOW))
+    led.db.commit()
+    sig = json.loads(row["content"])
+
+    face = notify_signal_text._signal_compact(
+        led.db, 1, [sig], signal_keys=[key], artifact_ids=[row["artifact_id"]])
+    text = json.dumps(face, ensure_ascii=False)
+
+    assert "電話で対応済みの記録あり（9/21 23:13）" in text
+    assert "SECRET-REASON" not in text and "SECRET-NOTE" not in text
+    assert notify_signal_text.external_handling_suffix(led.db, key, row["artifact_id"] + 1) == ""
+
+
 def test_thread_manifest_cannot_read_another_patient(led):
     _patient(led, 1)
     _patient(led, 2, name="合成患者B")

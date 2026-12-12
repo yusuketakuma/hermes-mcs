@@ -16,16 +16,16 @@ BACKUP_CLASSES = ("daily", "daily_ok", "preupdate", "patient_context_reset", "op
 # Classes holding a whole copy of the ledger; the home-care records database is a separate file.
 _LEDGER_COPIES = ("daily", "preupdate", "patient_context_reset", "operation", "manual")
 
-_BACKUP_CLASS_PATTERNS = (("daily", re.compile(r"ledger-\d{8}\.db")),
-                          ("daily_ok", re.compile(r"ledger-\d{8}\.db\.ok")),
+_BACKUP_CLASS_PATTERNS = (("daily", re.compile(r"ledger-\d{8}\.db(\.xz)?")),
+                          ("daily_ok", re.compile(r"ledger-\d{8}\.db(\.xz)?\.ok")),
                           ("preupdate", re.compile(r"preupdate-.*\.db")),
                           # reset_backup's copies: kept by the owner, never rotated
                           ("patient_context_reset", re.compile(r"patient-context-reset-.*\.db")),
                           # operation_backup's copies before a human-approved operation writes
                           ("operation", re.compile(r"op-[a-z][a-z_]*-\d{8}-\d{6}-[0-9A-Za-z_]+\.db")),
                           # copies of the home-care records database (homecare.db)
-                          ("homecare_daily", re.compile(r"homecare-\d{8}\.db")),
-                          ("homecare_daily_ok", re.compile(r"homecare-\d{8}\.db\.ok")),
+                          ("homecare_daily", re.compile(r"homecare-\d{8}\.db(\.xz)?")),
+                          ("homecare_daily_ok", re.compile(r"homecare-\d{8}\.db(\.xz)?\.ok")),
                           # only the generated <time>-<random> form: a hand-named copy stays manual
                           ("homecare_preupdate", re.compile(r"homecare-preupdate-\d{8}-\d{6}-[0-9A-Za-z_]+\.db")),
                           ("staging", re.compile(r".*\.tmp(-journal|-wal|-shm)?")))
@@ -47,7 +47,7 @@ def backup_class(name: str) -> str:
 
 def restorable(name: str) -> bool:
     """A whole ledger copy a restore could rewind to (no marker, staging or home-care file)."""
-    return name.endswith(".db") and backup_class(name) in _LEDGER_COPIES
+    return (name.endswith(".db") or name.endswith(".db.xz")) and backup_class(name) in _LEDGER_COPIES
 
 
 def journal_horizon(backup_dir: str, now: float) -> float | None:
