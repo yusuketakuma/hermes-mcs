@@ -7,7 +7,7 @@ import runtime_entry
 
 ROOT = Path(__file__).resolve().parents[2]
 
-# 常駐業務入口。各々がapp importより前にQ SHを取得する(m3-autoupdate-design §3.3)。
+# 常駐業務入口。各々がapp importより前にQ SHを取得する。
 _MANAGED = {
     'mcs_standalone/__main__.py': '_runtime_entry.acquire(',
     'lineworks_adapter/__main__.py': '_runtime_entry.acquire()',

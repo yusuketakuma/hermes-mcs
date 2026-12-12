@@ -1,0 +1,20 @@
+{
+  "category": "changed",
+  "title": "エージェント向け文書の整理と検査の追加（実行時の挙動は変わりません）",
+  "summary": "MCS の動作は変わりません。開発時の変化として、稼働中の checkout（data/ledger.db がある場所）では scripts/run_tests.sh が止まるようになりました。CI の静的検査が3つ増え、エージェント向けの文書を整理しました。",
+  "upgrade": "追加操作は不要です。開発者は、稼働中の checkout でテストを流す必要がある場合だけ MCS_ALLOW_LIVE_CHECKOUT_TESTS=1 を付けて実行します（通常は git worktree で実行します）。",
+  "details": [
+    "scripts/run_tests.sh は、data/ledger.db のある稼働中の checkout では MCS_ALLOW_LIVE_CHECKOUT_TESTS=1 なしに止まります。worktree と CI には影響しません。",
+    "ci/gates.py に repo_layout（追跡するフォルダの配置）、docstring_summary（mcs/**/*.py のモジュール docstring の先頭は終わった1文・120字以内）、no_eval_import（定期処理と実行時のコードから extract/eval・semantic/eval を import しない）を足しました。",
+    "mcs の5モジュール（homecare_links・homecare_mcs_context・remote_access_setup・release_auto_services・semantic_facts_prompt_eval）の docstring の先頭を1文の要約にしました。README と開発者向けの生成表に出る要約が変わります。実行時の指紋に入るファイルは変えていません。",
+    "使われなくなった計画・作業記録とコードの言い換えの文書を削除し、AGENTS.md を全エージェント共通の規約に、CLAUDE.md を @AGENTS.md と Claude Code の補足だけにしました。",
+    "文書とコードの食い違いは、現在のコードを正として文書側で直しました。"
+  ],
+  "refs": [
+    "#906",
+    "ci/gates.py",
+    "scripts/run_tests.sh",
+    "AGENTS.md",
+    "CLAUDE.md"
+  ]
+}

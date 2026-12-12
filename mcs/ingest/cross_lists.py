@@ -1,7 +1,7 @@
 """Opt-in cross-project mentioned/bookmarked acquisition and storage-only capture.
 
 Public contracts: OLVJNCFG (mentioned), FUWQG6Z4 (bookmarked), KBHQOTFV
-(shared timestamp pager); see docs/roadmap/mcs-api-survey.md and stamps.md.
+(shared timestamp pager); see docs/roadmap/mcs-api-survey.md.
 Only project.id is authoritative; redundant scope fields must agree.
 keep_read_status is grounded for bookmark *exact refresh*, not these lists,
 so it is not invented here. GET/no_extend_session does not prove unread or
