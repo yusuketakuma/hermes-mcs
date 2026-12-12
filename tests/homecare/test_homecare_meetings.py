@@ -76,3 +76,25 @@ def test_transfer_first_visit_uses_visit_path(world):
     visit = result["visit"]
     assert visit["visit_date"] == "2026-01-16" and visit["kind"] == "pharmacy.transition_initial"
     assert "退院前カンファレンス" in (visit["note"] or "")
+
+
+def test_care_team_meeting_fields(world):
+    db, actor, pid = world
+    with homecare_store.transaction(db):
+        import homecare_organizations as organizations
+        created = organizations.create_tx(db, {"name": "合成ケアマネ事業所", "kind": "caremanager"}, actor=actor)
+        org_id = created["organization_id"]
+        row = meetings.create_tx(db, REGISTRY, pid,
+                                 {"kind": "core.care_team_meeting", "meeting_date": "2026-01-20", "meeting_reason": "renewal",
+                                  "caremanager_organization_id": org_id, "attendance": "absent_with_reply",
+                                  "conveyed_note": "合成の服用状況", "decided_note": "合成の決定", "careplan_received_on": "2026-01-21"},
+                                 actor=actor)
+    assert row["meeting_reason"] == "renewal" and row["attendance"] == "absent_with_reply"
+    with pytest.raises(Exception):
+        with homecare_store.transaction(db):
+            meetings.create_tx(db, REGISTRY, pid, {"kind": "core.care_team_meeting", "meeting_date": "2026-01-20",
+                                                   "attendance": "maybe"}, actor=actor)
+    with pytest.raises(Exception):
+        with homecare_store.transaction(db):
+            meetings.create_tx(db, REGISTRY, pid, {"kind": "core.care_team_meeting", "meeting_date": "2026-01-20",
+                                                   "meeting_reason": "bogus"}, actor=actor)

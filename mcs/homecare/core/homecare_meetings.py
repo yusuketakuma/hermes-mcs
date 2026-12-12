@@ -13,7 +13,12 @@ _CLOCK = re.compile(r"^[0-2][0-9]:[0-5][0-9]$")
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 LIMITS = {"place": 100, "discharge_rx_note": 200, "medication_handover": 500, "next_steps": 500, "note": 500}
 FIELDS = ("kind", "meeting_date", "start_time", "end_time", "place", "discharge_planned_on", "discharge_rx_note",
-          "first_visit_pref_date", "medication_handover", "next_steps", "note")
+          "first_visit_pref_date", "medication_handover", "next_steps", "note",
+          "meeting_reason", "caremanager_organization_id", "attendance", "conveyed_note", "decided_note",
+          "careplan_received_on")
+REASONS = {"new": "新規", "renewal": "更新", "care_level_change": "区分の変更", "service_change": "サービスの変更",
+           "other": "その他"}
+ATTENDANCE = {"attend": "出席", "absent_with_reply": "欠席して照会に回答", "absent": "欠席"}
 
 
 def _clean(db, registry, values):
@@ -36,9 +41,27 @@ def _clean(db, registry, values):
         row[field] = values.get(field) or ""
         if len(row[field]) > LIMITS[field]:
             bad.append(field)
-    for field in ("discharge_planned_on", "first_visit_pref_date"):
+    for field in ("discharge_planned_on", "first_visit_pref_date", "careplan_received_on"):
         row[field] = values.get(field) or ""
         if row[field] and not _DATE.match(row[field]):
+            bad.append(field)
+    reason = values.get("meeting_reason") or ""
+    if reason and reason not in REASONS:
+        bad.append("meeting_reason")
+    row["meeting_reason"] = reason
+    attendance = values.get("attendance") or ""
+    if attendance and attendance not in ATTENDANCE:
+        bad.append("attendance")
+    row["attendance"] = attendance
+    row["caremanager_organization_id"] = values.get("caremanager_organization_id")
+    if row["caremanager_organization_id"] is not None:
+        org = db.execute("SELECT kind FROM organizations WHERE organization_id=?",
+                         (row["caremanager_organization_id"],)).fetchone()
+        if org is None:
+            bad.append("caremanager_organization_id")
+    for field in ("conveyed_note", "decided_note"):
+        row[field] = values.get(field) or ""
+        if len(row[field]) > 500:
             bad.append(field)
     if bad:
         raise records.InvalidFields(sorted(set(bad)))
@@ -65,11 +88,14 @@ def create_tx(db, registry, patient_id, values, *, actor):
     now = time.time()
     db.execute(
         "INSERT INTO patient_meetings(patient_id,kind,meeting_date,start_time,end_time,place,discharge_planned_on,"
-        "discharge_rx_note,first_visit_pref_date,medication_handover,next_steps,note,created_at,updated_at) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "discharge_rx_note,first_visit_pref_date,medication_handover,next_steps,note,meeting_reason,"
+        "caremanager_organization_id,attendance,conveyed_note,decided_note,careplan_received_on,created_at,updated_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (patient_id, row["kind"], row["meeting_date"], row["start_time"], row["end_time"], row["place"],
          row["discharge_planned_on"], row["discharge_rx_note"], row["first_visit_pref_date"],
-         row["medication_handover"], row["next_steps"], row["note"], now, now))
+         row["medication_handover"], row["next_steps"], row["note"], row["meeting_reason"],
+         row["caremanager_organization_id"], row["attendance"], row["conveyed_note"], row["decided_note"],
+         row["careplan_received_on"], now, now))
     meeting_id = db.execute("SELECT last_insert_rowid()").fetchone()[0]
     for staff_id in staff_ids:
         db.execute("INSERT INTO patient_meeting_staff(meeting_id,staff_id) VALUES(?,?)", (meeting_id, staff_id))
@@ -88,11 +114,14 @@ def update_tx(db, registry, meeting_id, values, *, expected_version, actor):
     row = _clean(db, registry, merged)
     db.execute(
         "UPDATE patient_meetings SET kind=?,meeting_date=?,start_time=?,end_time=?,place=?,discharge_planned_on=?,"
-        "discharge_rx_note=?,first_visit_pref_date=?,medication_handover=?,next_steps=?,note=?,"
+        "discharge_rx_note=?,first_visit_pref_date=?,medication_handover=?,next_steps=?,note=?,meeting_reason=?,"
+        "caremanager_organization_id=?,attendance=?,conveyed_note=?,decided_note=?,careplan_received_on=?,"
         "version=version+1,updated_at=? WHERE meeting_id=?",
         (row["kind"], row["meeting_date"], row["start_time"], row["end_time"], row["place"],
          row["discharge_planned_on"], row["discharge_rx_note"], row["first_visit_pref_date"],
-         row["medication_handover"], row["next_steps"], row["note"], time.time(), meeting_id))
+         row["medication_handover"], row["next_steps"], row["note"], row["meeting_reason"],
+         row["caremanager_organization_id"], row["attendance"], row["conveyed_note"], row["decided_note"],
+         row["careplan_received_on"], time.time(), meeting_id))
     if "staff_ids" in values:
         staff_ids = values["staff_ids"]
         if not isinstance(staff_ids, list) or len(set(staff_ids)) != len(staff_ids):
