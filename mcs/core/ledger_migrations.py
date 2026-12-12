@@ -146,41 +146,10 @@ def _migrate_body(db, cols, old_version: int):
             kind = "REAL" if col == "removed_at" else "TEXT"
             db.execute(
                 f"ALTER TABLE message_reaction_actors ADD COLUMN {col} {kind}")
+    # daily closing reads a JST day by first_seen; the reply-only partial index cannot serve it
+    db.execute("CREATE INDEX IF NOT EXISTS idx_messages_first_seen ON messages(first_seen)")
     # per-thread read acknowledgement: a reply's unread state lives
     # on its thread, not on the project flag the unread stage clears
-    db.execute("""
-          CREATE TABLE IF NOT EXISTS daily_closings(
-            closing_id INTEGER PRIMARY KEY AUTOINCREMENT,
-            close_date TEXT NOT NULL,
-            version INTEGER NOT NULL,
-            actor TEXT NOT NULL,
-            command_id TEXT NOT NULL UNIQUE,
-            input_hash TEXT NOT NULL,
-            counts_json TEXT NOT NULL,
-            unconfirmed_json TEXT NOT NULL,
-            uncounted_json TEXT NOT NULL,
-            at REAL NOT NULL)
-        """)
-    db.execute("""
-          CREATE INDEX IF NOT EXISTS idx_daily_closings_date
-            ON daily_closings(close_date,version)
-        """)
-    db.execute("""
-          CREATE TABLE IF NOT EXISTS round_confirmations(
-            confirmation_id INTEGER PRIMARY KEY AUTOINCREMENT,
-            message_id INTEGER NOT NULL,
-            project_id INTEGER NOT NULL,
-            actor TEXT NOT NULL,
-            state TEXT NOT NULL CHECK(state IN ('confirmed','assigned','deferred_to_summary','external_done')),
-            command_id TEXT NOT NULL UNIQUE,
-            receipt_ref TEXT,
-            at REAL NOT NULL,
-            withdrawn_at REAL)
-        """)
-    db.execute("""
-          CREATE INDEX IF NOT EXISTS idx_round_confirmations_message
-            ON round_confirmations(message_id,at)
-        """)
     db.execute("""
           CREATE TABLE IF NOT EXISTS thread_read_marks(
             parent_id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL,
