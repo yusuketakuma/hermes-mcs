@@ -1656,6 +1656,23 @@ async function patientExternalVisits(box, patientId, reload, current) {
                el("span", `${orgNames[item.organization_id] || "事業所 未入力"}・${rule}${weekday}・${dayLabel(item.start_date)}から${item.end_date ? `${dayLabel(item.end_date)}まで` : ""}`, "hc-quiet"));
     if (item.start_time) row.append(el("span", `${item.start_time}${item.end_time ? `〜${item.end_time}` : ""}`, "hc-quiet"));
     if (item.note) row.append(el("span", item.note, "hc-quiet"));
+    if (item.kind === "house_call" && !item.from_facility) {
+      const join = el("button", "同行の訪問を予定する", "text-button"); join.type = "button";
+      join.onclick = async () => {
+        const dates = await api("hc/external-visit-occurrences", {id: item.external_id}).catch(() => null);
+        const day = prompt(`同行する往診の日（YYYY-MM-DD）。予定のある日: ${(dates?.dates || []).slice(0, 6).join("・")}`, (dates?.dates || [])[0] || "");
+        if (!day) return;
+        const staffNames = hc.staff.filter(s => s.active).map((s, i) => `${i + 1}: ${s.name}`).join("、");
+        const choice = prompt(`同行する職員（${staffNames}）`, "1");
+        const person = hc.staff.filter(s => s.active)[parseInt(choice, 10) - 1];
+        if (!person) return;
+        try {
+          await hcPost("pharmacy/external-visit.accompany", {id: item.external_id, date: day, staff_id: person.staff_id});
+          await refreshAfterWrite(reload);
+        } catch (error) {fail(error);}
+      };
+      row.append(join);
+    }
     const end = el("button", "終わりにする", "text-button"); end.type = "button";
     end.onclick = async () => {
       const today = siteToday();
