@@ -61,6 +61,11 @@ def card_message_id(records: dict, delivery_id: str) -> str | None:
     return message_ids.get(delivery_id)
 
 
+def valid_timestamp(ts) -> bool:
+    """Whether a journal timestamp can participate in causal ordering."""
+    return type(ts) in (int, float) and (type(ts) is not float or math.isfinite(ts))
+
+
 def primary_results(records: Mapping) -> tuple[dict[str, str | None], set[str]]:
     """Return primary message IDs and deliveries with invalid timestamps.
 
@@ -77,7 +82,7 @@ def primary_results(records: Mapping) -> tuple[dict[str, str | None], set[str]]:
                 or not isinstance(did, str)):
             continue
         ts = row.get("ts", 0)
-        if type(ts) not in (int, float) or (type(ts) is float and not math.isfinite(ts)):
+        if not valid_timestamp(ts):
             invalid.add(did)  # never attach parts to an unorderable outcome
             continue
         key = (ts, order.get(row.get("attempt_id"), 0))
@@ -393,7 +398,7 @@ class ScanCache:
 def _phase_key(row, order):
     """Causal order of one journal row: its timestamp, scan order only for ties/legacy rows."""
     ts = row.get("ts", 0)
-    if type(ts) not in (int, float) or (type(ts) is float and not math.isfinite(ts)):
+    if not valid_timestamp(ts):
         ts = 0
     return ts, order
 
