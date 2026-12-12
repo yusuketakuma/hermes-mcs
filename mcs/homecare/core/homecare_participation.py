@@ -5,6 +5,12 @@ import homecare_links as links
 import homecare_visits as visits
 
 
+def measured_project_ids(db):
+    """Own-room MCS projects whose metadata the participation read needs."""
+    return sorted({row["project_id"] for row in links.current_rows(db)
+                   if row["kind"] == "patient_room" and type(row["project_id"]) is int})
+
+
 def participation(db, mcs_rows, *, today):
     """Patients without an MCS link and linked patients whose recent posts have one recorded profession.
 
@@ -28,6 +34,7 @@ def participation(db, mcs_rows, *, today):
         row["kana"], row["name"], row["patient_id"]))
 
     narrow = []
+    measured = set()
     unmeasured = {"out_of_scope": 0, "incomplete": 0, "no_posts": 0,
                   "profession_unknown": 0, "shared_room": 0}
     for patient in patients:
@@ -42,6 +49,7 @@ def participation(db, mcs_rows, *, today):
         if activity is None:
             unmeasured["out_of_scope"] += 1
             continue
+        measured.add(project_id)
         if activity.get("fetch_state") != "complete" or activity.get("history_floor") != -1:
             unmeasured["incomplete"] += 1
             continue
@@ -56,6 +64,6 @@ def participation(db, mcs_rows, *, today):
             narrow.append({**patient, "project_id": project_id, "profession": professions[0],
                            "posts": posts, "window_days": activity.get("window_days")})
     return {"unlinked": unlinked, "narrow": narrow, "unmeasured": unmeasured,
-            "projects": sorted(activities),
+            "projects": sorted(measured),
             "window_days": next((row.get("window_days") for row in mcs_rows
                                  if type(row.get("window_days")) is int), 30)}

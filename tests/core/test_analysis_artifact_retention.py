@@ -25,11 +25,18 @@ def _ids(db, kind):
     return {r[0] for r in db.db.execute("SELECT artifact_id FROM artifacts WHERE kind=?", (kind,))}
 
 
+def _semantic_chunk_meta(generation):
+    return {**generation, "chunk_index": 0, "chunk_hash": "synthetic-chunk",
+            "start_codepoint": 0, "end_codepoint": 100}
+
+
 def test_dead_and_replaced_analysis_artifacts_age_out(tmp_path):
     db = _ledger(tmp_path)
     for kind in ("extract_llm", "semantic_extraction_chunk", "semantic_source_manifest"):
-        _row(db, kind, message=10, meta=OLD_GEN)
-        _row(db, kind, message=10, meta=CUR, age_days=5)   # the finished replacement
+        old_meta = _semantic_chunk_meta(OLD_GEN) if kind == "semantic_extraction_chunk" else OLD_GEN
+        new_meta = _semantic_chunk_meta(CUR) if kind == "semantic_extraction_chunk" else CUR
+        _row(db, kind, message=10, meta=old_meta)
+        _row(db, kind, message=10, meta=new_meta, age_days=5)   # the finished replacement
     db.db.commit()
     history_retention.prune_history(db.db)
     for kind in ("extract_llm", "semantic_extraction_chunk", "semantic_source_manifest"):
@@ -89,6 +96,40 @@ def test_rows_inside_the_comparison_window_survive(tmp_path):
     db.db.commit()
     history_retention.prune_history(db.db)
     assert young in _ids(db, "extract_llm")
+    db.close()
+
+
+def test_a_newer_different_chunk_is_not_a_replacement(tmp_path):
+    db = _ledger(tmp_path)
+    old_meta = {"inference_engine_version": "0.9", "chunk": 0, "chunk_size": 100,
+                "piece_sha256": "synthetic-piece", "context": "synthetic-context"}
+    old = _row(db, "extract_llm_chunk", message=17, meta=old_meta)
+    _row(db, "extract_llm_chunk", message=17, meta={**CUR, **old_meta, "chunk": 1}, age_days=5)
+    db.db.commit()
+    history_retention.prune_history(db.db)
+    assert old in _ids(db, "extract_llm_chunk")
+
+    _row(db, "extract_llm_chunk", message=17, meta={**CUR, **old_meta}, age_days=4)
+    db.db.commit()
+    history_retention.prune_history(db.db)
+    assert old not in _ids(db, "extract_llm_chunk")
+    db.close()
+
+
+def test_a_newer_semantic_chunk_position_is_not_a_replacement(tmp_path):
+    db = _ledger(tmp_path)
+    old_meta = _semantic_chunk_meta(OLD_GEN)
+    old = _row(db, "semantic_extraction_chunk_v2", message=18, meta=old_meta)
+    _row(db, "semantic_extraction_chunk_v2", message=18,
+         meta={**_semantic_chunk_meta(CUR), "chunk_index": 1}, age_days=5)
+    db.db.commit()
+    history_retention.prune_history(db.db)
+    assert old in _ids(db, "semantic_extraction_chunk_v2")
+
+    _row(db, "semantic_extraction_chunk_v2", message=18, meta=_semantic_chunk_meta(CUR), age_days=4)
+    db.db.commit()
+    history_retention.prune_history(db.db)
+    assert old not in _ids(db, "semantic_extraction_chunk_v2")
     db.close()
 
 

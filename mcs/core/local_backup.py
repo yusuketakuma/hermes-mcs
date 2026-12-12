@@ -80,7 +80,6 @@ OPERATION_RECEIPT_READ_S = 30.0   # bound of the receipt read when no deadline i
 # passed verification. The newest generation is never compressed: it is the
 # input the off-device bundle builder validates and reads.
 COMPRESS_SUFFIX = ".xz"
-PROOF_SUFFIX = ".xz.sha256"
 COMPRESS_CHUNK = 1024 * 1024
 # Conservative lzma input/decode throughput floors until local measurements
 # exist; both are re-estimated from recorded timings like copy/verify.
@@ -101,6 +100,13 @@ def _stat_sig(path: str, st: os.stat_result | None = None) -> str | None:
         return None
     # Older home-care markers predate the foreign key check.
     prefix = "fk1 " if backup_class(os.path.basename(path)) == "homecare_daily" else ""
+    if path.endswith(COMPRESS_SUFFIX):
+        # the marker fast path is only valid while the proof the compressed
+        # copy is verified against is present and well-formed
+        proof = _read_compress_proof(path)
+        if proof is None:
+            return None
+        prefix += proof + " "
     return f"{prefix}{st.st_size} {st.st_mtime_ns}"
 
 
@@ -526,10 +532,12 @@ def _read_compress_proof(xz_path: str) -> str | None:
     return None
 
 
-def _hash_compressed_plaintext(xz_path: str, deadline: float | None) -> str | None:
-    """Streaming sha256 of the decoded bytes; None on corrupt or absent input.
-    Raises backup_deadline_exceeded when the deadline cannot hold the decode."""
+def _compressed_info(xz_path: str, deadline: float | None) -> tuple[str, int] | None:
+    """Streaming (sha256, byte length) of the decoded bytes; None on corrupt
+    or absent input. Raises backup_deadline_exceeded when the deadline
+    cannot hold the decode."""
     h = hashlib.sha256()
+    total = 0
     try:
         with lzma.open(xz_path, "rb") as stream:
             while True:
@@ -539,18 +547,29 @@ def _hash_compressed_plaintext(xz_path: str, deadline: float | None) -> str | No
                 if not chunk:
                     break
                 h.update(chunk)
+                total += len(chunk)
     except (lzma.LZMAError, OSError, EOFError):
         return None
-    return h.hexdigest()
+    return (h.hexdigest(), total)
+
+
+def compressed_copy_info(xz_path: str, deadline: float | None = None) -> tuple[str, int] | None:
+    """(sha256, byte length) of the plaintext one compressed copy decodes to,
+    returned only when that digest equals the sidecar proof — the exact bytes
+    that passed the SQLite verification before compression."""
+    proof = _read_compress_proof(xz_path)
+    if proof is None:
+        return None
+    info = _compressed_info(xz_path, deadline)
+    if info is None or info[0] != proof:
+        return None
+    return info
 
 
 def verify_compressed_copy(xz_path: str, deadline: float | None = None) -> bool:
     """The compressed copy still decodes to exactly the bytes its proof names —
     the same bytes that passed the SQLite verification before compression."""
-    proof = _read_compress_proof(xz_path)
-    if proof is None:
-        return False
-    return _hash_compressed_plaintext(xz_path, deadline) == proof
+    return compressed_copy_info(xz_path, deadline) is not None
 
 
 def _revalidate_compressed_copy(path: str, deadline: float | None) -> bool:
@@ -593,16 +612,29 @@ def compress_rotation_copy(path: str, deadline: float | None = None) -> str:
     if not stat.S_ISREG(st.st_mode) or has_sqlite_sidecars(path) or not _verified_unchanged(path):
         return "skipped"
     xz_path = path + COMPRESS_SUFFIX
-    if os.path.lexists(xz_path):
-        # an interrupted earlier attempt published the compressed form but
-        # never removed the original; the compressed form is the proof-carrying one
-        if verify_compressed_copy(xz_path, deadline):
-            _write_ok_marker(xz_path)   # the crash may have preceded the first marker write
-            _unlink_rotation_source(path)
-            return "compressed"
-        return "skipped"
     if deadline is not None and deadline - monotonic() < backup_compress_time_needed_s(path):
         return "skipped_deadline"
+    original = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    if os.path.lexists(xz_path):
+        # an interrupted earlier attempt published the compressed form but
+        # never removed the original; the compressed form is the proof-carrying one.
+        # one consistent read chain: the signature binds the proof, the info digest
+        # is measured against the same proof, and the signature must survive both.
+        sig = _stat_sig(xz_path)
+        info = compressed_copy_info(xz_path, deadline) if sig else None
+        # the source is deleted only when it still holds exactly the proven bytes
+        if (info is None or _hash_plain_file(path, deadline) != info[0]
+                or _stat_sig(xz_path) != sig):
+            return "skipped"
+        _write_ok_marker(xz_path, sig)   # the crash may have preceded the first marker write
+        if not (_verified_unchanged(xz_path) and _rotation_source_unchanged(path, original)):
+            return "skipped"
+        _unlink_rotation_source(path)
+        return "compressed"
+    # compressing needs room for the plaintext copy plus its compressed form
+    # on top of the same floor the daily copy itself requires
+    if shutil.disk_usage(BACKUP_DIR).free / (1024 * 1024) < backup_need_mb(path):
+        return "skipped"
     started = monotonic()
     fd, tmp = tempfile.mkstemp(prefix=name + "-", suffix=BACKUP_COPY_TMP_SUFFIX, dir=BACKUP_DIR)
     os.close(fd)
@@ -626,7 +658,7 @@ def compress_rotation_copy(path: str, deadline: float | None = None) -> str:
         digest = h.hexdigest()
         # the compressed artifact must decode to exactly the verified input bytes
         decode_started = monotonic()
-        if _hash_compressed_plaintext(tmp, deadline) != digest:
+        if _compressed_info(tmp, deadline) != (digest, st.st_size):
             with suppress(OSError):
                 os.unlink(tmp)
             raise MaintenanceError("backup_compress_verify_failed")
@@ -636,12 +668,43 @@ def compress_rotation_copy(path: str, deadline: float | None = None) -> str:
         publish_tmp(tmp, xz_path, mode=0o600)
         os.utime(xz_path, ns=(st.st_atime_ns, st.st_mtime_ns))
         _write_ok_marker(xz_path)
+        if not (_verified_unchanged(xz_path) and _rotation_source_unchanged(path, original)):
+            return "skipped"
         _unlink_rotation_source(path)
         return "compressed"
     except BaseException:
         with suppress(OSError):
             os.unlink(tmp)
         raise
+
+
+def _hash_plain_file(path: str, deadline: float | None) -> str | None:
+    """Streaming sha256 of a plaintext copy; None when it cannot be read.
+    Raises backup_deadline_exceeded when the deadline cannot hold the read."""
+    h = hashlib.sha256()
+    try:
+        with open(path, "rb") as source:
+            while True:
+                if deadline is not None and monotonic() >= deadline:
+                    raise MaintenanceError("backup_deadline_exceeded")
+                chunk = source.read(COMPRESS_CHUNK)
+                if not chunk:
+                    break
+                h.update(chunk)
+    except OSError:
+        return None
+    return h.hexdigest()
+
+
+def _rotation_source_unchanged(path: str, original: tuple) -> bool:
+    """The verified plaintext source still is the file the compression work
+    started from — same identity, size and timestamps, marker still current."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return ((st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns) == original
+            and _verified_unchanged(path))
 
 
 def _unlink_rotation_source(path: str) -> None:
@@ -659,7 +722,12 @@ def compress_rotated_backups(prefix: str, deadline: float | None = None) -> int:
     for path in reversed(files[:-1]):
         if path.endswith(COMPRESS_SUFFIX):
             continue
-        outcome = compress_rotation_copy(path, deadline)
+        try:
+            outcome = compress_rotation_copy(path, deadline)
+        except MaintenanceError as error:
+            if str(error) == "backup_deadline_exceeded":
+                break
+            raise
         if outcome == "compressed":
             compressed += 1
         elif outcome == "skipped_deadline":
@@ -667,27 +735,43 @@ def compress_rotated_backups(prefix: str, deadline: float | None = None) -> int:
     return compressed
 
 
-def decompress_rotation_copy(xz_path: str, dest: str, deadline: float | None = None) -> str:
+def decompress_rotation_copy(xz_path: str, dest: str, deadline: float | None = None,
+                             *, expected: tuple[str, int] | None = None) -> str:
     """Write the plaintext bytes of one compressed rotation copy to ``dest`` —
-    the manual restore path. The decode is proven against the sidecar BEFORE
-    the output is published, so ``dest`` never holds unproven bytes."""
-    if not verify_compressed_copy(xz_path, deadline):
+    the manual restore path. ``expected`` is the proven (sha256, byte length)
+    pair of ``compressed_copy_info``; it is measured when not given. The output
+    is published only when its length and hash match that pair and the sidecar
+    proof still names the same digest, so ``dest`` never holds unproven bytes,
+    and the write stops rather than growing past the proven length."""
+    if expected is None:
+        expected = compressed_copy_info(xz_path, deadline)
+    if expected is None:
         raise MaintenanceError("backup_compress_verify_failed")
+    digest, size = expected
     fd, tmp = tempfile.mkstemp(prefix="decompress-", suffix=BACKUP_COPY_TMP_SUFFIX,
                                dir=os.path.dirname(os.path.abspath(dest)) or ".")
     os.close(fd)
     try:
         h = hashlib.sha256()
-        with lzma.open(xz_path, "rb") as stream, open(tmp, "wb") as out:
-            while True:
-                if deadline is not None and monotonic() >= deadline:
-                    raise MaintenanceError("backup_deadline_exceeded")
-                chunk = stream.read(COMPRESS_CHUNK)
-                if not chunk:
-                    break
-                h.update(chunk)
-                out.write(chunk)
-        if h.hexdigest() != _read_compress_proof(xz_path):
+        written = 0
+        try:
+            with lzma.open(xz_path, "rb") as stream, open(tmp, "wb") as out:
+                while True:
+                    if deadline is not None and monotonic() >= deadline:
+                        raise MaintenanceError("backup_deadline_exceeded")
+                    chunk = stream.read(COMPRESS_CHUNK)
+                    if not chunk:
+                        break
+                    written += len(chunk)
+                    if written > size:
+                        raise MaintenanceError("backup_compress_verify_failed")
+                    h.update(chunk)
+                    out.write(chunk)
+        except (lzma.LZMAError, EOFError):
+            raise MaintenanceError("backup_compress_verify_failed") from None
+        if written != size or h.hexdigest() != digest:
+            raise MaintenanceError("backup_compress_verify_failed")
+        if _read_compress_proof(xz_path) != digest:
             raise MaintenanceError("backup_compress_verify_failed")
         publish_tmp(tmp, dest, mode=0o600)
     except BaseException:
@@ -710,7 +794,9 @@ def daily_backup(db_path: str, *, deadline: float | None = None):
     when verification does not fit or cannot finish, the completed copy stays
     staged and the result is "staged" until a later call can publish it."""
     outcome = _daily_copy(db_path, "ledger", _valid, deadline)
-    compress_rotated_backups("ledger", deadline)
+    # a volume too full for today's copy is too full for compression work too
+    if outcome != "skipped_disk_low":
+        compress_rotated_backups("ledger", deadline)
     if outcome == "published":
         prune_preupdate_backups()
         return None
@@ -723,7 +809,8 @@ def daily_homecare_backup(*, deadline: float | None = None):
     if not os.path.isfile(HOMECARE_DB):
         return None
     outcome = _daily_copy(HOMECARE_DB, "homecare", _valid_homecare, deadline)
-    compress_rotated_backups("homecare", deadline)
+    if outcome != "skipped_disk_low":
+        compress_rotated_backups("homecare", deadline)
     return None if outcome == "published" else outcome
 
 

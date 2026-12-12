@@ -415,7 +415,10 @@ def _method_report(times: list[float] | None, immutable_times: list[float],
 def _scan_generation_files(root: Path, pattern: str, *, limit: int = 10000) -> list[float] | None:
     try:
         require_private_directory(root)
-        times = []
+        # one generation per rotation day: an interrupted compression leaves
+        # both the plain copy and its .xz form, and the plain copy is the one
+        # whose freshness the rotation itself reports
+        by_day = {}
         with os.scandir(root) as entries:
             for count, entry in enumerate(entries, 1):
                 if count > limit:
@@ -424,8 +427,10 @@ def _scan_generation_files(root: Path, pattern: str, *, limit: int = 10000) -> l
                     continue
                 st = entry.stat(follow_symlinks=False)
                 if stat.S_ISREG(st.st_mode):
-                    times.append(st.st_mtime)
-        return times
+                    key = entry.name.removesuffix(".xz")
+                    if key not in by_day or not entry.name.endswith(".xz"):
+                        by_day[key] = st.st_mtime
+        return list(by_day.values())
     except (OSError, BackupError):
         return None
 

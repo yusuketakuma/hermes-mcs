@@ -34,7 +34,7 @@ from llm_availability import disk_floor_mb  # noqa: E402
 import local_backup  # noqa: E402
 from mcs_util import file_sha256, has_sqlite_sidecars  # noqa: E402
 
-_NAME = re.compile(r"(?:ledger|homecare)-\d{8}\.db"
+_NAME = re.compile(r"(?:ledger|homecare)-\d{8}\.db(?:\.xz)?"
                    r"|(?:preupdate|patient-context-reset)-[0-9A-Za-z_-]+\.db"
                    r"|homecare-preupdate-\d{8}-\d{6}-[0-9A-Za-z_]+\.db")
 _HOMECARE = ("homecare_daily", "homecare_preupdate")
@@ -61,8 +61,9 @@ def _verify_compressed(path: Path) -> dict:
     """Compressed copies are proven against their sidecar instead of being
     opened: the decode matching the proof is exactly the bytes that passed
     the SQLite verification before compression."""
-    if local_backup.verify_compressed_copy(str(path)):
-        return {"check": "ok", "sha256": path.with_name(path.name + ".sha256").read_text().strip()}
+    info = local_backup.compressed_copy_info(str(path))
+    if info is not None:
+        return {"check": "ok", "sha256": info[0]}
     return {"check": "backup_unreadable"}
 
 
@@ -128,24 +129,30 @@ def restore(name: str, *, destination: str) -> dict:
     homecare = backup_class(name) in _HOMECARE
     target, pinned = held_restore.new_destination(
         destination, outside=Path(local_backup.BACKUP_DIR).resolve())
-    size = source.stat().st_size
     compressed = source.name.endswith(".xz")
-    # a compressed copy inflates about 7x on the ledger; the decode itself
-    # still fails closed when the volume truly cannot hold it
-    need = size * (8 if compressed else 2)
+    info = None
+    if compressed:
+        # one proven decode measurement: the digest and the exact plaintext
+        # length the restore will write, before any disk or copy work
+        info = local_backup.compressed_copy_info(str(source))
+        if info is None:
+            raise backup_evidence.BackupError("backup_payload_invalid")
+        size = info[1]
+    else:
+        size = source.stat().st_size
+    # two full plaintext copies plus the disk floor, compressed or not:
+    # the held copy and the work file it is decoded or copied through
+    need = size * 2
     if shutil.disk_usage(target.parent).free / (1024 * 1024) < (
             need / (1024 * 1024) + disk_floor_mb()):
         raise backup_evidence.BackupError("backup_restore_disk_low")
     with tempfile.TemporaryDirectory(prefix=".mcs-local-restore-", dir=target.parent) as work:
         plain = Path(work) / ("homecare.db" if homecare else "ledger.db")
         if compressed:
-            if not local_backup.verify_compressed_copy(str(source)):
-                raise backup_evidence.BackupError("backup_payload_invalid")
             try:
-                local_backup.decompress_rotation_copy(str(source), str(plain))
+                local_backup.decompress_rotation_copy(str(source), str(plain), expected=info)
             except local_backup.MaintenanceError:
                 raise backup_evidence.BackupError("backup_payload_invalid") from None
-            size = plain.stat().st_size
         else:
             held_restore.copy_private(source, plain, size)
         source_sha256 = file_sha256(plain)

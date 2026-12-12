@@ -266,6 +266,9 @@ job_hygiene() {
     shellcheck install.sh scripts/*.sh scripts/development/*.sh scripts/evaluation/*.sh deployment/scripts/*.sh deployment/install/*.sh
     grep -q "kind: standalone" hermes_plugin/plugin.yaml
     grep -q "register" hermes_plugin/__init__.py
+    BASE_REF=main
+    base=$(git merge-base HEAD "origin/$BASE_REF")
+    python3 ci/meaning_contract_gate.py "$base"
 }
 job_standalone_sdk() {
     PATH="$(shim standalone "$standalone_python"):$PATH"

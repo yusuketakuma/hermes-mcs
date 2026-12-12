@@ -11,6 +11,7 @@ import clinical_scope
 
 from mcs_queries import DAY_S, JST, REPLY_GAP
 import fetch_job_kinds
+from health_policy import COVERAGE_STALL_S
 from extraction_predicates import FACT_KINDS_SQL, current_fact_pred, json_or_null
 from medication_queries import (CHANGE_ACTIONS, CHANGE_ACTIONS_SQL, ITEM_CONFIRMED_SQL, JSON_OBJECT_SQL,
                                 MED_NOT_CAPABILITY_SQL, MED_PATIENT_CURRENT_SQL, TRANSITION_EVENTS_SQL,
@@ -300,12 +301,15 @@ def _comm_concentration(db, now, th, sig_cfg):
             "note": "。".join(note_parts)}
 
 
-def _coverage_gap_projects(db):
+def _coverage_gap_projects(db, now):
     """Rooms with any recorded acquisition gap; never proof of missing source posts."""
-    lease_marks = ",".join("?" for _ in fetch_job_kinds.LEASE_KINDS)
+    job_marks = ",".join("?" for _ in fetch_job_kinds.SOURCE_GAP_JOB_KINDS)
     gaps = {row[0] for row in db.execute(
-        "SELECT DISTINCT project_id FROM fetch_jobs WHERE state IN ('pending','failed') "
-        f"AND kind NOT IN ({lease_marks})", fetch_job_kinds.LEASE_KINDS)}
+        "SELECT DISTINCT project_id FROM fetch_jobs WHERE "
+        f"(kind IN ({job_marks}) AND state IN ('pending','failed')) "
+        "OR (kind='history_head' AND (state='failed' OR "
+        "(state='pending' AND COALESCE(updated_at,0)<?)))",
+        (*fetch_job_kinds.SOURCE_GAP_JOB_KINDS, now - COVERAGE_STALL_S))}
     gaps.update(row[0] for row in db.execute(
         "SELECT DISTINCT project_id FROM messages WHERE COALESCE(body_state,'') NOT IN ('full','deleted')"))
     gaps.update(row[0] for row in db.execute(
@@ -319,7 +323,7 @@ def _posting_silence(db, now, th, sig_cfg):
     reached the floor is observed zero; pending, incomplete, failed, forbidden and
     partially backfilled acquisition are not silence."""
     baseline_s = th["silence_baseline_days"] * DAY_S
-    coverage_gaps = _coverage_gap_projects(db)
+    coverage_gaps = _coverage_gap_projects(db, now)
     for row in db.execute(
             "SELECT project_id,fetch_state,history_floor FROM patients WHERE COALESCE(is_archived,0)=0"):
         if row["fetch_state"] != "complete" or row["history_floor"] != -1:

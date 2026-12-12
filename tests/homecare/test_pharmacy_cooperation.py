@@ -33,8 +33,8 @@ def db(tmp_path):
 def ledger():
     connection = sqlite3.connect(":memory:")
     connection.row_factory = sqlite3.Row
-    connection.execute("CREATE TABLE messages(message_id INTEGER PRIMARY KEY,project_id INTEGER,sender_name TEXT,"
-                       "organization TEXT,posted_at TEXT,posted_at_ts INTEGER,body_text TEXT)")
+    connection.execute("CREATE TABLE messages(message_id INTEGER PRIMARY KEY,project_id INTEGER,parent_id INTEGER,sender_name TEXT,"
+                       "organization TEXT,posted_at TEXT,posted_at_ts INTEGER,body_text TEXT,body_state TEXT)")
     yield connection
     connection.close()
 
@@ -49,9 +49,11 @@ def patient(db, actor, name="合成 花子"):
                           actor=actor, registry=REGISTRY)
 
 
-def add_message(ledger, message_id, project_id, body, posted_at="2028-01-03T10:00:00+09:00"):
-    ledger.execute("INSERT INTO messages VALUES(?,?,?,?,?,?,?)",
-                   (message_id, project_id, "合成 送信者", "合成薬局", posted_at, time.time(), body))
+def add_message(ledger, message_id, project_id, body, posted_at="2028-01-03T10:00:00+09:00",
+                *, parent_id=None, body_state="full"):
+    ledger.execute("INSERT INTO messages(message_id,project_id,parent_id,sender_name,organization,posted_at,posted_at_ts,body_text,body_state) "
+                   "VALUES(?,?,?,?,?,?,?,?,?)",
+                   (message_id, project_id, parent_id, "合成 送信者", "合成薬局", posted_at, time.time(), body, body_state))
 
 
 REQUEST = """患者: 合成 花子 様（生年月日: 1930年1月1日）
@@ -172,7 +174,7 @@ def test_scan_imports_a_request_answer_report_sequence_only_for_a_confirmed_pati
     add_message(ledger, 3, 11, REPORT, posted_at="2028-01-04T11:00:00+09:00")
     add_message(ledger, 4, 99, REQUEST)  # no human-confirmed room link: preserved but never guessed from the name
     outcome = importing.scan_messages(ledger, db, REGISTRY, now=1700000000)
-    assert outcome == {"done": 4, "imported": 4, "unlinked": 1, "relinked": 0, "last_message_id": 4, "left": 0}
+    assert outcome == {"done": 4, "imported": 4, "unlinked": 1, "relinked": 0, "pending": 0, "last_message_id": 4, "left": 0}
     cases = cooperation.list_cases(db, patient_id=row["patient_id"])
     assert len(cases) == 1
     case = cases[0]
@@ -434,8 +436,38 @@ def test_latest_plan_share_populates_the_profile_and_core_patient_blanks_only_af
     proposals = cooperation.patient_blank_proposals(db, row["patient_id"])
     assert [item["field"] for item in proposals] == ["address", "caution_note"]
     applied = cooperation.apply_profile_to_patient(db, row["patient_id"], expected_version=row["version"],
+                                                   expected_profile_version=profile["version"],
                                                    actor=actor["staff_id"])
     assert applied["address"] == "北九州市八幡西区合成町1-2-3" and applied["caution_note"] == "インターホンで連絡"
+
+
+def test_a_stale_profile_or_patient_version_blocks_the_blank_fill(db, ledger):
+    actor = pharmacist(db)
+    row = patient(db, actor["staff_id"])
+    links.link(db, row["patient_id"], 11, actor=actor["staff_id"])
+    cooperation.save_profile(db, {"patient_id": row["patient_id"], "shared_address": "合成市1-1-1",
+                                  "visit_caution": "合成の注意"}, actor=actor["staff_id"])
+    profile = cooperation.profile_of(db, row["patient_id"])
+    shown_patient = records.get(db, "patient", row["patient_id"])
+    # a newer shared profile arrives after the screen was read
+    cooperation.save_profile(db, {"patient_id": row["patient_id"], "shared_address": "合成市9-9-9",
+                                  "visit_caution": "合成の注意"}, actor=actor["staff_id"],
+                             expected_version=profile["version"])
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        cooperation.apply_profile_to_patient(db, row["patient_id"], expected_version=shown_patient["version"],
+                                             expected_profile_version=profile["version"], actor=actor["staff_id"])
+    current = cooperation.profile_of(db, row["patient_id"])
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        cooperation.apply_profile_to_patient(db, row["patient_id"], expected_version=shown_patient["version"] + 99,
+                                             expected_profile_version=current["version"], actor=actor["staff_id"])
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        cooperation.apply_profile_to_patient(db, row["patient_id"], expected_version=shown_patient["version"],
+                                             expected_profile_version=None, actor=actor["staff_id"])
+    # none of the refused attempts wrote anything
+    assert records.get(db, "patient", row["patient_id"])["address"] == ""
+    applied = cooperation.apply_profile_to_patient(db, row["patient_id"], expected_version=shown_patient["version"],
+                                                   expected_profile_version=current["version"], actor=actor["staff_id"])
+    assert applied["address"] == "合成市9-9-9"
 
 
 def test_unedited_latest_template_choices_remain_unknown_and_do_not_enter_the_profile(db):
@@ -813,3 +845,136 @@ def test_settlement_counts_every_case_of_the_month_and_reads_profiles_once(db):
     assert sum("pharmacy_cooperation_patient_profiles" in statement for statement in statements) == 1
     assert {item["management_no"] for item in month["items"] if item["patient_id"] == first["patient_id"]} == {"A001"}
     assert {item["management_no"] for item in month["items"] if item["patient_id"] == second["patient_id"]} == {""}
+
+
+def test_report_physician_blank_or_unfilled_name_is_no_request():
+    # 空欄: a filler-only physician name is not evidence of a physician request
+    for filler in ("＿＿", "〜〜"):
+        body = REPORT + f"\n区分: 緊急訪問1（主治医の求め: {filler}医師）\n"
+        parsed = importing.parse_message(body)
+        assert parsed["physician_requested"] is None and parsed["physician_name"] == ""
+    named = importing.parse_message(REPORT + "\n区分: 緊急訪問1（主治医の求め: 合成 太郎医師）\n")
+    assert named["physician_requested"] is True and named["physician_name"] == "合成 太郎"
+
+
+def test_a_label_at_end_of_line_never_captures_the_next_line():
+    body = REPORT.replace("訪問日時: 1月4日 10時\n", "訪問日時:\n", 1)
+    parsed = importing.parse_message(body)
+    assert parsed["visit_at"] == ""
+
+
+
+
+def test_a_snippet_template_waits_for_the_complete_body_behind_the_checkpoint(db, ledger):
+    actor = pharmacist(db)
+    row = patient(db, actor["staff_id"])
+    links.link(db, row["patient_id"], 11, actor=actor["staff_id"])
+    partial = REQUEST.split("■ 希望日時", 1)[0]
+    add_message(ledger, 1, 11, partial, body_state="snippet")
+
+    first = importing.scan_messages(ledger, db, REGISTRY, now=1700000000)
+    assert first["last_message_id"] == 1 and first["imported"] == 0 and first["pending"] == 1
+    pending = db.execute("SELECT * FROM pharmacy_cooperation_pending_messages").fetchall()
+    assert [dict(item) for item in pending] == [
+        {"message_id": 1, "project_id": 11, "first_seen_at": 1700000000, "last_seen_at": 1700000000}]
+    assert cooperation.list_cases(db, patient_id=row["patient_id"]) == []
+
+    ledger.execute("UPDATE messages SET body_text=?,body_state='full' WHERE message_id=1", (REQUEST,))
+    second = importing.scan_messages(ledger, db, REGISTRY, now=1700000001)
+    assert second["done"] == 1 and second["imported"] == 1 and second["pending"] == 0
+    assert db.execute("SELECT COUNT(*) FROM pharmacy_cooperation_pending_messages").fetchone()[0] == 0
+    cases = cooperation.list_cases(db, patient_id=row["patient_id"])
+    assert len(cases) == 1 and cases[0]["needed_by"] == "1月4日 午前"
+
+
+
+
+def test_a_complete_answer_does_not_overtake_an_incomplete_request(db, ledger):
+    actor = pharmacist(db)
+    row = patient(db, actor["staff_id"])
+    links.link(db, row["patient_id"], 11, actor=actor["staff_id"])
+    add_message(ledger, 1, 11, REQUEST.split("■ 希望日時", 1)[0], body_state="snippet")
+    add_message(ledger, 2, 11, ACCEPT)
+
+    first = importing.scan_messages(ledger, db, REGISTRY, now=1700000000)
+    assert first["imported"] == 0 and first["pending"] == 2
+    assert cooperation.list_cases(db, patient_id=row["patient_id"]) == []
+    assert {item["message_id"] for item in db.execute("SELECT message_id FROM pharmacy_cooperation_pending_messages")} == {1, 2}
+
+    ledger.execute("UPDATE messages SET body_text=?,body_state='full' WHERE message_id=1", (REQUEST,))
+    second = importing.scan_messages(ledger, db, REGISTRY, now=1700000001)
+    assert second["imported"] == 2 and second["pending"] == 0
+    cases = cooperation.list_cases(db, patient_id=row["patient_id"])
+    assert len(cases) == 1 and cases[0]["status"] == "accepted"
+    assert db.execute("SELECT COUNT(*) FROM pharmacy_cooperation_pending_messages").fetchone()[0] == 0
+
+
+def test_an_unfetched_reply_body_is_retried_after_the_reply_job_upgrades_it(db, ledger):
+    actor = pharmacist(db)
+    row = patient(db, actor["staff_id"])
+    links.link(db, row["patient_id"], 11, actor=actor["staff_id"])
+    add_message(ledger, 1, 11, "", parent_id=99, body_state="unknown")
+
+    first = importing.scan_messages(ledger, db, REGISTRY, now=1700000000)
+    assert first["imported"] == 0 and first["pending"] == 1
+    ledger.execute("UPDATE messages SET body_text=?,body_state='full' WHERE message_id=1", (REQUEST,))
+    second = importing.scan_messages(ledger, db, REGISTRY, now=1700000001)
+    assert second["imported"] == 1
+    assert len(cooperation.list_cases(db, patient_id=row["patient_id"])) == 1
+
+
+def test_new_posts_queue_behind_events_still_waiting_for_relink(db, ledger):
+    actor = pharmacist(db)
+    row = patient(db, actor["staff_id"])
+    # RELINK_LIMIT prior posts plus the request, all before the room is linked
+    for message_id in range(1, importing.RELINK_LIMIT + 1):
+        add_message(ledger, message_id, 11, REQUEST,
+                    posted_at=f"2028-01-03T10:{message_id % 60:02d}:00+09:00")
+    add_message(ledger, importing.RELINK_LIMIT + 1, 11, REQUEST)
+    first = importing.scan_messages(ledger, db, REGISTRY, now=1700000000)
+    assert first["imported"] == importing.RELINK_LIMIT + 1
+    assert cooperation.list_cases(db, patient_id=row["patient_id"]) == []
+    links.link(db, row["patient_id"], 11, actor=actor["staff_id"])
+    # the answer arrives while earlier events are still waiting: it must not overtake them
+    add_message(ledger, importing.RELINK_LIMIT + 2, 11, ACCEPT)
+    second = importing.scan_messages(ledger, db, REGISTRY, now=1700000001)
+    assert second["relinked"] == importing.RELINK_LIMIT
+    answer = db.execute("SELECT patient_id,match_state FROM pharmacy_cooperation_events WHERE message_id=?",
+                        (importing.RELINK_LIMIT + 2,)).fetchone()
+    assert answer["patient_id"] is None and answer["match_state"] == "unlinked"
+    third = importing.scan_messages(ledger, db, REGISTRY, now=1700000002)
+    assert third["relinked"] == 2
+    cases = cooperation.list_cases(db, patient_id=row["patient_id"])
+    assert len(cases) == 1 and cases[0]["status"] == "accepted"
+    waiting = db.execute("SELECT COUNT(*) FROM pharmacy_cooperation_events "
+                         "WHERE match_state='unlinked' AND patient_id IS NULL").fetchone()[0]
+    assert waiting == 0
+
+
+def test_a_broken_stored_event_does_not_stop_the_relink_of_later_events(db, ledger):
+    actor = pharmacist(db)
+    row = patient(db, actor["staff_id"])
+    add_message(ledger, 1, 11, REQUEST)
+    add_message(ledger, 2, 11, ACCEPT)
+    importing.scan_messages(ledger, db, REGISTRY, now=1700000000)
+    # one stored event is damaged beyond reading, e.g. by a partial migration experiment;
+    # the append-only trigger is removed only inside this synthetic database to create it
+    broken = db.execute("SELECT event_id FROM pharmacy_cooperation_events WHERE message_id=1").fetchone()
+    trigger = db.execute("SELECT sql FROM sqlite_master WHERE type='trigger' "
+                         "AND name='coop_events_append_only_update'").fetchone()["sql"]
+    db.execute("DROP TRIGGER coop_events_append_only_update")
+    db.execute("UPDATE pharmacy_cooperation_events SET parsed_json='{broken' WHERE event_id=?",
+               (broken["event_id"],))
+    db.execute(trigger)
+    links.link(db, row["patient_id"], 11, actor=actor["staff_id"])
+    outcome = importing.scan_messages(ledger, db, REGISTRY, now=1700000001)
+    assert outcome["relinked"] == 1
+    rows = {r["message_id"]: r for r in db.execute(
+        "SELECT message_id,patient_id,match_state FROM pharmacy_cooperation_events")}
+    # the broken event left the retry queue with its failure audited; the intact answer still linked
+    assert rows[1]["patient_id"] == row["patient_id"] and rows[1]["match_state"] == "unlinked"
+    assert rows[2]["match_state"] == "linked"
+    failures = db.execute("SELECT COUNT(*) FROM audit_events WHERE kind='pharmacy.cooperation.event.apply_failed'").fetchone()[0]
+    assert failures == 1
+    case = cooperation.list_cases(db, patient_id=row["patient_id"])[0]
+    assert case["status"] == "accepted"

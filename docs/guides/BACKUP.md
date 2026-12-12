@@ -86,6 +86,7 @@ OCR 失敗の受付と通知の取消が適用の前に作る `op-ocr_ack-*.db`�
 まだ作っていないときは、台帳のバックアップは作りません。
 
 日次コピーは直近3世代の検証が済むまで、それより古い世代も残します。MCS 訪問薬剤管理の台帳では、記録が参照する患者や職員などが台帳に存在することも確認します。日次コピーの横に SQLite の作業ファイル（`-wal`、`-shm`、`-journal`）がある間は、そのコピーを検証済みとして扱わず、上書きや削除も見合わせます。
+残された日次コピーのうち最新の世代以外は、検証済みのバイト列であることを伸長と SHA-256 で確かめたうえで、lzma 圧縮の `ledger-YYYYMMDD.db.xz`（MCS 訪問薬剤管理の台帳では `homecare-YYYYMMDD.db.xz`）に置き換わります。横の `.sha256` は伸長したバイト列の SHA-256 で、これが無い・壊れている世代は検証済みとして扱いません。最新の世代は圧縮されません。どちらの形も `list` と `restore` でそのまま指定できます。
 
 原本 DB の日次 backup では、64 MiB 以上の台帳について、写しと検査に掛かった時間を `data/ledger-backup-performance.json` に記録し、次の開始可否の見積りに使います。検証待ちの写しは `.staged.db.tmp` で終わる一時ファイルとして同時1本だけ残り、`list` や `restore` の対象ではなく、公開済み backup としても数えません。検証が終わるまで台帳1本分の容量を使い、作成から1日を過ぎた写しは破棄します。
 
@@ -94,8 +95,10 @@ OCR 失敗の受付と通知の取消が適用の前に作る `op-ocr_ack-*.db`�
 "$PY" "$REPO/mcs/ops/mcs_local_backup.py" list --verify   # 世代ごとに読取り専用で完全検査
 ```
 
-`list` は DB を開きません。`--verify` は各世代に `integrity_check`・`foreign_key_check`・
+`list` は DB を開きません。`--verify` は圧縮されていない各世代に `integrity_check`・`foreign_key_check`・
 schema の照合を行い、`check`・`sha256`・`schema`・`last_successful_run` を返します。
+圧縮された世代（`.db.xz`）は DB として開かず、伸長したバイト列の SHA-256 が `.sha256` の証明と一致することだけを確認し、`check` とその `sha256` を返します
+（このバイト列は圧縮の前に完全検査を通過したものです。DB としての完全検査は復元のときに行います）。
 台帳の世代は `schema`・`last_successful_run` の代わりに、適用済みの migration 番号（`migrations`）を返します。
 1世代でも `check` が `ok` でなければ終了コード 1 です。患者名・本文・パスは出力しません。
 
@@ -108,9 +111,9 @@ schema の照合を行い、`check`・`sha256`・`schema`・`last_successful_run
   --backup ledger-YYYYMMDD.db --destination "$NEW_DATA_DIR"
 ```
 
-受け付けるのは `ledger-YYYYMMDD.db`・`preupdate-*.db`・`patient-context-reset-*.db` と、[台帳の世代](#homecare-restore)の名前だけです（`op-*.db` は受け付けません）。symlink・SQLite の
-sidecar 付き・壊れたファイルは拒否します。親ディレクトリ内の一時コピーで SHA-256 と完全検査を
-行ってから、原本 DB の世代は同意待ちのマーカーと `restore.json` を DB より先に置き、`ledger.db` を排他的に配置します
+受け付けるのは `ledger-YYYYMMDD.db`・`preupdate-*.db`・`patient-context-reset-*.db` と、[台帳の世代](#homecare-restore)の名前だけです（`op-*.db` は受け付けません）。圧縮された日次の世代は `.db.xz` まで付けた名前を指定します。symlink・SQLite の
+sidecar 付き・壊れたファイルは拒否します。復元先のボリュームには、伸長後の平文2つ分と保守の下限の空きが必要です（圧縮された世代は、証明と照合した伸長後の実サイズで判定します）。親ディレクトリ内の一時コピーで SHA-256 と完全検査を
+行ってから（圧縮された世代は伸長・検証のうえで同じ完全検査を行います）、原本 DB の世代は同意待ちのマーカーと `restore.json` を DB より先に置き、`ledger.db` を排他的に配置します
 （台帳の世代はマーカーを置きません。[台帳を戻す](#homecare-restore)を参照）。
 稼働中の `data/ledger.db` と backup は置換・削除しません。サービスの停止・起動もしません。
 
@@ -142,7 +145,7 @@ sidecar 付き・壊れたファイルは拒否します。親ディレクトリ
   --backup homecare-YYYYMMDD.db --destination "$NEW_DIR"
 ```
 
-`homecare-YYYYMMDD.db`・`homecare-preupdate-YYYYMMDD-HHMMSS-<英数字と_>.db` を指定すると、完全検査と台帳の基盤 migration の
+`homecare-YYYYMMDD.db`・`homecare-YYYYMMDD.db.xz`・`homecare-preupdate-YYYYMMDD-HHMMSS-<英数字と_>.db` を指定すると、完全検査と台帳の基盤 migration の
 確認のあと、`NEW_DIR/homecare.db` だけを置きます。配送とは関係しないので同意待ちのマーカーは置かず、
 `mcs_restore.py` の承認も使いません。稼働中の `data/homecare.db` は置換・削除しません。
 

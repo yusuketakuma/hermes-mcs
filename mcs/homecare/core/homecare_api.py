@@ -39,14 +39,15 @@ def _no_items(_ids):
     return ()
 
 
-def _empty_list():
+def _empty_list(*_args, **_kwargs):
     return []
 
 
 def read(db, route, params, *, registry, mcs_patients, identity_candidates=_empty_list,
          followup_items=_no_items, mcs_activity=_empty_list):
     """GET api/hc/<route> from one ledger snapshot; ``mcs_patients`` lists the MCS rooms inside the launch scope,
-    ``mcs_activity`` their metadata-only recent posting counts, and ``followup_items(ids)`` the follow-up item ids inside it."""
+    ``mcs_activity(project_ids=...)`` the metadata-only recent posting counts of the rooms the read uses, and
+    ``followup_items(ids)`` the follow-up item ids inside it."""
     with read_snapshot(db):
         return _read(db, route, params, registry=registry, mcs_patients=mcs_patients,
                      identity_candidates=identity_candidates, followup_items=followup_items,
@@ -127,7 +128,8 @@ def _read(db, route, params, *, registry, mcs_patients, identity_candidates, fol
         raw = params.get("items", "")
         return {"items": homecare_followups.marks(db, raw.split(",") if raw else [], known_items=followup_items)}
     if route == "participation":
-        return homecare_participation.participation(db, mcs_activity(), today=visits.site_today())
+        projects = homecare_participation.measured_project_ids(db)
+        return homecare_participation.participation(db, mcs_activity(project_ids=projects), today=visits.site_today())
     if route == "patients":
         linked, upcoming = links.current(db), visits.next_planned(db, visits.site_today())
         rows = records.patient_list(db, query=params.get("q", ""))

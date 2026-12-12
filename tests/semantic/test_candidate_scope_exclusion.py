@@ -63,6 +63,23 @@ def test_meaning_preserving_code_edits_do_not_move_the_fingerprint(monkeypatch):
     assert candidate.candidate_fingerprint({}) == before
 
 
+def test_function_constants_in_the_meaning_witness_ignore_code_bytes():
+    """A callable kept as a declarative constant is versioned by the meaning contract,
+    not by byte-identical implementation details; exact identity callers still pin bytes."""
+    import types
+    import extract_llm_call_context as context
+
+    def function(source):
+        code = compile(source, '<synthetic-helper>', 'exec')
+        function_code = next(value for value in code.co_consts if isinstance(value, types.CodeType))
+        return types.FunctionType(function_code, context._choose_slot.__globals__, 'helper')
+
+    one = function('def helper():\n    return 1\n')
+    two = function('def helper():\n    return 2\n')
+    assert candidate._constant(one, meaning=True) == candidate._constant(two, meaning=True)
+    assert candidate.constant_identity(one) != candidate.constant_identity(two)
+
+
 @pytest.mark.parametrize("extract", SELECTION_ONLY, ids=repr)
 def test_writing_a_selection_key_keeps_the_canonical_approval(extract):
     cfg = approved_config({"semantic": {"fact_source": "canonical"}})

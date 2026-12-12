@@ -1,7 +1,7 @@
 """The pharmacy module's routes under api/hc/pharmacy/, reached through the core's dispatcher."""
 from __future__ import annotations
 
-from homecare_records import page, record_id as _id
+from homecare_records import get as records_get, page, record_id as _id
 import pharmacy_prescriptions as prescriptions
 import pharmacy_cooperation as cooperation
 import pharmacy_cooperation_templates as templates
@@ -34,7 +34,8 @@ def read(db, route, params):
         patient_id = _id(params.get("patient"))
         record = cooperation.profile_of(db, patient_id)
         return {"record": record, "missing": cooperation.missing_profile_items(record),
-                "patient_proposals": cooperation.patient_blank_proposals(db, patient_id)}
+                "patient_proposals": cooperation.patient_blank_proposals(db, patient_id),
+                "patient_version": records_get(db, "patient", patient_id)["version"]}
     if route == "cooperation/cases":
         patient, status, month = params.get("patient"), params.get("status"), params.get("month")
         return page(lambda limit, offset: cooperation.list_cases(
@@ -96,7 +97,8 @@ def write(db, op, body, *, actor):
                                                    expected_version=body.get("expected_version"))}
     if op == "cooperation/profile.apply-patient":
         return {"record": cooperation.apply_profile_to_patient(
-            db, _id(body.get("patient")), expected_version=body.get("expected_version"), actor=actor)}
+            db, _id(body.get("patient")), expected_version=body.get("expected_version"),
+            expected_profile_version=body.get("expected_profile_version"), actor=actor)}
     if op == "cooperation/case.create":
         return {"record": cooperation.create_case(db, body.get("values"), actor=actor)}
     if op == "cooperation/case.update":

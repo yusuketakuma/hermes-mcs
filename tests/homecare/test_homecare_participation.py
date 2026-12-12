@@ -60,7 +60,7 @@ def test_participation_lists_unlinked_and_single_profession_patients_without_gue
     ]
 
     answer = homecare_api.read(db, "participation", {}, registry=REGISTRY, mcs_patients=lambda: [],
-                               mcs_activity=lambda: rows)
+                               mcs_activity=lambda project_ids=None: rows)
 
     assert [row["patient_id"] for row in answer["unlinked"]] == [unlinked_soon, unlinked_later]
     assert answer["unlinked"][0]["next_visit"]["visit_date"] == tomorrow
@@ -70,7 +70,7 @@ def test_participation_lists_unlinked_and_single_profession_patients_without_gue
         "project_id": 11, "profession": "医師", "posts": 7, "window_days": 30}]
     assert answer["unmeasured"] == {"out_of_scope": 0, "incomplete": 1, "no_posts": 0,
                                     "profession_unknown": 0, "shared_room": 1}
-    assert answer["projects"] == [11, 12, 13, 14]
+    assert answer["projects"] == [11, 12, 13]
 
 
 def test_participation_does_not_call_zero_or_unknown_profession_posts_narrow(db):
@@ -84,7 +84,7 @@ def test_participation_does_not_call_zero_or_unknown_profession_posts_narrow(db)
     rows = [_activity(21, [], posts=0), _activity(22, [], posts=4)]
 
     answer = homecare_api.read(db, "participation", {}, registry=REGISTRY, mcs_patients=lambda: [],
-                               mcs_activity=lambda: rows)
+                               mcs_activity=lambda project_ids=None: rows)
 
     assert answer["narrow"] == []
     assert answer["unmeasured"] == {"out_of_scope": 1, "incomplete": 0, "no_posts": 1,

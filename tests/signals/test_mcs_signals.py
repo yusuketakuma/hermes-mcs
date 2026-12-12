@@ -262,7 +262,7 @@ def test_comm_concentration_opens_when_two_professions_newly_enter_below_the_vol
 
 
 
-@pytest.mark.parametrize("gap", ["job", "partial_body", "reply_gap"])
+@pytest.mark.parametrize("gap", ["job", "head_failed", "head_stalled", "partial_body", "reply_gap"])
 def test_posting_silence_excludes_recorded_acquisition_gaps(led, gap):
     mid = 4000
     for days in (60, 53, 46, 39, 32, 25):
@@ -272,12 +272,33 @@ def test_posting_silence_excludes_recorded_acquisition_gaps(led, gap):
     if gap == "job":
         led.db.execute("INSERT INTO fetch_jobs(kind,project_id,message_id,state,attempts,next_try,created_at,updated_at) "
                        "VALUES('history',1,0,'pending',0,?,?,?)", (NOW, NOW, NOW))
+    elif gap == "head_failed":
+        led.db.execute("INSERT INTO fetch_jobs(kind,project_id,message_id,state,attempts,next_try,created_at,updated_at) "
+                       "VALUES('history_head',1,0,'failed',0,?,?,?)", (NOW, NOW, NOW))
+    elif gap == "head_stalled":
+        led.db.execute("INSERT INTO fetch_jobs(kind,project_id,message_id,state,attempts,next_try,created_at,updated_at) "
+                       "VALUES('history_head',1,0,'pending',0,?,?,?)", (NOW, NOW - 25 * 3600, NOW - 25 * 3600))
     elif gap == "partial_body":
         led.db.execute("UPDATE messages SET body_state='partial' WHERE message_id=4000")
     else:
         led.db.execute("UPDATE messages SET reply_count=1 WHERE message_id=4000")
 
     assert _ev(led)["open"] == 0
+
+
+
+def test_posting_silence_ignores_processing_jobs_and_a_progressing_head_refresh(led):
+    mid = 3500
+    for days in (60, 53, 46, 39, 32, 25):
+        _msg(led.db, mid, ts=NOW - int(days * DAY), chash=f"semantic-gap{mid}")
+        mid += 1
+    led.db.execute("UPDATE patients SET fetch_state='complete',history_floor=-1 WHERE project_id=1")
+    led.db.execute("INSERT INTO fetch_jobs(kind,project_id,message_id,state,attempts,next_try,created_at,updated_at) "
+                   "VALUES('semantic',1,1,'pending',0,?,?,?)", (NOW, NOW, NOW))
+    led.db.execute("INSERT INTO fetch_jobs(kind,project_id,message_id,state,attempts,next_try,created_at,updated_at) "
+                   "VALUES('history_head',1,0,'pending',0,?,?,?)", (NOW + 60, NOW, NOW))
+
+    assert _ev(led)["open"] == 1
 
 
 

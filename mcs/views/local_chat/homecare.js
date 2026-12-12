@@ -145,9 +145,9 @@ function field([key, label, type, option], value, form) {
     input = el("select");
     for (const [choice, text] of Object.entries(option)) {const node = el("option", text); node.value = choice; input.append(node);}
     if (value != null) input.value = String(value);
-  } else if (type === "textarea") {input = el("textarea"); input.value = value || "";}
+  } else if (type === "textarea") {input = el("textarea"); input.value = value ?? "";}
   else if (type === "checkbox") {input = el("input"); input.type = "checkbox"; input.checked = value == null ? option : Boolean(value); wrap.classList.add("hc-check");}
-  else {input = el("input"); input.type = type || "text"; input.value = value || ""; input.autocomplete = "off";}
+  else {input = el("input"); input.type = type || "text"; input.value = value ?? ""; input.autocomplete = "off";}
   input.id = id; input.name = key; wrap.append(input);
   return wrap;
 }

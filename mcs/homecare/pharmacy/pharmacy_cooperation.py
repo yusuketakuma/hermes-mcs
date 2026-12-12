@@ -540,20 +540,24 @@ def patient_blank_proposals(db, patient_id):
             proposals.append({"field": patient_field, "label": label, "current": patient_row[patient_field], "proposed": proposed})
     return proposals
 
-def apply_profile_to_patient(db, patient_id, *, expected_version, actor):
-    """Fill blank core patient fields from the shared profile as one human-confirmed write."""
-    shared = profile_of(db, patient_id)
-    if shared is None:
-        raise ValueError("not_found")
-    patient_row = get(db, "patient", patient_id)
-    values = {}
-    if not patient_row["address"] and shared["shared_address"]:
-        values["address"] = shared["shared_address"]
-    if not patient_row["caution_note"] and shared["visit_caution"]:
-        values["caution_note"] = shared["visit_caution"]
-    if not values:
-        return patient_row
-    return records.update(db, "patient", patient_id, values, expected_version=expected_version, actor=actor, registry=None)
+def apply_profile_to_patient(db, patient_id, *, expected_version, expected_profile_version, actor):
+    """Fill blank core patient fields from the shared profile as one human-confirmed write,
+    bound in one transaction to both versions the confirming screen actually showed."""
+    with transaction(db):
+        require_actor(db, actor)
+        shared = profile_of(db, patient_id)
+        if shared is None:
+            raise ValueError("not_found")
+        patient_row = get(db, "patient", patient_id)
+        if (type(expected_version) is not int or type(expected_profile_version) is not int
+                or patient_row["version"] != expected_version
+                or shared["version"] != expected_profile_version):
+            raise Conflict("version_conflict")
+        values = {item["field"]: item["proposed"] for item in patient_blank_proposals(db, patient_id)}
+        if not values:
+            return patient_row
+        return records.update_tx(db, "patient", patient_id, values,
+                                 expected_version=expected_version, actor=actor, registry=None)
 
 
 def _clean_contact(db, values):

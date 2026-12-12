@@ -45,7 +45,9 @@ def metadata_watch_targets(db, limit=None, *, now=None):
         follows the thread's newest post (METADATA_REFRESH_TIERS): a new
         reply brings the whole thread back to short intervals. Unacked
         delivered cards and open pharmacist requests are re-read at least
-        every 30 minutes whatever their age; failures back off."""
+        every 30 minutes while their thread saw a post inside
+        METADATA_PRIORITY_FORCE_WINDOW_S; past that window they follow the
+        normal tiers. Failures back off."""
     from signal_policy import resolved_thresholds
     now = time.time() if now is None else now
     limit = metadata_tick_cap(now) if limit is None else limit

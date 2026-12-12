@@ -35,26 +35,33 @@ def mcs_patients(snapshot, allowed):
         view.close()
 
 
-def mcs_activity(snapshot, allowed):
-    """Metadata-only recent posting activity of each in-scope MCS room, never post bodies."""
+def mcs_activity(snapshot, allowed, project_ids=None):
+    """Metadata-only recent posting activity of the requested in-scope MCS rooms, never post bodies."""
     view = View(snapshot)
     try:
         since = view.meta["generated_at"] - 30 * 86400
+        requested = None if project_ids is None else {project for project in project_ids if type(project) is int}
         rows = view.db.execute(
             "SELECT project_id,patient_name,project_type,fetch_state,history_floor FROM patients ORDER BY project_id").fetchall()
-        visible = [dict(row) for row in rows if allowed is None or row["project_id"] in allowed]
+        visible = [dict(row) for row in rows
+                   if (allowed is None or row["project_id"] in allowed)
+                   and (requested is None or row["project_id"] in requested)]
         projects = {row["project_id"] for row in visible}
         activity = {row["project_id"]: {**row, "posts": 0, "professions": [], "window_days": 30}
                     for row in visible}
+        if not projects:
+            return []
+        marks = ",".join("?" for _ in projects)
+        count_params = [since, view.meta["generated_at"], *sorted(projects)]
         counts = {row["project_id"]: row["posts"] for row in view.db.execute(
             "SELECT project_id,COUNT(*) AS posts FROM messages WHERE posted_at_ts>=? AND posted_at_ts<? "
-            "AND body_state IS NOT 'deleted' GROUP BY project_id",
-            (since, view.meta["generated_at"]))}
+            "AND body_state IS NOT 'deleted' AND project_id IN (" + marks + ") GROUP BY project_id",
+            count_params)}
         professions = {}
         for row in view.db.execute(
                 "SELECT project_id,profession FROM messages WHERE posted_at_ts>=? AND posted_at_ts<? "
-                "AND body_state IS NOT 'deleted' GROUP BY project_id,profession",
-                (since, view.meta["generated_at"])):
+                "AND body_state IS NOT 'deleted' AND project_id IN (" + marks + ") GROUP BY project_id,profession",
+                count_params):
             if row["project_id"] not in projects:
                 continue
             profession = " ".join(str(row["profession"] or "").split())
@@ -222,7 +229,7 @@ def answer(server, method, route, query=None, body=None, *, actor=None):
                                      mcs_patients=lambda: mcs_patients(server.snapshot, server.allowed),
                                      identity_candidates=lambda: identity_candidates_for(db, server.snapshot, actor),
                                      followup_items=items,
-                                     mcs_activity=lambda: mcs_activity(server.snapshot, server.allowed))
+                                     mcs_activity=lambda project_ids=None: mcs_activity(server.snapshot, server.allowed, project_ids))
         return homecare_api.write(db, route, body, registry=registry, allowed=server.allowed,
                                   mcs_patients=lambda: mcs_patients(server.snapshot, server.allowed),
                                   route_settings=server.route_settings, followup_items=items)

@@ -301,6 +301,22 @@ def test_compressed_daily_backup_copy_is_local_generation_evidence(backup_settin
     assert methods["local"]["generation_count"] == 2
 
 
+def test_same_day_plain_and_compressed_copies_count_as_one_generation(backup_settings):
+    root, config = backup_settings
+    backups = root / "data" / "backups"
+    backups.mkdir(mode=0o700)
+    # an interrupted compression leaves both forms of the same day behind
+    (backups / "ledger-20261211.db.xz").write_bytes(b"synthetic compressed copy")
+    (backups / "ledger-20261211.db.xz.sha256").write_bytes(b"0" * 64)
+    (backups / "ledger-20261211.db").write_bytes(b"synthetic plain copy")
+    (backups / "ledger-20261212.db").write_bytes(b"synthetic copy")
+    policy, _disabled = backup_evidence.load_policy(config["backup"]["policy"])
+
+    methods = backup_evidence.generation_methods(str(root / "data"), policy, {})
+
+    assert methods["local"]["generation_count"] == 2
+
+
 def test_unproven_offsite_file_is_not_counted_as_generation_evidence(backup_settings):
     root, config = backup_settings
     _generation_health_state(root, config)

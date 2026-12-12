@@ -131,7 +131,16 @@ def test_fast_documentation_step_checks_against_the_merge_base(tmp_path, generat
     # Execute the unchanged workflow shell against a synthetic generator/repo.
     workflow = (ROOT / ".github/workflows/ci.yml").read_text()
     step = workflow.split("      - name: check generated docs on PR\n", 1)[1]
-    block = step.split("        run: |\n", 1)[1].split("\n  standalone-sdk:", 1)[0]
+    lines = step.split("        run: |\n", 1)[1].splitlines()
+    shell = []
+    for line in lines:
+        if line.startswith("          "):
+            shell.append(line[10:])
+        elif not line.strip():
+            shell.append("")
+        else:
+            break
+    block = "\n".join(shell) + "\n"
     generator = tmp_path / "scripts/development/update_readme.py"
     generator.parent.mkdir(parents=True)
     generator.write_text("import sys\nfrom pathlib import Path\n"

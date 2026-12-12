@@ -107,7 +107,7 @@ _MODULES += (
 
 # Runtime paths and callable registries are bound by loaded source, not runtime values.
 _RUNTIME_STATE = {'semantic_transport': frozenset({'_FMT_MODE', '_FMT_TS', '_FMT_CACHE', '_FMT_MIRROR', '_SUMMARY_FMT_CACHE', '_LONG_UNSAVED',
-                                       '_LONG_MARK_FAILURES', '_LLM_FAILURE'}),
+                                       '_LONG_MARK_FAILURES', '_LLM_FAILURE', '_LLM_FAILURE_DETAIL', '_LLM_FAILURE_SEQ'}),
                   'semantic_drain': frozenset({'_BACKLOG_TURN'}),
                   'semantic_send_gate': frozenset({'_ANY'}),
                   'writer_lock': frozenset({'_MCS_ROOT', 'RUN_LOCK'}),
@@ -136,8 +136,13 @@ _RUNTIME_STATE.update({
 })
 
 
-def _constant(value):
-    """Normalize supported constant types without executing arbitrary objects."""
+def _constant(value, *, meaning=False):
+    """Normalize supported constant types without executing arbitrary objects.
+
+    With ``meaning`` a function constant keeps only its module, qualname and
+    defaults: the meaning witness must not react to position or code-byte edits,
+    which MEANING_CONTRACT_VERSION invalidates instead. The plain form keeps the
+    code hash so ``constant_identity`` callers still pin behaviour exactly."""
     kind = type(value)
     if value is None or kind in (str, bool, int):
         return [kind.__name__, value]
@@ -148,7 +153,7 @@ def _constant(value):
     if kind is bytes:
         return ['bytes', value.hex()]
     if isinstance(value, re.Pattern):
-        return ['regex', _constant(value.pattern), value.flags]
+        return ['regex', _constant(value.pattern, meaning=meaning), value.flags]
     if isinstance(value, timezone):
         return ["fixed_timezone", value.utcoffset(None).total_seconds(), value.tzname(None)]
     if isinstance(value, ZoneInfo):
@@ -158,15 +163,18 @@ def _constant(value):
     def order(item):
         return json.dumps(item, sort_keys=True, ensure_ascii=True, separators=(',', ':'))
     if kind in (dict, types.MappingProxyType):
-        return [kind.__name__, sorted([[_constant(k), _constant(v)] for k, v in value.items()], key=order)]
+        return [kind.__name__, sorted([[_constant(k, meaning=meaning), _constant(v, meaning=meaning)] for k, v in value.items()], key=order)]
     if kind is types.FunctionType:
         if value.__closure__ is not None:
             raise TypeError('unsupported_candidate_closure')
+        if meaning:
+            return ['function', value.__module__, value.__qualname__,
+                    _constant(value.__defaults__, meaning=meaning), _constant(value.__kwdefaults__, meaning=meaning)]
         return ['function', value.__module__, value.__qualname__,
                 hashlib.sha256(_code_bytes(value.__code__)).hexdigest(),
                 _constant(value.__defaults__), _constant(value.__kwdefaults__)]
     if kind in (tuple, list, set, frozenset):
-        items = [_constant(item) for item in value]
+        items = [_constant(item, meaning=meaning) for item in value]
         return [kind.__name__, sorted(items, key=order) if kind in (set, frozenset) else items]
     raise TypeError('unsupported_candidate_constant')
 
@@ -256,7 +264,7 @@ def _constants_witness():
     out = {}
     for name in _MODULES:
         module = importlib.import_module(name)
-        out[name] = payload_hash({key: _constant(value) for key, value in vars(module).items()
+        out[name] = payload_hash({key: _constant(value, meaning=True) for key, value in vars(module).items()
                                   if key.isupper() and key not in _RUNTIME_STATE.get(name, ())})
     return out
 
@@ -287,8 +295,8 @@ MEANING_CONTRACT_VERSION = 1
 
 # Extract settings that only select which work runs, never how a fact is read.
 # Leaving them out of the fingerprint narrows when an owner-approved promotion
-# stays valid (owner question O-11), so it is NOT active: on approval, the
-# switch is ``candidate_fingerprint`` passing this tuple to ``_fingerprint``.
+# stays valid (owner question O-11): ``candidate_fingerprint`` passes this tuple
+# to ``_fingerprint``, which omits them.
 SELECTION_ONLY_EXTRACT = ('upgrade_scope', 'patient_context', 'patient_context_nightly')
 
 

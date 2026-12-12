@@ -36,6 +36,11 @@ def test_mcs_activity_counts_recent_professions_inside_the_launch_scope(tmp_path
     assert activity[1]["fetch_state"] == "complete" and activity[1]["history_floor"] == -1
     assert "body_text" not in activity[1] and "SECRET" not in str(activity)
 
+    requested = {row["project_id"]: row for row in hc.mcs_activity(snapshot, {1, 2}, [2])}
+    assert set(requested) == {2}
+    assert requested[2]["posts"] == 1 and requested[2]["professions"] == ["医師"]
+    assert "SECRET" not in str(requested)
+
     from types import SimpleNamespace
     import homecare_catalog
     import homecare_links
