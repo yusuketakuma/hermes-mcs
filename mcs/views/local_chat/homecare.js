@@ -769,6 +769,68 @@ async function showUrgentStaffing() {
   };
   dayInput.onchange = load; minutesInput.onchange = load;
   lines.push(el("p", null, "hc-inline", dayInput, el("span", "の"), minutesInput, el("span", "分の訪問に出られる職員")), body);
+
+  // 訪問の並びの提案（#658）: 直線の距離による順で、道の時間ではない
+  lines.push(el("h3", "訪問の並びの提案"));
+  lines.push(el("p", "直線の距離による並びです。道の時間ではありません。確かめてから、人が「予定にする」を押したときだけ書き込まれます。", "hc-quiet"));
+  const propDay = el("input"); propDay.type = "date"; propDay.value = siteToday();
+  const propStaff = el("select");
+  for (const person of hc.staff.filter(s => s.active)) {const node = el("option", person.name); node.value = String(person.staff_id); propStaff.append(node);}
+  const propKind = el("select");
+  for (const [code, label] of Object.entries(hc.meta.visit_kinds || {})) {const node = el("option", label); node.value = code; propKind.append(node);}
+  const patientPicker = el("select");
+  patientPicker.append(el("option", "患者を足す", null, {value: ""}));
+  const chosen = [];
+  const chosenBox = el("span", null, "hc-inline");
+  const redrawChosen = () => {
+    chosenBox.replaceChildren(...chosen.map((entry, index) => {
+      const chipNode = el("span", null, "hc-inline");
+      const remove = el("button", `× ${entry.name}`, "text-button"); remove.type = "button";
+      remove.onclick = () => {chosen.splice(index, 1); redrawChosen();};
+      chipNode.append(remove);
+      return chipNode;
+    }));
+  };
+  api("hc/patients", {}).then(data => {
+    for (const entry of data.items || []) patientPicker.append(el("option", entry.name, null, {value: entry.patient_id}));
+  }).catch(() => {});
+  patientPicker.onchange = () => {
+    const id = parseInt(patientPicker.value, 10);
+    const entry = patientPicker.selectedOptions[0];
+    if (id && !chosen.some(item => item.patient_id === id)) {chosen.push({patient_id: id, name: entry.textContent}); redrawChosen();}
+    patientPicker.value = "";
+  };
+  const proposeButton = el("button", "並びを提案する", "btn"); proposeButton.type = "button";
+  const propState = el("span", "", "hc-quiet");
+  const propResult = el("div");
+  proposeButton.onclick = async () => {
+    if (!chosen.length) {propState.textContent = "患者を足してください。"; return;}
+    const data = await api("hc/visit-proposal", {day: propDay.value, patients: chosen.map(item => item.patient_id).join(","),
+      staff: propStaff.value, kind: propKind.value}).catch(() => null);
+    if (!data) {propState.textContent = "提案を読み込めませんでした。"; return;}
+    const proposal = data.proposal, nodes = [];
+    if (!proposal.items || !proposal.items.length) {propResult.replaceChildren(el("p", "提案できる並びはありませんでした。", "state-note")); return;}
+    const nameOf = id => (chosen.find(item => item.patient_id === id) || {}).name || `患者 ${id}`;
+    for (const item of proposal.items)
+      nodes.push(el("p", `${item.start_time || "—"}〜${item.end_time || "—"} ${nameOf(item.patient_id)}`, "hc-quiet"));
+    for (const left of proposal.unplaceable || [])
+      nodes.push(el("p", `${nameOf(left.patient_id)}: ${(left.reasons || []).map(reason => reason.label).join("・")}`, "hc-caution"));
+    if (proposal.ordering_note) nodes.push(el("p", proposal.ordering_note, "hc-quiet"));
+    const confirm = el("button", "この並びで予定にする", "btn primary"); confirm.type = "button";
+    const confirmState = el("span", "", "hc-quiet");
+    confirm.onclick = async () => {
+      if (!confirm("提案どおりに訪問の予定を書き込みます。よろしいですか？")) return;
+      try {
+        const written = await hcPost("visit-proposal.confirm", {proposal});
+        confirmState.textContent = `${(written.visits || []).length} 件の予定を書き込みました`;
+        confirm.disabled = true;
+      } catch (error) {confirmState.textContent = error.message;}
+    };
+    nodes.push(el("p", null, "hc-actions", confirm, confirmState));
+    propResult.replaceChildren(...nodes);
+  };
+  lines.push(el("div", null, "hc-inline", propDay, propStaff, propKind, patientPicker, chosenBox),
+             el("div", null, "hc-actions", proposeButton, propState), propResult);
   await load();
   hcMain(officePage("urgent", ...lines));
 }
