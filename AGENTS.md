@@ -13,7 +13,7 @@ MCS の医療・介護チャットを収集・解析するローカルシステ�
 
 - push・PR・merge・tag・Release 公開・配備・常駐サービスの再起動・本番DBや実データの変更は、ユーザーが明示した範囲だけ行う。
   この文書はそれらの承認にならない。worktree の作成、読取り、ローカルの検証は確認なしで進めてよい。
-  例外は1つだけ: 実装グループの作業PRは、CI が通れば担当エージェントが `group/<名前>` へマージしてよい（所有者 2026-11-17。main・release・その他のブランチへの merge は含まない。`docs/development/GITHUB_WORKFLOW.md`「実装グループ」）。
+  例外は1つだけ: 実装グループの作業PRは、CI が通れば担当エージェントが `group/<名前>` へマージしてよい（所有者 2026-11-17。main・release・その他のブランチへの merge は含まない。`docs/development/GITHUB_WORKFLOW.md`「実装グループ（グループごとの worktree とブランチ）」）。
 - 収集・解析コアは標準ライブラリのみ。新しい外部依存を足さない。例外の正確な許可リストは `ci/gates.py` が正本として
   持ち機械的に強制する（stdlib_only）。許可を通常の adapter へ広げない。Hermes モードでは Slack/Discord の独自 Bot・認証情報・REST 接続を作らない（no_direct_platform_api・plugin_sandbox）。
   standalone のトークンは root 配下の私有JSON（優先）か `.env`（0600）だけから読み、SDK は関数内で import し、proxy 環境変数は起動時に除去する。
@@ -41,7 +41,7 @@ python3 ci/mine_gates.py --check
 - worktree には `.venv` が無いので、pytest の入った Python を `MCS_TEST_PYTHON` に指定する。
 - ユーザー指示（2026-10-31）により、失敗項目を修正して再検証が通れば、既存結果と合わせて全体を合格扱いとし、全体 suite・同一SHAの全6ジョブの再実行は必須にしない。実行済み・失敗後に再検証済み・未実行を区別し、実行していないCIを実測成功と記録しない（記録方法は `docs/development/RELEASE_NOTES.md`）。
 - 作業は原則 git worktree で行う（所有者 2026-11-17）。作業（ブランチ）ごとに1つ作り、既存の checkout でブランチを切り替えない。終わったら片付ける。
-  まとまった作業は実装グループ（`group/<名前>` ブランチとその worktree、main 向けの PR 1本）にまとめる（`docs/development/GITHUB_WORKFLOW.md`「実装グループ」）。
+  まとまった作業は実装グループ（`group/<名前>` ブランチとその worktree、main 向けの PR 1本）にまとめる（`docs/development/GITHUB_WORKFLOW.md`「実装グループ（グループごとの worktree とブランチ）」）。
   置き場所は Mac では `~/.mcs-wt/<名前>`。Codex・Herdr などが自動で作る worktree はその既定の場所でよいが、稼働 checkout `~/.mcs` の配下には作らない。
   クラウドのセッションも同じで、最初の clone は割り当てられたブランチのまま使い、別のブランチ・PR・比較用の版は clone の外 `../hermes-mcs-wt/<名前>` に worktree を足して扱う。
   `main` は worktree に取り出さず、`origin/main`（別ブランチ向けの補助PRはその base のブランチ）から新しいブランチを作る。見るだけ・検証だけなら `--detach`。GitHub Actions のジョブでは worktree を作らない。
