@@ -4,11 +4,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
+import tempfile
 import time
 from pathlib import Path
 
-from homecare_records import InvalidFields, record_id, require_actor, text_field
+from homecare_records import InvalidFields, calendar_date, record_id, require_actor, text_field
 from homecare_store import audit, transaction
 
 KINDS = {"directions": "行き方", "document": "書類", "other": "その他"}
@@ -16,9 +16,6 @@ MIMES = {"jpeg": "image/jpeg", "png": "image/png", "pdf": "application/pdf"}
 # Provisional ceilings until the owner decides (#649 preparation task): 10 MiB a file, 20 live files a patient.
 MAX_SIZE = 10 * 1024 * 1024
 MAX_PER_PATIENT = 20
-
-_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-
 
 def root_for(db):
     """The files directory beside the database this connection opened."""
@@ -166,7 +163,7 @@ def add_tx(db, values, content, *, actor):
         bad.append("kind")
     title = text_field(values, bad, "title", 100, required=True)
     taken_on = values.get("taken_on") or ""
-    if taken_on and not _DATE.match(taken_on):
+    if taken_on and not calendar_date(taken_on):
         bad.append("taken_on")
     if bad:
         raise InvalidFields(sorted(set(bad)))
@@ -182,16 +179,7 @@ def add_tx(db, values, content, *, actor):
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     if not enough_free(root, len(cleaned), floor_mb=_setting_int(db, "core.security.upload_free_floor_mb", 500)):
         raise ValueError("disk_full")
-    path = root / digest
-    if not path.exists():
-        # the name is the content: write once, never rewrite
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        try:
-            with os.fdopen(fd, "wb") as out:
-                out.write(cleaned)
-        except BaseException:
-            path.unlink(missing_ok=True)
-            raise
+    _store(root, digest, cleaned)
     now = time.time()
     file_id = db.execute(
         "INSERT INTO patient_files(patient_id,kind,title,taken_on,format,size,sha256,orientation,added_by,added_at)"
@@ -200,6 +188,28 @@ def add_tx(db, values, content, *, actor):
     audit(db, actor, "file.add", file_id, None,
           {"patient_id": patient_id, "kind": kind, "title": title, "format": fmt, "size": len(cleaned), "sha256": digest})
     return {"file_id": file_id, "format": fmt, "size": len(cleaned), "sha256": digest, "orientation": orientation}
+
+
+def _store(root, digest, data):
+    """Keep ``data`` under its own sha256 name. A file already there is kept only when its content still matches;
+    a truncated or damaged one is replaced. The new content is written beside it and moved in whole, so two adds
+    of the same content never collide and a reader never sees half a file."""
+    path = root / digest
+    try:
+        if hashlib.sha256(path.read_bytes()).hexdigest() == digest:
+            return
+    except FileNotFoundError:
+        pass
+    fd, temporary = tempfile.mkstemp(dir=root, prefix=f".{digest}.")  # created 0600
+    try:
+        with os.fdopen(fd, "wb") as out:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
 
 
 def add(db, values, content, *, actor):
