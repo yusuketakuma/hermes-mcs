@@ -16,6 +16,16 @@ PRUNE_BATCH = 100
 RETENTION_S = 90 * 86400     # runs / read_marks / finished system alerts
 DRAIN_RUN_KEEP_S = 16 * 86400   # semantic_observe aggregates 14 days; keep a 2-day repair margin
 ROLLUP_HISTORY_KEEP_S = 30 * 86400  # prior inference generations are comparison history, not current state
+ANALYSIS_ARTIFACT_KEEP_S = ROLLUP_HISTORY_KEEP_S
+# Regenerable extraction and scan artifacts: the capture path itself marks them
+# invalidated when their source changes, and a newer row of the same kind and
+# scope is proof the replacement pass finished. Rows failing both tests are the
+# live state of messages whose reprocessing is still queued and are never deleted.
+# Scan-run kinds (patient_context_scan*) are excluded deliberately: their rows are
+# the coverage evidence of what was examined and survive retention by contract.
+ANALYSIS_ARTIFACT_KINDS = ("extract_llm", "extract_llm_chunk", "extract_llm_context_v1",
+                           "semantic_extraction_chunk", "semantic_extraction_chunk_v2",
+                           "semantic_source_manifest")
 CLOUD_USAGE_KEEP_S = 62 * 86400
 USAGE_KEEP_S = 7 * 86400        # jev_usage_today reads the JST day only
 RETENTION_BATCH = 5000
@@ -589,4 +599,19 @@ def prune_history(con, now: float | None = None) -> dict:
             "WHERE prev.kind='patient_rollup' AND prev.project_id=artifacts.project_id AND NOT "
             + current_meta_pred("prev.meta") + ")",
             (now - ROLLUP_HISTORY_KEEP_S,))
+        invalidated = ("CASE WHEN json_valid(meta) THEN "
+                       "json_extract(meta,'$.invalidated') IS 1 ELSE 0 END")
+        superseded = ("EXISTS(SELECT 1 FROM artifacts newer WHERE newer.kind=artifacts.kind "
+                      "AND newer.project_id IS artifacts.project_id "
+                      "AND newer.message_id IS artifacts.message_id "
+                      "AND newer.artifact_id > artifacts.artifact_id)")
+        # dead when the capture path invalidated it or its inference generation
+        # rotated, and proven replaced once a newer row of the same kind and
+        # scope exists — both conditions together, so a message whose
+        # reprocessing is still queued keeps its only extraction state
+        out["analysis_artifacts"] = _delete_batched(
+            con, "artifacts",
+            "kind IN (" + ",".join("?" for _ in ANALYSIS_ARTIFACT_KINDS) + ") AND created_at < ? AND ("
+            + invalidated + " OR NOT " + current_meta_pred("meta") + ") AND " + superseded,
+            (*ANALYSIS_ARTIFACT_KINDS, now - ANALYSIS_ARTIFACT_KEEP_S))
     return out
