@@ -1,4 +1,6 @@
-"""Set up this Mac for other devices: save its Tailscale name, publish the patient workspace to the tailnet and run it resident."""
+"""Set up this Mac so other devices can reach the patient workspace over the tailnet.
+
+It saves the Tailscale name, publishes the workspace to the tailnet and runs it resident."""
 from __future__ import annotations
 
 import http.client

@@ -91,7 +91,7 @@ version見出しは `## [X.Y.Z] — YYYY-MM-DD`、新しい順に並べる。
 形式は`changes/README.md`。実装エージェントが日本語の説明を作り、生成器が集約する。
 categoryは`added/changed/fixed/breaking/security`。
 securityは「不具合修正」に分類し、冒頭に更新前の注意を出す。
-PRのCIは実行コードの変更・削除に変更記録を要求する。
+PRのCIは挙動が変わったかを見ず、`mcs/`・`hermes_plugin/`・`adapters/`・`lineworks_adapter/`・`mcs_standalone/`・`deployment/` の `.md` 以外のファイルか、`install.sh`・`scripts/mcs`・`scripts/install_local.py`・`scripts/mcs_upgrade.py`・`scripts/keychain_to_env.py` を変えるPRに変更記録を要求する（コメントだけの変更も含む）。
 文書のみ・テストのみの作業には記録を強制しない。
 
 ## リリース準備
@@ -134,7 +134,7 @@ python3 scripts/development/release_notes.py export --version X.Y.Z \
 ユーザー指示（2026-10-31）により、テストで失敗した項目は原因を修正し、その項目を再実行します。再検証がすべて通れば、既存結果と合わせて全体を合格扱いとし、全体suiteや同一SHAでの全6ジョブの再実行は必須にしません。変更の影響がある関連項目は確認します。
 
 「全6ジョブ」は必須チェックとリリース受入の6 lane（`lint-test`・`hygiene`・`standalone-sdk`・`incident-gates`・`macos`・`hermes-integration`）を指します。
-`ci.yml`の job はテストの matrix と判定用 gate を含めて11個に増えましたが、6 lane の名前は変わりません。`lint-test`と`macos`は
+`ci.yml`の job はテストの matrix と判定用 gate を含めて12個ですが、6 lane の名前は変わりません。`lint-test`と`macos`は
 `pytest-linux`・`pytest-macos`の全 slice と shard 報告の照合を判定する gate で、受入ではその gate job と`ci-gate-<lane>` artifact を証拠にできます。
 リリースのタグ run は常に full mode（`perf`テストを含む全テスト）です。draft・docs mode の pull request run の成功はテストを実行していない成功で、
 受入の実測には使いません（[CIの構成と実行範囲](DEVELOPMENT.md#ciの構成と実行範囲)）。

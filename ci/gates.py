@@ -669,7 +669,7 @@ def gate_records_isolation() -> list[str]:
     return bad
 
 
-# C1 export layer (connector.md C1 deliverables): the contract/schema
+# C1 export layer: the contract/schema
 # modules stay pure transforms, and the 10-minute tick never loads them.
 # Both gates check direct imports/references only: mcs_util (imported by
 # ext_contract/c1_receiver) loads urllib.request transitively.
@@ -729,6 +729,138 @@ def gate_tick_no_ext() -> list[str]:
     return bad
 
 
+# Tracked directories are part of the repository's layout. A new top-level or
+# docs/ directory, or a plan/archive-style directory anywhere, is a decision to
+# make in review, not a side effect: work plans and records belong in issues,
+# and the only archives are the ones code and the release procedure read.
+_TOP_LEVEL_DIRS = frozenset({
+    ".github", "adapters", "changes", "ci", "deployment", "docs", "evaluation",
+    "hermes_plugin", "integration", "lineworks_adapter", "mcs", "mcs_standalone",
+    "resources", "scripts", "tests"})
+_DOCS_DIRS = frozenset({
+    "assets", "dev-records", "development", "guides", "prototypes", "releases", "roadmap",
+    "screenshots", "specs"})
+_PLAN_DIR_NAMES = frozenset({
+    "archive", "archives", "audit", "audit-working", "dev-records", "plans",
+    "planning", "notes", "records", "worklog", "work-logs"})
+# Archives read by code or the release procedure (release_notes.py build/export),
+# and code packages, whose directory names are module names (mcs/core/records).
+# docs/dev-records keeps only the records whose incident IDs ci/mine_gates.py mines.
+_PLAN_DIR_ALLOWED = ("changes/archive/", "docs/releases/", "docs/dev-records/", "mcs/", "mcs_standalone/",
+                     "adapters/", "hermes_plugin/", "lineworks_adapter/", "tests/",
+                     "integration/", "ci/", "scripts/")
+
+
+def _tracked_files() -> list[str] | None:
+    import subprocess
+    try:
+        out = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"], check=True,
+                             capture_output=True, timeout=60).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return [p for p in out.decode("utf-8", "surrogateescape").split("\0") if p]
+
+
+def gate_repo_layout() -> list[str]:
+    """No new tracked top-level or docs/ directory, and no plan/archive-style
+    directory outside the archives that code and the release procedure read."""
+    files = _tracked_files()
+    if files is None:
+        return ["git ls-files unavailable"]
+    bad = set()
+    for path in files:
+        parts = path.split("/")
+        if len(parts) > 1 and parts[0] not in _TOP_LEVEL_DIRS:
+            bad.add(f"{parts[0]}/: top-level directory not in the layout")
+        if parts[0] == "docs" and len(parts) > 2 and parts[1] not in _DOCS_DIRS:
+            bad.add(f"docs/{parts[1]}/: docs directory not in the layout")
+        if path.startswith(_PLAN_DIR_ALLOWED):
+            continue
+        for depth, name in enumerate(parts[:-1]):
+            if name.lower() in _PLAN_DIR_NAMES:
+                bad.add(f"{'/'.join(parts[:depth + 1])}/: plan or archive directory")
+                break
+    return sorted(bad)
+
+
+_SENTENCE_END = (".", "。", "!", "?", ")", "]")
+# Existing modules whose source bytes or code feed a runtime fingerprint or
+# contract: changing their docstring would restale stored results, so they keep
+# it and are exempt by name. Every other module, and every new one, is checked.
+_DOCSTRING_BASELINE = frozenset({
+    # extract_llm_source_contract._LOADED_SOURCE_PATHS (extraction source digest)
+    "mcs/extract/clinical/clinical_allergies.py",
+    # semantic_candidate._MODULES (candidate fingerprint)
+    "mcs/semantic/semantic_policy.py",
+})
+
+
+def gate_docstring_summary() -> list[str]:
+    """Every mcs/**/*.py module docstring opens with one complete summary
+    sentence of at most 120 characters: update_readme publishes it."""
+    bad = []
+    for path in sorted(MCS.rglob("*.py")):
+        if "__pycache__" in path.parts:
+            continue
+        rel = path.relative_to(ROOT)
+        if rel.as_posix() in _DOCSTRING_BASELINE:
+            continue
+        try:
+            doc = ast.get_docstring(ast.parse(path.read_text(encoding="utf-8")))
+        except (SyntaxError, UnicodeDecodeError) as e:
+            bad.append(f"{rel}: unparseable ({e.__class__.__name__})")
+            continue
+        if not doc:
+            bad.append(f"{rel}: no module docstring")
+            continue
+        parts = []
+        for line in doc.strip().splitlines():
+            line = line.strip()
+            if not line:
+                break
+            parts.append(line)
+            if line.endswith(_SENTENCE_END):
+                break
+        first = " ".join(parts)
+        if not first.endswith(_SENTENCE_END):
+            bad.append(f"{rel}: first sentence does not end")
+        elif len(first) > 120:
+            bad.append(f"{rel}: first sentence is {len(first)} characters (max 120)")
+    return bad
+
+
+_EVAL_DIRS = (MCS / "extract" / "eval", MCS / "semantic" / "eval")
+# Operator-run setup commands (never scheduled) may read evaluation results.
+_EVAL_IMPORT_OPERATOR_DIR = MCS / "ops" / "setup"
+
+
+def gate_no_eval_import() -> list[str]:
+    """Scheduled jobs and runtime code never import extract/eval or semantic/eval;
+    only the eval packages and operator-run setup commands do."""
+    names = {p.stem for d in _EVAL_DIRS for p in d.glob("*.py")}
+    bad = []
+    for base in (MCS, ROOT / "mcs_standalone", ROOT / "adapters", ROOT / "hermes_plugin",
+                 ROOT / "lineworks_adapter", ROOT / "deployment"):
+        for path in sorted(base.rglob("*.py")):
+            if ("__pycache__" in path.parts or any(d in path.parents for d in _EVAL_DIRS)
+                    or _EVAL_IMPORT_OPERATOR_DIR in path.parents):
+                continue
+            try:
+                tree = ast.parse(path.read_text(encoding="utf-8"))
+            except (SyntaxError, UnicodeDecodeError):
+                continue
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    hit = [a.name for a in node.names if a.name.split(".")[0] in names]
+                elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                    hit = [node.module] if node.module.split(".")[0] in names else []
+                else:
+                    continue
+                for name in hit:
+                    bad.append(f"{path.relative_to(ROOT)}:{node.lineno} imports eval module {name}")
+    return bad
+
+
 GATES = {
     "stdlib_only": gate_stdlib_only,
     "no_direct_platform_api": gate_no_direct_platform_api,
@@ -740,6 +872,9 @@ GATES = {
     "records_isolation": gate_records_isolation,
     "ext_contract_offline": gate_ext_contract_offline,
     "tick_no_ext": gate_tick_no_ext,
+    "repo_layout": gate_repo_layout,
+    "docstring_summary": gate_docstring_summary,
+    "no_eval_import": gate_no_eval_import,
 }
 
 
