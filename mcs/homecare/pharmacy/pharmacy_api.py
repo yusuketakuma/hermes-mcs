@@ -94,6 +94,9 @@ def read(db, route, params, *, registry=None):
             raise ValueError("bad_request")
         return {"document": plan_document.render_html(db, None, int(patient_id),
                                                       use_draft=params.get("draft") == "1")}
+    if route == "care-plan-materials":
+        import pharmacy_plan_document as plan_document
+        return {"materials": plan_document.draft_materials(db, registry, _id(params.get("patient")))}
     if route == "care-plans":
         import pharmacy_care_plans as care_plans
         patient_id = params.get("patient_id")
