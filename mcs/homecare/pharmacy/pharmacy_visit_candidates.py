@@ -25,13 +25,15 @@ def candidates(db, registry, prescription_id, *, days=7, minutes=60):
         datetime.date.fromisoformat(row["issued_on"]) + datetime.timedelta(days=1)).isoformat()
     # 担当の薬剤師（ケアチーム）の空きを調べる。担当がいなければ全員から。
     team = [r[0] for r in db.execute(
-        "SELECT staff_id FROM care_team WHERE patient_id=? AND role LIKE '%pharmacist%'", (patient_id,))]
+        "SELECT staff_id FROM care_team WHERE patient_id=? AND role LIKE '%pharmacist%' AND ended_at IS NULL",
+        (patient_id,))]
     open_day = (datetime.date.fromisoformat(row["issued_on"]) + datetime.timedelta(days=1)).isoformat()
     until = min(first_day, (datetime.date.fromisoformat(open_day) + datetime.timedelta(days=days)).isoformat())
     absence = db.execute(
         "SELECT 1 FROM patient_absences WHERE patient_id=? AND started_on<=? AND coalesce(ended_on,'9999-12-31')>=?",
         (patient_id, until, open_day)).fetchone()
-    slots = schedule.free_slots(db, registry, open_day, minutes,
+    # Only staff qualified for a pharmacist's visit are offered, team or not.
+    slots = schedule.free_slots(db, registry, open_day, minutes, kind="pharmacy.home_visit",
                                 staff_ids=set(team) if team else None,
                                 horizon_days=(datetime.date.fromisoformat(until)
                                               - datetime.date.fromisoformat(open_day)).days + 1)

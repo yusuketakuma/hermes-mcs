@@ -25,7 +25,7 @@ def draft_materials(db, registry, patient_id):
     coverage = coverages.on_day(db, patient_id, homecare_visits.site_today())
     team = [dict(row) for row in db.execute(
         "SELECT s.name,s.staff_id FROM care_team c JOIN staff s ON s.staff_id=c.staff_id "
-        "WHERE c.patient_id=? AND c.role LIKE '%pharmacist%'", (patient_id,))]
+        "WHERE c.patient_id=? AND c.role LIKE '%pharmacist%' AND c.ended_at IS NULL", (patient_id,))]
     return {"plan": plan, "draft": drafts[0] if drafts and drafts[0]["status"] == "draft" else None,
             "conditions": illness, "prescriptions": meds, "coverage": coverage, "pharmacists": team}
 
