@@ -361,3 +361,69 @@ def test_restore_places_content_and_counts_missing(world, monkeypatch, tmp_path)
     out = mcs_local_backup.restore("homecare-20261101.db", destination=str(parent / "restored"))
     assert out["files_restored"] == 1 and out["files_missing"] == 1
     assert (parent / "restored" / "homecare_files" / sha).is_file()
+
+
+def test_an_unreadable_copy_stops_pruning_and_is_reported(world, monkeypatch, tmp_path):
+    homecare, backups, _ = world
+    files_live = tmp_path / "data" / "homecare_files"
+    files_backup = backups / "homecare_files"
+    monkeypatch.setattr(local_backup, "HOMECARE_FILES_DIR", str(files_live))
+    monkeypatch.setattr(local_backup, "FILES_BACKUP_DIR", str(files_backup))
+    live = _records(homecare, "合成メモ")
+    sha, size = _content(files_live, "x")
+    try:
+        _file_row(homecare, sha, size)
+        _stamp(monkeypatch, "20261101")
+        assert local_backup.daily_homecare_backup() is None
+    finally:
+        live.close()
+    # an older copy that cannot be read may be the only one naming this backed-up file
+    only_copy = files_backup / ("0" * 64)
+    only_copy.write_bytes(b"synthetic")
+    (backups / "homecare-20261031.db").write_bytes(b"not a database")
+    counts = local_backup.daily_homecare_files_backup()
+    assert counts["unreadable_copies"] == 1 and counts["prune_skipped"] == 1 and counts["pruned"] == 0
+    assert only_copy.is_file() and (files_backup / sha).is_file()
+    assert local_backup._referenced_file_hashes(backups / "homecare-20261031.db") is None
+
+
+def test_a_failing_files_pass_keeps_the_published_copy_and_is_reported(world, monkeypatch):
+    homecare, backups, _ = world
+    live = _records(homecare, "合成メモ")
+    try:
+        _stamp(monkeypatch, "20261101")
+
+        def boom(**_kw):
+            raise OSError("synthetic")
+
+        monkeypatch.setattr(local_backup, "daily_homecare_files_backup", boom)
+        assert local_backup.daily_homecare_backup() == "skipped_files_failed"
+    finally:
+        live.close()
+    assert _notes(backups / "homecare-20261101.db") == ["合成メモ"]
+
+
+def test_malformed_file_hashes_are_never_used_as_paths(world, monkeypatch, tmp_path):
+    homecare, backups, parent = world
+    files_live = tmp_path / "data" / "homecare_files"
+    files_backup = backups / "homecare_files"
+    monkeypatch.setattr(local_backup, "HOMECARE_FILES_DIR", str(files_live))
+    monkeypatch.setattr(local_backup, "FILES_BACKUP_DIR", str(files_backup))
+    files_live.mkdir(mode=0o700)
+    (tmp_path / "data" / "escaped").write_bytes(b"abc")
+    live = _records(homecare, "合成メモ")
+    try:
+        _file_row(homecare, "../escaped", 3)
+        _stamp(monkeypatch, "20261101")
+        assert local_backup.daily_homecare_backup() is None
+    finally:
+        live.close()
+    assert local_backup._referenced_file_hashes(backups / "homecare-20261101.db") == {}
+    assert local_backup._copy_one_file("../escaped", 3, None) == "failed"
+    assert not (backups / "escaped").exists()
+    # a sidecar carrying a malformed name is not trusted; the copy is read again
+    (backups / "homecare-20261101.db.files").write_text("../escaped 3\n", encoding="ascii")
+    assert local_backup._referenced_file_hashes(backups / "homecare-20261101.db") == {}
+    out = mcs_local_backup.restore("homecare-20261101.db", destination=str(parent / "restored"))
+    assert out["files_restored"] == 0 and out["files_missing"] == 1
+    assert not (parent / "escaped").exists() and not (parent / "restored" / "homecare_files").exists()

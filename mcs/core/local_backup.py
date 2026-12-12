@@ -27,7 +27,7 @@ from homecare_store import FOUNDATION as HOMECARE_FOUNDATION, default_path as ho
 from ledger import valid_mcs_db
 from llm_availability import disk_floor_mb
 from maintenance_errors import MaintenanceError
-from mcs_util import HOME, has_sqlite_sidecars, strict_json
+from mcs_util import HOME, has_sqlite_sidecars, strict_json, valid_hash
 from safe_io import atomic_write, publish_tmp, read_regular_nofollow
 import sql_deadline
 
@@ -225,27 +225,34 @@ HOMECARE_FILES_DIR = os.path.join(HOME, "data", "homecare_files")
 
 
 def _referenced_file_hashes(db_path):
-    """The ``{sha256: size}`` every patient_files row of one home-care copy names; empty when unreadable or older.
+    """The ``{sha256: size}`` every patient_files row of one home-care copy names; ``None`` when unreadable.
 
     Read once per copy and kept in a ``<copy>.files`` sidecar: the daily pass does not re-open
-    a copy it already knows, and a copy whose sidecar is lost is simply read once more.
+    a copy it already knows, and a copy whose sidecar is lost or malformed is simply read once more.
+    Only well-formed hashes are returned, since each one becomes a file name in the backup store.
     """
     sidecar = str(db_path) + ".files"
     try:
         with open(sidecar, encoding="ascii") as handle:
-            return {line.split()[0]: int(line.split()[1])
-                    for line in handle.read().splitlines() if line.strip()}
-    except (OSError, ValueError, IndexError):
+            known = {}
+            for line in handle.read().splitlines():
+                if line.strip():
+                    sha, size = line.split()
+                    if not valid_hash(sha):
+                        raise ValueError("bad sidecar hash")
+                    known[sha] = int(size)
+            return known
+    except (OSError, ValueError, UnicodeDecodeError):
         pass
     try:
         probe = sqlite3.connect(f"{Path(db_path).resolve().as_uri()}?mode=ro", uri=True)
         try:
             rows = probe.execute("SELECT sha256,size FROM patient_files").fetchall()
-            referenced = {row[0]: row[1] for row in rows}
         finally:
             probe.close()
     except sqlite3.Error:
-        return {}
+        return None
+    referenced = {sha: size for sha, size in rows if valid_hash(sha) and type(size) is int and size >= 0}
     try:
         fd, tmp = tempfile.mkstemp(prefix="files-", dir=os.path.dirname(sidecar))
         with os.fdopen(fd, "w", encoding="ascii") as handle:
@@ -259,6 +266,8 @@ def _referenced_file_hashes(db_path):
 
 def _copy_one_file(sha, size, deadline):
     """Copy one content file into the backup store, verifying the copy's hash; skip when already there."""
+    if not valid_hash(sha):
+        return "failed"  # never a path part: a malformed name could leave the store
     dest = os.path.join(FILES_BACKUP_DIR, sha)
     try:
         if os.path.isfile(dest) and not os.path.islink(dest) and os.path.getsize(dest) == size:
@@ -300,14 +309,17 @@ def daily_homecare_files_backup(*, deadline: float | None = None):
         return None
     os.makedirs(FILES_BACKUP_DIR, mode=0o700, exist_ok=True)
     os.chmod(FILES_BACKUP_DIR, 0o700)
-    counts = {"copied": 0, "present": 0, "missing_source": 0, "failed": 0, "skipped_deadline": 0, "pruned": 0}
-    referenced = _referenced_file_hashes(backups[-1])
-    for sha, size in referenced.items():
+    copies = {backup: _referenced_file_hashes(backup) for backup in backups}
+    unreadable = sum(names is None for names in copies.values())
+    counts = {"copied": 0, "present": 0, "missing_source": 0, "failed": 0, "skipped_deadline": 0, "pruned": 0,
+              "unreadable_copies": unreadable, "prune_skipped": int(unreadable > 0)}
+    for sha, size in (copies[backups[-1]] or {}).items():
         outcome = _copy_one_file(sha, size, deadline)
         counts[outcome] = counts.get(outcome, 0) + 1
-    keep = set()
-    for backup in backups:
-        keep.update(_referenced_file_hashes(backup))
+    if unreadable:
+        # an unreadable copy may name files no other copy does: keep everything rather than guess
+        return counts
+    keep = set().union(*copies.values())
     for entry in os.listdir(FILES_BACKUP_DIR):
         if entry.startswith("copy-") or entry in keep:
             continue
@@ -322,13 +334,23 @@ def daily_homecare_files_backup(*, deadline: float | None = None):
 
 def daily_homecare_backup(*, deadline: float | None = None):
     """The same verified daily copy of the home-care records database,
-    only when that file exists; returns daily_backup's skip reasons."""
+    only when that file exists; returns daily_backup's skip reasons.
+
+    A failed or incomplete content-file pass never undoes the published copy; it is reported as
+    ``skipped_files_failed`` / ``skipped_files_unreadable`` when the copy itself was published.
+    """
     if not os.path.isfile(HOMECARE_DB):
         return None
     outcome = _daily_copy(HOMECARE_DB, "homecare", _valid_homecare, deadline)
     # the ledger copy first, the content files after: a copied row never names content the copy side lacks
-    daily_homecare_files_backup(deadline=deadline)
-    return None if outcome == "published" else outcome
+    files_problem = None
+    try:
+        files = daily_homecare_files_backup(deadline=deadline)
+        if files and files["unreadable_copies"]:
+            files_problem = "skipped_files_unreadable"
+    except Exception:
+        files_problem = "skipped_files_failed"
+    return files_problem if outcome == "published" else outcome
 
 
 def _daily_copy(db_path: str, prefix: str, valid, deadline: float | None):
