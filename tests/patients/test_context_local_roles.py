@@ -678,6 +678,7 @@ def _many_other_role(runtime, cfg, monkeypatch, others):
 def test_other_role_patients_do_not_use_the_candidate_budget(runtime, real_cloud, monkeypatch, others):
     ledger, clock, _ = runtime
     cfg, _ = real_cloud
+    monkeypatch.setattr(refresh_selection, '_CANDIDATE_LIMIT', 8)
     _many_other_role(runtime, cfg, monkeypatch, others)
     first = refresh.run_due(ledger, cfg, deadline=clock.mono + 600, admit=lambda: True, role='cloud')
     if others == 10:
@@ -716,8 +717,7 @@ def test_skipped_patients_write_no_bookmark_and_admission_runs_outside_the_write
     monkeypatch.setattr(refresh_selection, '_advance_patient_scan', counted)
     first = refresh.run_due(ledger, cfg, deadline=clock.mono + 600, admit=admit, role='cloud')
     assert 8 < first['wait_other_role'] <= refresh._ROLE_SKIP_LIMIT, first
-    # At most one write per candidate, one for the skips at the end and one for a cancelled
-    # query, never one per skipped patient.
+    # Batched skip scans must not write once per patient, even when fair turns repeat candidates.
     assert writes, 'bookmark write spy was not called'
     assert len(writes) <= 10 and len(writes) < first['wait_other_role'], (len(writes), first)
     assert admitted and not any(admitted), admitted
@@ -998,6 +998,7 @@ def test_only_a_takeover_selects_again_after_a_child_wait(runtime, monkeypatch, 
 @pytest.mark.parametrize('lanes', ['none'], indirect=True)
 def test_passed_over_patients_do_not_use_the_candidate_budget(lanes, monkeypatch):
     """More waiting patients than the pass's 8 candidates: one pass still reaches the fresh one."""
+    monkeypatch.setattr(refresh_selection, '_CANDIDATE_LIMIT', 8)
     fresh, _ = _stuck_patients(lanes, monkeypatch, 12)
     waits = lanes.ledger.__dict__.setdefault(refresh._CHILD_WAIT, {})
     waits.update({pid: lanes.clock.mono + 3600 for pid in range(1, fresh)})
