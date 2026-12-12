@@ -47,14 +47,18 @@ BACKUP_RATE_BPS = 32 * 1024 * 1024
 BACKUP_MARGIN_S = 5.0
 BACKUP_VERIFY_MARGIN_S = 10.0
 # quick_check measurements move by about 2x between quiet and congested
-# runs; the factor keeps one quiet measurement from permitting a scan that
-# a congested day cannot finish.
+# runs. The fallback keeps that 2x spread; a measured slow scan or a
+# truncated scan is already congestion evidence, so it gets bounded headroom
+# rather than another doubling.
 BACKUP_COPY_MEASURE_FACTOR = 1.25
 BACKUP_COPY_FAILURE_FACTOR = 2.0
-BACKUP_VERIFY_MEASURE_FACTOR = 2.0
+BACKUP_VERIFY_MEASURE_FACTOR = 1.25
+BACKUP_VERIFY_FAILURE_FACTOR = 1.25
+BACKUP_VERIFY_FALLBACK_FACTOR = 2.0
 BACKUP_MEASURE_MIN_BYTES = 64 * 1024 * 1024
 BACKUP_MEASUREMENT_MAX_AGE_S = 7 * 86400
 BACKUP_COPY_FAILURE_MAX_AGE_S = 86400
+BACKUP_VERIFY_FAILURE_MAX_AGE_S = BACKUP_COPY_FAILURE_MAX_AGE_S
 BACKUP_STAGED_STALE_S = 86400
 BACKUP_STEP_PAGES = 256    # copy granularity the deadline is checked at
 BACKUP_CHECK_SLACK_S = 5.0  # overrun of the same-day check before a replacement
@@ -188,12 +192,15 @@ def _verify_publish_backup(tmp: str, dest: str, deadline: float | None, valid,
     started = monotonic()
     verified = valid(tmp, deadline)
     elapsed = max(0.0, monotonic() - started)
-    if measure and verified:
+    if measure:
         try:
             size = os.path.getsize(tmp)
         except OSError:
             size = 0
-        _record_backup_measurement("verify", size, elapsed)
+        if verified:
+            _record_backup_measurement("verify", size, elapsed)
+        elif deadline is not None and monotonic() >= deadline:
+            _record_backup_measurement("verify_failed", size, elapsed)
     if not verified:
         if deadline is not None and monotonic() >= deadline:
             raise MaintenanceError("backup_deadline_exceeded")
@@ -294,10 +301,21 @@ def backup_verify_time_needed_s(db_path: str) -> float:
         size = os.path.getsize(db_path)
     except OSError:
         size = 0
-    row = _measurement_row(_read_backup_performance(), "verify",
-                           BACKUP_MEASUREMENT_MAX_AGE_S, time.time())
-    rate = row["bytes"] / row["seconds"] if row is not None else BACKUP_RATE_BPS
-    return size / rate * BACKUP_VERIFY_MEASURE_FACTOR + BACKUP_VERIFY_MARGIN_S
+    state = _read_backup_performance()
+    now = time.time()
+    measured = _measurement_row(state, "verify", BACKUP_MEASUREMENT_MAX_AGE_S, now)
+    failed = _measurement_row(state, "verify_failed", BACKUP_VERIFY_FAILURE_MAX_AGE_S, now)
+    estimate = (size / BACKUP_RATE_BPS * BACKUP_VERIFY_FALLBACK_FACTOR
+                + BACKUP_VERIFY_MARGIN_S)
+    if measured is not None:
+        rate = measured["bytes"] / measured["seconds"]
+        estimate = max(estimate, size / rate * BACKUP_VERIFY_MEASURE_FACTOR
+                       + BACKUP_VERIFY_MARGIN_S)
+    if failed is not None:
+        rate = failed["bytes"] / failed["seconds"]
+        estimate = max(estimate, size / rate * BACKUP_VERIFY_FAILURE_FACTOR
+                       + BACKUP_VERIFY_MARGIN_S)
+    return estimate
 
 
 def backup_time_needed_s(db_path: str) -> float:
@@ -312,6 +330,15 @@ def _oneshot_backup_time_needed_s(db_path: str) -> float:
     except OSError:
         size = 0
     return size / BACKUP_RATE_BPS + BACKUP_MARGIN_S
+
+
+def _oneshot_verify_time_needed_s(db_path: str) -> float:
+    """Seconds a one-shot backup's existing copy is budgeted to re-check."""
+    try:
+        size = os.path.getsize(db_path)
+    except OSError:
+        size = 0
+    return size / BACKUP_RATE_BPS + BACKUP_VERIFY_MARGIN_S
 
 
 def _write_ok_marker(dest: str, sig: str | None = None) -> None:
@@ -504,12 +531,12 @@ def _daily_copy(db_path: str, prefix: str, valid, deadline: float | None):
         outcome = _publish_staged_copy(staged, valid, deadline)
         return (_after_daily_publish(prefix, valid, deadline)
                 if outcome == "published" else outcome)
-    # checking today's file must leave room to replace it: a broken copy
-    # whose check eats the whole budget would otherwise never be replaced
-    replacement_budget = (backup_time_needed_s if prefix == "ledger"
-                          else _oneshot_backup_time_needed_s)
+    # checking today's file needs only the check itself; a failed check then
+    # budgets its replacement separately, and ledger copies can stay staged
+    verify_budget = (backup_verify_time_needed_s if prefix == "ledger"
+                     else _oneshot_verify_time_needed_s)
     check_by = None if deadline is None \
-        else deadline - replacement_budget(db_path) - BACKUP_CHECK_SLACK_S
+        else deadline - verify_budget(db_path) - BACKUP_CHECK_SLACK_S
     if _revalidate_copy(dest, valid, check_by):
         return None
     if prefix == "ledger":
@@ -582,8 +609,13 @@ def local_backup_status(*, now: float) -> dict:
     """Read-only state of the newest daily backup for health: a bounded
     scan, lstat, and a bounded no-follow read of the .ok marker — no DB
     open, no quick_check, no path or error text."""
+    staged_seen = False
+
     def out(state, age=None):
-        return {"state": state, "newest_age_s": age, "observed_at": now}
+        row = {"state": state, "newest_age_s": age, "observed_at": now}
+        if staged_seen:
+            row["staged"] = True
+        return row
     try:
         stop = monotonic() + LOCAL_STATUS_SCAN_S
         newest = None
@@ -591,6 +623,10 @@ def local_backup_status(*, now: float) -> dict:
             for n, entry in enumerate(entries):
                 if n >= LOCAL_STATUS_SCAN_MAX or monotonic() > stop:
                     return out("unknown")      # cannot know which is newest
+                if _LEDGER_STAGED_RE.fullmatch(entry.name) is not None:
+                    with suppress(FileNotFoundError):
+                        staged_seen = staged_seen or stat.S_ISREG(
+                            entry.stat(follow_symlinks=False).st_mode)
                 if backup_class(entry.name) != "daily":
                     continue
                 try:

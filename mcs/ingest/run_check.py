@@ -104,6 +104,7 @@ ARRIVAL_NOTIFY_BUDGET_S = 60  # leave time for collection even when a text sende
 # only when they fit before it, less this margin for the tail stages
 _WATCHDOG_EXIT_AT: float | None = None
 HARD_DEADLINE_MARGIN_S = 10
+BACKUP_VALIDATION_RETURN_S = 10.0
 HEALTH_PUBLISH_RESERVE_S = 5.0
 
 
@@ -744,13 +745,16 @@ def _backup_followup_needed(result) -> bool:
 
 
 def _backup_followup_deadline(deadline: float | None) -> float | None:
-    """Use time left in the ordinary run budget, never the health publish reserve."""
+    """Use the ordinary run budget, less the margin a bounded copy/check needs
+    to return before the stage itself can count as overshoot."""
     snapshot_deadline = _snapshot_deadline()
     if deadline is None:
-        return snapshot_deadline
-    if snapshot_deadline is None:
-        return deadline
-    return min(deadline, snapshot_deadline)
+        limit = snapshot_deadline
+    elif snapshot_deadline is None:
+        limit = deadline
+    else:
+        limit = min(deadline, snapshot_deadline)
+    return None if limit is None else limit - BACKUP_VALIDATION_RETURN_S
 
 
 def _note_backup_followup(result, skipped) -> None:

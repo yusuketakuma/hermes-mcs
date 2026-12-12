@@ -6,6 +6,7 @@ import llm_availability
 import health_report
 import health_alert_text
 import json
+import os
 import time
 
 import pytest
@@ -274,10 +275,78 @@ def test_missing_daily_backup_becomes_overdue_only_after_the_episode(
     db.close()
 
 
+def test_staged_daily_backup_is_progress_until_the_verified_copy_is_overdue(
+        tmp_path, monkeypatch):
+    """A completed copy waiting for verification is progress, not a skipped
+    backup; the existing overdue threshold still bounds the wait."""
+    db = _ledger(tmp_path)
+    backups = tmp_path / "backups"
+    backups.mkdir()
+    monkeypatch.setattr(local_backup, "BACKUP_DIR", str(backups))
+    published = backups / f"ledger-{time.strftime('%Y%m%d')}.db"
+    published.write_bytes(b"synthetic published backup")
+    staged = backups / f"ledger-{time.strftime('%Y%m%d')}-ab.staged.db.tmp"
+    staged.write_bytes(b"synthetic staged copy")
+
+    def age_published(age):
+        at = time.time() - age
+        os.utime(published, (at, at))
+        local_backup._write_ok_marker(str(published))
+
+    try:
+        age_published(86400 + 60)       # past the one-tick deferral grace
+        health = health_report.build_health(
+            db.db, {"errors": [], "notify": {}, "backup_skipped": "deadline"}, "ok", cfg={})
+        assert health["backup"]["local"]["staged"] is True
+        assert "backup_deferred_deadline" not in health["state_reasons"]
+        assert "backup_local_overdue" not in health["state_reasons"]
+
+        age_published(local_backup.BACKUP_OVERDUE_S + 60)
+        health = health_report.build_health(
+            db.db, {"errors": [], "notify": {}, "backup_skipped": "deadline"}, "ok", cfg={})
+        assert health["backup"]["local"]["staged"] is True
+        assert "backup_local_overdue" in health["state_reasons"]
+    finally:
+        db.close()
+
+
 def test_backup_followup_note_clears_staged_when_no_copy_remains():
     result = {"backup_staged": True, "backup_skipped": "deadline"}
     run_check._note_backup_followup(result, "skipped_disk_low")
     assert result == {"backup_skipped": "disk_low"}
+
+
+def test_finish_backup_validation_leaves_return_margin_without_run_overshoot(
+        tmp_path, monkeypatch):
+    """The post-finish copy/verify deadline is inside the run deadline, so a
+    bounded stop can return before overshoot is recorded."""
+    db = _ledger(tmp_path)
+    try:
+        started = time.monotonic()
+        clock = {"now": started}
+        deadline = started + run_check.RUN_DEADLINE_S
+        result = {"errors": [], "notify": {}, "backup_staged": True,
+                  "backup_skipped": "deadline"}
+        seen = []
+
+        def backup(_path, **kw):
+            seen.append(kw.get("deadline"))
+            clock["now"] = deadline - 0.1
+            return "staged"
+
+        with monkeypatch.context() as patch:
+            patch.setattr(run_check.time, "monotonic", lambda: clock["now"])
+            patch.setattr(run_check.local_backup, "daily_backup", backup)
+            status = run_check._finish_backup_validation(db, result, None, "ok", deadline)
+
+        assert status == "ok"
+        assert seen == [pytest.approx(deadline - 10.0)]
+        assert result["run"]["overshoot_s"] == 0
+        health = health_report.build_health(db.db, result, "ok", cfg={})
+        assert health["run"]["overshoot_s"] == 0
+        assert "run_deadline_exceeded" not in health["state_reasons"]
+    finally:
+        db.close()
 
 
 def test_finish_snapshot_then_backup_validation_uses_the_run_budget_rest(
@@ -326,7 +395,7 @@ def test_finish_snapshot_then_backup_validation_uses_the_run_budget_rest(
                              - run_check.HEALTH_PUBLISH_RESERVE_S)
         assert backup_deadlines[0] == pytest.approx(
             snapshots.snapshot_work_deadline(snapshot_deadline, source))
-        assert backup_deadlines[1] == pytest.approx(finish_deadline)
+        assert backup_deadlines[1] == pytest.approx(finish_deadline - 10.0)
         assert "backup_skipped" not in result
         assert "backup_validation" in result["stage_elapsed_s"]
     finally:

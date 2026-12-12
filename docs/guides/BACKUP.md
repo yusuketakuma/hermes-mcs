@@ -38,7 +38,7 @@ receipt条件が揃わない場合は、復元せずに構造化JSONの `expired
 
 | 保存物 | 内容と用途 | 限界 |
 |---|---|---|
-| ローカル日次 backup | [daily_backup](../../mcs/core/local_backup.py) が静的な `ledger-YYYYMMDD.db` を検証して保存。MCS 訪問薬剤管理の台帳 `data/homecare.db` があれば `homecare-YYYYMMDD.db` も同様に保存。現行 `BACKUP_KEEP=3`。一覧・検査・保留付き復元は[ローカル日次 backup の確認と復元](#local) | 同じ端末の平文 DB。端末喪失の対策ではない |
+| ローカル日次 backup | [daily_backup](../../mcs/core/local_backup.py) が静的な `ledger-YYYYMMDD.db` を PRAGMA quick_check と schema の検査を経て保存。検証が1回の保守時間に収まらないときは、完成した写しを検証待ち（staged）として残し、後の時間に検証して公開。MCS 訪問薬剤管理の台帳 `data/homecare.db` があれば `homecare-YYYYMMDD.db` も同様に保存。現行 `BACKUP_KEEP=3`。一覧・検査・保留付き復元は[ローカル日次 backup の確認と復元](#local) | 同じ端末の平文 DB。端末喪失の対策ではない |
 | 暗号化 offsite | 静的な ledger DB を gzip、固定 `/usr/bin/openssl`、encrypt-then-MAC で `.mcsb` へ。新規作成は v3。homecare 利用がある場合は同じ日付の `homecare-YYYYMMDD.db` を ledger と同じ grouped payload に入れ、現行保存形式の添付本体も入れる。公開前の復号検証と公開後の SHA 照合を実施 | 明示したディレクトリへ書くのみ。mount・同期先への転送完了・媒体の存続は別確認 |
 | SHA receipt | `bundle`、全ファイル `sha256`、時刻、`policy_id`、最後の正常 run 時刻。v3 の stdout receipt では format、世代（あれば）、ledger/homecare/添付各 member の SHA も入る | 暗号化媒体と独立に保管しなければ、媒体ごとの置換や古い正当な世代への差替えを検出できない |
 | 鍵 escrow | `keygen` が人の明示操作で表示する 64 桁の小文字 hex（32 バイト） | Keychain は端末と共に失われる。外部保管者・回復手段が必要 |
@@ -86,6 +86,8 @@ OCR 失敗の受付と通知の取消が適用の前に作る `op-ocr_ack-*.db`�
 まだ作っていないときは、台帳のバックアップは作りません。
 
 日次コピーは直近3世代の検証が済むまで、それより古い世代も残します。MCS 訪問薬剤管理の台帳では、記録が参照する患者や職員などが台帳に存在することも確認します。日次コピーの横に SQLite の作業ファイル（`-wal`、`-shm`、`-journal`）がある間は、そのコピーを検証済みとして扱わず、上書きや削除も見合わせます。
+
+原本 DB の日次 backup では、64 MiB 以上の台帳について、写しと検査に掛かった時間を `data/ledger-backup-performance.json` に記録し、次の開始可否の見積りに使います。検証待ちの写しは `.staged.db.tmp` で終わる一時ファイルとして同時1本だけ残り、`list` や `restore` の対象ではなく、公開済み backup としても数えません。検証が終わるまで台帳1本分の容量を使い、台帳が写しの作成から1日以上後に更新されていたら、その写しは破棄します。
 
 ```bash
 "$PY" "$REPO/mcs/ops/mcs_local_backup.py" list            # 名前・大きさ・時刻・検証記録の一致だけ
@@ -152,8 +154,7 @@ sidecar 付き・壊れたファイルは拒否します。親ディレクトリ
 （古い版の世代は、開いたときに今の版へ進みます）。更新を戻したときは、その更新の前の
 `homecare-preupdate-*.db` を使います。
 
-原本 DB の日次 backup が2日以上更新されていないと、健康状態は `backup_local_overdue` で要確認になります
-（収集の制限時間による見送りは従来どおり `backup_deferred_deadline`）。台帳の日次 backup はこの判定に含みません。
+原本 DB の日次 backup が1件も公開されていない状態が2日を超えて続くとき、または最新の検証済み backup が2日を超えて古いとき、健康状態は `backup_local_overdue` で要確認になります。検証待ちの写し（staged）がある間は、収集の制限時間による見送りを `backup_deferred_deadline` の理由で要確認にせず、`backup.local.staged` で検証が進行中と分かるようにします。台帳の日次 backup はこれらの判定に含みません。
 台帳のコピーの失敗は収集の実行記録のエラー（`homecare_backup: …`）、見送りは `homecare_backup_skipped` に残るので、
 `list` で台帳の世代の日付も確かめます。
 

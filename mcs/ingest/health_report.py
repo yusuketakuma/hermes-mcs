@@ -1249,9 +1249,14 @@ def build_health(db, result: dict, status: str,
     skipped = result.get("backup_skipped")
     disk_low = attachment_disk_low(free_mb) or skipped == "disk_low"
     # M7: a backup skipped for lack of time is news only once the newest
-    # daily copy is older than a day — one late tick is not an incident
+    # daily copy is older than a day — one late tick is not an incident.
+    # A completed staged copy is verification in progress, not a skip; the
+    # ordinary overdue threshold below bounds how long it may wait.
+    staged_pending = (result.get("backup_staged") is True
+                      or backup["local"].get("staged") is True)
     age = local_backup.newest_backup_age_s() if skipped == "deadline" else 0
-    backup_deferred = skipped == "deadline" and (age is None or age > 86400)
+    backup_deferred = (skipped == "deadline" and not staged_pending
+                       and (age is None or age > 86400))
     # whatever the cause (repeated failures, ticks never reaching housekeeping),
     # a newest daily copy past the overdue age is news. A missing copy gets one
     # continuous episode before absence alone is an incident, so a fresh install

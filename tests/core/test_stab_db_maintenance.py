@@ -681,6 +681,70 @@ def test_staged_backup_survives_a_verify_deadline_and_is_not_recopied(tmp_path, 
     assert local_backup.marker_matches(str(today))
 
 
+def test_verify_deadline_is_recorded_and_the_same_window_does_not_restart(
+        tmp_path, monkeypatch):
+    """A truncated quick_check leaves a lower-bound measurement; the next
+    estimate must refuse the same too-short window instead of scanning again."""
+    _ledger(tmp_path).close()
+    backups = tmp_path / "backups"
+    monkeypatch.setattr(local_backup, "BACKUP_DIR", str(backups))
+    monkeypatch.setattr(local_backup, "BACKUP_MEASURE_MIN_BYTES", 0, raising=False)
+    clock = {"now": time.monotonic()}
+    monkeypatch.setattr(local_backup, "monotonic", lambda: clock["now"])
+    real_verify_estimate = local_backup.backup_verify_time_needed_s
+    monkeypatch.setattr(local_backup, "backup_verify_time_needed_s", lambda _p: 0.0,
+                        raising=False)
+    path = str(tmp_path / "ledger.db")
+    valid = local_backup._valid
+    verify_calls = []
+
+    def verify_timeout(candidate, deadline):
+        if str(candidate).endswith(local_backup.LEDGER_STAGED_SUFFIX):
+            verify_calls.append(deadline)
+            if len(verify_calls) == 1:
+                clock["now"] = deadline + 1.0
+                return False
+        return valid(candidate, deadline)
+    monkeypatch.setattr(local_backup, "_valid", verify_timeout)
+    clock0 = clock["now"]
+
+    assert local_backup.daily_backup(path, deadline=clock0 + 20.0) == "staged"
+    (staged,) = backups.glob("ledger-*.staged.db.tmp")
+    state = json.loads((tmp_path / "ledger-backup-performance.json").read_text())
+    assert state["verify_failed"]["bytes"] == staged.stat().st_size
+    assert state["verify_failed"]["seconds"] >= 20.0
+
+    monkeypatch.setattr(local_backup, "backup_verify_time_needed_s", real_verify_estimate,
+                        raising=False)
+    clock["now"] = clock0
+    assert local_backup.daily_backup(path, deadline=clock0 + 20.0) == "staged"
+    assert len(verify_calls) == 1
+    assert staged.exists()
+
+
+def test_verify_estimate_uses_slow_successes_and_abort_lower_bounds(
+        tmp_path, monkeypatch):
+    """The fallback covers the observed quiet/congested spread; measurements
+    already near that worst case get bounded headroom, not another doubling."""
+    backups = tmp_path / "backups"
+    monkeypatch.setattr(local_backup, "BACKUP_DIR", str(backups))
+    size = 2_400_000_000
+    monkeypatch.setattr(local_backup.os.path, "getsize", lambda _path: size)
+    performance = tmp_path / "ledger-backup-performance.json"
+    fallback = (size / local_backup.BACKUP_RATE_BPS * 2.0
+                + local_backup.BACKUP_VERIFY_MARGIN_S)
+
+    assert local_backup.backup_verify_time_needed_s("synthetic.db") == pytest.approx(fallback)
+    now = time.time()
+    performance.write_text(json.dumps({
+        "verify": {"bytes": size, "seconds": 150.0, "at": now}}))
+    assert local_backup.backup_verify_time_needed_s("synthetic.db") == pytest.approx(197.5)
+    performance.write_text(json.dumps({
+        "verify": {"bytes": size, "seconds": 150.0, "at": now},
+        "verify_failed": {"bytes": size, "seconds": 160.0, "at": now}}))
+    assert local_backup.backup_verify_time_needed_s("synthetic.db") == pytest.approx(210.0)
+
+
 def test_staged_backup_publishes_under_the_copy_date_after_midnight(tmp_path, monkeypatch):
     _ledger(tmp_path).close()
     backups = tmp_path / "backups"
@@ -844,7 +908,7 @@ def test_backup_estimates_use_fresh_measurements_and_fall_back_when_state_is_bad
     def fallback():
         return (size / local_backup.BACKUP_RATE_BPS * local_backup.BACKUP_COPY_MEASURE_FACTOR
                 + local_backup.BACKUP_MARGIN_S,
-                size / local_backup.BACKUP_RATE_BPS * local_backup.BACKUP_VERIFY_MEASURE_FACTOR
+                size / local_backup.BACKUP_RATE_BPS * local_backup.BACKUP_VERIFY_FALLBACK_FACTOR
                 + local_backup.BACKUP_VERIFY_MARGIN_S)
 
     copy_fallback, verify_fallback = fallback()
@@ -893,6 +957,36 @@ def test_validated_backup_without_marker_rearms_the_fast_path(tmp_path, monkeypa
     assert marker.exists() and len(checks) == 1
     assert local_backup.daily_backup(path) is None
     assert len(checks) == 1         # the next tick skips the full check
+
+
+def test_same_day_backup_recheck_budgets_only_the_check(tmp_path, monkeypatch):
+    """A markerless same-day copy needs only quick_check time for its own
+    revalidation; the replacement copy is budgeted only if that check fails."""
+    backups = tmp_path / "backups"
+    monkeypatch.setattr(local_backup, "BACKUP_DIR", str(backups))
+    path = str(tmp_path / "ledger.db")
+    _ledger(tmp_path).close()
+    assert local_backup.daily_backup(path) is None
+    (made,) = backups.glob("ledger-*.db")
+    made.with_name(made.name + ".ok").unlink()
+
+    monkeypatch.setattr(local_backup, "backup_copy_time_needed_s", lambda _p: 1000.0,
+                        raising=False)
+    monkeypatch.setattr(local_backup, "backup_verify_time_needed_s", lambda _p: 0.0,
+                        raising=False)
+    valid = local_backup._valid
+    check_deadlines = []
+
+    def checked(candidate, deadline):
+        check_deadlines.append(deadline)
+        return valid(candidate, deadline)
+    monkeypatch.setattr(local_backup, "_valid", checked)
+    deadline = time.monotonic() + 100.0
+
+    assert local_backup.daily_backup(path, deadline=deadline) is None
+    assert len(check_deadlines) == 1
+    assert check_deadlines[0] == pytest.approx(
+        deadline - local_backup.BACKUP_CHECK_SLACK_S)
 
 # ---------- M1: child and LINE WORKS logs rotate ----------
 
