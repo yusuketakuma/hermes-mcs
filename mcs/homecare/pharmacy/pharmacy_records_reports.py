@@ -10,27 +10,36 @@ import time
 
 import homecare_records as records
 from homecare_store import Conflict, audit
+from pharmacy_staff import require_pharmacist
 
-RECORD_FIELDS = ("adherence", "storage", "leftover", "concurrent", "condition_change", "interactions",
-                 "support", "guidance", "consultation", "points", "patient_specific")
+# Each field's limit, matching the CHECKs of migration 0012; the order is the record's field order.
+TEXT_LIMITS = {"adherence": 1000, "storage": 500, "leftover": 500, "concurrent": 500, "condition_change": 1000,
+               "interactions": 500, "support": 500, "guidance": 1000, "consultation": 500, "points": 1000,
+               "patient_specific": 1000}
+RECORD_FIELDS = tuple(TEXT_LIMITS)
+RECIPIENT_LIMIT = 100
 METHODS = {"hand": "手渡し", "fax": "FAX", "mail": "郵送", "electronic": "電磁的方法", "other": "その他"}
 
 
-def _pharmacist(db, actor, registry):
-    quals = [row[0] for row in db.execute("SELECT code FROM staff_qualifications WHERE staff_id=?", (actor,))]
-    return any("pharmacist" in code for code in quals)
-
-
-def _clean_texts(values, fields=RECORD_FIELDS):
+def _clean_texts(values):
+    if not isinstance(values, dict):
+        raise records.InvalidFields(["values"])
     bad = []
     row = {}
-    for field in fields:
+    for field, limit in TEXT_LIMITS.items():
         value = values.get(field) or ""
-        if not isinstance(value, str) or len(value) > 1000:
+        if not isinstance(value, str) or len(value) > limit:
             bad.append(field)
         row[field] = value if isinstance(value, str) else ""
     if bad:
-        raise records.InvalidFields(sorted(set(bad)))
+        raise records.InvalidFields(bad)
+    return row
+
+
+def _record(db, record_id):
+    row = db.execute("SELECT * FROM pharmacy_visit_records WHERE record_id=?", (record_id,)).fetchone()
+    if row is None:
+        raise ValueError("not_found")
     return row
 
 
@@ -39,10 +48,13 @@ def create_tx(db, values, *, actor):
     if not db.in_transaction:
         raise RuntimeError("visit record write outside transaction")
     records.require_actor(db, actor)
-    visit_id, patient_id = values.get("visit_id"), values.get("patient_id")
-    if type(visit_id) is not int or type(patient_id) is not int:
-        raise records.InvalidFields(["visit_id"])
     row = _clean_texts(values)
+    visit_id, patient_id = values.get("visit_id"), values.get("patient_id")
+    # The record belongs to a pharmacy visit of that very patient.
+    if type(visit_id) is not int or type(patient_id) is not int or db.execute(
+            "SELECT 1 FROM visits WHERE visit_id=? AND patient_id=? AND kind GLOB 'pharmacy.*'",
+            (visit_id, patient_id)).fetchone() is None:
+        raise records.InvalidFields(["visit_id"])
     leftover_none = 1 if values.get("leftover_none") else 0
     now = time.time()
     cursor = db.execute(
@@ -55,9 +67,8 @@ def create_tx(db, values, *, actor):
 
 
 def update_tx(db, record_id, values, *, expected_version, actor):
-    row = db.execute("SELECT * FROM pharmacy_visit_records WHERE record_id=?", (record_id,)).fetchone()
-    if row is None:
-        raise ValueError("not_found")
+    records.require_actor(db, actor)
+    row = _record(db, record_id)
     if row["version"] != expected_version:
         raise Conflict("version_conflict")
     if row["status"] != "draft":
@@ -75,13 +86,12 @@ def update_tx(db, record_id, values, *, expected_version, actor):
 def confirm_tx(db, registry, record_id, *, expected_version, actor):
     """Confirm a draft: pharmacists only, and a patient-specific finding is required so the record
     is never boilerplate-only."""
-    row = db.execute("SELECT * FROM pharmacy_visit_records WHERE record_id=?", (record_id,)).fetchone()
-    if row is None:
-        raise ValueError("not_found")
+    require_pharmacist(db, actor, registry)
+    row = _record(db, record_id)
     if row["version"] != expected_version:
         raise Conflict("version_conflict")
-    if not _pharmacist(db, actor, registry):
-        raise records.InvalidFields(["pharmacist_required"])
+    if row["status"] != "draft":
+        raise Conflict("already_confirmed")
     if not (row["patient_specific"] or "").strip():
         raise records.InvalidFields(["patient_specific"])
     now = time.time()
@@ -94,22 +104,23 @@ def confirm_tx(db, registry, record_id, *, expected_version, actor):
 def correct_tx(db, record_id, values, *, reason, expected_version, actor):
     """Correct a confirmed record: the correction never overwrites — the previous version is kept
     as a reasoned revision row first, then the fields change."""
-    row = db.execute("SELECT * FROM pharmacy_visit_records WHERE record_id=?", (record_id,)).fetchone()
-    if row is None:
-        raise ValueError("not_found")
+    records.require_actor(db, actor)
+    row = _record(db, record_id)
     if row["version"] != expected_version:
         raise Conflict("version_conflict")
     if row["status"] != "confirmed":
         raise Conflict("not_confirmed")
-    if not (reason or "").strip():
+    if not isinstance(reason, str) or not reason.strip():
         raise records.InvalidFields(["reason"])
+    cleaned = _clean_texts(values)
+    if not cleaned["patient_specific"].strip():
+        raise records.InvalidFields(["patient_specific"])  # a confirmed record keeps what made it confirmable
     snapshot = {field: row[field] for field in RECORD_FIELDS}
     snapshot["leftover_none"] = row["leftover_none"]
     db.execute("INSERT INTO pharmacy_visit_record_revisions(record_id,version,reason,snapshot_json,actor,created_at) "
                "VALUES(?,?,?,?,?,?)",
                (record_id, row["version"], reason, json.dumps(snapshot, ensure_ascii=False, sort_keys=True),
                 actor, time.time()))
-    cleaned = _clean_texts(values)
     assignments = ",".join(f"{field}=?" for field in RECORD_FIELDS)
     db.execute(f"UPDATE pharmacy_visit_records SET {assignments},leftover_none=?,version=version+1,updated_at=? "
                "WHERE record_id=?",
@@ -134,11 +145,13 @@ def revisions(db, record_id):
 
 def draft_report_tx(db, registry, record_id, recipient_kind, *, recipient="", actor):
     """Draft a report from a confirmed record: the content snapshot is taken at confirmation time."""
+    bad = []
     if recipient_kind not in ("physician", "caremanager"):
-        raise records.InvalidFields(["recipient_kind"])
-    row = db.execute("SELECT * FROM pharmacy_visit_records WHERE record_id=?", (record_id,)).fetchone()
-    if row is None:
-        raise ValueError("not_found")
+        bad.append("recipient_kind")
+    recipient = records.text_field({"recipient": recipient}, bad, "recipient", RECIPIENT_LIMIT)
+    if bad:
+        raise records.InvalidFields(bad)
+    row = _record(db, record_id)
     if row["status"] != "confirmed":
         raise Conflict("not_confirmed")
     records.require_actor(db, actor)
@@ -148,7 +161,7 @@ def draft_report_tx(db, registry, record_id, recipient_kind, *, recipient="", ac
     cursor = db.execute(
         "INSERT INTO pharmacy_reports(record_id,patient_id,recipient_kind,recipient,snapshot_json,created_by,created_at,"
         "updated_at) VALUES(?,?,?,?,?,?,?,?)",
-        (record_id, row["patient_id"], recipient_kind, recipient or "",
+        (record_id, row["patient_id"], recipient_kind, recipient,
          json.dumps(snapshot, ensure_ascii=False, sort_keys=True), actor, now, now))
     audit(db, actor, "report.draft", cursor.lastrowid, None, {"recipient_kind": recipient_kind})
     return {"report_id": cursor.lastrowid, "record_id": record_id, "recipient_kind": recipient_kind,
@@ -156,13 +169,14 @@ def draft_report_tx(db, registry, record_id, recipient_kind, *, recipient="", ac
 
 
 def confirm_report_tx(db, registry, report_id, *, expected_version, actor):
+    require_pharmacist(db, actor, registry)
     row = db.execute("SELECT * FROM pharmacy_reports WHERE report_id=?", (report_id,)).fetchone()
     if row is None:
         raise ValueError("not_found")
     if row["version"] != expected_version:
         raise Conflict("version_conflict")
-    if not _pharmacist(db, actor, registry):
-        raise records.InvalidFields(["pharmacist_required"])
+    if row["status"] != "draft":
+        raise Conflict("already_confirmed")
     now = time.time()
     db.execute("UPDATE pharmacy_reports SET status='confirmed',confirmed_by=?,confirmed_at=?,version=version+1,"
                "updated_at=? WHERE report_id=?", (actor, now, now, report_id))

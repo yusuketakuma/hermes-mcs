@@ -29,7 +29,7 @@ def test_draft_confirm_and_revisions(world):
                                          "frequency": "週1回"}, actor=clerical)
     assert care_plans.review_status(db, pid)["state"] == "draft_open"
     # 確定は薬剤師だけ
-    with pytest.raises(homecare_records.InvalidFields):
+    with pytest.raises(ValueError, match="pharmacist_required"):
         with homecare_store.transaction(db):
             care_plans.confirm_tx(db, REGISTRY, plan["plan_id"], expected_version=plan["version"], actor=clerical)
     with homecare_store.transaction(db):
@@ -69,3 +69,17 @@ def test_missing_plan_is_confirmation_needed(world):
     db, pharmacist, clerical, pid = world
     status = care_plans.review_status(db, pid)
     assert status["state"] == "missing" and status["label"] == "確認が必要"
+
+
+def test_review_deadline_follows_the_site_day(world, monkeypatch):
+    import homecare_visits
+    db, pharmacist, clerical, pid = world
+    with homecare_store.transaction(db):
+        plan = care_plans.create_tx(db, {"patient_id": pid}, actor=pharmacist)
+    with homecare_store.transaction(db):
+        care_plans.confirm_tx(db, REGISTRY, plan["plan_id"], expected_version=plan["version"], actor=pharmacist)
+    # 2026-01-31 23:30 JST is still 2026-01-31 at the site (14:30 UTC)
+    db.execute("UPDATE pharmacy_care_plans SET confirmed_at=? WHERE plan_id=?", (1769869800.0, plan["plan_id"]))
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: "2026-02-21")
+    status = care_plans.review_status(db, pid)
+    assert status["deadline"] == "2026-02-28" and status["days"] == 7 and status["state"] == "due_soon"

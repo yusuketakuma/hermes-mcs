@@ -38,3 +38,17 @@ def test_issue_records_output(world):
     plan_document.issue(db, REGISTRY, pid, actor=pharmacist)
     row = db.execute("SELECT report,format FROM output_events ORDER BY output_id DESC LIMIT 1").fetchone()
     assert row["report"] == "care-plan-document"
+
+
+def test_current_prescriptions_leave_out_voided_ones(world):
+    import pharmacy_prescriptions as prescriptions
+    db, pharmacist, pid = world
+    kept = prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-11-01", "lines": [{"drug_name": "合成錠A"}]},
+                                actor=pharmacist)
+    voided = prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-11-20", "lines": [{"drug_name": "合成錠Z"}]},
+                                  actor=pharmacist)
+    prescriptions.void(db, voided["prescription_id"], "entry_error", "", expected_version=1, actor=pharmacist)
+    materials = plan_document.draft_materials(db, REGISTRY, pid)
+    assert [row["prescription_id"] for row in materials["prescriptions"]] == [kept["prescription_id"]]
+    rendered = plan_document.render_html(db, REGISTRY, pid)["html"]
+    assert "合成錠A" in rendered and "合成錠Z" not in rendered

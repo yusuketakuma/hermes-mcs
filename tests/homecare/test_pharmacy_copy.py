@@ -99,3 +99,22 @@ def test_drafts_from_any_row_and_the_wrong_patient_gate(db):
     reentered = prescriptions.create(db, {"patient_id": other, "issued_on": "2026-11-25", "copied_from": rx["prescription_id"],
                                           "lines": [{"drug_name": "合成錠A"}]}, actor=actor)
     assert reentered["patient_id"] == other and reentered["copied_from"] == rx["prescription_id"]
+
+
+def test_lines_of_the_same_drug_stay_apart(db):
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    _rx(db, patient, actor, "2026-10-01",
+        lines=[{"drug_name": "合成錠A", "dose": "1回1錠", "usage": "朝食後", "days": 14},
+               {"drug_name": "合成錠A", "dose": "1回1錠", "usage": "夕食後", "days": 14}])
+    current = _rx(db, patient, actor, "2026-11-01",
+                  lines=[{"drug_name": "合成錠A", "dose": "1回1錠", "usage": "朝食後", "days": 14},
+                         {"drug_name": "合成錠A", "dose": "1回2錠", "usage": "夕食後", "days": 14},
+                         {"drug_name": "合成錠A", "dose": "1回1錠", "usage": "夕食後", "days": 14}])
+    diff = copying.copy_text(db, current["prescription_id"], "diff", actor=actor)["text"]
+    assert "変更 合成錠A（用量 1回1錠 → 1回2錠）" in diff
+    assert "追加 合成錠A 1回1錠 夕食後 14日分" in diff
+    # identical lines are each addressable by position; an out-of-range position is not found
+    assert copying.line_text(current, 3) == "合成錠A 1回1錠 夕食後 14日分"
+    with pytest.raises(ValueError, match="not_found"):
+        copying.line_text(current, 4)

@@ -7,17 +7,14 @@ import json
 import time
 
 import homecare_records as records
+import homecare_visits
 from homecare_store import Conflict, audit
+from pharmacy_staff import require_pharmacist
 
 TEXT_LIMITS = {"disease": 200, "policy": 500, "instructed_by": 100, "instruction_note": 500,
                "consent_note": 200, "management": 500, "guidance": 1000, "frequency": 100}
 DATE_FIELDS = ("instructed_on", "consent_on", "first_explanation_on", "emergency_doc_on", "valid_from")
 EDIT_FIELDS = tuple(TEXT_LIMITS) + DATE_FIELDS
-
-
-def _pharmacist(db, actor, registry):
-    quals = [row[0] for row in db.execute("SELECT code FROM staff_qualifications WHERE staff_id=?", (actor,))]
-    return any(code in quals for module in registry.modules for code in module.qualifications if "pharmacist" in code)
 
 
 def _clean(values):
@@ -98,13 +95,12 @@ def update_tx(db, plan_id, values, *, expected_version, actor):
 
 def confirm_tx(db, registry, plan_id, *, expected_version, actor):
     """Confirm a draft or a revision: pharmacists only. The whole snapshot is appended to the revisions."""
+    require_pharmacist(db, actor, registry)
     row = db.execute("SELECT * FROM pharmacy_care_plans WHERE plan_id=?", (plan_id,)).fetchone()
     if row is None:
         raise ValueError("not_found")
     if row["version"] != expected_version:
         raise Conflict("version_conflict")
-    if not _pharmacist(db, actor, registry):
-        raise records.InvalidFields(["pharmacist_required"])
     now = time.time()
     db.execute("UPDATE pharmacy_care_plans SET status='confirmed',confirmed_by=?,confirmed_at=?,version=version+1,"
                "updated_at=? WHERE plan_id=?", (actor, now, now, plan_id))
@@ -140,10 +136,10 @@ def review_status(db, patient_id):
         draft = db.execute("SELECT 1 FROM pharmacy_care_plans WHERE patient_id=? AND status='draft'",
                            (patient_id,)).fetchone()
         return {"state": "draft_open" if draft else "missing", "label": "確認が必要"}
-    confirmed = datetime.date.fromtimestamp(plan["confirmed_at"] or 0)
+    confirmed = datetime.datetime.fromtimestamp(plan["confirmed_at"] or 0, homecare_visits.SITE_TIME).date()
     deadline = datetime.date(confirmed.year + (confirmed.month == 12), confirmed.month % 12 + 1,
                              min(confirmed.day, 28))
-    today = datetime.date.today()
+    today = datetime.date.fromisoformat(homecare_visits.site_today())
     days = (deadline - today).days
     if days < 0:
         state = "overdue"

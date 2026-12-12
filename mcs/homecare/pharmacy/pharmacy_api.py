@@ -103,14 +103,14 @@ def read(db, route, params, *, registry=None):
     if route == "missing-starts":
         rows = db.execute("SELECT DISTINCT p.patient_id, p.prescription_id, p.issued_on FROM pharmacy_prescriptions p "
                           "JOIN pharmacy_prescription_lines l ON l.prescription_id=p.prescription_id "
-                          "WHERE l.started_on IS NULL AND p.voided_at IS NULL ORDER BY p.issued_on DESC LIMIT 200")
+                          f"WHERE l.started_on IS NULL AND {prescriptions.EFFECTIVE} ORDER BY p.issued_on DESC LIMIT 200")
         return {"items": [dict(row) for row in rows]}
     if route == "usage-review":
         # Lines without a kind, read by the rules for a person to check; nothing is saved here.
         rows = []
         for line in db.execute("SELECT l.prescription_id, l.position, l.dose, l.usage, p.patient_id FROM pharmacy_prescription_lines l "
                                "JOIN pharmacy_prescriptions p ON p.prescription_id=l.prescription_id "
-                               "WHERE l.line_kind='' AND p.voided_at IS NULL ORDER BY l.prescription_id DESC LIMIT 200"):
+                               f"WHERE l.line_kind='' AND {prescriptions.EFFECTIVE} ORDER BY l.prescription_id DESC LIMIT 200"):
             read = usage_rules.read(line["dose"], line["usage"])
             rows.append({"prescription_id": line["prescription_id"], "position": line["position"], "patient_id": line["patient_id"],
                          "usage": line["usage"], "read": read, "readable": bool(read["line_kind"] or read["per_day"] or read["timings"])})
@@ -224,7 +224,9 @@ def write(db, op, body, *, actor, registry=None):
         return {"record": copying.copy_text(db, _id(body.get("id")), body.get("format"),
                                             position=None if position in (None, "") else _id(position), actor=actor)}
     if op == "prescription.confirm-periods":
-        return {"record": prescriptions.confirm_periods(db, _id(body.get("id")), actor=actor, registry=registry)}
+        return {"record": prescriptions.confirm_periods(db, _id(body.get("id")),
+                                                        expected_version=body.get("expected_version"),
+                                                        actor=actor, registry=registry)}
     if op == "source.merge":
         return {"record": sources.merge(db, _id(body.get("from")), _id(body.get("into")), body.get("note", ""),
                                         expected_version=body.get("expected_version"), actor=actor)}
@@ -241,8 +243,8 @@ def write(db, op, body, *, actor, registry=None):
 
 def sheet(db, patient_id):
     """The pharmacy part of the visit sheet: the latest prescriptions and today's insurance (None stays unregistered)."""
-    import datetime
-    today = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=9))).date().isoformat()
+    import homecare_visits
+    today = homecare_visits.site_today()
     return {"label": "最近の処方", "prescriptions": prescriptions.effective_for_patient(db, patient_id, limit=3),
             "coverage": coverages.on_day(db, patient_id, today), "coverage_on": today,
             "count_exception": patient_id in count_exceptions.on_day_of(db, [patient_id], today)}

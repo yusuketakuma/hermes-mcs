@@ -62,9 +62,10 @@ def for_office(db):
 
 def for_patient(db, patient_id):
     """The sources one patient's effective prescriptions used, for picking first in the input."""
+    from pharmacy_prescriptions import EFFECTIVE  # deferred: prescriptions imports this module
     return [dict(row) for row in db.execute(
         "SELECT DISTINCT s.* FROM pharmacy_rx_sources s JOIN pharmacy_prescriptions p ON p.source_id=s.source_id "
-        "WHERE p.patient_id=? ORDER BY s.source_id DESC", (patient_id,))]
+        f"WHERE p.patient_id=? AND {EFFECTIVE} ORDER BY s.source_id DESC", (patient_id,))]
 
 
 def candidates(db):

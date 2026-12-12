@@ -7,6 +7,7 @@ import html
 import homecare_conditions as conditions
 import homecare_outputs as outputs
 import homecare_records as records
+import homecare_visits
 import pharmacy_care_plans as care_plans
 import pharmacy_coverages as coverages
 import pharmacy_prescriptions as prescriptions
@@ -20,11 +21,11 @@ def draft_materials(db, registry, patient_id):
     plan = care_plans.current(db, patient_id)
     drafts = care_plans.of_patient(db, patient_id)
     illness = [row for row in conditions.for_patient(db, patient_id)] if hasattr(conditions, "for_patient") else []
-    meds = prescriptions.for_patient(db, patient_id, limit=5)
-    coverage = coverages.on_day(db, patient_id, __import__("datetime").date.today().isoformat())
+    meds = prescriptions.effective_for_patient(db, patient_id, limit=5)
+    coverage = coverages.on_day(db, patient_id, homecare_visits.site_today())
     team = [dict(row) for row in db.execute(
         "SELECT s.name,s.staff_id FROM care_team c JOIN staff s ON s.staff_id=c.staff_id "
-        "WHERE c.patient_id=? AND c.role LIKE '%pharmacist%'", (patient_id,))]
+        "WHERE c.patient_id=? AND c.role LIKE '%pharmacist%' AND c.ended_at IS NULL", (patient_id,))]
     return {"plan": plan, "draft": drafts[0] if drafts and drafts[0]["status"] == "draft" else None,
             "conditions": illness, "prescriptions": meds, "coverage": coverage, "pharmacists": team}
 

@@ -10,15 +10,14 @@ def due_during(db, start, end):
 
     Each row carries the expectation (with the width when known) and the patient's recent prescriptions
     so the office can ask for the prescription early and finish the delivery before the holiday."""
-    patients = [row[0] for row in db.execute("SELECT patient_id FROM patients WHERE status='active'")]
+    patients = db.execute("SELECT patient_id,name FROM patients WHERE status='active'").fetchall()
     out = []
-    for patient_id in patients:
+    for patient_id, name in patients:
         expectation = expected.expected_with_width(db, patient_id)
         if expectation is None:
             continue
         basis = expectation.get("adjusted") or expectation["expected"]
         if start <= basis <= end:
-            name = db.execute("SELECT name FROM patients WHERE patient_id=?", (patient_id,)).fetchone()["name"]
             visits = [dict(row) for row in db.execute(
                 "SELECT visit_id,visit_date,start_time,status FROM visits WHERE patient_id=? AND visit_date>=? "
                 "AND visit_date<=? AND status='planned'", (patient_id, start, end))]

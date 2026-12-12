@@ -78,3 +78,12 @@ def test_lines_carry_the_fields_and_validate(db):
         with pytest.raises(records.InvalidFields) as error:
             prescriptions.create(db, {"patient_id": patient, "issued_on": "2026-11-22", "lines": [bad_line]}, actor=actor)
         assert any(field in name for name in error.value.fields)
+
+
+def test_every_meal_and_the_prn_ceiling():
+    import pharmacy_usage
+    every = pharmacy_usage.read("1回1錠", "毎食後")
+    assert every["timings"] == ["morning", "noon", "evening"] and every["unread"] == []
+    assert every["line_kind"] == "regular"
+    prn = pharmacy_usage.read("1回1錠", "頓服 1日3回まで")
+    assert prn["line_kind"] == "prn" and prn["per_day"] is None and prn["daily_quantity"] is None

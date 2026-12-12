@@ -57,6 +57,9 @@ def test_a_void_keeps_the_row_drops_the_calculations_and_restores(db):
     restored = prescriptions.restore(db, latest["prescription_id"], "取り違えで取消しすぎた", expected_version=2, actor=actor)
     assert restored["voided_at"] is None and restored["void_kind"] is None and restored["version"] == 3
     assert pharmacy_api.sheet(db, patient)["prescriptions"][0]["prescription_id"] == latest["prescription_id"]
+    # restoring a prescription that is not voided says exactly that
+    with pytest.raises(ValueError, match="not_voided"):
+        prescriptions.restore(db, latest["prescription_id"], "もう一度", expected_version=3, actor=actor)
     kinds = [row["kind"] for row in db.execute("SELECT kind FROM audit_events WHERE kind LIKE 'pharmacy.prescription.%'")]
     assert "pharmacy.prescription.void" in kinds and "pharmacy.prescription.restore" in kinds
 

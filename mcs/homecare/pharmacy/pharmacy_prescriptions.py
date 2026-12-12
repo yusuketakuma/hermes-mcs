@@ -5,9 +5,10 @@ import json
 import re
 import time
 
-from homecare_records import InvalidFields, calendar_date, get, qualifications, require_actor, text_field, unknown_fields
+from homecare_records import InvalidFields, calendar_date, get, require_actor, text_field, unknown_fields
 from homecare_store import Conflict, audit, transaction
 import pharmacy_sources as sources
+import pharmacy_staff
 
 FIELDS = ("patient_id", "issued_on", "institution", "department", "prescriber", "note", "lines")
 # Why a prescription was voided; `other` always carries its reason in the note.
@@ -115,13 +116,25 @@ def period_end(started_on, days):
     return (datetime.date.fromisoformat(started_on) + datetime.timedelta(days=days - 1)).isoformat()
 
 
+def _with_lines(db, rows):
+    """Prescription rows with their lines, read in one query for all of them."""
+    rows = [dict(row) for row in rows]
+    lines = {row["prescription_id"]: [] for row in rows}
+    if lines:
+        for line in db.execute(
+                f"SELECT prescription_id,{','.join(LINE_FIELDS)} FROM pharmacy_prescription_lines "
+                f"WHERE prescription_id IN ({','.join('?' * len(lines))}) ORDER BY prescription_id, position",
+                tuple(lines)):
+            lines[line["prescription_id"]].append({field: value for field, value in _line(line).items()
+                                                   if field != "prescription_id"})
+    return [{**row, "lines": lines[row["prescription_id"]]} for row in rows]
+
+
 def prescription(db, prescription_id):
     row = db.execute("SELECT * FROM pharmacy_prescriptions WHERE prescription_id=?", (prescription_id,)).fetchone()
     if row is None:
         raise ValueError("not_found")
-    return {**dict(row), "lines": [_line(line) for line in db.execute(
-        f"SELECT {','.join(LINE_FIELDS)} FROM pharmacy_prescription_lines WHERE prescription_id=? ORDER BY position",
-        (prescription_id,))]}
+    return _with_lines(db, [row])[0]
 
 
 def _write_lines(db, prescription_id, lines):
@@ -184,11 +197,11 @@ def update_tx(db, prescription_id, values, *, expected_version, actor):
                "version=version+1,updated_at=? WHERE prescription_id=? AND version=?",
                (*row.values(), source_id, time.time(), prescription_id, expected_version))
     _write_lines(db, prescription_id, lines)
-    dates_changed = any(
-        (before_line["started_on"], before_line["ended_on"], before_line["days"]) != (line["started_on"], line["ended_on"], line["days"])
-        for before_line, line in zip(before["lines"], lines)) or len(before["lines"]) != len(lines)
-    db.execute("UPDATE pharmacy_prescriptions SET period_confirmed_by=NULL, period_confirmed_at=NULL "
-               "WHERE prescription_id=? AND ? AND period_confirmed_by IS NOT NULL", (prescription_id, 1 if dates_changed else 0))
+    periods = ("started_on", "ended_on", "days")
+    if [[line[field] for field in periods] for line in before["lines"]] != [[line[field] for field in periods] for line in lines]:
+        # A pharmacist's confirmation covers the periods they saw; changed periods need it again.
+        db.execute("UPDATE pharmacy_prescriptions SET period_confirmed_by=NULL, period_confirmed_at=NULL "
+                   "WHERE prescription_id=?", (prescription_id,))
     after = prescription(db, prescription_id)
     audit(db, actor, "pharmacy.prescription.update", prescription_id, before, after)
     return after
@@ -203,17 +216,17 @@ def update(db, prescription_id, values, *, expected_version, actor):
 def for_patient(db, patient_id, *, limit=20, offset=0):
     """A patient's prescriptions, newest first, with their lines."""
     get(db, "patient", patient_id)
-    return [prescription(db, row["prescription_id"]) for row in db.execute(
-        "SELECT prescription_id FROM pharmacy_prescriptions WHERE patient_id=? "
-        "ORDER BY issued_on DESC, prescription_id DESC LIMIT ? OFFSET ?", (patient_id, limit, offset))]
+    return _with_lines(db, db.execute(
+        "SELECT * FROM pharmacy_prescriptions WHERE patient_id=? "
+        "ORDER BY issued_on DESC, prescription_id DESC LIMIT ? OFFSET ?", (patient_id, limit, offset)))
 
 
 def effective_for_patient(db, patient_id, *, limit=20, offset=0):
     """A patient's prescriptions that count: the voided ones are left out everywhere calculations happen."""
     get(db, "patient", patient_id)
-    return [prescription(db, row["prescription_id"]) for row in db.execute(
-        f"SELECT prescription_id FROM pharmacy_prescriptions WHERE patient_id=? AND {EFFECTIVE} "
-        "ORDER BY issued_on DESC, prescription_id DESC LIMIT ? OFFSET ?", (patient_id, limit, offset))]
+    return _with_lines(db, db.execute(
+        f"SELECT * FROM pharmacy_prescriptions WHERE patient_id=? AND {EFFECTIVE} "
+        "ORDER BY issued_on DESC, prescription_id DESC LIMIT ? OFFSET ?", (patient_id, limit, offset)))
 
 
 def void_tx(db, prescription_id, kind, note, *, superseded_by=None, expected_version, actor):
@@ -272,7 +285,7 @@ def restore_tx(db, prescription_id, note, *, expected_version, actor):
     require_actor(db, actor)
     before = prescription(db, prescription_id)
     if before["voided_at"] is None:
-        raise ValueError("not_found")
+        raise Conflict("not_voided")  # restored already (perhaps by someone else): a state conflict
     if before["version"] != expected_version:
         raise Conflict("version_conflict")
     db.execute("UPDATE pharmacy_prescriptions SET voided_at=NULL,voided_by=NULL,void_kind=NULL,void_note='',"
@@ -289,25 +302,32 @@ def restore(db, prescription_id, note, *, expected_version, actor):
         return restore_tx(db, prescription_id, note, expected_version=expected_version, actor=actor)
 
 
-def confirm_periods_tx(db, prescription_id, *, actor, registry):
-    """The checked period confirmation inside a caller's transaction; pharmacists only, office staff stop at drafts."""
+def confirm_periods_tx(db, prescription_id, *, expected_version, actor, registry):
+    """The checked period confirmation inside a caller's transaction; pharmacists only, office staff stop at drafts.
+
+    The version is the one the pharmacist looked at, so periods edited since then are never confirmed unseen."""
     if not db.in_transaction:
         raise RuntimeError("prescription write outside transaction")
-    require_actor(db, actor)
-    needed = registry.done_requires.get("pharmacy.home_visit") or ("pharmacy.pharmacist",)
-    if not set(qualifications(db, actor)) & set(needed):
-        raise ValueError("pharmacist_required")
+    if type(expected_version) is not int:
+        raise InvalidFields(["expected_version"])
+    pharmacy_staff.require_pharmacist(db, actor, registry)
     before = prescription(db, prescription_id)
     if before["voided_at"] is not None:
         raise ValueError("prescription_voided")
-    db.execute("UPDATE pharmacy_prescriptions SET period_confirmed_by=?, period_confirmed_at=?, updated_at=? "
-               "WHERE prescription_id=?", (actor, time.time(), time.time(), prescription_id))
+    if before["version"] != expected_version:
+        raise Conflict("version_conflict")
+    missing = [f"lines.{index}.started_on" for index, line in enumerate(before["lines"], 1) if not line["started_on"]]
+    if missing:
+        raise InvalidFields(missing)
+    now = time.time()
+    db.execute("UPDATE pharmacy_prescriptions SET period_confirmed_by=?, period_confirmed_at=?, version=version+1, "
+               "updated_at=? WHERE prescription_id=? AND version=?", (actor, now, now, prescription_id, expected_version))
     after = prescription(db, prescription_id)
     audit(db, actor, "pharmacy.prescription.confirm-periods", prescription_id, before, after)
     return after
 
 
-def confirm_periods(db, prescription_id, *, actor, registry):
+def confirm_periods(db, prescription_id, *, expected_version, actor, registry):
     """Confirm the dosing periods of one prescription as checked by a pharmacist."""
     with transaction(db):
-        return confirm_periods_tx(db, prescription_id, actor=actor, registry=registry)
+        return confirm_periods_tx(db, prescription_id, expected_version=expected_version, actor=actor, registry=registry)

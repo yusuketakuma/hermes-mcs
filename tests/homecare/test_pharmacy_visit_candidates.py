@@ -36,3 +36,28 @@ def test_candidates_before_first_dosing_day(world):
     assert result["first_dosing_day"] == future
     for candidate in result["candidates"]:
         assert issued < candidate["date"] <= future
+
+
+def test_only_pharmacists_and_the_current_team_are_offered(tmp_path):
+    import homecare_team
+    db = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
+    clerk = homecare_records.create(db, "staff", {"name": "合成 事務"}, actor=None, registry=REGISTRY)["staff_id"]
+    first = homecare_records.create(db, "staff", {"name": "合成 薬剤師1", "qualifications": ["pharmacy.pharmacist"]},
+                                    actor=clerk, registry=REGISTRY)["staff_id"]
+    second = homecare_records.create(db, "staff", {"name": "合成 薬剤師2", "qualifications": ["pharmacy.pharmacist"]},
+                                     actor=clerk, registry=REGISTRY)["staff_id"]
+    pid = homecare_records.create(db, "patient", {"name": "合成 患者", "phone": "0"}, actor=clerk, registry=REGISTRY)["patient_id"]
+    issued = datetime.date.today().isoformat()
+    start = (datetime.date.today() + datetime.timedelta(days=7)).isoformat()  # a week always holds working days
+    rx = prescriptions.create(db, {"patient_id": pid, "issued_on": issued,
+                                   "lines": [{"drug_name": "合成薬", "days": 14, "started_on": start}]}, actor=clerk)
+    # without a team, the office's pharmacists are offered, never the clerk
+    offered = {row["staff_id"] for row in candidates.candidates(db, REGISTRY, rx["prescription_id"])["candidates"]}
+    assert offered and clerk not in offered
+    # an ended assignment no longer narrows the offer to that member
+    assignment = homecare_team.assign(db, REGISTRY, pid, second, "pharmacy.primary_pharmacist", expected_assignments=[],
+                                      actor=clerk)
+    assert {row["staff_id"] for row in candidates.candidates(db, REGISTRY, rx["prescription_id"])["candidates"]} == {second}
+    homecare_team.end(db, REGISTRY, assignment, actor=clerk)
+    assert [row["staff_id"] for row in candidates.candidates(db, REGISTRY, rx["prescription_id"])["candidates"]] == [first]
+    db.close()

@@ -102,6 +102,11 @@ def test_backfill_links_old_prescriptions_and_reads_do_not_change(db):
     assert sources.backfill(db, actor=actor)["linked"] == 0
     # reads for the picker
     assert sources.for_patient(db, patient)[0]["name"] == "合成病院"
+    # a source only a voided prescription used is not offered first
+    voided = _rx(db, patient, actor, "合成診療所", "")
+    assert {row["name"] for row in sources.for_patient(db, patient)} == {"合成病院", "合成診療所"}
+    prescriptions.void(db, voided["prescription_id"], "entry_error", "", expected_version=1, actor=actor)
+    assert [row["name"] for row in sources.for_patient(db, patient)] == ["合成病院"]
     with pytest.raises(RuntimeError):
         sources.backfill_tx(db, actor=actor)
     with pytest.raises(RuntimeError):

@@ -14,11 +14,12 @@ _INTERVAL_SPARSE = re.compile(r"隔日")
 _INTERVAL_WEEKLY = re.compile(r"週\s*1\s*回|毎週")
 _DAILY_QTY = re.compile(r"1\s*日\s*([0-9]+(?:\.[0-9]+)?)\s*(錠|包|枚|カプセル|mg|g|mL|ml|単位|本|瓶|袋)")
 _PER_DOSE_QTY = re.compile(r"1\s*回\s*([0-9]+(?:\.[0-9]+)?)\s*(錠|包|枚|カプセル|mg|g|mL|ml|単位|本|瓶|袋)")
+_EVERY_MEAL = re.compile(r"毎食(?:直前|前|後|間)?")  # 毎食後・毎食前: morning, noon and evening
 _TIMING_PATTERNS = [("waking", re.compile(r"起床時|起床後")), ("morning", re.compile(r"朝食?|毎朝")),
                     ("noon", re.compile(r"昼食?|正午")), ("evening", re.compile(r"夕食?|毎夕")),
                     ("bedtime", re.compile(r"眠前|就寝前|寝る前"))]
 _SPAN_PATTERNS = [_PRN, _TOPICAL, _INJECTION, _PER_DAY, _INTERVAL_SPARSE, _INTERVAL_WEEKLY, _DAILY_QTY, _PER_DOSE_QTY,
-                  re.compile(r"食前|食後|食間|食直前"), re.compile(r"服用"), *(pattern for _name, pattern in _TIMING_PATTERNS)]
+                  _EVERY_MEAL, re.compile(r"食前|食後|食間|食直前"), re.compile(r"服用"), *(pattern for _name, pattern in _TIMING_PATTERNS)]
 
 
 def read(dose, usage):
@@ -34,10 +35,12 @@ def read(dose, usage):
         out["line_kind"] = "injection"
     elif _TOPICAL.search(text):
         out["line_kind"] = "topical"
-    times = [name for name, pattern in _TIMING_PATTERNS if pattern.search(text)]
+    every_meal = ("morning", "noon", "evening") if _EVERY_MEAL.search(text) else ()
+    times = [name for name, pattern in _TIMING_PATTERNS if name in every_meal or pattern.search(text)]
     out["timings"] = times
     per_day = _PER_DAY.search(text)
-    if per_day:
+    # On an as-needed line "1日3回まで" is a ceiling, not how many times a day it is taken.
+    if per_day and out["line_kind"] != "prn":
         out["per_day"] = int(next(group for group in per_day.groups() if group))
     if _INTERVAL_SPARSE.search(text):
         out["interval_days"] = 2
