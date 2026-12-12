@@ -7,7 +7,14 @@ const jstYear = ms => new Date(ms + 9 * 3600e3).getUTCFullYear();
 // Times carry the year only when it is not the current JST year.
 const postTime = ts => fmt(ts, {...(ts != null && jstYear(ts * 1000) !== jstYear(Date.now()) ? {year: "numeric"} : {}), month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit"});
 const shortDate = ts => fmt(ts, jstYear(ts * 1000) === jstYear(Date.now()) ? {month: "numeric", day: "numeric"} : {year: "numeric", month: "numeric", day: "numeric"});
-function el(tag, text, cls) {const node = document.createElement(tag); if (text != null) node.textContent = text; if (cls) node.className = cls; return node;}
+// `attrs` sets properties (value, type, name, required) or, when the element has no such property, plain attributes (maxlength).
+function el(tag, text, cls, attrs = null) {
+  const node = document.createElement(tag);
+  if (text != null) node.textContent = text;
+  if (cls) node.className = cls;
+  for (const [key, value] of Object.entries(attrs || {})) {if (key in node) node[key] = value; else node.setAttribute(key, value);}
+  return node;
+}
 // Shared UI kit: every screen builds its chips, cards, key-value lists and tab strips from these.
 function chip(text, tone = "") {return el("span", text, tone ? `chip chip-${tone}` : "chip");}
 function card(title, nodes = [], {wide = false, tone = "", actions = []} = {}) {
