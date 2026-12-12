@@ -557,7 +557,43 @@ hc.modules.pharmacy = {
       if (!current()) return;
       box.replaceChildren(...[mergeCandidates, coverage].filter(Boolean), table, historyPages(body, data, rxRow, offset => api("hc/pharmacy/prescriptions", {patient: patientId, offset}), "以前の処方を表示", current));
     }, {label: "＋ 処方を登録する", form: added => rxForm(patientId, null, added)});
-    return [previsit, prescriptions];
+    const requirements = registerSection("算定の確認", async (box, reload) => {
+      const month = siteToday().slice(0, 7);
+      const data = await api("hc/pharmacy/requirements", {patient: patientId, month}).catch(() => null);
+      if (!current()) return;
+      if (!data) {box.replaceChildren(el("p", "算定の確認を読み込めませんでした。", "state-note")); return;}
+      const req = data.requirements, nodes = [];
+      nodes.push(el("p", `${month} の確認の目安です。回数の数え方や届出の要否は、一次資料で確かめるまで目安として出します。`, "hc-quiet"));
+      if (!req.items.length) nodes.push(el("p", "確認することがありません。", "state-note"));
+      for (const item of req.items)
+        nodes.push(el("p", item.label, item.level === "confirm" ? "hc-caution" : "hc-quiet"));
+      const candidates = req.building_candidates || [];
+      const open = candidates.filter(candidate => candidate.confirmed === null);
+      if (open.length) {
+        nodes.push(el("h4", "同じ建物の可能性のある患者"));
+        for (const candidate of open) {
+          const row = el("div", null, "hc-inline");
+          row.append(el("span", candidate.name));
+          const yes = el("button", "同じ建物", "text-button"); yes.type = "button";
+          const no = el("button", "別の建物", "text-button"); no.type = "button";
+          const answer = answerValue => async () => {
+            if (!confirm(`${candidate.name} はこの患者と${answerValue ? "同じ" : "別の"}建物にいる、で合っていますか？`)) return;
+            try {
+              await hcPost("pharmacy/building.confirm", {patient_a: Math.min(patientId, candidate.patient_id),
+                patient_b: Math.max(patientId, candidate.patient_id), same_building: answerValue, note: "",
+                expected_version: candidate.confirmation_version || 0});
+              await reload();
+            } catch (error) {fail(error);}
+          };
+          yes.onclick = answer(true); no.onclick = answer(false);
+          row.append(yes, no);
+          nodes.push(row);
+        }
+      }
+      nodes.push(el("p", "確かめるだけで、請求の判断は人が行います。", "hc-quiet"));
+      box.replaceChildren(...nodes);
+    });
+    return [previsit, prescriptions, requirements];
   },
   // The visit-sheet card: today's insurance first (unregistered stays unregistered), then the latest prescriptions.
   sheet(part) {
