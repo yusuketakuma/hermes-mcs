@@ -424,8 +424,12 @@ def _apply_round_confirmation_tx(db, req: dict, now: float) -> tuple[str | None,
 
 
 def _apply_round_confirmation_batch_tx(db, req: dict, now: float) -> tuple[str | None, dict]:
-    """Record one batch-approved confirmation as one receipted row per post."""
-    inserted = []
+    """Record one batch-approved confirmation as one receipted row per post.
+
+    Every entry is checked before the first insert: a rejected receipt still commits, so a late
+    failure must not leave earlier rows behind.
+    """
+    import round_batch_guard
     for entry in req["entries"]:
         row = db.execute(
             "SELECT project_id,content_hash,body_state FROM messages WHERE message_id=?",
@@ -434,6 +438,11 @@ def _apply_round_confirmation_batch_tx(db, req: dict, now: float) -> tuple[str |
             return "message_not_found", {"message_id": entry["message_id"]}
         if row["body_state"] != "full" or row["content_hash"] != entry["source_hash"]:
             return "message_changed", {"message_id": entry["message_id"]}
+        forbidden = round_batch_guard.entry_error(db, req["project_id"], entry["message_id"])
+        if forbidden:
+            return forbidden, {"message_id": entry["message_id"]}
+    inserted = []
+    for entry in req["entries"]:
         cursor = db.execute(
             """INSERT INTO round_confirmations(message_id,project_id,actor,state,command_id,receipt_ref,at)
                VALUES(?,?,?,?,?,?,?)""",
@@ -446,39 +455,46 @@ def _apply_round_confirmation_batch_tx(db, req: dict, now: float) -> tuple[str |
 
 
 def _apply_round_confirmation_withdraw_tx(db, req: dict, now: float) -> tuple[str | None, dict]:
-    """Withdraw one still-live round record, or release the triage assignment that operation made."""
-    original = db.execute(
-        "SELECT receipt_json FROM command_receipts WHERE command_id=? AND outcome='applied'",
-        (req["confirmation_command_id"],)).fetchone()
-    if original is None:
-        return "confirmation_not_found", {}
-    try:
-        import json
-        receipt = json.loads(original["receipt_json"] or "{}")
-    except (TypeError, ValueError):
-        receipt = {}
-    if receipt.get("record") == "notification_triage" and type(receipt.get("card_id")) is int and receipt.get("card_id") > 0:
-        row = db.execute("SELECT * FROM notification_triage WHERE card_id=?", (receipt["card_id"],)).fetchone()
-        if row is None or row["owner"] != req["actor"]:
-            return "confirmation_changed", {}
-        db.execute(
-            """UPDATE notification_triage SET owner=NULL,state='open',revision=revision+1,last_actor=?,updated_at=?
-               WHERE card_id=?""",
-            (req["actor"], now, receipt["card_id"]))
-        return None, {"record": "notification_triage", "card_id": receipt["card_id"],
-                  "message_id": receipt.get("message_id"),
-                  "confirmation_command_id": req["confirmation_command_id"], "withdrawn": True}
+    """Withdraw one still-live round record, or release the triage assignment that operation made.
+
+    Single and batch confirmations are both keyed by ``round_confirmations.command_id`` (a batch
+    entry's id lives only there), so that row is looked up first; the receipt is read only for an
+    assignment that went to ``notification_triage`` instead.
+    """
     row = db.execute(
-        """SELECT * FROM round_confirmations WHERE command_id=? AND withdrawn_at IS NULL""",
+        "SELECT * FROM round_confirmations WHERE command_id=? AND withdrawn_at IS NULL",
         (req["confirmation_command_id"],)).fetchone()
-    if row is None:
+    if row is not None:
+        if row["project_id"] != req["project_id"] or row["message_id"] != req["message_id"]:
+            return "confirmation_not_found", {}
+        if row["actor"] != req["actor"]:
+            return "confirmation_changed", {}
+        db.execute("UPDATE round_confirmations SET withdrawn_at=? WHERE confirmation_id=?",
+                   (now, row["confirmation_id"]))
+        return None, {"record": "round_confirmations", "confirmation_id": row["confirmation_id"],
+                      "message_id": row["message_id"],
+                      "confirmation_command_id": req["confirmation_command_id"], "withdrawn": True}
+    original = db.execute(
+        "SELECT project_id,receipt_json FROM command_receipts WHERE command_id=? AND outcome='applied'",
+        (req["confirmation_command_id"],)).fetchone()
+    try:
+        receipt = json.loads(original["receipt_json"] or "{}") if original is not None else {}
+    except (TypeError, ValueError, RecursionError):
+        receipt = {}
+    if not isinstance(receipt, dict):
+        receipt = {}
+    card_id = receipt.get("card_id")
+    if receipt.get("record") != "notification_triage" or type(card_id) is not int or card_id <= 0 \
+            or original["project_id"] != req["project_id"] or receipt.get("message_id") != req["message_id"]:
         return "confirmation_not_found", {}
-    if row["actor"] != req["actor"]:
+    triage = db.execute("SELECT owner FROM notification_triage WHERE card_id=?", (card_id,)).fetchone()
+    if triage is None or triage["owner"] != req["actor"]:
         return "confirmation_changed", {}
-    db.execute("UPDATE round_confirmations SET withdrawn_at=? WHERE confirmation_id=?",
-               (now, row["confirmation_id"]))
-    return None, {"record": "round_confirmations", "confirmation_id": row["confirmation_id"],
-                  "message_id": row["message_id"],
+    db.execute(
+        """UPDATE notification_triage SET owner=NULL,state='open',revision=revision+1,last_actor=?,updated_at=?
+           WHERE card_id=?""",
+        (req["actor"], now, card_id))
+    return None, {"record": "notification_triage", "card_id": card_id, "message_id": req["message_id"],
                   "confirmation_command_id": req["confirmation_command_id"], "withdrawn": True}
 
 

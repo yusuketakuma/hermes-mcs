@@ -394,7 +394,9 @@ def _v_round_confirmation_batch(req: dict, base: set) -> str | None:
     for entry in entries:
         if not isinstance(entry, dict) or set(entry) != {"message_id", "source_hash", "entry_command_id"}:
             return "bad_entry"
-        if not positive(entry.get("message_id")) or not valid_hash(entry.get("source_hash"))                 or not valid_uuid(entry.get("entry_command_id")):
+        if not positive(entry.get("message_id")) or not valid_hash(entry.get("source_hash")):
+            return "bad_entry"
+        if not valid_uuid(entry.get("entry_command_id")):
             return "bad_entry"
         if entry["entry_command_id"] in commands or entry["message_id"] in messages:
             return "duplicate_entry"

@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS command_receipts(
   outcome TEXT NOT NULL CHECK(outcome IN ('applied','rejected')),
   receipt_json TEXT NOT NULL, processed_at REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_receipts_request ON command_receipts(request_id);
+CREATE INDEX IF NOT EXISTS idx_receipts_processed ON command_receipts(processed_at);
 CREATE TABLE IF NOT EXISTS snapshot_meta(
   singleton INTEGER PRIMARY KEY CHECK(singleton=1),
   generation_id TEXT NOT NULL, generated_at REAL NOT NULL);

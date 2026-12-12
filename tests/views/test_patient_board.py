@@ -137,6 +137,62 @@ def test_board_marks_planned_homecare_visits_for_linked_patients(tmp_path):
         store.close()
 
 
+def test_board_status_names_the_next_planned_visit_beyond_the_seven_days(tmp_path):
+    import homecare_catalog
+    import homecare_records
+    import homecare_store
+
+    store = _store(tmp_path)
+    registry = homecare_catalog.registry(["pharmacy"])
+    hc = homecare_store.connect(tmp_path / "homecare.db", registry.modules)
+    admin = homecare_records.create(hc, "staff", {"name": "合成 管理者"}, actor=None, registry=registry)
+    patient = homecare_records.create(hc, "patient", {"name": "合成 両方", "phone": "000"},
+                                      actor=admin["staff_id"], registry=registry)
+    try:
+        with hc:
+            hc.execute("INSERT INTO patient_mcs_links(patient_id,project_id,action,kind,actor_staff_id,at) VALUES(?,?,?,?,?,?)",
+                       (patient["patient_id"], 1, "link", "patient_room", admin["staff_id"], 1000.0))
+            for visit_date, status in (("2026-11-01", "planned"), ("2026-11-12", "cancelled"),
+                                       ("2026-11-20", "planned"), ("2026-11-14", "planned")):
+                hc.execute("INSERT INTO visits(patient_id,kind,visit_date,status,note,created_at,updated_at) "
+                           "VALUES(?,?,?,?,?,?,?)",
+                           (patient["patient_id"], "core.visit", visit_date, status, "", 1000.0, 1000.0))
+        snap = ledger.publish_snapshot(str(tmp_path / "ledger.db"), str(tmp_path / "snapshots"))
+        view = mcs_view.View(snap)
+        try:
+            found = patient_board.board(view, None, homecare_db=hc, now=JST_DAY + 7200)
+            first = found["items"][0]
+            # the past visit inside the window stays a cell mark; the status names the nearest future one
+            assert [row["kind"] for row in first["days"][-3]["marks"]] == ["visit"]
+            assert first["status"] == "緊急1・次回訪問 11/14"
+        finally:
+            view.close()
+    finally:
+        hc.close()
+        store.close()
+
+
+def test_board_caps_jump_targets_per_mark_and_keeps_the_full_count(tmp_path):
+    import json
+    store = _store(tmp_path)
+    try:
+        refs = [{"message_id": mid} for mid in range(1000, 1000 + patient_board.MAX_REFS + 5)]
+        with store.db:
+            store.db.execute("UPDATE patient_day_marks SET source_refs=? WHERE project_id=1 AND kind='urgent'",
+                             (json.dumps(refs),))
+        snap = ledger.publish_snapshot(str(tmp_path / "ledger.db"), str(tmp_path / "snapshots"))
+        view = mcs_view.View(snap)
+        try:
+            found = patient_board.board(view, None, now=JST_DAY + 7200)
+            mark = found["items"][0]["days"][-1]["marks"][0]
+            assert mark["refs"] == refs[:patient_board.MAX_REFS]
+            assert mark["ref_count"] == len(refs)
+        finally:
+            view.close()
+    finally:
+        store.close()
+
+
 def test_sync_rebuilds_only_the_day_of_a_reextracted_post(tmp_path, monkeypatch):
     import json
 

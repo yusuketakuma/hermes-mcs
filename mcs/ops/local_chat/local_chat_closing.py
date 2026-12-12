@@ -43,8 +43,12 @@ def preview(handler, body):
         handler._send(denied)
         return
     close_date = body.get("close_date", _today()) if isinstance(body, dict) else None
-    if set(body or {}) - {"close_date"} or not closing_view.valid_close_date(close_date):
+    if not isinstance(body, dict) or set(body) - {"close_date"}:
         handler._error(400, "bad_close_date")
+        return
+    error = closing_view.close_date_error(close_date, time.time())
+    if error:
+        handler._error(400, error)
         return
     db = None
     try:
@@ -97,6 +101,10 @@ def confirm(handler, body):
         handler._error(400, error)
         return
     payload = body["payload"]
+    error = closing_view.close_date_error(payload["close_date"], time.time())
+    if error:
+        handler._error(400, error)
+        return
     db = None
     try:
         db = _live(handler)
@@ -184,4 +192,4 @@ def history(handler, query):
     finally:
         if db is not None:
             db.close()
-    handler._json(200, {"items": rows[:100]})
+    handler._json(200, {"items": rows})

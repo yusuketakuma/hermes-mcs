@@ -9,6 +9,13 @@ JST = timezone(timedelta(hours=9))
 KIND_LABELS = {"mention": "宛", "signal": "シ", "urgent": "緊", "task": "依", "rx_period": "薬",
                "rx_change": "薬", "admission": "入", "discharge": "退", "transfer": "移", "fall": "倒",
                "own_unreacted": "返", "notify_review": "通", "visit": "訪"}
+# Each mark carries at most this many jump targets; ``ref_count`` keeps the full number.
+MAX_REFS = 20
+
+
+def _mark(kind, count, refs):
+    return {"kind": kind, "label": KIND_LABELS.get(kind, kind), "count": count,
+            "refs": refs[:MAX_REFS], "ref_count": len(refs)}
 
 
 def board(view, allowed, *, homecare_db=None, now=None):
@@ -52,9 +59,10 @@ def board(view, allowed, *, homecare_db=None, now=None):
                 refs = json.loads(row["source_refs"] or "[]")
             except (TypeError, ValueError, RecursionError):
                 refs = []
+            if not isinstance(refs, list):
+                refs = []
             marks.setdefault(row["project_id"], {}).setdefault(row["day"], []).append(
-                {"kind": row["kind"], "label": KIND_LABELS.get(row["kind"], row["kind"]),
-                 "count": row["count"], "refs": refs})
+                _mark(row["kind"], row["count"], refs))
     if homecare_db is not None and patients:
         import homecare_links
         links = {}
@@ -64,16 +72,20 @@ def board(view, allowed, *, homecare_db=None, now=None):
             """SELECT patient_id,visit_date,visit_id FROM visits
                WHERE visit_date BETWEEN ? AND ? AND status='planned'""", (days[0], days[-1])).fetchall()
         patient_ids = {patient["project_id"] for patient in patients}
-        next_visits = {}
         for row in rows:
             for project_id in links.get(row["patient_id"], set()) & patient_ids:
                 marks.setdefault(project_id, {}).setdefault(row["visit_date"], []).append(
-                    {"kind": "visit", "label": KIND_LABELS["visit"], "count": 1,
-                     "refs": [{"visit_id": row["visit_id"]}]})
-                if row["visit_date"] >= today.isoformat():
-                    next_visits[project_id] = min(row["visit_date"], next_visits.get(project_id, row["visit_date"]))
+                    _mark("visit", 1, [{"visit_id": row["visit_id"]}]))
+        # the next planned visit may lie beyond the seven-day window, so it is read on its own
+        next_visits = {}
+        for row in homecare_db.execute(
+                """SELECT patient_id,MIN(visit_date) AS visit_date FROM visits
+                   WHERE visit_date>=? AND status='planned' GROUP BY patient_id""", (today.isoformat(),)):
+            for project_id in links.get(row["patient_id"], set()) & patient_ids:
+                next_visits[project_id] = min(row["visit_date"], next_visits.get(project_id, row["visit_date"]))
     else:
         next_visits = {}
+
     def status_for(project_id):
         parts = []
         counts = open_counts.get(project_id, {})

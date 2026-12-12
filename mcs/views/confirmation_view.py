@@ -44,7 +44,7 @@ def _shown_rows(db, ids, as_of):
     return rows
 
 
-def _current_cards(db, rows):
+def _current_cards(rows):
     cards = {}
     for row in rows:
         card = cards.get(row["card_id"])
@@ -55,18 +55,26 @@ def _current_cards(db, rows):
     return cards
 
 
-def _card_sources(db, ids, as_of, out):
-    rows = _shown_rows(db, ids, as_of)
-    if not rows or not table_exists(db, "notification_acknowledgements"):
+def _by_card(db, table, columns, card_ids):
+    """One IN query per chunk for the given cards, keyed by card_id."""
+    found = {}
+    for chunk, marks in _chunks(sorted(card_ids)):
+        for row in db.execute(f"SELECT {columns} FROM {table} WHERE card_id IN ({marks})", chunk):
+            found[row["card_id"]] = row
+    return found
+
+
+def _card_sources(db, cards, as_of, out):
+    if not cards or not table_exists(db, "notification_acknowledgements"):
         return
     import notify_render
+    candidates = {card_id: row for card_id, row in cards.items()
+                  if row["delivery_state"] != "revoked" and row["manifest_generation"] == row["source_generation"]}
     valid_cards = {}
-    for row in _current_cards(db, rows).values():
-        if row["delivery_state"] == "revoked" or row["manifest_generation"] != row["source_generation"]:
-            continue
-        card = dict(db.execute("SELECT * FROM notification_cards WHERE card_id=?", (row["card_id"],)).fetchone())
+    for card_id, card in _by_card(db, "notification_cards", "*", candidates).items():
+        card = dict(card)
         if card.get("source_fp") == notify_render.source_fingerprint(db, card):
-            valid_cards[row["card_id"]] = row["manifest_id"]
+            valid_cards[card_id] = candidates[card_id]["manifest_id"]
     if not valid_cards:
         return
     card_marks = ",".join("?" for _ in valid_cards)
@@ -90,14 +98,12 @@ def _card_sources(db, ids, as_of, out):
                 _add(out, mid, "card_ack", ack["actor"], ack["created_at"], receipt_ref=ack["receipt_ref"])
 
 
-def _card_assignments(db, ids, as_of, out):
-    rows = _shown_rows(db, ids, as_of)
-    if not rows or not table_exists(db, "notification_triage"):
+def _card_assignments(db, cards, as_of, out):
+    if not cards or not table_exists(db, "notification_triage"):
         return
-    for row in _current_cards(db, rows).values():
-        tri = db.execute(
-            "SELECT owner,state,last_actor,updated_at,defer_until FROM notification_triage WHERE card_id=?",
-            (row["card_id"],)).fetchone()
+    triage = _by_card(db, "notification_triage", "card_id,owner,state,last_actor,updated_at,defer_until", cards)
+    for card_id, row in cards.items():
+        tri = triage.get(card_id)
         if tri is None or type(tri["updated_at"]) not in (int, float) or tri["updated_at"] > as_of:
             continue
         active = tri["state"] == "assigned" or (
@@ -213,8 +219,10 @@ def confirmations(db, message_ids, *, as_of):
     out = {mid: [] for mid in ids}
     if not ids:
         return out
-    _card_sources(db, ids, as_of, out)
-    _card_assignments(db, ids, as_of, out)
+    # one manifest scan serves both card-level sources
+    cards = _current_cards(_shown_rows(db, ids, as_of))
+    _card_sources(db, cards, as_of, out)
+    _card_assignments(db, cards, as_of, out)
     _mcs_stamps(db, ids, as_of, out)
     _mcs_replies(db, ids, as_of, out)
     _outside(db, ids, as_of, out)

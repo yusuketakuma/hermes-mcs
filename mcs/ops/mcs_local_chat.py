@@ -411,9 +411,11 @@ class ChatHandler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
+        # a served PDF stays inline but runs in an opaque origin: no script or form reaches this site
         self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self' '" + ENROLL_CSP_HASH + "'; "
                          "style-src 'self'; connect-src 'self'; img-src 'self'; "
-                         "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+                         "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+                         + ("; sandbox" if mime == "application/pdf" else ""))
         self.end_headers()
         self.wfile.write(data)
 

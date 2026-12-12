@@ -1,16 +1,20 @@
 """常駐画面の巡回確認操作（preview・confirm）を認証済み職員だけに提供する。"""
+import json
+import math
 import sqlite3
+import time
 import uuid
 from urllib.parse import parse_qs
 
 import mcs_requests
+import round_batch_guard
 from mcs_util import payload_hash, positive, valid_hash
 
+# How far back the post-receipt overlay reads; snapshots are republished well within this.
+MARKS_LOOKBACK_S = 24 * 3600
 FIELDS = frozenset({"project_id", "message_id", "state"})
 WITHDRAW_FIELDS = frozenset({"project_id", "message_id", "confirmation_command_id"})
 BATCH_FIELDS = frozenset({"project_id", "item_ids"})
-BATCHABLE_KINDS = frozenset({"mention"})
-ATTENTION_KINDS = frozenset({"urgent", "signal", "task", "rx_period"})
 STATES = frozenset({"confirmed", "assigned", "deferred_to_summary", "external_done"})
 REASONS = {
     "confirmed": "巡回画面で「確認した」を選択",
@@ -60,20 +64,18 @@ def _source(view, project_id, message_id):
 
 
 def _payload(handler, view, body):
-    _source(view, body["project_id"], body["message_id"])
+    source = _source(view, body["project_id"], body["message_id"])
     if "confirmation_command_id" in body:
         return {"version": 1, "cmd": "ops.round_confirmation_withdraw", "command_id": str(uuid.uuid4()),
                 "actor": _actor(handler), "human_confirmed": True,
                 "project_id": body["project_id"], "message_id": body["message_id"],
                 "confirmation_command_id": body["confirmation_command_id"],
                 "reason": "巡回画面で「やり直す」を選択"}
-    source = _source(view, body["project_id"], body["message_id"])
     return {"version": 1, "cmd": "ops.round_confirmation", "command_id": str(uuid.uuid4()),
             "actor": _actor(handler), "human_confirmed": True,
             "project_id": body["project_id"], "message_id": body["message_id"],
             "state": body["state"], "source_hash": source["content_hash"],
             "reason": REASONS[body["state"]]}
-
 
 
 def _batch_input_error(server, body):
@@ -84,7 +86,9 @@ def _batch_input_error(server, body):
     if server.allowed is not None and body["project_id"] not in server.allowed:
         return "project_not_allowed"
     ids = body.get("item_ids")
-    if not isinstance(ids, list) or not ids or len(ids) > 100             or any(not isinstance(item_id, str) or not item_id for item_id in ids)             or len(set(ids)) != len(ids):
+    if not isinstance(ids, list) or not ids or len(ids) > 100 or len(set(ids)) != len(ids):
+        return "bad_item_ids"
+    if any(not isinstance(item_id, str) or not item_id for item_id in ids):
         return "bad_item_ids"
     return None
 
@@ -102,25 +106,18 @@ def _batch_payload(handler, view, body):
         row = found[item_id]
         if row["closed_at"] is not None or row["project_id"] != body["project_id"] or not positive(row["message_id"]):
             raise ValueError("item_not_batchable")
-        if row["kind"] not in BATCHABLE_KINDS:
+        if row["kind"] not in round_batch_guard.BATCHABLE_KINDS:
             raise ValueError("batch_forbidden_kind")
-        if view.db.execute(
-                "SELECT 1 FROM followup_items WHERE message_id=? AND closed_at IS NULL AND kind IN ("
-                + ",".join("?" for _ in ATTENTION_KINDS) + ") LIMIT 1",
-                (row["message_id"], *sorted(ATTENTION_KINDS))).fetchone():
-            raise ValueError("batch_forbidden_kind")
-        import clinical_urgency
-        if clinical_urgency.message_urgency(view.db, row["message_id"]):
-            raise ValueError("batch_forbidden_kind")
-        import notify_urgent
-        if notify_urgent.actionable_request_state(view.db, row["message_id"]):
-            raise ValueError("batch_forbidden_kind")
+        forbidden = round_batch_guard.entry_error(view.db, row["project_id"], row["message_id"])
+        if forbidden:
+            raise ValueError(forbidden)
         source = _source(view, row["project_id"], row["message_id"])
         entries.append({"message_id": row["message_id"], "source_hash": source["content_hash"],
                         "entry_command_id": str(uuid.uuid4())})
     return {"version": 1, "cmd": "ops.round_confirmation_batch", "command_id": str(uuid.uuid4()),
             "actor": _actor(handler), "human_confirmed": True, "project_id": body["project_id"],
             "entries": entries, "reason": "巡回画面で患者の新着をまとめて確認"}
+
 
 def preview(handler, body):
     denied = local_gate(handler, write=True)
@@ -174,6 +171,22 @@ def _confirmation_error(handler, body):
     return None
 
 
+def _confirm_source_error(view, payload):
+    """Re-check the previewed posts against the snapshot; batch entries re-run the one-by-one guard."""
+    if payload["cmd"] != "ops.round_confirmation_batch":
+        source = _source(view, payload["project_id"], payload["message_id"])
+        if payload["cmd"] == "ops.round_confirmation" and source["content_hash"] != payload["source_hash"]:
+            return "message_changed"
+        return None
+    for entry in payload["entries"]:
+        if _source(view, payload["project_id"], entry["message_id"])["content_hash"] != entry["source_hash"]:
+            return "message_changed"
+        forbidden = round_batch_guard.entry_error(view.db, payload["project_id"], entry["message_id"])
+        if forbidden:
+            return forbidden
+    return None
+
+
 def confirm(handler, body):
     denied = local_gate(handler, write=True)
     if denied:
@@ -186,19 +199,17 @@ def confirm(handler, body):
     payload = body["payload"]
     try:
         with handler._view() as view:
-            if payload["cmd"] in ("ops.round_confirmation", "ops.round_confirmation_withdraw"):
-                source = _source(view, payload["project_id"], payload["message_id"])
-                if payload["cmd"] == "ops.round_confirmation" and source["content_hash"] != payload["source_hash"]:
-                    raise ValueError("changed")
-            if payload["cmd"] == "ops.round_confirmation_batch":
-                for entry in payload["entries"]:
-                    if _source(view, payload["project_id"], entry["message_id"])["content_hash"] != entry["source_hash"]:
-                        raise ValueError("changed")
+            error = _confirm_source_error(view, payload)
     except ValueError:
-        handler._error(409, "message_changed")
-        return
+        error = "message_changed"
     except (OSError, sqlite3.Error):
         handler._error(503, "snapshot_unavailable")
+        return
+    if error == "message_changed":
+        handler._error(409, error)
+        return
+    if error is not None:
+        handler._error(400, error)
         return
     if not handler._audit("command", payload["cmd"], project_id=payload["project_id"], outcome="submit"):
         handler._error(503, "access_log_unavailable")
@@ -227,48 +238,50 @@ def local_gate(handler, *, write=False):
 
 
 def _receipt_confirmations(db, ids, since):
-    """Current post-receipt round records reconstructed only from command_receipts rows."""
+    """Post-receipt round records and withdrawals reconstructed only from command_receipts rows.
+
+    Returns ``(live, withdrawn)``: the unwithdrawn records, and every withdrawal in the window
+    (a withdrawal can name a record the caller already has from its snapshot).
+    """
     rows = db.execute(
-        "SELECT project_id,receipt_json,processed_at FROM command_receipts "
-        "WHERE outcome='applied' AND processed_at>=? ORDER BY processed_at", (since,)).fetchall()
-    live = {}
+        "SELECT project_id,receipt_json FROM command_receipts "
+        "WHERE processed_at>=? AND outcome='applied' AND json_valid(receipt_json) "
+        "AND json_extract(receipt_json,'$.record') IN ('round_confirmations','notification_triage') "
+        "ORDER BY processed_at", (since,)).fetchall()
+    live, withdrawn = {}, {}
     for row in rows:
         try:
-            import json
-            receipt = json.loads(row["receipt_json"] or "{}")
+            receipt = json.loads(row["receipt_json"])
         except (TypeError, ValueError, RecursionError):
             continue
-        if not isinstance(receipt, dict) or receipt.get("record") not in ("round_confirmations", "notification_triage"):
+        if not isinstance(receipt, dict):
             continue
         if receipt.get("withdrawn") is True:
             mid = receipt.get("message_id")
             command_id = receipt.get("confirmation_command_id")
             if type(mid) is int and isinstance(command_id, str):
                 live.pop((mid, command_id), None)
+                withdrawn[(mid, command_id)] = {"message_id": mid, "command_id": command_id,
+                                                "project_id": row["project_id"]}
             continue
         state = receipt.get("state")
         at = receipt.get("at")
         actor = receipt.get("actor")
         if state not in STATES or not isinstance(at, (int, float)) or not isinstance(actor, str):
             continue
-        if isinstance(receipt.get("entries"), list):
-            for entry in receipt["entries"]:
-                if not isinstance(entry, dict):
-                    continue
-                mid = entry.get("message_id")
-                command_id = entry.get("command_id")
-                if type(mid) is int and isinstance(command_id, str):
-                    live[(mid, command_id)] = {"message_id": mid, "actor": actor, "state": state,
-                                               "command_id": command_id, "at": at,
-                                               "project_id": row["project_id"]}
-            continue
-        mid = receipt.get("message_id")
-        command_id = receipt.get("command_id")
-        if type(mid) is int and isinstance(command_id, str):
-            live[(mid, command_id)] = {"message_id": mid, "actor": actor, "state": state,
-                                       "command_id": command_id, "at": at,
-                                       "project_id": row["project_id"]}
-    return [value for key, value in sorted(live.items()) if key[0] in ids]
+        entries = receipt["entries"] if isinstance(receipt.get("entries"), list) else [receipt]
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            mid = entry.get("message_id")
+            command_id = entry.get("command_id")
+            if type(mid) is int and isinstance(command_id, str):
+                live[(mid, command_id)] = {"message_id": mid, "actor": actor, "state": state,
+                                           "command_id": command_id, "at": at,
+                                           "project_id": row["project_id"]}
+                withdrawn.pop((mid, command_id), None)
+    return ([value for key, value in sorted(live.items()) if key[0] in ids],
+            [value for key, value in sorted(withdrawn.items()) if key[0] in ids])
 
 
 def marks(handler, query):
@@ -289,25 +302,29 @@ def marks(handler, query):
     except ValueError:
         handler._error(400, "bad_request")
         return
-    if not ids or len(ids) > 200 or any(not positive(mid) for mid in ids) or since < 0:
+    if not ids or len(ids) > 200 or any(not positive(mid) for mid in ids) or not math.isfinite(since) or since < 0:
         handler._error(400, "bad_request")
         return
+    # The overlay only bridges the gap to the next snapshot; an older ``since`` reads no further back.
+    since = max(since, time.time() - MARKS_LOOKBACK_S)
     try:
         db = sqlite3.connect(f"file:{handler.server.live_ledger}?mode=ro", uri=True)
         db.row_factory = sqlite3.Row
         try:
-            rows = _receipt_confirmations(db, set(ids), since)
+            rows, withdrawn = _receipt_confirmations(db, set(ids), since)
         finally:
             db.close()
     except (OSError, sqlite3.Error):
         handler._error(503, "ledger_unavailable")
         return
     if handler.server.allowed is not None and any(
-            row["project_id"] not in handler.server.allowed for row in rows):
+            row["project_id"] not in handler.server.allowed for row in (*rows, *withdrawn)):
         handler._error(403, "project_not_allowed")
         return
     grouped = {mid: [] for mid in ids}
     for row in rows:
         grouped[row["message_id"]].append({"actor": row["actor"], "state": row["state"],
-                                               "command_id": row["command_id"], "at": row["at"]})
-    handler._json(200, {"items": [{"message_id": mid, "confirmations": grouped[mid]} for mid in ids]})
+                                           "command_id": row["command_id"], "at": row["at"]})
+    handler._json(200, {"items": [{"message_id": mid, "confirmations": grouped[mid]} for mid in ids],
+                        "withdrawn": [{"message_id": row["message_id"], "command_id": row["command_id"]}
+                                      for row in withdrawn]})

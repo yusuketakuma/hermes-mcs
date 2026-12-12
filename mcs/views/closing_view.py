@@ -9,6 +9,10 @@ from snapshot_access import table_exists
 
 JST = timezone(timedelta(hours=9))
 CATEGORIES = ("confirmed", "assigned", "deferred", "external_done", "unconfirmed")
+# A closing names JST today or one of the few days before it; older or future dates are refused.
+MAX_DAYS_BACK = 7
+# Closing history returns at most this many rows, newest first.
+HISTORY_LIMIT = 100
 
 
 def valid_close_date(value):
@@ -21,7 +25,20 @@ def valid_close_date(value):
         return False
 
 
-def _scope_rows(db, project_ids):
+def close_date_error(value, now):
+    """``None`` for a closable date at ``now``; otherwise the refusal code."""
+    if not valid_close_date(value):
+        return "bad_close_date"
+    day = date.fromisoformat(value)
+    today = datetime.fromtimestamp(now, JST).date()
+    if day > today:
+        return "close_date_in_future"
+    if day < today - timedelta(days=MAX_DAYS_BACK):
+        return "close_date_too_old"
+    return None
+
+
+def _scope_rows(project_ids):
     if project_ids is None:
         return None
     ids = sorted({pid for pid in project_ids if type(pid) is int and pid > 0})
@@ -56,10 +73,11 @@ def closing_input(db, close_date, project_ids=None, *, now=None):
     The hash binds the date, scope, message ids and uncounted rooms; the counts bind the states at
     the moment this read was taken. It is a snapshot of facts, not a conclusion that care finished.
     """
-    if not valid_close_date(close_date):
-        raise ValueError("bad_close_date")
     now = time.time() if now is None else now
-    scoped = _scope_rows(db, project_ids)
+    error = close_date_error(close_date, now)
+    if error:
+        raise ValueError(error)
+    scoped = _scope_rows(project_ids)
     params = []
     scope_sql = ""
     if scoped is not None:
@@ -90,10 +108,10 @@ def closing_input(db, close_date, project_ids=None, *, now=None):
             f"SELECT message_id,project_id FROM messages WHERE message_id IN ({marks})" + scope_sql,
             [*carried, *params]).fetchall())
     rows = list({row["message_id"]: row for row in rows}.values())
-    uncounted_params = list(params)
+    # archived rooms are out of collection, as in the system status counts
     uncounted = [row["project_id"] for row in db.execute(
-        "SELECT project_id FROM patients WHERE COALESCE(fetch_state,'')!='complete'"
-        + scope_sql.replace("project_id", "project_id") + " ORDER BY project_id", uncounted_params).fetchall()]
+        "SELECT project_id FROM patients WHERE COALESCE(fetch_state,'')!='complete' AND COALESCE(is_archived,0)=0"
+        + scope_sql + " ORDER BY project_id", params).fetchall()]
     message_ids = sorted(row["message_id"] for row in rows)
     records = confirmation_view.confirmations(db, message_ids, as_of=now)
     categories = {mid: _category(records[mid]) for mid in message_ids}
@@ -109,14 +127,16 @@ def closing_input(db, close_date, project_ids=None, *, now=None):
             "input_hash": payload_hash(material), "computed_at": now}
 
 
-def latest(db, close_date=None):
-    """Latest closing rows, newest version first; no post bodies or patient names."""
+def latest(db, close_date=None, *, limit=HISTORY_LIMIT):
+    """Latest closing rows, newest version first, at most ``limit``; no post bodies or patient names."""
     if not table_exists(db, "daily_closings"):
         return []
     if close_date is None:
-        rows = db.execute("SELECT * FROM daily_closings ORDER BY close_date DESC,version DESC").fetchall()
+        rows = db.execute("SELECT * FROM daily_closings ORDER BY close_date DESC,version DESC LIMIT ?",
+                          (limit,)).fetchall()
     else:
-        rows = db.execute("SELECT * FROM daily_closings WHERE close_date=? ORDER BY version DESC", (close_date,)).fetchall()
+        rows = db.execute("SELECT * FROM daily_closings WHERE close_date=? ORDER BY version DESC LIMIT ?",
+                          (close_date, limit)).fetchall()
     out = []
     for row in rows:
         item = dict(row)
