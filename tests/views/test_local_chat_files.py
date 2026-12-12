@@ -90,3 +90,30 @@ def test_upload_rejects_oversize_and_bad_format(ledger):
     obj, sent, jsoned, _ = _handler(path, actor, body=b"not an image")
     local_chat_files.upload(obj, query)
     assert jsoned[0][0] == 400 and jsoned[0][1]["error"] == "bad_format"
+
+
+def test_upload_answers_empty_bodies_and_extra_fields_with_400(ledger):
+    path, actor, patient = ledger
+    obj, sent, jsoned, errors = _handler(path, actor, body=b"")
+    local_chat_files.upload(obj, f"patient={patient}&kind=other&title=x&taken_on=")
+    assert errors == [(400, "bad_request")] and not sent and not jsoned
+    obj, sent, jsoned, errors = _handler(path, actor, body=_jpeg())
+    local_chat_files.upload(obj, f"patient={patient}&kind=other&title=x&taken_on=&a=1&b=2")
+    assert errors == [(400, "bad_request")] and not jsoned
+
+
+def test_served_pdf_is_sandboxed_and_other_responses_are_not():
+    def headers_for(mime):
+        obj = chat.ChatHandler.__new__(chat.ChatHandler)
+        sent = []
+        obj.send_response = lambda status: None
+        obj.send_header = lambda name, value: sent.append((name, value))
+        obj.end_headers = lambda: None
+        obj.wfile = io.BytesIO()
+        obj._send(200, b"%PDF-synthetic", mime, (("Content-Disposition", 'inline; filename="file.pdf"'),))
+        return dict(sent)
+
+    pdf = headers_for("application/pdf")
+    assert pdf["Content-Security-Policy"].endswith("; sandbox")
+    assert pdf["Content-Disposition"].startswith("inline")
+    assert "sandbox" not in headers_for("image/jpeg")["Content-Security-Policy"]

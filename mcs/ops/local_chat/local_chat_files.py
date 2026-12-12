@@ -28,10 +28,17 @@ def upload(handler, query):
     if not length.isdigit():
         handler._send(411)
         return
-    if int(length) > MAX_UPLOAD or int(length) == 0:
+    if int(length) == 0:
+        handler._error(400, "bad_request")
+        return
+    if int(length) > MAX_UPLOAD:
         handler._send(413)
         return
-    params = parse_qs(query, keep_blank_values=True, max_num_fields=5)
+    try:
+        params = parse_qs(query, keep_blank_values=True, max_num_fields=5)
+    except ValueError:  # more fields than the four this route reads
+        handler._error(400, "bad_request")
+        return
     values = {}
     for key in ("patient", "kind", "title", "taken_on"):
         found = params.get(key, [""])
