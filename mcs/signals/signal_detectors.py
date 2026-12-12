@@ -279,8 +279,12 @@ def _comm_concentration(db, now, th, sig_cfg):
             reasons.append("profession_expansion")
         note_parts = []
         if volume_reason:
-            note_parts.append(f"直近{th['conc_window_h']}時間の記録が{n}件です"
-                              f"（いつもは{median_window_posts:g}件前後。平常の{th['conc_baseline_ratio']:g}倍を超えています）")
+            if baseline and median_window_posts:
+                comparison = (f"（いつもは{median_window_posts:g}件前後。"
+                              f"平常の{th['conc_baseline_ratio']:g}倍を超えています）")
+            else:
+                comparison = "（比較できる過去の記録がまだ少ない部屋です）"
+            note_parts.append(f"直近{th['conc_window_h']}時間の記録が{n}件です{comparison}")
         if profession_reason:
             note_parts.append("直前の記録になかった職種"
                               f"（{'・'.join(new_professions)}）が直近{th['conc_window_h']}時間に現れています")
