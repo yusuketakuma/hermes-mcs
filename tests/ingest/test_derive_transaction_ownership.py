@@ -164,6 +164,34 @@ def test_followup_items_sync_is_timed_in_derive_result(tmp_path, monkeypatch):
         store.close()
 
 
+def test_day_mark_failure_keeps_followup_sync_and_names_its_own_stage(tmp_path, monkeypatch):
+    import followup_items
+    import patient_day_marks
+    store = _ledger(tmp_path)
+    try:
+        monkeypatch.setattr(extract, "run_pending", lambda *a, **k: {"done": 0, "pids": []})
+        monkeypatch.setattr(drug_map, "configured", lambda cfg: (None, None))
+        monkeypatch.setattr(drug_map, "derive", lambda *a, **k: {"pids": [], "status": "complete"})
+        monkeypatch.setattr(mcs_signals, "evaluate", lambda *a, **k: {"errors": []})
+
+        def followup_sync(db, cfg):
+            db.execute("CREATE TABLE synthetic_followup_marker(x)")
+            return {"open": 0}
+
+        def failing_marks(db, **kwargs):
+            raise sqlite3.OperationalError("synthetic-private")
+        monkeypatch.setattr(followup_items, "sync", followup_sync)
+        monkeypatch.setattr(patient_day_marks, "sync", failing_marks)
+        result = {"errors": []}
+        run_derive.stage_derive(store, result, time.monotonic() + 600, {}, llm_budget_cap=0)
+        assert result["errors"] == ["patient_day_marks: OperationalError"]
+        assert result["followup_items"] == {"open": 0}
+        assert store.db.execute("SELECT name FROM sqlite_master WHERE name='synthetic_followup_marker'").fetchone()
+        assert isinstance(result["stage_elapsed_s"]["derive_patient_day_marks"], float)
+    finally:
+        store.close()
+
+
 def test_derive_reports_unknown_without_rebuilding_unknown_candidates(tmp_path, monkeypatch):
     store = _ledger(tmp_path)
     try:
