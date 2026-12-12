@@ -1667,7 +1667,7 @@ function registerView(patientId, data, current) {
   const seriesSec = registerSection("繰り返しの訪問", (box, reload) => patientSeries(box, patientId, async () => {await reload(); await reloadVisits?.();}, current),
     {label: "＋ 繰り返しを作る", form: added => seriesForm(patientId, async () => {await added(); await reloadVisits?.();})});
   const enabled = name => hc.meta.modules.some(module => module.name === name);
-  const parts = Object.entries(hc.modules).filter(([name, view]) => view.patient && enabled(name)).map(([, view]) => view.patient(patientId, current));
+  const parts = Object.entries(hc.modules).filter(([name, view]) => view.patient && enabled(name)).flatMap(([, view]) => view.patient(patientId, current));
   const keypersonBody = el("div");
   const drawKeypersons = async () => {
     const fresh = await api("hc/patient", {patient: patientId});

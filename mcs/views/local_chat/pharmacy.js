@@ -468,7 +468,28 @@ async function countExceptionBlock(patientId, reload, current) {
 hc.modules.pharmacy = {
   // The register section: prescriptions as rows that open to their edit form, newest first.
   patient(patientId, current) {
-    return registerSection("処方", async (box, reload) => {
+    const previsit = registerSection("訪問前の1枚", async (box, reload) => {
+      const data = await api("hc/pharmacy/previsit-sheet", {patient: patientId}).catch(() => null);
+      if (!current()) return;
+      if (!data) {box.replaceChildren(el("p", "訪問前の1枚を読み込めませんでした。", "state-note")); return;}
+      const sheet = data.sheet, nodes = [];
+      const diff = sheet.prescription_diff || {};
+      const diffStates = {none: "処方の記録がまだありません", first_only: "最初の処方だけがあります。前回との違いはまだ出ません",
+                          no_change: "前回の処方から変わりはありません", ok: ""};
+      nodes.push(el("h4", "前回の処方との違い"));
+      if (diff.state !== "ok") nodes.push(el("p", diffStates[diff.state] || "", "hc-quiet"));
+      for (const item of diff.items || [])
+        nodes.push(el("p", typeof item === "string" ? item : JSON.stringify(item), "hc-quiet"));
+      nodes.push(el("h4", "次の予定の目安"));
+      nodes.push(el("p", sheet.expected_next ? `${sheet.expected_next}` : "目安はまだ出ません", "hc-quiet"));
+      nodes.push(el("h4", "前回からの持ち越し"));
+      const carry = sheet.carryover || {};
+      if (!carry.items || !carry.items.length) nodes.push(el("p", carry.state === "none" ? "確定した訪問の記録がまだありません" : "該当なし", "hc-quiet"));
+      for (const item of carry.items || []) nodes.push(el("p", `${item.label}: ${item.text}`, "hc-quiet"));
+      if (sheet.note) nodes.push(el("p", sheet.note, "hc-quiet"));
+      box.replaceChildren(...nodes);
+    });
+    const prescriptions = registerSection("処方", async (box, reload) => {
       const data = await api("hc/pharmacy/prescriptions", {patient: patientId}).catch(error => {if (box.childElementCount) throw error; return null;});
       if (!current()) return;
       if (!data) {box.replaceChildren(el("p", "処方の記録を読み込めませんでした。", "state-note")); return;}
@@ -536,6 +557,7 @@ hc.modules.pharmacy = {
       if (!current()) return;
       box.replaceChildren(...[mergeCandidates, coverage].filter(Boolean), table, historyPages(body, data, rxRow, offset => api("hc/pharmacy/prescriptions", {patient: patientId, offset}), "以前の処方を表示", current));
     }, {label: "＋ 処方を登録する", form: added => rxForm(patientId, null, added)});
+    return [previsit, prescriptions];
   },
   // The visit-sheet card: today's insurance first (unregistered stays unregistered), then the latest prescriptions.
   sheet(part) {
