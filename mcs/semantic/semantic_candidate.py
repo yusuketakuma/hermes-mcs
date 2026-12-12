@@ -133,6 +133,7 @@ _RUNTIME_STATE.update({
     'extract_llm_store': frozenset({'HOME'}),
     'semantic_due_selection': frozenset({'_BACKLOG_TURN'}),
     'patient_context_quality_identity': frozenset({'_CODE_CACHE'}),
+    'patient_context_quality_controller': frozenset({'_FORMAT_MODES'}),
 })
 
 

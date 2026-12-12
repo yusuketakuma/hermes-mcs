@@ -6,7 +6,8 @@
   "details": [
     "意味を変える修正では MEANING_CONTRACT_VERSION を上げる運用に変わります。上げ忘れを防ぐ CI ゲートを追加しています。",
     "モジュールの宣言的な定数（ルール・閾値・パターン）は引き続き指紋に含まれるため、それらを変えれば自動で無効化されます。",
-    "抽出側は EXTRACT_VERSION・PLAN_VERSION・PATIENT_CONTEXT_VERSION が意味バージョンとして使われます。"
+    "抽出側は EXTRACT_VERSION・PLAN_VERSION・PATIENT_CONTEXT_VERSION が意味バージョンとして使われます。",
+    "ローカルLLMの応答形式を覚える実行時キャッシュは解釈の入力ではないため、指紋の対象から外します。"
   ],
   "refs": ["mcs/semantic/semantic_candidate.py", "tests/semantic/test_candidate_scope_exclusion.py"]
 }

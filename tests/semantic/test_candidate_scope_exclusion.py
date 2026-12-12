@@ -63,6 +63,15 @@ def test_meaning_preserving_code_edits_do_not_move_the_fingerprint(monkeypatch):
     assert candidate.candidate_fingerprint({}) == before
 
 
+def test_the_format_probe_memory_does_not_move_the_fingerprint(monkeypatch):
+    """A local endpoint's learned format fallback is runtime evidence, not an interpretation input."""
+    import patient_context_quality_controller as controller
+    before = candidate.candidate_fingerprint({})
+    monkeypatch.setitem(controller._FORMAT_MODES, ('synthetic-endpoint', 'synthetic-model'), ('plain', 0.0))
+    monkeypatch.setattr(candidate, '_LOADED_SOURCES', None)
+    assert candidate.candidate_fingerprint({}) == before
+
+
 def test_function_constants_in_the_meaning_witness_ignore_code_bytes():
     """A callable kept as a declarative constant is versioned by the meaning contract,
     not by byte-identical implementation details; exact identity callers still pin bytes."""
