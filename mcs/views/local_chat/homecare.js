@@ -1506,11 +1506,6 @@ function registerView(patientId, data, current) {
   const page = el("div", null, "hc-register"); page.append(jumps, ...sections);
   return page;
 }
-async function patientVisits(box, patientId, reload, current) {
-  const data = await api("hc/visits", {patient: patientId}).catch(error => {if (box.childElementCount) throw error; return null;});
-  if (!current()) return;
-  if (!data) {box.replaceChildren(el("p", "訪問の記録を読み込めませんでした。", "state-note")); return;}
-  const {table, body} = rowTable(["訪問日", "種類", "状態", "職員", "記録・申し送り"]);
 // One beforeunload guard for every memo editor: the page asks before leaving while any editor still on screen holds unsaved text.
 const dirtyMemos = new Set();
 const memoLeaveGuard = event => {
@@ -1562,6 +1557,11 @@ function memoEditor(visit, reload) {
   }
   return box;
 }
+async function patientVisits(box, patientId, reload, current) {
+  const data = await api("hc/visits", {patient: patientId}).catch(error => {if (box.childElementCount) throw error; return null;});
+  if (!current()) return;
+  if (!data) {box.replaceChildren(el("p", "訪問の記録を読み込めませんでした。", "state-note")); return;}
+  const {table, body} = rowTable(["訪問日", "種類", "状態", "職員", "記録・申し送り"]);
   const visitRow = visit => expandRow([visitWhen(visit), kindLabel(visit.kind), visitChip(visit), visit.staff_name || "未定", clipped(visit.note)],
     () => {const wrap = el("div"); wrap.append(recordForm("visit", visitForm(), visit, reload), memoEditor(visit, reload)); return wrap;}, 5);
   if (!data.items.length) body.append(emptyRow("訪問の記録はまだありません。", 5));
@@ -3038,7 +3038,7 @@ function navBadgesStale() {
 }
 async function refreshNavBadges() {
   const request = ++hc.navRequest;
-  const updates = {};
+  const updates = {today: null, visits: null};  // a count that could not be read is no number, not the last one
   try {
     // data.counts: open follow-ups per kind, whatever the page of items holds.
     const followups = await api("followups");

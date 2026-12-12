@@ -43,7 +43,7 @@ vm.createContext(sandbox);
 const source = process.argv.slice(2).map(path => fs.readFileSync(path, "utf8")
   .replace(/loadPatients\(\);\s*$/, "").replace(/initHomecare\(\);\s*$/, "")).join("\n");
 vm.runInContext(source, sandbox);
-const realApi = sandbox.api;
+const realApi = sandbox.api, realOpsPost = sandbox.opsPost;
 function content(node) {return [node.textContent, ...node.children.map(content)].join("\n");}
 const section = vm.runInContext('contextSection({patient_context:[{text:"糖尿病",subject:"family",evidence:"母に糖尿病の既往あり",details:[]}]})', sandbox);
 assert.match(content(section), /対象: 家族/);
@@ -1927,11 +1927,159 @@ async function checkConditionAllergyDisplay() {
   assert.match(text, /主な病名 合成型糖尿病/);
   assert.match(text, /合成ペニシリン/);
 }
+
+// el(tag, text, cls, attrs) sets the properties the forms are read from: a select posts the option's value, not its label.
+async function checkElementAttributes() {
+  const run = code => vm.runInContext(code, sandbox);
+  run('hc.meta = {qualifications: {}, roles: {}, visit_kinds: {"pharmacy.home_visit": "訪問"}}; hc.staff = [{staff_id: 4, name: "合成 職員"}]');
+  const series = run("seriesForm(5, async () => {})");
+  const selects = series.querySelectorAll("select");
+  assert.ok(selects.some(select => select.options.some(option => option.value === "pharmacy.home_visit" && option.textContent === "訪問")), "visit kind posts its code");
+  assert.ok(selects.some(select => select.options.map(option => option.value).join() === ",4"), "staff posts its id; the empty choice stays empty");
+  assert.deepEqual(series.querySelectorAll("input").map(input => input.type), ["date", "date", "time", undefined]);
+  assert.equal(series.querySelectorAll("input")[0].required, true);
+  if (typeof sandbox.rxVoidForm === "function") {
+    const voided = run("rxVoidForm({prescription_id: 1, version: 1, issued_on: '2026-12-01'}, () => {})");
+    assert.equal(voided.querySelector("select").options[0].value, "wrong_patient", "void kind posts the enum, not the Japanese label");
+    const coverage = run("coverageForm(1, () => {})");
+    assert.deepEqual(coverage.querySelector('[name="kind"]').options.map(option => option.value), ["medical", "care"]);
+    assert.equal(coverage.querySelector('[name="started_on"]').type, "date");
+  }
+}
+async function checkMemoEditor() {
+  const run = code => vm.runInContext(code, sandbox), errors = document.getElementById("error");
+  run('hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"');
+  const added = new Set();
+  sandbox.window = {addEventListener: (type, handler) => added.add(handler), removeEventListener: (type, handler) => added.delete(handler)};
+  let reloaded = 0;
+  sandbox.reload = async () => {reloaded++;};
+  const open = id => run(`memoEditor({visit_id: ${id}, status: "planned", memo: {latest: {body: "既存"}}}, reload)`);
+  const first = open(1), second = open(2);
+  // The save button and its state line are in the editor (they were built into an ignored argument once).
+  assert.ok(button(first, "メモを保存"), "save button is present");
+  const [area1, area2] = [first, second].map(box => box.querySelector("textarea"));
+  const type = (area, text) => {area.value = text; area.listeners.input();};
+  type(area1, "合成の新しい文"); type(area2, "合成の別の文");
+  assert.equal(added.size, 1, "one shared leave guard, however many editors are dirty");
+  // A failed save keeps the typed text and the 未保存 state.
+  sandbox.fetch = async () => reply({error: "invalid_fields", fields: []}, false, 400);
+  await button(first, "メモを保存").onclick();
+  assert.equal(area1.value, "合成の新しい文", "the input survives a failed save");
+  assert.match(content(first), /未保存/);
+  assert.ok(!button(first, "メモを保存").disabled, "the save can be pressed again");
+  assert.equal(errors.hidden, false);
+  assert.equal(reloaded, 0);
+  errors.hidden = true; errors.textContent = "";
+  // One save does not drop the guard while the other editor is still dirty; the last save does.
+  sandbox.fetch = async () => reply({record: {}, warnings: []});
+  await button(first, "メモを保存").onclick();
+  assert.match(content(first), /保存済み/);
+  assert.equal(added.size, 1, "the other editor is still dirty");
+  await button(second, "メモを保存").onclick();
+  assert.equal(added.size, 0, "no editor is dirty: no leave prompt");
+  assert.equal(reloaded, 2);
+  delete sandbox.window;
+}
+async function checkNavBadgesAndPatientView() {
+  const run = code => vm.runInContext(code, sandbox);
+  run('hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"; hc.navLoaded = false; hc.navCounts = {today: null, visits: null}');
+  let counts = {signal: 2, task: 1}, reads = 0;
+  sandbox.api = async kind => {
+    if (kind === "followups") {reads++; return {items: [{item_id: "a"}], counts};}
+    if (kind === "hc/days") return {days: [{planned: 1, done: 1}]};
+    throw new Error(`unexpected ${kind}`);
+  };
+  const requestBefore = run("hc.request");
+  run("renderScreenNav()");
+  await run("refreshNavBadges()");
+  const today = () => document.getElementById("hc-modes").children.find(node => node.screenKey === "today");
+  assert.match(content(today()), /今日[\s\S]*対応待ち 3/, "the badge counts open follow-ups from the response's counts");
+  assert.doesNotMatch(content(today()), /未確認/);
+  assert.equal(run("hc.request"), requestBefore, "the badge read does not share the patient list's stale-response counter");
+  // Redrawing the bar does not read again; a write does.
+  const before = reads;
+  run("renderScreenNav()");
+  await Promise.resolve();
+  assert.equal(reads, before, "no re-read on a redraw");
+  counts = {signal: 5};
+  sandbox.fetch = async () => reply({record: {}, warnings: []});
+  await run('hcPost("check.dismiss", {})');
+  for (let i = 0; i < 30; i++) await Promise.resolve();
+  assert.equal(run("hc.navCounts.today"), 5, "re-read after a write");
+  // No honest number, no badge.
+  counts = undefined;
+  await run("refreshNavBadges()");
+  assert.equal(run("hc.navCounts.today"), null);
+  assert.doesNotMatch(content(today()), /対応待ち/);
+  // The unified list's selected patient survives a reload, and its ledger rows serve the heading and the picker.
+  run('hc.mode = "patients"; hc.patientView = "unified"; hc.patient = 7; hc.scope = "all"; hc.patients = []; hc.people = [{patient_id: null, name: "合成 MCSのみ"}, {patient_id: 7, name: "合成 台帳あり"}]');
+  assert.equal(run('currentScreenHash().get("patient")'), "7");
+  assert.equal(run("JSON.stringify(ledgerPatients().map(row => row.patient_id))"), "[7]");
+  run('hc.patientView = "mcs"');
+  assert.equal(run('currentScreenHash().get("patient")'), null, "the MCS view names a project, not a ledger patient");
+  run('hc.patientView = "unified"; hc.patient = null; hc.people = []');
+  // Without the home-care ledger the patient screen is the MCS list: the unified one would ask the ledger for people.
+  sandbox.api = async kind => {
+    if (kind === "session") return {csrf: "x", homecare: false, routes: false, resident: false, user: null, summary: false};
+    throw new Error(`unexpected ${kind}`);
+  };
+  await run("initHomecare()");
+  assert.equal(run("hc.patientView"), "mcs");
+  run('hc.patientView = "unified"; hc.enabled = true');
+  sandbox.api = realApi;
+}
+async function checkRoundFailures() {
+  const run = code => vm.runInContext(code, sandbox), tick = async () => {for (let i = 0; i < 40; i++) await Promise.resolve();};
+  run('hc.enabled = true; hc.csrf = "synthetic"; hc.resident = true; hc.user = "u"; hc.navLoaded = true');
+  const mark = (index, id) => ({item_id: `i${index}`, project_id: id, message_id: 10 + index, patient_name: `合成 ${index}`, kind: "mention", reason: "合成", first_seen_at: 1});
+  sandbox.queue = [mark(1, 1), mark(2, 2)];
+  let refuse = false;
+  sandbox.api = async (kind, params) => {
+    if (kind === "ops/receipt") return {receipt: {outcome: "applied"}};
+    throw new Error("no evidence");
+  };
+  sandbox.fetch = async route => {
+    if (refuse) return reply({error: "stale"}, false, 409);
+    return reply(route.endsWith(".preview") ? {payload: {entries: []}, payload_hash: "h"} : {receipt: {command_id: "c", payload_hash: "h"}});
+  };
+  sandbox.opsPost = realOpsPost;
+  const before = document.body.children.length;
+  const remaining = overlay => Number(/残り (\d+) 件/.exec(content(overlay))?.[1]);
+  await run('showRoundScreen(queue, {mention: "言及"}, {confirmed: "確認した", deferred: "まとめへ回す"})');
+  await tick();
+  const overlay = document.body.children.at(-1);
+  assert.ok(document.body.children.length > before && overlay.className === "round-screen");
+  assert.ok(overlay.querySelector("h2"), "the heading is there for focus");
+  assert.equal(document.activeElement, overlay.querySelector("h2"), "focus moves to the item heading");
+  // The post could not be read: 確認した would confirm what was not seen, so it cannot be pressed.
+  assert.match(content(overlay), /投稿を読み込めませんでした/);
+  assert.equal(button(overlay, "確認した").disabled, true);
+  assert.ok(!button(overlay, "まとめへ回す").disabled);
+  // One applied action: the item leaves the queue and 「やり直す」 becomes available.
+  await button(overlay, "まとめへ回す").onclick();
+  await tick();
+  assert.equal(remaining(overlay), 1);
+  assert.ok(!button(overlay, "やり直す").disabled);
+  // A refused withdrawal keeps the entry and the queue, says why, and can be pressed again.
+  refuse = true;
+  await button(overlay, "やり直す").onclick();
+  assert.equal(remaining(overlay), 1, "the item is not back in the queue");
+  assert.match(content(overlay), /やり直せませんでした/);
+  assert.ok(!button(overlay, "やり直す").disabled, "the entry is still on the stack");
+  // Pressing twice while the write is pending undoes once.
+  refuse = false;
+  const first = button(overlay, "やり直す").onclick(), second = button(overlay, "やり直す").onclick();
+  await Promise.all([first, second]); await tick();
+  assert.equal(remaining(overlay), 2, "one withdrawal restores one item");
+  assert.equal(button(overlay, "やり直す").disabled, true, "nothing left to undo");
+  overlay.remove();
+}
 async function main() {checkVocabularyFallbacks(); await checkReplyRecords(); await checkOrphanReply(); await checkDatePagination(); await checkPatientContext(); await checkPanel(); await checkMedsOutOfOrder(); checkStateChips(); checkPostSummaryFrame(); checkPostSummaryZones(); await checkPostNavigation(); await checkSideStatus(); await checkReviewFixes(); checkTabRow(); await checkDisplayGaps(); await checkMcsData(); await checkOpenMcsPatientSelection(); await checkPatientSearchSelection(); await checkScreenRegistryAndHash(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkFacilityRounds();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
   await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkOpenMcsMissingKeepsTarget(); await checkSummaryScreen(); await checkTodayScreen();
   await checkGroupLinkScreens();
   await checkAbsenceCancelAndUndo(); await checkFacilityCandidateCard(); checkResidencyDisplay(); await checkOfficeSystem(); await checkPatientBoard(); await checkModulePatientTab(); await checkFacilityKindForm(); await checkKeypersonContacts(); await checkConditionAllergyDisplay();
+  await checkElementAttributes(); await checkMemoEditor(); await checkNavBadgesAndPatientView(); await checkRoundFailures();
   assert.deepEqual(storageUses, [], "browser storage used");
   console.log("local chat DOM contracts passed");}
 main().catch(error => {console.error(error); process.exitCode = 1;});
