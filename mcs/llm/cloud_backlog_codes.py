@@ -289,10 +289,15 @@ def _context_pass_observation(result):
         record["reason"] = base if base in _CONTEXT_PASS_REASONS or (
                 record["status"] in ("failed", "error") and _bounded_pass_code(base)) \
             else "unclassified"
+    # A deferred rescan may evaluate one previously seen patient again.
+    import patient_context_schedule as schedule
+    checks = schedule.CANDIDATE_LIMIT + 1
+    scopes = checks * 2
+    skips = schedule.ROLE_SKIP_LIMIT
     # Where a pass spent its time: the selection scan, the work from the selection to the save
     # stage (preparation, inference, validation, quality step) and the save under the run lock.
     # ``continued``: the unit's patient is the one this worker stayed with, not the fair turn's.
-    for key, limit in (("done", 1), ("scanned", 8), ("continued", 1), ("scan_ms", _PASS_MS_LIMIT),
+    for key, limit in (("done", 1), ("scanned", checks), ("continued", 1), ("scan_ms", _PASS_MS_LIMIT),
                        ("work_ms", _PASS_MS_LIMIT), ("save_ms", _PASS_MS_LIMIT)):
         value = result.get(key)
         if type(value) is int and 0 <= value <= limit:
@@ -348,19 +353,14 @@ def _context_pass_observation(result):
     covered = result.get("covered")
     if type(covered) is bool:
         record["covered"] = covered
-    # Real per-pass bounds: one try-wide interrupt, 8 candidates x at most 2
-    # waiting additions (quota-fail double count or two single-count scopes),
-    # and at most 2 pending reads per candidate; at most one skip per candidate.
-    # A patient busy with another worker counts once per candidate; patients
-    # of the other worker role have their own budget of 64 per pass. A local
-    # lane's takeover also passes over patients that wait for a child: up to 64
-    # of them per pass, each counted in ``waiting`` too.
-    for key, limit in (("waiting", 80), ("wait_cloud_worker", 64), ("scan_reads", 16), ("scan_interrupts", 1),
-                       ("skip_patient_invalid", 8), ("unverified_records", 1 << 20),
-                       ("wait_no_eligible_sources", 8), ("wait_no_due_lane", 16),
-                       ("wait_generation_quota", 8), ("wait_readiness_unverified", 16),
-                       ("wait_dependency_incomplete", 16), ("wait_patient_busy", 8),
-                       ("wait_other_role", 64), ("wait_paid_history", 64)):
+    # Two scopes per check, plus the separate takeover wait budget.
+    for key, limit in (("waiting", scopes + skips), ("wait_cloud_worker", skips),
+                       ("scan_reads", scopes), ("scan_interrupts", 1),
+                       ("skip_patient_invalid", checks), ("unverified_records", 1 << 20),
+                       ("wait_no_eligible_sources", checks), ("wait_no_due_lane", scopes),
+                       ("wait_generation_quota", checks), ("wait_readiness_unverified", scopes),
+                       ("wait_dependency_incomplete", scopes), ("wait_patient_busy", checks),
+                       ("wait_other_role", skips), ("wait_paid_history", skips)):
         value = result.get(key)
         if type(value) is int and 0 <= value <= limit:
             record[key] = value
