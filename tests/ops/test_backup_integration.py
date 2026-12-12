@@ -274,6 +274,19 @@ def test_offsite_generation_shortage_does_not_hide_corrupt_cloud_proof(backup_se
     assert "backup_generation_retention_short" in health["reasons"]
 
 
+def test_staged_daily_backup_copy_is_not_local_generation_evidence(backup_settings):
+    root, config = backup_settings
+    backups = root / "data" / "backups"
+    backups.mkdir(mode=0o700)
+    (backups / "ledger-20261212-ab.staged.db.tmp").write_bytes(b"synthetic staged copy")
+    policy, _disabled = backup_evidence.load_policy(config["backup"]["policy"])
+
+    methods = backup_evidence.generation_methods(str(root / "data"), policy, {})
+
+    assert methods["local"]["generation_count"] == 0
+    assert methods["local"]["latest_at"] is None
+
+
 def test_unproven_offsite_file_is_not_counted_as_generation_evidence(backup_settings):
     root, config = backup_settings
     _generation_health_state(root, config)

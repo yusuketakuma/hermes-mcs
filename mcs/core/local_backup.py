@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Local backups of the ledger and the home-care records: verified daily rotations and pre-update copies.
 
-Every copy is a stepped sqlite ``.backup`` into a private staging file, a
-schema/quick_check, then an atomic publish into ``data/backups`` (0700).
+Every copy is a stepped sqlite ``.backup`` into a private staging file and a
+schema/quick_check before an atomic publish into ``data/backups`` (0700);
+a completed daily ledger copy may wait in staging until its verification fits.
 The home-care records database (``data/homecare.db``) is copied only when
 that file exists; it is never created here.
 Health reads only names, stat and the ``.ok`` marker; nothing here opens
@@ -13,6 +14,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import sqlite3
 import stat
@@ -28,7 +30,7 @@ from ledger import valid_mcs_db
 from llm_availability import disk_floor_mb
 from maintenance_errors import MaintenanceError
 from mcs_util import HOME, has_sqlite_sidecars, strict_json, valid_hash
-from safe_io import atomic_write, publish_tmp, read_regular_nofollow
+from safe_io import atomic_write, publish_tmp, read_json_nofollow, read_regular_nofollow
 import sql_deadline
 
 BACKUP_DIR = os.path.join(HOME, "data", "backups")
@@ -40,12 +42,27 @@ BACKUP_OVERDUE_S = 2 * 86400
 PREUPDATE_GRACE_S = 86400
 # M7: a backup is a copy + quick_check of the whole ledger. It starts only
 # when the time left before the caller's hard deadline covers the file at
-# this conservative rate plus a margin; otherwise it is skipped with a
+# these bounded rates plus margins; otherwise it is skipped with a
 # recorded reason instead of being killed by the watchdog every tick.
 BACKUP_RATE_BPS = 32 * 1024 * 1024
 BACKUP_MARGIN_S = 5.0
+BACKUP_VERIFY_MARGIN_S = 10.0
+# quick_check measurements move by about 2x between quiet and congested
+# runs. The fallback keeps that 2x spread; a measured slow scan or a
+# truncated scan is already congestion evidence, so it gets bounded headroom
+# rather than another doubling.
+BACKUP_COPY_MEASURE_FACTOR = 1.25
+BACKUP_COPY_FAILURE_FACTOR = 2.0
+BACKUP_VERIFY_MEASURE_FACTOR = 1.25
+BACKUP_VERIFY_FAILURE_FACTOR = 1.25
+BACKUP_VERIFY_FALLBACK_FACTOR = 2.0
+BACKUP_MEASURE_MIN_BYTES = 64 * 1024 * 1024
+BACKUP_MEASUREMENT_MAX_AGE_S = 7 * 86400
+BACKUP_COPY_FAILURE_MAX_AGE_S = 86400
+BACKUP_VERIFY_FAILURE_MAX_AGE_S = BACKUP_COPY_FAILURE_MAX_AGE_S
+BACKUP_STAGED_STALE_S = 86400
 BACKUP_STEP_PAGES = 256    # copy granularity the deadline is checked at
-BACKUP_CHECK_SLACK_S = 5.0  # overrun of the same-day check before a replacement
+BACKUP_CHECK_SLACK_S = 5.0  # return margin after the same-day check
 # Copies of the whole ledger a human-approved operation takes before it
 # writes. Its applied receipt names the copy; prune_operation_backups
 # deletes it this long after it was taken, never while no receipt names it.
@@ -120,16 +137,21 @@ def _valid_homecare(path: str, deadline: float | None) -> bool:
         return False
 
 
-def publish_backup(db_path: str, tmp: str, dest: str,
-                    deadline: float | None = None, *, valid=_valid) -> None:
-    """Copy, verify and publish a backup while owning its staging file.
-    The copy is stepped so ``deadline`` abandons it mid-way instead of
-    running past the watchdog."""
-    def check_deadline(*_):
+def _copy_backup(db_path: str, tmp: str, deadline: float | None, *,
+                 measure_failure: bool = False) -> None:
+    """Copy ``db_path`` into ``tmp`` in bounded SQLite backup steps."""
+    size = os.path.getsize(db_path) if measure_failure else 0
+    copied_ratio = {"value": 0.0}
+    started = monotonic()
+
+    def check_deadline(*progress):
+        if len(progress) >= 3 and progress[2]:
+            copied_ratio["value"] = max(
+                copied_ratio["value"], min(1.0, (progress[2] - progress[1]) / progress[2]))
         if deadline is not None:
             if monotonic() >= deadline:
                 raise MaintenanceError("backup_deadline_exceeded")
-            if _ and _[0] in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            if progress and progress[0] in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
                 time.sleep(min(0.01, max(0, deadline - monotonic())))
                 if monotonic() >= deadline:
                     raise MaintenanceError("backup_deadline_exceeded")
@@ -140,6 +162,7 @@ def publish_backup(db_path: str, tmp: str, dest: str,
             milliseconds = int(min(5.0, max(0, deadline - monotonic())) * 1000)
             connection.execute(f"PRAGMA busy_timeout={milliseconds}")
             sql_deadline.stop_at(connection, deadline, steps=1000, clock=monotonic)
+
     try:
         check_deadline()
         with closing(sqlite3.connect(
@@ -157,13 +180,48 @@ def publish_backup(db_path: str, tmp: str, dest: str,
                            **({} if deadline is None else {'sleep': 0.0}))
                 connection_budget(dst)
                 dst.execute("PRAGMA journal_mode=DELETE")
-        if not valid(tmp, deadline):
-            if deadline is not None and monotonic() >= deadline:
-                raise MaintenanceError("backup_deadline_exceeded")
-            raise MaintenanceError("backup_verify_failed")
-        check_deadline()
-        _require_static_destination(dest)
-        publish_tmp(tmp, dest, mode=0o600)
+    except BaseException:
+        if measure_failure:
+            _record_backup_measurement(
+                "copy_failed", int(size * copied_ratio["value"]), max(0.0, monotonic() - started))
+        raise
+
+
+def _verify_publish_backup(tmp: str, dest: str, deadline: float | None, valid,
+                           *, measure: bool = False) -> None:
+    """Verify ``tmp`` and atomically publish it; the caller owns cleanup."""
+    started = monotonic()
+    verified = valid(tmp, deadline)
+    elapsed = max(0.0, monotonic() - started)
+    if measure:
+        try:
+            size = os.path.getsize(tmp)
+        except OSError:
+            size = 0
+        if verified:
+            _record_backup_measurement("verify", size, elapsed)
+        elif deadline is not None and monotonic() >= deadline:
+            _record_backup_measurement("verify_failed", size, elapsed)
+    if not verified:
+        if deadline is not None and monotonic() >= deadline:
+            raise MaintenanceError("backup_deadline_exceeded")
+        raise MaintenanceError("backup_verify_failed")
+    if deadline is not None and monotonic() >= deadline:
+        raise MaintenanceError("backup_deadline_exceeded")
+    if has_sqlite_sidecars(tmp):
+        raise MaintenanceError("backup_static_snapshot_required")
+    _require_static_destination(dest)
+    publish_tmp(tmp, dest, mode=0o600)
+
+
+def publish_backup(db_path: str, tmp: str, dest: str,
+                    deadline: float | None = None, *, valid=_valid) -> None:
+    """Copy, verify and publish a backup while owning its staging file.
+    The copy is stepped so ``deadline`` abandons it mid-way instead of
+    running past the watchdog."""
+    try:
+        _copy_backup(db_path, tmp, deadline)
+        _verify_publish_backup(tmp, dest, deadline, valid)
     except BaseException as error:
         with suppress(OSError):
             os.unlink(tmp)
@@ -177,13 +235,111 @@ def backup_need_mb(db_path: str) -> float:
     return os.path.getsize(db_path) * 2 / (1024 * 1024) + disk_floor_mb()
 
 
+def _backup_performance_path() -> str:
+    return os.path.join(os.path.dirname(os.path.abspath(BACKUP_DIR)),
+                        "ledger-backup-performance.json")
+
+
+def _read_backup_performance() -> dict:
+    try:
+        state = read_json_nofollow(_backup_performance_path(), 4096)
+    except (OSError, ValueError, TypeError, RecursionError):
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
+def _record_backup_measurement(kind: str, bytes_copied: int, seconds: float) -> None:
+    """Keep the latest small copy/verify timing sample; never fail a backup for it."""
+    if (type(bytes_copied) is not int or bytes_copied < BACKUP_MEASURE_MIN_BYTES
+            or type(seconds) not in (int, float) or not math.isfinite(seconds) or seconds <= 0):
+        return
+    state = dict(_read_backup_performance())
+    state["v"] = 1
+    state[kind] = {"bytes": bytes_copied, "seconds": round(float(seconds), 3),
+                   "at": time.time()}
+    try:
+        atomic_write(_backup_performance_path(),
+                     lambda f: json.dump(state, f, sort_keys=True, separators=(",", ":")),
+                     mode=0o600)
+    except (OSError, TypeError, ValueError, RecursionError):
+        pass
+
+
+def _measurement_row(state: dict, key: str, max_age_s: float, now: float) -> dict | None:
+    row = state.get(key)
+    if not isinstance(row, dict):
+        return None
+    size, seconds, measured_at = row.get("bytes"), row.get("seconds"), row.get("at")
+    if (type(size) is not int or size <= 0
+            or type(seconds) not in (int, float) or not math.isfinite(seconds) or seconds <= 0
+            or type(measured_at) not in (int, float) or not math.isfinite(measured_at)
+            or measured_at > now or now - measured_at > max_age_s):
+        return None
+    return row
+
+
+def backup_copy_time_needed_s(db_path: str) -> float:
+    """Seconds the ledger copy is budgeted to take, from fresh local evidence."""
+    try:
+        size = os.path.getsize(db_path)
+    except OSError:
+        size = 0
+    state = _read_backup_performance()
+    now = time.time()
+    measured = _measurement_row(state, "copy", BACKUP_MEASUREMENT_MAX_AGE_S, now)
+    failed = _measurement_row(state, "copy_failed", BACKUP_COPY_FAILURE_MAX_AGE_S, now)
+    use_failed = failed is not None and (
+        measured is None or failed["at"] > measured["at"])
+    row = failed if use_failed else measured
+    factor = BACKUP_COPY_FAILURE_FACTOR if use_failed else BACKUP_COPY_MEASURE_FACTOR
+    rate = row["bytes"] / row["seconds"] if row is not None else BACKUP_RATE_BPS
+    return size / rate * factor + BACKUP_MARGIN_S
+
+
+def backup_verify_time_needed_s(db_path: str) -> float:
+    """Seconds the ledger quick_check is budgeted to take, with congestion headroom."""
+    try:
+        size = os.path.getsize(db_path)
+    except OSError:
+        size = 0
+    state = _read_backup_performance()
+    now = time.time()
+    measured = _measurement_row(state, "verify", BACKUP_MEASUREMENT_MAX_AGE_S, now)
+    failed = _measurement_row(state, "verify_failed", BACKUP_VERIFY_FAILURE_MAX_AGE_S, now)
+    estimate = (size / BACKUP_RATE_BPS * BACKUP_VERIFY_FALLBACK_FACTOR
+                + BACKUP_VERIFY_MARGIN_S)
+    if measured is not None:
+        rate = measured["bytes"] / measured["seconds"]
+        estimate = max(estimate, size / rate * BACKUP_VERIFY_MEASURE_FACTOR
+                       + BACKUP_VERIFY_MARGIN_S)
+    if failed is not None:
+        rate = failed["bytes"] / failed["seconds"]
+        estimate = max(estimate, size / rate * BACKUP_VERIFY_FAILURE_FACTOR
+                       + BACKUP_VERIFY_MARGIN_S)
+    return estimate
+
+
 def backup_time_needed_s(db_path: str) -> float:
     """Seconds a copy + verify of this ledger is budgeted to take."""
+    return backup_copy_time_needed_s(db_path) + backup_verify_time_needed_s(db_path)
+
+
+def _oneshot_backup_time_needed_s(db_path: str) -> float:
+    """Seconds pre-update and home-care copies budget under their unchanged one-shot rule."""
     try:
         size = os.path.getsize(db_path)
     except OSError:
         size = 0
     return size / BACKUP_RATE_BPS + BACKUP_MARGIN_S
+
+
+def _oneshot_verify_time_needed_s(db_path: str) -> float:
+    """Seconds a one-shot backup's existing copy is budgeted to re-check."""
+    try:
+        size = os.path.getsize(db_path)
+    except OSError:
+        size = 0
+    return size / BACKUP_RATE_BPS + BACKUP_VERIFY_MARGIN_S
 
 
 def _write_ok_marker(dest: str, sig: str | None = None) -> None:
@@ -192,6 +348,134 @@ def _write_ok_marker(dest: str, sig: str | None = None) -> None:
     if sig:
         with suppress(OSError):   # marker is only a fast path
             atomic_write(dest + ".ok", lambda f: f.write(sig), mode=0o600)
+
+
+LEDGER_STAGED_SUFFIX = ".staged.db.tmp"
+BACKUP_COPY_TMP_SUFFIX = ".db.tmp"
+_LEDGER_STAGED_RE = re.compile(r"ledger-(\d{8})-[^.]+\.staged\.db\.tmp")
+
+
+def _unlink_family(path: str) -> None:
+    for candidate in (path, path + "-journal", path + "-wal", path + "-shm"):
+        with suppress(OSError):
+            os.unlink(candidate)
+
+
+def _ledger_staged_rows() -> list[tuple[str, str, os.stat_result]]:
+    rows = []
+    try:
+        with os.scandir(BACKUP_DIR) as entries:
+            for entry in entries:
+                match = _LEDGER_STAGED_RE.fullmatch(entry.name)
+                if match is None:
+                    continue
+                with suppress(FileNotFoundError):
+                    st = entry.stat(follow_symlinks=False)
+                    if stat.S_ISREG(st.st_mode):
+                        rows.append((entry.path, match.group(1), st))
+    except OSError:
+        return []
+    return rows
+
+
+def _ledger_staged_copy(db_path: str) -> tuple[str, str, os.stat_result] | None:
+    """The single completed copy awaiting verification, after obsolete rows are swept."""
+    rows = _ledger_staged_rows()
+    if not rows:
+        return None
+    rows.sort(key=lambda row: (row[2].st_mtime_ns, row[0]), reverse=True)
+    keep = rows[0]
+    for extra in rows[1:]:
+        _unlink_family(extra[0])
+    path, stamp, st = keep
+    today = time.strftime("%Y%m%d")
+    for day in {stamp, today}:
+        if _verified_unchanged(os.path.join(BACKUP_DIR, f"ledger-{day}.db")):
+            _unlink_family(path)
+            return None
+    if time.time() - st.st_mtime > BACKUP_STAGED_STALE_S:
+        _unlink_family(path)
+        return None
+    try:
+        source_mtime = os.path.getmtime(db_path)
+    except OSError:
+        source_mtime = None
+    if source_mtime is not None and source_mtime - st.st_mtime > BACKUP_STAGED_STALE_S:
+        _unlink_family(path)
+        return None
+    return keep
+
+
+def _discard_incomplete_ledger_copy_staging() -> None:
+    """Interrupted pre-rename copies are disposable; completed staged copies are not."""
+    for path in glob.glob(os.path.join(BACKUP_DIR, "ledger-*.db.tmp")):
+        if path.endswith(LEDGER_STAGED_SUFFIX):
+            continue
+        _unlink_family(path)
+
+
+def _publish_staged_copy(staged, valid, deadline: float | None):
+    """Verify the completed staged copy once its scan fits, then publish its copy date."""
+    path, stamp, _st = staged
+    dest = os.path.join(BACKUP_DIR, f"ledger-{stamp}.db")
+    _require_static_destination(dest)
+    if has_sqlite_sidecars(path):
+        _unlink_family(path)
+        raise MaintenanceError("backup_static_snapshot_required")
+    if deadline is not None and (
+            deadline - monotonic() < backup_verify_time_needed_s(path)):
+        return "staged"
+    try:
+        _verify_publish_backup(path, dest, deadline, valid, measure=True)
+    except MaintenanceError as error:
+        reason = str(error)
+        if reason == "backup_deadline_exceeded":
+            return "staged"
+        if reason in ("backup_verify_failed", "backup_static_snapshot_required"):
+            _unlink_family(path)
+        raise
+    _write_ok_marker(dest)
+    return "published"
+
+
+def _stage_ledger_copy(db_path: str, stamp: str, deadline: float | None):
+    """Copy the ledger into one completed private staging row."""
+    fd, tmp = tempfile.mkstemp(
+        prefix=f"ledger-{stamp}-", suffix=BACKUP_COPY_TMP_SUFFIX, dir=BACKUP_DIR)
+    os.close(fd)
+    staged = tmp[:-len(BACKUP_COPY_TMP_SUFFIX)] + LEDGER_STAGED_SUFFIX
+    started = monotonic()
+    try:
+        _copy_backup(db_path, tmp, deadline, measure_failure=True)
+        publish_tmp(tmp, staged, mode=0o600)
+    except BaseException as error:
+        _unlink_family(tmp)
+        _unlink_family(staged)
+        if deadline is not None and monotonic() >= deadline and isinstance(error, Exception):
+            raise MaintenanceError("backup_deadline_exceeded") from None
+        raise
+    try:
+        size = os.path.getsize(db_path)
+    except OSError:
+        size = 0
+    _record_backup_measurement("copy", size, max(0.0, monotonic() - started))
+    return staged, stamp, os.stat(staged)
+
+
+def _after_daily_publish(prefix: str, valid, deadline: float | None):
+    files = _daily_backups("daily" if prefix == "ledger" else "homecare_daily", prefix)
+    # Recheck retained copies only when rotation is due and their markers are stale.
+    if len(files) > BACKUP_KEEP:
+        for retained in files[-BACKUP_KEEP:]:
+            if not (_verified_unchanged(retained) or _revalidate_copy(retained, valid, deadline)):
+                return "published"
+    for old in files[:-BACKUP_KEEP]:
+        if has_sqlite_sidecars(old):
+            continue
+        for path in (old, old + ".ok", old + ".files"):
+            with suppress(OSError):
+                os.unlink(path)
+    return "published"
 
 
 def _revalidate_copy(path: str, valid, deadline: float | None) -> bool:
@@ -211,8 +495,9 @@ def daily_backup(db_path: str, *, deadline: float | None = None):
 
     ``deadline`` (time.monotonic) is the caller's hard stop, e.g. the
     watchdog kill time. Returns "skipped_deadline" without writing when
-    the time left cannot cover the ledger at BACKUP_RATE_BPS: a backup
-    the watchdog kills every tick would never complete (M7)."""
+    even the copy cannot fit. The ledger copy is staged before verification;
+    when verification does not fit or cannot finish, the completed copy stays
+    staged and the result is "staged" until a later call can publish it."""
     outcome = _daily_copy(db_path, "ledger", _valid, deadline)
     if outcome == "published":
         prune_preupdate_backups()
@@ -355,7 +640,7 @@ def daily_homecare_backup(*, deadline: float | None = None):
 
 def _daily_copy(db_path: str, prefix: str, valid, deadline: float | None):
     """Publish today's ``<prefix>-YYYYMMDD.db`` and rotate to BACKUP_KEEP;
-    "published", a skip reason, or None when today's copy is already good."""
+    "published", "staged", a skip reason, or None when today's copy is already good."""
     os.makedirs(BACKUP_DIR, mode=0o700, exist_ok=True)
     os.chmod(BACKUP_DIR, 0o700)   # PHI store: never umask-loose
     stamp = time.strftime("%Y%m%d")
@@ -364,38 +649,47 @@ def _daily_copy(db_path: str, prefix: str, valid, deadline: float | None):
     # quick_check while the verified file is untouched; any change or a
     # missing marker falls back to validation (B24)
     _require_static_destination(dest)
+    staged = None
+    if prefix == "ledger":
+        _discard_incomplete_ledger_copy_staging()
+        staged = _ledger_staged_copy(db_path)
     if _verified_unchanged(dest):
         return None
-    # checking today's file must leave room to replace it: a broken copy
-    # whose check eats the whole budget would otherwise never be replaced
-    check_by = None if deadline is None \
-        else deadline - backup_time_needed_s(db_path) - BACKUP_CHECK_SLACK_S
-    if _revalidate_copy(dest, valid, check_by):
+    if staged is not None:
+        outcome = _publish_staged_copy(staged, valid, deadline)
+        return (_after_daily_publish(prefix, valid, deadline)
+                if outcome == "published" else outcome)
+    # checking today's file needs only the check itself; a failed check then
+    # budgets its replacement separately, and ledger copies can stay staged
+    verify_budget = (backup_verify_time_needed_s if prefix == "ledger"
+                     else _oneshot_verify_time_needed_s)
+    check_by = None if deadline is None else deadline - BACKUP_CHECK_SLACK_S
+    if (deadline is None or check_by - monotonic() >= verify_budget(db_path)) \
+            and _revalidate_copy(dest, valid, check_by):
         return None
+    if prefix == "ledger":
+        if deadline is not None and (
+                deadline - monotonic() < backup_copy_time_needed_s(db_path)):
+            return "skipped_deadline"
+        if shutil.disk_usage(BACKUP_DIR).free / (1024 * 1024) < backup_need_mb(db_path):
+            return "skipped_disk_low"
+        staged = _stage_ledger_copy(db_path, stamp, deadline)
+        outcome = _publish_staged_copy(staged, valid, deadline)
+        if outcome == "published":
+            return _after_daily_publish(prefix, valid, deadline)
+        return outcome
     if deadline is not None and (
-            deadline - monotonic() < backup_time_needed_s(db_path)):
+            deadline - monotonic() < _oneshot_backup_time_needed_s(db_path)):
         return "skipped_deadline"
     if shutil.disk_usage(BACKUP_DIR).free / (1024 * 1024) < backup_need_mb(db_path):
         return "skipped_disk_low"
     # private from creation; prune_leftovers sweeps a copy a hard kill strands
     fd, tmp = tempfile.mkstemp(
-        prefix=f"{prefix}-{stamp}-", suffix=".db.tmp", dir=BACKUP_DIR)
+        prefix=f"{prefix}-{stamp}-", suffix=BACKUP_COPY_TMP_SUFFIX, dir=BACKUP_DIR)
     os.close(fd)
     publish_backup(db_path, tmp, dest, deadline=deadline, valid=valid)
     _write_ok_marker(dest)
-    files = _daily_backups("daily" if prefix == "ledger" else "homecare_daily", prefix)
-    # Recheck retained copies only when rotation is due and their markers are stale.
-    if len(files) > BACKUP_KEEP:
-        for retained in files[-BACKUP_KEEP:]:
-            if not (_verified_unchanged(retained) or _revalidate_copy(retained, valid, deadline)):
-                return "published"
-    for old in files[:-BACKUP_KEEP]:
-        if has_sqlite_sidecars(old):
-            continue
-        for path in (old, old + ".ok", old + ".files"):
-            with suppress(OSError):
-                os.unlink(path)
-    return "published"
+    return _after_daily_publish(prefix, valid, deadline)
 
 
 def _daily_backups(kind: str = "daily", prefix: str = "ledger") -> list[str]:
@@ -439,12 +733,39 @@ def marker_matches(path: str, st: os.stat_result | None = None) -> bool:
     return sig is not None and _read_ok_marker(path) == sig
 
 
+def ledger_staged_backup_present() -> bool | None:
+    """Whether a completed staged ledger copy exists; None when a bounded scan cannot tell."""
+    stop = monotonic() + LOCAL_STATUS_SCAN_S
+    try:
+        with os.scandir(BACKUP_DIR) as entries:
+            for n, entry in enumerate(entries):
+                if n >= LOCAL_STATUS_SCAN_MAX or monotonic() > stop:
+                    return None
+                if _LEDGER_STAGED_RE.fullmatch(entry.name) is None:
+                    continue
+                try:
+                    if stat.S_ISREG(entry.stat(follow_symlinks=False).st_mode):
+                        return True
+                except FileNotFoundError:
+                    continue
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return None
+    return False
+
+
 def local_backup_status(*, now: float) -> dict:
     """Read-only state of the newest daily backup for health: a bounded
     scan, lstat, and a bounded no-follow read of the .ok marker — no DB
     open, no quick_check, no path or error text."""
+    staged_seen = False
+
     def out(state, age=None):
-        return {"state": state, "newest_age_s": age, "observed_at": now}
+        row = {"state": state, "newest_age_s": age, "observed_at": now}
+        if staged_seen:
+            row["staged"] = True
+        return row
     try:
         stop = monotonic() + LOCAL_STATUS_SCAN_S
         newest = None
@@ -452,6 +773,10 @@ def local_backup_status(*, now: float) -> dict:
             for n, entry in enumerate(entries):
                 if n >= LOCAL_STATUS_SCAN_MAX or monotonic() > stop:
                     return out("unknown")      # cannot know which is newest
+                if _LEDGER_STAGED_RE.fullmatch(entry.name) is not None:
+                    with suppress(FileNotFoundError):
+                        staged_seen = staged_seen or stat.S_ISREG(
+                            entry.stat(follow_symlinks=False).st_mode)
                 if backup_class(entry.name) != "daily":
                     continue
                 try:
@@ -510,11 +835,12 @@ def manual_backup_bytes() -> int | None:
 
 
 def backup_overdue() -> bool:
-    """True when the newest daily backup is older than BACKUP_OVERDUE_S.
-    No backup yet is not overdue: a fresh install gets its first one on
-    the next tick that has budget left."""
+    """True when no daily backup exists or the newest is older than BACKUP_OVERDUE_S.
+    A fresh install is due rather than incident-free: the first copy should be
+    made on the first tick that has budget left; health still carries a grace
+    episode before absence alone becomes an operator warning."""
     age = newest_backup_age_s()
-    return age is not None and age > BACKUP_OVERDUE_S
+    return age is None or age > BACKUP_OVERDUE_S
 
 
 def preupdate_backup(db_path: str, *, deadline: float | None = None) -> str:
@@ -649,7 +975,7 @@ def _stamped_copy(db_path: str, prefix: str, valid, deadline: float | None, *,
     if deadline is not None:
         if type(deadline) not in (int, float) or not math.isfinite(deadline):
             raise MaintenanceError("backup_deadline_invalid")
-        if deadline - monotonic() < backup_time_needed_s(db_path):
+        if deadline - monotonic() < _oneshot_backup_time_needed_s(db_path):
             raise MaintenanceError("backup_deadline_exceeded")
     os.makedirs(backup_dir, mode=0o700, exist_ok=True)
     os.chmod(backup_dir, 0o700)

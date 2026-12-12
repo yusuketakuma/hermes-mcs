@@ -5,6 +5,8 @@
 呼び出し元の run_check が run lock を保持したまま、既存の local_backup /
 maintenance 処理へ対象パスと期限だけを渡す。
 """
+from time import monotonic
+
 import local_backup
 import maintenance
 
@@ -12,9 +14,10 @@ import maintenance
 def housekeeping(result, *, db, deadline):
     """Daily backups (ledger, then home-care records), attachment and
     pre-operation copy pruning and the daily database upkeep — each
-    failure lands in errors without failing the run. Backup and upkeep
-    start only when the watchdog leaves them time (M7), keeping the finish
-    snapshot's reserve; a skipped backup is recorded, not silently dropped."""
+    failure lands in errors without failing the run. Backup copies and
+    their non-resumable verification start only when their own estimate fits
+    the watchdog window (M7), keeping the finish snapshot's reserve; a
+    skipped backup is recorded, not silently dropped."""
     if deadline is not None:
         import snapshots
         deadline = snapshots.snapshot_work_deadline(deadline, db)
@@ -24,6 +27,9 @@ def housekeeping(result, *, db, deadline):
         if skipped == "skipped_disk_low":
             result["backup_skipped"] = "disk_low"
         elif skipped == "skipped_deadline":
+            result["backup_skipped"] = "deadline"
+        elif skipped == "staged":
+            result["backup_staged"] = True
             result["backup_skipped"] = "deadline"
     except maintenance.MaintenanceError as e:
         result["errors"].append(f"backup: {e}")
@@ -71,12 +77,13 @@ def housekeeping(result, *, db, deadline):
         result["errors"].append(f"db_maintenance: {e}")
     except Exception as e:
         result["errors"].append(f"db_maintenance: {type(e).__name__}")
-    try:
-        pruned = maintenance.prune_attachments(db)
-        if pruned:
-            result["attachments_pruned"] = pruned
-    except Exception as e:
-        result["errors"].append(f"prune: {type(e).__name__}")
+    if deadline is None or monotonic() < deadline:
+        try:
+            pruned = maintenance.prune_attachments(db)
+            if pruned:
+                result["attachments_pruned"] = pruned
+        except Exception as e:
+            result["errors"].append(f"prune: {type(e).__name__}")
     try:
         # every housekeeping pass, not only after a published daily copy:
         # a low disk skips that copy, and these old copies are what fills it
@@ -110,7 +117,7 @@ def overdue_housekeeping(result, *, backup_overdue, run_housekeeping, rotate_log
 
     An MCS failure or crash ends the tick before housekeeping; a long outage or
     manual re-login wait must not also stop the local daily backup. Once
-    it is overdue (no backup yet is not overdue), run the local-only
+    it is due (no backup yet, or the newest is overdue), run the local-only
     housekeeping — no MCS request, no send — and keep its errors."""
     rotate_logs(result)
     try:
