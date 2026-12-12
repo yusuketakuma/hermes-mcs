@@ -1133,7 +1133,7 @@ def test_prune_history_keeps_references_and_audit_rows(tmp_path):
     assert out == {"runs": 2, "read_marks": 1, "alerts": 1,
                    "unsent_renders": 0, "view_manifests": 0,
                    "drain_runs": 1, "usage_receipts": 1, "cloud_usage_receipts": 1,
-                   "patient_rollups": 2}
+                   "patient_rollups": 2, "analysis_artifacts": 0}
     assert sorted(r[0] for r in db.db.execute("SELECT status FROM runs")) \
         == ["failed", "ok"]           # newest per status survives
     left = {(r[0], r[1]) for r in db.db.execute(
