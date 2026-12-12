@@ -24,11 +24,12 @@ def add(db, pid, archived=0, timestamp=None):
         db.execute('INSERT INTO messages VALUES (?,?)', (pid, timestamp))
 
 
-def test_activity_order_matches_shared_key_with_null_ties_and_archives(db):
+def test_activity_order_matches_shared_key_with_null_ties_and_skips_archives(db):
     rows = [(7, 1, 500), (3, 0, None), (2, 0, 10), (1, 0, 10), (4, 0, 0), (5, 0, -1)]
     for pid, archived, timestamp in rows:
         add(db, pid, archived, timestamp)
-    expected = [pid for pid, archived, timestamp in sorted(rows, key=lambda r:
+    active = [row for row in rows if not row[1]]
+    expected = [pid for pid, archived, timestamp in sorted(active, key=lambda r:
         patient_priority.priority_key(r[0], r[2], archived=bool(r[1])))]
     state, actual = None, []
     while True:
@@ -39,7 +40,21 @@ def test_activity_order_matches_shared_key_with_null_ties_and_archives(db):
             break
         if turn != 3:
             actual.append(result['project_id'])
-    assert actual == expected == [1, 2, 4, 5, 3, 7]
+    assert actual == expected == [1, 2, 4, 5, 3]
+
+
+def test_archived_patients_still_progress_on_the_fair_turn(db):
+    add(db, 1, 0, 10)
+    add(db, 2, 1, 500)
+    state, fair, activity = None, [], []
+    for _ in range(12):
+        turn = state['turn'] if state is not None else 0
+        result = schedule.plan(db, state)
+        state = result['next']
+        if result['project_id'] is None:
+            continue
+        (fair if turn == 3 else activity).append(result['project_id'])
+    assert 2 not in activity and 2 in fair
 
 
 def test_fair_snapshot_visits_all_existing_patients_despite_reordering_and_new_arrivals(db):

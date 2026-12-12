@@ -741,6 +741,7 @@ def invalidate_projections(db, scfg: dict) -> int:
     # re-evaluate the JSON predicate for every remaining row on each page.
     upper = db.execute("SELECT MAX(artifact_id) FROM artifacts").fetchone()[0] or 0
     bundles = {}
+    generation_cache = {}
     expired, revived, expiring_rows, adopted_projects = [], [], [], set()
     cursor = 0
     while True:
@@ -758,19 +759,28 @@ def invalidate_projections(db, scfg: dict) -> int:
             revivable = False
             # These predicates bound source/document I/O only; the pure projection
             # contract below owns the actual keep/expire/revive decision.
+            input_matches = False
             if enabled and meta is not None and meta.get("policy_fingerprint") == policy:
                 if key not in bundles:
                     bundle = semantic_store.thread_bundle(db, *key)
-                    bundles[key] = bundle["source_fingerprint"] if bundle else None
-                source_fingerprint = bundles[key]
-                if (source_fingerprint is not None
-                        and meta.get("fingerprint") == source_fingerprint
+                    bundles[key] = (bundle["source_fingerprint"],
+                                    semantic_store.semantic_input_generation_from_members(
+                                        bundle["members"])) if bundle else (None, None)
+                source_fingerprint, current_generation = bundles[key]
+                if source_fingerprint is not None:
+                    input_matches = (
+                        meta.get("fingerprint") == source_fingerprint
+                        or semantic_store.stored_input_generation_matches(
+                            db, row["project_id"], current_generation, meta.get("fingerprint"),
+                            root_id=key[1], cache=generation_cache))
+                if (source_fingerprint is not None and input_matches
                         and meta.get("invalidated")
                         and row["artifact_id"] in current_ids):
                     doc, _ = reproject_doc(db, row["message_id"], meta)
                     revivable = doc is not None
             action, reason = projection_transition(meta, off=off, enabled=enabled,
-                policy=policy, source_fingerprint=source_fingerprint, revivable=revivable)
+                policy=policy, source_fingerprint=source_fingerprint, revivable=revivable,
+                input_matches=input_matches)
             if action == "keep":
                 continue
             if action == "revive":

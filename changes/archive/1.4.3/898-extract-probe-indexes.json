@@ -1,0 +1,17 @@
+{
+ "category": "fixed",
+ "title": "抽出の待ち判定を索引に載せ、probe と観測の extract_recent・版の確認を速くした",
+ "summary": "台帳が大きくなると、観測の extract_recent 節は全件の並べ替えに6秒以上、残り件数の判定はメッセージごとに抽出行を読む構造で12秒以上かかり、時間切れで未取得になっていました。抽出行だけを対象にした部分索引を追加し、判定に使う式をすべて索引に載せる広いカバリング索引と述語の形合わせで、残り判定の missing arm は実測10.1秒から0.22秒になりました。ただし件数の全件集計は thin/品質判定が本文を読む構造のため速くならず、観測では引き続き未取得と明示されます。",
+ "upgrade": "追加操作は不要です。索引は additive な DDL として常時の初期化経路で作られ、schema 版は変わりません（古いコードに戻しても同じ台帳を開けます）。初回の構築は台帳の大きさに応じた一度きりの時間がかかります。",
+ "details": [
+  "idx_artifacts_extract_recent は kind='extract_llm' に絞った部分索引で (kind, artifact_id) の順を持ちます。新しい順に200件を読む集計が、全件を並べ替える代わりに索引の末尾からそのまま読めます。本番台帳の複製での実測: 5.44秒→0.02秒。最初に試した (artifact_id) だけの形は rowid と重複するため planner に使われず、複合の形が必要だったことを EXPLAIN で確かめました。",
+  "idx_artifacts_extract_probe は kind='extract_llm' に絞った部分索引で、message_id と判定に使う式（extract_version・hash・error・invalidated・inference版の型と値・meta/contentのjson_valid・contentの型・project_id・kind）を載せた広いカバリング索引です。述語側の leaf を json_or_null のwrapped 形に揃え（json_valid のガードの内側では透明で意味は不変）、SQLite が式を索引と一致させることで、メッセージごとの残り判定が行を読まず索引だけで答えられます。本番台帳の複製での実測: missing arm は10.1秒→0.22秒で件数は完全一致（n=7099）。EXPLAIN は SEARCH a USING COVERING INDEX を示し、計画と式の形はテストで固定しています。a.kind の参照が covering を破ることを二分探索で特定し、定数列として kind を索引の末尾に足しています。narrow な版だけの索引は planner がそちらを選んでしまうため置き換えました。",
+  "索引はいずれも additive で、schema 版は13のままです。downgrade（古いコードに戻す）の確認として、user_version が変わらず artifacts の列構成が不変で、追加物が index だけであることを固定するテストを入れました。構築時間の実測（2.3GBの本番複製・コールド）: extract_recent用が約35秒・probe索引が約39秒で、サービス停止中の更新時に一度だけかかります。容量は 0.7MB・2.9MB と小さく、8GBの空きに対して問題になりません。",
+  "残り件数の全件集計（extract_llm_left）について、正直な限界: wide 索引だけでは速くなりませんでした（実測13.6秒、索引なしの12.3秒と同じ）。腕ごとの計測で、支配的なのは thin アーム（単独で15.1秒）と qc 判定です。thin は本文の臨床項目数を数えるカスタム関数を行の content に適用する構造で、索引では行の読み出しを省けません。settled なメッセージは残り判定のたびにこの評価を通るため、missing arm が速くなっても全体は変わりませんでした。根本の直しは書込み時に品質判定を非正規化する設計（抽出の書き込み経路そのものの変更）で、#898 に設計の課題として記し所有者の判断に回します。直近集計・監査・Jev効果も行の内容そのものを読む構造で、引き続き未取得（timeout）と明示されます。",
+  "選択（extract の lane 選択）と readiness の probe も同じ述語を使うため、missing arm の covering はそちらにも効きます。probe が1メッセージ・候補少数に絞られる経路では行を読まずに答えられます。",
+  "検証: 本番台帳の複製で件数の一致（索引の有無で同じ件数）と計画を確認し、合成の fixture テスト4件（索引の存在・COVERING利用・並べ替えのtemp b-tree解消・downgrade時のadditive性）が pass しています。"
+ ],
+ "refs": [
+  "#898"
+ ]
+}

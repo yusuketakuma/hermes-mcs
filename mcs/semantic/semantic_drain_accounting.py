@@ -5,7 +5,8 @@ import json
 import math
 import time
 import semantic_runtime as runtime
-from semantic_policy import (JOB_KIND, KIND_DRAIN_RUN, QC_JOB_KIND)
+from llm_retry import CONGESTION_RETRY_S, congestion_exemption, exemption_count_select, record_exemption
+from semantic_policy import (JOB_KIND, KIND_DRAIN_RUN, KIND_LLM_CONGESTION, QC_JOB_KIND)
 
 from semantic_due_selection import (
     _merge_long_defers,
@@ -158,11 +159,34 @@ def _input_hold_recordable(diagnostics: dict) -> bool:
             and all(code in _INPUT_HOLD_CODES for code in held.values()))
 
 
+def _congestion_exemptions(ledger, token) -> int:
+    """Highest congestion-exemption count recorded for this job's CURRENT
+    input generation — a re-seeded input restarts the free series, a quiet
+    failure leaves it untouched. The read shares its shape with extract's
+    error rows (llm_retry.exemption_count_select)."""
+    row = ledger.db.execute(
+        exemption_count_select("FROM artifacts ", "meta")
+        + "WHERE kind=? AND project_id=? AND message_id=? "
+        "AND json_extract(meta,'$.generation')=?",
+        (KIND_LLM_CONGESTION, token.project_id, token.message_id,
+         token.generation)).fetchone()
+    return int(row[0]) if row else 0
+
+
+def _record_congestion_exemption(ledger, token, count: int):
+    """The one shared fold-then-write of a spent free retry — never model
+    text, never a semantic output; the row is not a fingerprint input."""
+    record_exemption(ledger, kind=KIND_LLM_CONGESTION,
+                     project_id=token.project_id, message_id=token.message_id,
+                     generation=token.generation, job_id=token.job_id, count=count)
+
+
 def _apply_job_status(ledger, token, limit: int, status: str,
                       budget_short: bool, out: dict,
                       free_hold: bool = False, worker_wait: bool = False, *,
                       parked: bool = False, arrival: bool = False,
-                      runtime_off: bool = False, reason_code: str | None = None) -> bool:
+                      runtime_off: bool = False, reason_code: str | None = None,
+                      congestion: bool = False) -> bool:
     """Map one finished job's status onto its queue transition and the
     pass counters; True when the pass must stop (no further call fits).
 
@@ -204,8 +228,25 @@ def _apply_job_status(ledger, token, limit: int, status: str,
         runtime.transition(ledger, token, "defer",
                            retry_in=NOT_SENT_BACKOFF_S)
     elif status == "retry":
-        runtime.transition(ledger, token, "retry", retry_in=300,
-                           max_attempts=limit, reason_code=reason_code)
+        exempt = False
+        if congestion:
+            # the same shared decision extract uses (llm_retry): a transport
+            # timeout with /slots-observed contention retries free of the
+            # attempt ceiling up to the per-input cap, then charges like any
+            # other failure — a permanently congested server still walks the
+            # job to its permanent stop
+            free, count = congestion_exemption(_congestion_exemptions(ledger, token))
+            if free:
+                with ledger.db:
+                    # one transaction: a crash midway must neither lose the
+                    # count (a retry spent free twice) nor write it without
+                    # the defer it pays for
+                    _record_congestion_exemption(ledger, token, count)
+                    runtime.transition_tx(ledger, token, "defer", retry_in=CONGESTION_RETRY_S)
+                exempt = True
+        if not exempt:
+            runtime.transition(ledger, token, "retry", retry_in=300,
+                               max_attempts=limit, reason_code=reason_code)
         out["deferred"] += 1
         if budget_short:
             return True  # same reason as deferred_short: no call fits
