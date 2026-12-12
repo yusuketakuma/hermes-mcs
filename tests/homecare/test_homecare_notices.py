@@ -126,18 +126,6 @@ def test_api_routes_round_trip(db):
                                                                     mcs_patients=[])["items"])
 
 
-def test_a_module_rule_appears_without_touching_the_core(db):
-    actor, patient = _setup(db)
-    try:
-        notices.register_rule("pharmacy.demo", "デモの規則", "normal", lambda db, registry, today, actives: [
-            {"patient_id": patient, "key": f"demo:{patient}", "visit_id": None, "due": "", "detail": "デモ"}])
-        listed = notices.listing(db, REGISTRY, TODAY)
-        assert any(row["rule"] == "pharmacy.demo" for row in listed["items"])
-        assert listed["rules"]["pharmacy.demo"]["label"] == "デモの規則"
-    finally:
-        notices._EXTRA_RULES.pop("pharmacy.demo", None)
-
-
 def test_counts_are_rule_aggregates_without_patients_and_follow_the_staff_scope(db):
     actor, patient = _setup(db)
     records.create(db, "patient", {"name": "合成 次郎", "phone": "000"}, actor=actor, registry=REGISTRY)["patient_id"]

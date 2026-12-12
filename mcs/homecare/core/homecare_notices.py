@@ -5,27 +5,11 @@ import time
 
 from homecare_records import InvalidFields, calendar_date, require_actor, text_field
 from homecare_store import audit, transaction
+from homecare_visits import site_today
 
-# The core's rules; modules add theirs to the module declaration's ``notices`` slot.
-# Weights: high=要対応 (act), normal=要確認 (confirm what happened).
+# The core's rules. Weights: high=要対応 (act), normal=要確認 (confirm what happened).
 RULES = {"core.no_next_visit": {"label": "次の訪問が決まっていない", "priority": "high"},
          "core.overdue_visit": {"label": "予定日を過ぎた訪問が残っている", "priority": "normal"}}
-_KIND = {"high": "要対応", "normal": "要確認"}
-
-# Modules register their own rules here; the core never changes for a module's notice.
-# A rule is (label, priority, compute(db, registry, today, actives) -> rows like the core's).
-_EXTRA_RULES = {}
-
-
-def register_rule(code, label, priority, compute_rows):
-    """Add a module's notice rule; ``code`` starts with the module's namespace."""
-    if priority not in _KIND:
-        raise ValueError("bad priority")
-    _EXTRA_RULES[code] = {"label": label, "priority": priority, "compute": compute_rows}
-
-
-def _rules():
-    return {**RULES, **{code: rule for code, rule in _EXTRA_RULES.items()}}
 
 
 def _overdue(db, today):
@@ -41,20 +25,21 @@ def _overdue(db, today):
 
 def _no_next(db, registry, today, actives):
     """Active patients without a next planned visit, counted per module's visit-kind prefix."""
-    visits = db.execute("SELECT patient_id, kind, status, visit_date FROM visits").fetchall()
     # core.other is the overflow kind, not a care relationship: it suppresses the notice but never creates affinity.
     modules = [module for module in registry.modules if module.visit_kinds and module.name != "core"]
     single = len(modules) <= 1
+    # Only the kinds each patient has and has planned from today on are read, never every visit row.
+    planned = db.execute("SELECT DISTINCT patient_id, kind FROM visits WHERE status='planned' AND visit_date>=?",
+                         (today,)).fetchall()
+    seen = [] if single else db.execute("SELECT DISTINCT patient_id, kind FROM visits").fetchall()
     out = []
     for module in (modules or [None]):
         prefix = tuple() if module is None else tuple(module.visit_kinds)
         if single:
             candidates = set(actives)
         else:
-            candidates = {row["patient_id"] for row in visits if row["kind"] in prefix}
-        has_planned = {row["patient_id"] for row in visits
-                       if row["status"] == "planned" and row["visit_date"] >= today
-                       and (single or row["kind"] in prefix)}
+            candidates = {row["patient_id"] for row in seen if row["kind"] in prefix}
+        has_planned = {row["patient_id"] for row in planned if single or row["kind"] in prefix}
         for patient_id in sorted(candidates - has_planned):
             if patient_id not in actives:
                 continue
@@ -73,13 +58,8 @@ def compute(db, registry, today):
     actives = {row["patient_id"]: row for row in db.execute(
         "SELECT patient_id, name FROM patients WHERE status='active'").fetchall()}
     rows = _overdue(db, today) + _no_next(db, registry, today, actives)
-    for code, rule in _EXTRA_RULES.items():
-        for row in rule["compute"](db, registry, today, actives):
-            row.setdefault("rule", code)
-            row.setdefault("module", code.split(".", 1)[0])
-            rows.append(row)
     for row in rows:
-        rule = _rules()[row["rule"]]
+        rule = RULES[row["rule"]]
         row["priority"] = rule["priority"]
         row["label"] = rule["label"]
         row["notice_id"] = f"{row['module']}:{row['rule']}:{row['key']}"
@@ -115,7 +95,7 @@ def listing(db, registry, today, *, include_acked=False):
                          "normal": sum(1 for row in items if row["priority"] == "normal"),
                          "acked": len(acked)},
               "rules": {code: {"label": rule["label"], "priority": rule["priority"]}
-                        for code, rule in _rules().items()}}
+                        for code, rule in RULES.items()}}
     if include_acked:
         result["acked_items"] = acked
     return result
@@ -146,7 +126,7 @@ def ack_tx(db, values, *, actor):
         raise InvalidFields(["notice_id"])
     module, rule, _target = parts
     # The notice must exist right now; acknowledging a phantom hides nothing but writes a lie.
-    today = values.get("today") or time.strftime("%Y-%m-%d", time.localtime())
+    today = values.get("today") or site_today()
     registry = values.get("_registry")
     current = {row["notice_id"]: row for row in compute(db, registry, today)}
     if key not in current:
@@ -203,7 +183,7 @@ def counts(db, registry, today, *, staff_id=None):
     for row in rows:
         if row["notice_id"] in acks:
             continue
-        rule = _rules()[row["rule"]]
+        rule = RULES[row["rule"]]
         entry = out.setdefault(row["rule"], {"rule": row["rule"], "label": rule["label"],
                                              "priority": rule["priority"], "count": 0})
         entry["count"] += 1
