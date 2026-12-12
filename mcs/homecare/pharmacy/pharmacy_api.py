@@ -60,6 +60,9 @@ def read(db, route, params, *, registry=None):
         if len(start) != 10 or len(end) != 10:
             raise ValueError("bad_request")
         return {"prep": pharmacy_holiday_prep.due_during(db, start, end)}
+    if route == "previsit-sheet":
+        import pharmacy_previsit as previsit
+        return {"sheet": previsit.sheet(db, _id(params.get("patient")))}
     if route == "expected-next":
         import pharmacy_expected
         patient_id = params.get("patient_id")
