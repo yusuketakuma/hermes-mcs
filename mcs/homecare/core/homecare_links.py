@@ -1,4 +1,6 @@
-"""Human-confirmed links from home-care patients to their own MCS room or a shared facility group room, kept as an append-only history. Shared by every profession module."""
+"""Human-confirmed links from home-care patients to their MCS room or a shared facility group room.
+
+The links are kept as an append-only history and shared by every profession module."""
 from __future__ import annotations
 
 import time
