@@ -1979,25 +1979,29 @@ def test_daily_close_freezes_the_input_set_counts_and_next_day_carryover(tmp_pat
     db = Ledger(str(tmp_path / "ledger.db"))
     try:
         db.ensure_patient(1)
-        day_start = 1793631600  # 2026-11-03 00:00 JST
+        # yesterday (JST): an apply at the real clock still falls inside the closable window
+        from datetime import datetime, timedelta
+        today = datetime.now(closing_view.JST).date()
+        close_date, next_date = (today - timedelta(days=1)).isoformat(), today.isoformat()
+        day_start = datetime.combine(today - timedelta(days=1), datetime.min.time(), closing_view.JST).timestamp()
         for mid in (100, 101):
             db.db.execute(
                 """INSERT INTO messages(message_id,project_id,sender_name,posted_at,posted_at_ts,first_seen,
                                       body_text,content_hash,body_state)
-                   VALUES(?,1,'合成 職員','2026-11-03T09:00',?,?,'合成 本文',?, 'full')""",
-                (mid, day_start + 3600, day_start + 3600, f"{mid:064x}"))
+                   VALUES(?,1,'合成 職員',?,?,?,'合成 本文',?, 'full')""",
+                (mid, close_date + "T09:00", day_start + 3600, day_start + 3600, f"{mid:064x}"))
         db.db.execute(
             """INSERT INTO round_confirmations(message_id,project_id,actor,state,command_id,at)
                VALUES(100,1,'homecare:1','confirmed',?,?)""",
             (str(uuid.uuid4()), day_start + 7200))
         db.db.commit()
-        current = closing_view.closing_input(db.db, "2026-11-03", None, now=day_start + 8000)
+        current = closing_view.closing_input(db.db, close_date, None, now=day_start + 8000)
         assert current["counts"]["confirmed"] == 1 and current["counts"]["unconfirmed"] == 1
-        req = _command("ops.daily_close", project_id=None, close_date="2026-11-03",
+        req = _command("ops.daily_close", project_id=None, close_date=close_date,
                        input_hash=current["input_hash"], reason="今日を締める")
         receipt = mcs_requests.apply_command(db, req)
         assert receipt["outcome"] == "applied" and receipt["version"] == 1
-        stored = db.db.execute("SELECT * FROM daily_closings WHERE close_date='2026-11-03'").fetchone()
+        stored = db.db.execute("SELECT * FROM daily_closings WHERE close_date=?", (close_date,)).fetchone()
         assert json.loads(stored["counts_json"])["confirmed"] == 1
         assert json.loads(stored["unconfirmed_json"]) == [101]
         # A later confirmation does not rewrite the fixed closing record.
@@ -2008,7 +2012,35 @@ def test_daily_close_freezes_the_input_set_counts_and_next_day_carryover(tmp_pat
         db.db.commit()
         assert json.loads(db.db.execute("SELECT counts_json FROM daily_closings").fetchone()[0])["unconfirmed"] == 1
         # The next day's input starts with the leftover even though the post was first seen the day before.
-        nxt = closing_view.closing_input(db.db, "2026-11-04", None, now=day_start + 9100)
+        nxt = closing_view.closing_input(db.db, next_date, None, now=day_start + 86400 + 100)
         assert nxt["message_ids"] == [101]
+    finally:
+        db.close()
+
+
+def test_daily_close_refuses_future_and_old_dates_and_skips_archived_rooms(tmp_path):
+    import closing_view
+    from datetime import datetime, timedelta
+    db = Ledger(str(tmp_path / "ledger.db"))
+    try:
+        for pid in (1, 2):
+            db.ensure_patient(pid)
+        db.db.execute("UPDATE patients SET fetch_state='partial'")
+        db.db.execute("UPDATE patients SET is_archived=1 WHERE project_id=2")
+        db.db.commit()
+        now = time.time()
+        today = datetime.fromtimestamp(now, closing_view.JST).date()
+        assert closing_view.close_date_error(today.isoformat(), now) is None
+        oldest = today - timedelta(days=closing_view.MAX_DAYS_BACK)
+        assert closing_view.close_date_error(oldest.isoformat(), now) is None
+        assert closing_view.close_date_error((oldest - timedelta(days=1)).isoformat(), now) == "close_date_too_old"
+        future = (today + timedelta(days=1)).isoformat()
+        assert closing_view.close_date_error(future, now) == "close_date_in_future"
+        assert closing_view.close_date_error("2026-1-1", now) == "bad_close_date"
+        assert closing_view.closing_input(db.db, today.isoformat(), None, now=now)["uncounted"] == [1]
+        req = _command("ops.daily_close", project_id=None, close_date=future, input_hash="0" * 64,
+                       reason="未来の締め")
+        receipt = mcs_requests.apply_command(db, req)
+        assert receipt["outcome"] == "rejected" and receipt["error"] == "close_date_in_future"
     finally:
         db.close()

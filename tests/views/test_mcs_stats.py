@@ -760,5 +760,13 @@ def test_daily_closing_counts_zero_unconfirmed_days(tmp_path):
         assert result["category_totals"]["confirmed"] == 5
         assert result["category_totals"]["assigned"] == 1
         assert result["days_with_uncounted_rooms"] == 1
+        assert result["closing_rows"] == 3 and result["latest_versions"] == 2
+        with store.db:
+            # a closing older than the window ending at the newest close date is not read
+            store.db.execute(
+                "INSERT INTO daily_closings(close_date,version,actor,command_id,input_hash,counts_json,unconfirmed_json,uncounted_json,at) "
+                "VALUES('2025-01-01',5,'homecare:1','cmd-old',?,'{}','[]','[]',0)", ("0" * 64,))
+        result = run_stats(store.db, SNAP_TS, {"stat": "daily_closing"})["stats"]["daily_closing"]
+        assert result["close_days"] == 2 and result["closing_rows"] == 3 and result["latest_versions"] == 2
     finally:
         store.close()

@@ -478,6 +478,9 @@ def st_card_parts(db, scope):
                   "parts: visible in by_state, never silently omitted"]})
 
 
+CLOSING_WINDOW_DAYS = 365
+
+
 def st_daily_closing(db, scope):
     """Daily-closing record coverage: latest version per close date, with zero-unconfirmed-day ratio."""
     exists = db.execute(
@@ -488,7 +491,8 @@ def st_daily_closing(db, scope):
             "notes": ["snapshots published before the closing feature carry no closing records"]})
     rows = db.execute(
         """SELECT close_date,version,counts_json,unconfirmed_json,uncounted_json FROM daily_closings
-           ORDER BY close_date,version""").fetchall()
+           WHERE close_date>=date((SELECT MAX(close_date) FROM daily_closings),?)
+           ORDER BY close_date,version""", (f"-{CLOSING_WINDOW_DAYS - 1} days",)).fetchall()
     latest = {}
     for row in rows:
         latest[row["close_date"]] = row
@@ -519,12 +523,14 @@ def st_daily_closing(db, scope):
     return stats_contract.stat_result("ok", scope, {
         "close_days": days,
         "closing_rows": len(rows),
-        "latest_versions": sum(row["version"] for row in latest.values()),
+        "latest_versions": max((row["version"] for row in latest.values()), default=0),
         "zero_unconfirmed_days": stats_contract.ratio(zero_unconfirmed, days, "close_days"),
         "category_totals": totals,
         "days_with_uncounted_rooms": uncounted_days,
         "malformed_rows": malformed,
-        "notes": ["only the newest version of each close date enters the ratios",
+        "notes": [f"reads the {CLOSING_WINDOW_DAYS} days ending at the newest close date",
+                  "only the newest version of each close date enters the ratios",
+                  "latest_versions is the highest version any close date reached",
                   "closing records do not mean clinical work finished",
                   "--as-of/--since/--until/--project do not apply: records already bind their date and scope"]})
 

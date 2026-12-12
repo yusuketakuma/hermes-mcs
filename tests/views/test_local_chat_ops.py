@@ -474,7 +474,11 @@ def test_round_batch_preview_rejects_individual_attention_kinds(env, tmp_path):
 
 
 def test_closing_preview_confirm_and_history_are_resident_operations(env):
-    status, raw = call(env.server, "POST", "/api/ops/closing.preview", {"close_date": "1970-01-01"}, cookie=env.cookie)
+    db = sqlite3.connect(env.live)
+    db.execute("UPDATE messages SET first_seen=? WHERE message_id=100", (time.time(),))
+    db.commit()
+    db.close()
+    status, raw = call(env.server, "POST", "/api/ops/closing.preview", {}, cookie=env.cookie)
     answer = json.loads(raw)
     assert status == 200 and answer["operation"] == "closing"
     assert answer["payload"]["cmd"] == "ops.daily_close"
@@ -485,6 +489,24 @@ def test_closing_preview_confirm_and_history_are_resident_operations(env):
     status, raw3 = call(env.server, "GET", "/api/ops/closing.history", cookie=env.cookie)
     assert status == 200 and json.loads(raw3)["items"] == []
     assert call(env.server, "POST", "/api/ops/closing.preview", {}, cookie=None)[0] == 403
+
+
+def test_closing_preview_and_confirm_refuse_future_and_old_dates(env):
+    from datetime import datetime, timedelta
+    import closing_view
+    today = datetime.now(closing_view.JST).date()
+    for close_date, code in (((today + timedelta(days=1)).isoformat(), "close_date_in_future"),
+                             ("1970-01-01", "close_date_too_old")):
+        status, raw = call(env.server, "POST", "/api/ops/closing.preview", {"close_date": close_date},
+                           cookie=env.cookie)
+        assert status == 400 and json.loads(raw)["error"] == code
+    answer = json.loads(call(env.server, "POST", "/api/ops/closing.preview", {}, cookie=env.cookie)[1])
+    payload = {**answer["payload"], "close_date": (today + timedelta(days=1)).isoformat()}
+    import mcs_util
+    status, raw = call(env.server, "POST", "/api/ops/closing.confirm",
+                       {"payload": payload, "payload_hash": mcs_util.payload_hash(payload)}, cookie=env.cookie)
+    assert status == 400 and json.loads(raw)["error"] == "close_date_in_future"
+    assert not list(env.inbox.glob("*.json"))
 
 
 def test_system_status_returns_counts_and_operational_lines_without_patient_names(env):
