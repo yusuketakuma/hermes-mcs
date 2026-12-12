@@ -4,6 +4,8 @@ Module routes will live under api/hc/<module>/ and reach core records only throu
 """
 from __future__ import annotations
 
+import json
+
 import homecare_links as links
 import homecare_records as records
 import homecare_store
@@ -78,6 +80,12 @@ def _read(db, route, params, *, registry, mcs_patients, identity_candidates, fol
             raise ValueError("bad_request")
         return {"schedule": homecare_recipient_schedules.rows(db, registry, recipient_type,
                                                               _id(params.get("recipient_id")), month)}
+    if route == "suggestions":
+        import homecare_suggestions as suggestions
+        patient = params.get("patient")
+        return {"items": suggestions.pending(db, patient_id=_id(patient) if patient else None,
+                                             kind=params.get("kind") or None),
+                "statuses": suggestions.STATUSES, "reject_reasons": suggestions.REJECT_REASONS}
     if route == "visit-proposal":
         import homecare_proposals as proposals
         origin = None
@@ -377,6 +385,54 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
     if not isinstance(body, dict):
         raise ValueError("bad_request")
     actor = body.get("actor")
+    if op == "suggestion.accept":
+        # 採用: 候補の {op, body} を人が確かめて直した値で、同じ入口・同じ取引で実行する。
+        # 資格・版・項目の検査は書込みの側の検査がそのまま効く。権限の表を候補の側に別に持たない。
+        import homecare_suggestions as suggestions
+        row = db.execute("SELECT * FROM suggestions WHERE suggestion_id=?", (_id(body.get("id")),)).fetchone()
+        if row is None:
+            raise ValueError("not_found")
+        if row["status"] != "pending":
+            raise homecare_store.Conflict("already_decided")
+        if row["version"] != body.get("expected_version"):
+            raise homecare_store.Conflict("version_conflict")
+        payload = json.loads(row["payload_json"])
+        target_op, target_body = payload.get("op"), dict(payload.get("body") or {})
+        if not isinstance(target_op, str) or not target_op or target_op.startswith("suggestion."):
+            raise ValueError("invalid_fields")
+        overrides = body.get("overrides")
+        if isinstance(overrides, dict):
+            target_body.update(overrides)
+        target_body["actor"] = actor
+        with transaction(db):
+            result = write(db, target_op, target_body, registry=registry, allowed=allowed,
+                           mcs_patients=mcs_patients, route_settings=route_settings,
+                           followup_items=followup_items, actor_context=actor_context)
+            reference = {"op": target_op}
+            record = result.get("record") if isinstance(result, dict) else None
+            if isinstance(record, dict):
+                reference["ids"] = {key: value for key, value in record.items() if key.endswith("_id") or key == "id"}
+            decided = suggestions.decide_tx(db, row["suggestion_id"], "adopted",
+                                            expected_version=row["version"], actor=actor,
+                                            adopted_record=reference)
+            homecare_store.audit(db, actor, "suggestion.accept", row["suggestion_id"], None,
+                                 {"op": target_op, "reference": reference})
+        return {"record": decided, "result": result}
+    if op == "suggestion.reject":
+        import homecare_suggestions as suggestions
+        decided = suggestions.decide_tx(db, _id(body.get("id")), "rejected",
+                                        expected_version=body.get("expected_version"), actor=actor,
+                                        reason=body.get("reason") or "", note=body.get("note") or "")
+        homecare_store.audit(db, actor, "suggestion.reject", _id(body.get("id")), None,
+              {"reason": body.get("reason") or ""})
+        return {"record": decided}
+    if op == "suggestion.propose":
+        import homecare_suggestions as suggestions
+        with transaction(db):
+            made = suggestions.propose_tx(db, body.get("kind") or "", body.get("patient_id"),
+                                          body.get("payload"), body.get("evidence"),
+                                          body.get("dedupe_key") or "", mechanism="manual", actor=actor)
+        return {"record": made["record"], "reused": made["reused"]}
     if op == "visit-proposal.confirm":
         import homecare_proposals as proposals
         with transaction(db):
