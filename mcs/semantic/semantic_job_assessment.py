@@ -322,6 +322,9 @@ def _target_facts(run, member, mid):
                 doc_hash=(semantic_facts.doc_hash(doc) if doc else None))
         _why(run.diagnostics, _fact_stop_reason(stage))
         if stage["outcome"] == "retryable":
+            if stage.get("diagnostic_reason") == "fact_empty_retry_pending":
+                run.incomplete = True
+                return NEXT, None
             run.retryable_failure = True
         elif stage["outcome"] == "hard_fail":
             run.hard_fail = True

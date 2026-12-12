@@ -871,7 +871,13 @@ def test_null_body_and_archived_sources_progress_after_active_patients(runtime):
     assert document(led, patient_context_refresh_state.SCAN, pid=1) is not None
     assert document(led, patient_context_refresh_state.SCAN, pid=2) is None
     assert document(led,pid=1) is None and document(led,pid=2) is None
-    finish(runtime)
+    for _ in range(60):
+        result = step(runtime)
+        if result['status'] == 'complete':
+            break
+        assert result['status'] == 'progressed' or (result['status'] == 'deferred' and result.get('reason') == 'patient_context_scan_incomplete'), result
+    else:
+        raise AssertionError('active-first scan slices did not finish')
     counts = patient_context_refresh_readiness.status(led.db,CFG)
     # the archived patient's finished work is counted apart, never as publishable work
     assert counts['complete'] == 1

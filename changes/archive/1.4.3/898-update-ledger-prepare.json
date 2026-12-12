@@ -1,0 +1,14 @@
+{
+ "category": "fixed",
+ "title": "更新の適用中に台帳の索引を先に作り、常駐処理の再開後に書き込みが止まらないようにした",
+ "summary": "版の更新で additive な索引が増えるとき、これまでは常駐処理（drain・gateway）を再開したあとの検査段で初めて台帳が write-mode で開かれ、索引の構築（本番台帳で約39秒見込み）がそのまま書き込みのロックを持つため、再開直後の書き込みが待たされる構造でした。更新の適用では、常駐処理を再開する前に台帳を一度 write-mode で開き、構築をサービス停止中に済ませるようにしました。",
+ "upgrade": "追加操作は不要です。更新の適用手順そのものの変更で、所要時間は従来の更新と変わりません（構築は再開後ではなく停止中に移るだけです）。",
+ "details": [
+  "post-merge の段の順序は services → ledger_prepare → restart → postcheck になりました。ledger_prepare 段は、台帳が存在する場合だけ postcheck と同じ stat ゲート（zero-byte でないこと・live 互換）を通してから write-mode で開き、失敗時は postcheck の失敗と同じ既存の復旧経路で中断し、サービスを再開しません。台帳がまだ無い新規導入や合成環境では、作る索引がないため何もせずファイルも作りません。台帳が無いことを失敗とするかは postcheck の判定に委ねます。段は journal に記録され、所要時間（秒）も applying に残ります。本番の初回は約39秒の見込みです（2.3GB の複製での実測。idx_artifacts_extract_probe の構築）。",
+  "中断後の再開では post-merge 子が最初から再実行されますが、スキーマ初期化は CREATE INDEX IF NOT EXISTS のため二重に走っても無害です。合成テストで、段の順序（open が restart より前）・ゲート不一致や open 失敗で restart に進まないこと・再実行の冪等性を固定しています。",
+  "write-mode の Ledger open は snapshot_readonly ゲートの関数単位 whitelist に、postcheck と同じ仕組みで登録しています。"
+ ],
+ "refs": [
+  "#898"
+ ]
+}

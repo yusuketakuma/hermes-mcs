@@ -46,6 +46,9 @@ KIND_LOOP = "loop_candidate"
 KIND_LOOP_EVENT = "loop_event"
 KIND_PLAN = "notify_plan"
 KIND_USAGE = "semantic_usage"
+# Operational bookkeeping of congestion-exempt retries spent per job input
+# generation — never model text, never an interpretation result.
+KIND_LLM_CONGESTION = "semantic_llm_congestion"
 KIND_COVERAGE = "semantic_coverage"
 KIND_CANDIDATE = "semantic_candidate"
 KIND_REPAIR = "semantic_repair"
@@ -70,6 +73,7 @@ LOCAL_MODEL_UNGATED_KINDS = frozenset({
     KIND_BUNDLE, KIND_ASSESS, KIND_FACT_AUDIT, KIND_FACT_REPAIR, KIND_MANIFEST, KIND_AUDIT,
     KIND_LOOP, KIND_LOOP_EVENT, KIND_PLAN, KIND_USAGE, KIND_COVERAGE, KIND_REPAIR,
     KIND_SUMMARY_FORMAT_REPAIR, KIND_POLICY, KIND_DRAIN_RUN, KIND_SHADOW_V2,
+    KIND_LLM_CONGESTION,
     "semantic_loop_completion", "loop_relation_rejected", "semantic_facts_v4_skipped", "v4_stage",
     "v4_diagnostic", "v4_retire_cohort", "v4_retire_item"})
 # Semantic outputs for a post: any of them proves a job already progressed, so

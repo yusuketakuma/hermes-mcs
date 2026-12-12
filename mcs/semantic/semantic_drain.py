@@ -1059,6 +1059,7 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
             if job_skip is not None:
                 diagnostics["jev_skip_reason"] = job_skip
             job_run_deadline = runtime.job_deadline(scfg, deadline)
+            llm_failure_seq0 = semantic_transport.llm_failure_state()[0]
             try:
                 if job["kind"] == QC_JOB_KIND:
                     qc_jev_transport = None
@@ -1214,13 +1215,25 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                         result["errors"].append(note)
             # Only a hold known to wait on an input change takes the hourly
             # wait; a multi-target one needs every target's own cause.
+            # Congestion evidence is the job's own last model failure: the
+            # failure-write generation must have moved inside this job (a
+            # stale note from an earlier job never exempts), the failure must
+            # be a transport one whose /slots observation saw another slot
+            # mid-work. Latest-wins per call: a job whose last call succeeded
+            # carries no failure note at all, so a quiet failure after a
+            # congested one can only under-exempt, never over-exempt.
+            seq1, fail_code, fail_detail = semantic_transport.llm_failure_state()
+            congested = (seq1 != llm_failure_seq0 and fail_code == "transport"
+                         and isinstance(fail_detail, dict)
+                         and fail_detail.get("congested") is True)
             if _apply_job_status(ledger, token, limit, status, budget_short, out,
                                  free_hold=input_wait,
                                  worker_wait=diagnostics.get("unsent_worker_wait") is True,
                                  parked=diagnostics.get("unsent_parked") is True,
                                  arrival=bool(runtime.parse_payload(job).get("eligible")),
                                  runtime_off=diagnostics.get("runtime_off") is True,
-                                 reason_code=runtime.failure_reason_code(diagnostics["code"])):
+                                 reason_code=runtime.failure_reason_code(diagnostics["code"]),
+                                 congestion=congested):
                 break
             if diagnostics.get("jev_wait"):
                 # the quota ran out inside this job: no later job can call Jev,

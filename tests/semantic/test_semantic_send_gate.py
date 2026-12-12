@@ -50,6 +50,20 @@ def test_normal_gate_requires_source_target_revision_and_pass_summary(
     db.close()
 
 
+def test_paired_summary_requires_explicit_metadata_values(tmp_path):
+    db = _delivery_db(tmp_path, [_message()])
+    try:
+        payload = json.loads(_semantic_event(db)["payload"])
+        args = (db.db, 1, 1, payload["fingerprint"], payload["policy_fingerprint"])
+        revision = payload["target_revision"]
+
+        assert semantic_send_gate._paired_summary(*args, revision, "enforce", "PASS") is not None
+        assert semantic_send_gate._paired_summary(*args, None, "enforce", "PASS") is None
+        assert semantic_send_gate._paired_summary(*args, revision, "enforce", None) is None
+    finally:
+        db.close()
+
+
 def _raw_notice_with_claims(db, claims):
     from mcs_util import payload_hash
 

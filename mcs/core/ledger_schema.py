@@ -184,12 +184,26 @@ def _initialize(db, *, schema_version: int) -> bool:
             ON artifacts(kind, message_id);
           CREATE INDEX IF NOT EXISTS idx_artifacts_kind_created
             ON artifacts(kind, created_at);
+          CREATE INDEX IF NOT EXISTS idx_artifacts_extract_recent
+            ON artifacts(kind, artifact_id) WHERE kind='extract_llm';
+          CREATE INDEX IF NOT EXISTS idx_artifacts_extract_probe
+            ON artifacts(message_id,
+              json_extract(CASE WHEN json_valid(meta) THEN meta END,'$.extract_version'),
+              json_extract(CASE WHEN json_valid(meta) THEN meta END,'$.hash'),
+              COALESCE(json_extract(CASE WHEN json_valid(meta) THEN meta END,'$.error'),0),
+              COALESCE(json_extract(CASE WHEN json_valid(meta) THEN meta END,'$.invalidated'),0),
+              json_type(CASE WHEN json_valid(meta) THEN meta END,'$.inference_engine_version'),
+              json_extract(CASE WHEN json_valid(meta) THEN meta END,'$.inference_engine_version'),
+              json_valid(meta),
+              json_valid(content),
+              json_type(CASE WHEN json_valid(content) THEN content END),
+              json_type(CASE WHEN json_valid(meta) THEN meta END),
+              project_id, kind)
+            WHERE kind='extract_llm';
           CREATE INDEX IF NOT EXISTS idx_artifacts_project
             ON artifacts(project_id);
           CREATE INDEX IF NOT EXISTS idx_fetch_jobs_pending_due
             ON fetch_jobs(kind, next_try) WHERE state='pending';
-          CREATE INDEX IF NOT EXISTS idx_fetch_jobs_done_kind_project
-            ON fetch_jobs(kind, project_id, message_id) WHERE state='done';
           CREATE UNIQUE INDEX IF NOT EXISTS uq_semantic_intake_hold
             ON artifacts(kind, project_id, model, meta)
             WHERE kind='semantic_intake_hold_v1';

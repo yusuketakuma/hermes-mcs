@@ -158,82 +158,6 @@ def test_missing_target_reseed_records_reason(store):
     assert 'target_missing' in after['reprocess_reasons']
 
 
-def test_active_stale_done_job_is_reseeded_before_corpus_order(store):
-    _patient(store, 2)
-    _save(store, 1, 1)
-    _save(store, 100, 2)
-    store.semantic_seed(1, [1], {'source': 'synthetic-old'})
-    store.semantic_seed(2, [100], {'source': 'synthetic-old'})
-    with store.db:
-        store.db.execute('UPDATE messages SET posted_at_ts=100 WHERE project_id=1')
-        store.db.execute('UPDATE messages SET posted_at_ts=200 WHERE project_id=2')
-        for row in store.db.execute("SELECT job_id,payload FROM fetch_jobs WHERE kind='semantic'").fetchall():
-            payload = json.loads(row['payload'])
-            payload['source_generation'] = 'synthetic-stale-source'
-            store.db.execute("UPDATE fetch_jobs SET state='done',payload=? WHERE job_id=?",
-                             (json.dumps(payload), row['job_id']))
-
-    result = _replay(store, _cfg(loop_mode='off', project_ids=[2]), limit=1)
-
-    active = _job(store, 100, 2)
-    old = _job(store, 1, 1)
-    assert active['state'] == 'pending' and old['state'] == 'done'
-    payload = json.loads(active['payload'])
-    assert payload['reprocess_reasons'] == ['stale_source_generation']
-    assert result['priority_reprocess']['targets_adopted'] == 1
-
-
-def test_priority_reseed_prefers_the_active_patients_newest_done_job(store):
-    _save(store, 1)
-    _save(store, 2)
-    store.semantic_seed(1, [1], {'source': 'synthetic-old'})
-    store.semantic_seed(1, [2], {'source': 'synthetic-old'})
-    with store.db:
-        for row in store.db.execute("SELECT job_id,payload FROM fetch_jobs WHERE kind='semantic'").fetchall():
-            payload = json.loads(row['payload'])
-            payload['source_generation'] = 'synthetic-stale-source'
-            store.db.execute("UPDATE fetch_jobs SET state='done',payload=? WHERE job_id=?",
-                             (json.dumps(payload), row['job_id']))
-
-    _replay(store, limit=1)
-
-    assert _job(store, 2)['state'] == 'pending'
-
-
-def test_priority_reseed_skips_a_held_root(store):
-    import semantic_intake_hold as hold
-    _save(store)
-    store.semantic_seed(1, [1], {'source': 'synthetic-old'})
-    payload = json.loads(_job(store)['payload'])
-    payload['source_generation'] = 'synthetic-stale-source'
-    with store.db:
-        store.db.execute("UPDATE fetch_jobs SET state='done',payload=? WHERE kind='semantic'",
-                         (json.dumps(payload),))
-        hold.hold_tx(store, 1, 1, [1],
-                     {'source': 'history_import', 'notification_free': True},
-                     source_generation=store._semantic_source_generation(1, 1))
-
-    result = _replay(store, limit=1)
-
-    assert _job(store)['state'] == 'done'
-    assert result['priority_reprocess']['targets_adopted'] == 0
-
-
-def test_priority_adoption_is_not_counted_again_in_the_same_slice(store):
-    _save(store)
-    store.semantic_seed(1, [1], {'source': 'synthetic-old'})
-    payload = json.loads(_job(store)['payload'])
-    payload['source_generation'] = 'synthetic-stale-source'
-    store.db.execute("UPDATE fetch_jobs SET state='done',payload=? WHERE kind='semantic'",
-                     (json.dumps(payload),))
-    store.db.commit()
-
-    result = _replay(store, limit=1)
-
-    assert _job(store)['state'] == 'pending'
-    assert result['cap_total'] == 1
-
-
 def test_stale_source_reseed_records_reason(store):
     _save(store)
     _wait_bulk(store)
@@ -538,7 +462,8 @@ def test_legacy_pending_arrival_keeps_real_intent_and_priority_before_full_walk(
         store.db.execute('UPDATE fetch_jobs SET payload=? WHERE job_id=?', (json.dumps(payload), old['job_id']))
     token = runtime.JobToken.from_row(_job(store, 999))
     if path == 'priority':
-        _replay(store, limit=1)
+        report = _replay(store, limit=2)
+        assert report['priority_processed'] == 1
         assert drain._sched_state(store)['inference_reprocess']['cursor'] == 1
         selected = drain._select_due(store, 'realtime', ('semantic',), False, 1)[0]
         assert selected and selected[0]['message_id'] == 999
@@ -2268,6 +2193,87 @@ def test_reprocess_daily_cap_pauses_without_losing_the_keyset_cursor(store):
     waiting = _replay(store, cfg, limit=10)
     assert waiting['status'] == 'cap_waiting' and waiting['processed'] == 0
     assert waiting['cursor'] == 2 and _job(store, 3) is None
+
+
+def _stale_done_repair(store, mid, pid=1):
+    """A current-schema job whose stale execution finished without publishable artifacts."""
+    _stale_contract(store, mid, pid)
+    row = _job(store, mid, pid)
+    with store.db:
+        store.db.execute("UPDATE fetch_jobs SET state='done' WHERE job_id=?", (row['job_id'],))
+
+
+def test_priority_reprocess_seeds_active_repair_before_bulk_cursor(store):
+    for mid in range(1, 41):
+        _save(store, mid)
+    uncapped = _cfg(loop_mode='off', reprocess_daily_job_limit=0, reprocess_patient_daily_limit=0)
+    assert _replay(store, uncapped, limit=128)['phase'] == 'verify'
+    with store.db:
+        store.db.execute("UPDATE fetch_jobs SET state='done' WHERE kind='semantic'")
+    _stale_done_repair(store, 40)
+    report = _replay(store, uncapped, limit=4)
+    assert report['priority_processed'] == 1 and report['cursor'] == 2
+    row = _job(store, 40)
+    payload = json.loads(row['payload'])
+    assert row['state'] == 'pending' and row['attempts'] == 0
+    assert payload['reprocess_reasons'] == ['stale_execution_generation']
+
+
+def test_priority_reprocess_leaves_half_the_frame_for_the_bulk_cursor(store):
+    for mid in range(1, 13):
+        _save(store, mid)
+    uncapped = _cfg(loop_mode='off', reprocess_daily_job_limit=0, reprocess_patient_daily_limit=0)
+    assert _replay(store, uncapped, limit=128)['phase'] == 'verify'
+    with store.db:
+        store.db.execute("UPDATE fetch_jobs SET state='done' WHERE kind='semantic'")
+    for mid in (10, 11, 12):
+        _stale_done_repair(store, mid)
+    first = _replay(store, uncapped, limit=4)
+    assert first['priority_processed'] == 2 and first['cursor'] == 2
+    assert sum(_job(store, mid)['state'] == 'pending' for mid in (10, 11, 12)) == 2
+    second = _replay(store, uncapped, limit=4)
+    assert second['priority_processed'] == 1 and second['cursor'] == 4
+    assert all(_job(store, mid)['state'] == 'pending' for mid in (10, 11, 12))
+
+
+def test_priority_reprocess_shares_daily_and_patient_caps(store):
+    _patient(store, 2)
+    for mid in range(1, 7):
+        _save(store, mid, pid=1)
+    for mid in range(7, 13):
+        _save(store, mid, pid=2)
+    assert _replay(store, limit=128)['phase'] == 'verify'
+    with drain._sched_update(store) as sched:
+        sched['inference_reprocess'].update(
+            cap_total=0, cap_patients={}, cap_deferred_ids=[], cap_wait_until=None)
+    for mid, pid in ((5, 1), (6, 1), (11, 2), (12, 2)):
+        _stale_done_repair(store, mid, pid)
+    cfg = _cfg(loop_mode='off', reprocess_daily_job_limit=2, reprocess_patient_daily_limit=1)
+    report = _replay(store, cfg, limit=8)
+    assert report['priority_processed'] == 2 and report['cap_total'] == 2
+    assert max(report['cap_patients'].values()) <= 1
+    pending = {(mid, pid) for mid, pid in ((5, 1), (6, 1), (11, 2), (12, 2))
+               if _job(store, mid, pid)['state'] == 'pending'}
+    assert len(pending) == 2
+    assert {pid for _mid, pid in pending} == {1, 2}
+
+
+def test_priority_reprocess_leaves_archived_rows_to_the_bulk_cursor(store):
+    _patient(store, 2)
+    _save(store, 1, pid=1)
+    _save(store, 2, pid=2)
+    with store.db:
+        store.db.execute('UPDATE patients SET is_archived=1 WHERE project_id=2')
+    assert _replay(store, limit=2)['phase'] == 'verify'
+    _stale_done_repair(store, 1, 1)
+    _stale_done_repair(store, 2, 2)
+    first = _replay(store, limit=2)
+    assert first['priority_processed'] == 1 and first['cursor'] == 1
+    assert _job(store, 1, 1)['state'] == 'pending'
+    assert _job(store, 2, 2)['state'] == 'done'
+    second = _replay(store, limit=2)
+    assert 'priority_processed' not in second and second['cursor'] == 2
+    assert _job(store, 2, 2)['state'] == 'pending'
 
 
 def test_reprocess_patient_cap_defers_later_roots_until_the_next_window(store):
