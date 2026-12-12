@@ -1157,11 +1157,17 @@ def _run_tick_stages(adapter, ledger, args, cfg, result, deadline, run_id,
     seed_on = sem_on and _semantic_seeding(cfg)
     notify_max_age_s = _notify_max_age_s(cfg, result)
     jobs_input_fingerprint = None
+    jobs_input_written = False
     if args.jobs_only:
         import derive_inputs
         jobs_input_fingerprint = derive_inputs.fingerprint(ledger.db)
-    _collect_or_drain(adapter, ledger, args, cfg, result, deadline, run_id,
-                      seed_on, notify_max_age_s)
+        with derive_inputs.input_write_probe(ledger.db) as probe:
+            _collect_or_drain(adapter, ledger, args, cfg, result, deadline, run_id,
+                              seed_on, notify_max_age_s)
+            jobs_input_written = probe.wrote_input()
+    else:
+        _collect_or_drain(adapter, ledger, args, cfg, result, deadline, run_id,
+                          seed_on, notify_max_age_s)
 
     # -- derived data ----------------------------------------------
     # jobs-only runs give the realtime LLM slice no budget: the
@@ -1171,7 +1177,8 @@ def _run_tick_stages(adapter, ledger, args, cfg, result, deadline, run_id,
         jobs_data_unchanged = False
         if args.jobs_only:
             import derive_inputs
-            jobs_data_unchanged = jobs_input_fingerprint == derive_inputs.fingerprint(ledger.db)
+            jobs_data_unchanged = (jobs_input_fingerprint == derive_inputs.fingerprint(ledger.db)
+                                   or not jobs_input_written)
         if jobs_data_unchanged:
             result["derive"] = {"skipped": "jobs_data_unchanged"}
             _run_stage(result, "derive", deadline, lambda: result["derive"])
