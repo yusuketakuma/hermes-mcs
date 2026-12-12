@@ -5,7 +5,6 @@ import homecare_catalog
 import homecare_records
 import homecare_store
 import homecare_suggestions as suggestions
-import homecare_visits as visits
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 KEY = "test-kind:patient:post-42:span-0-10"
