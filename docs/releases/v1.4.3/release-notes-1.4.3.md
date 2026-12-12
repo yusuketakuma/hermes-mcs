@@ -135,7 +135,7 @@
   意味解析の再処理は、現行患者の古い意味解析ジョブを各回の先頭で上限付きに確認し、作り直しが必要なものを全体走査の位置に関係なく再投入するように修正しました。優先確認は1回の枠の半分までに抑え、残りでは全体走査を進めます。全体走査は完全性の裏付けとして残り、保管済み患者も従来どおりそちらで処理されます。
 
 - **十分な長さの入力で意味解析の事実候補が0件の結果を確定せず1回だけ作り直す**
-  意味解析の事実候補（semantic facts）について、50字以上の入力で0件の結果は、正しく抽出できた場合にはほぼ起こらないため、そのまま確定せず1回だけ作り直すように修正しました。作り直しの間は対象の要約生成と修復を行わず、既存の再試行の経路で待ちます。作り直しでも0件なら empty_final の印を付けて確定し、以後はその結果を使います。50字未満の短い入力の0件は従来どおり正常な結果です。
+  意味解析の事実候補（semantic facts）について、50字以上の入力で0件の結果は、正しく抽出できた場合にはほぼ起こらないため、そのまま確定せず1回だけ作り直すように修正しました。作り直しの間は対象の要約生成と修復を行わず、その対象を次の処理まで保留します。保留は対象ごとの空の成果物が1回の作り直しを管理し、意味解析ジョブ全体の試行回数は消費しません。作り直しでも0件なら empty_final の印を付けて確定し、以後はその結果を使います。50字未満の短い入力の0件は従来どおり正常な結果です。
 
 - **意味要約の出力過長と形式修復の浪費を抑えるように修正**
   ローカル意味要約の出力上限を2048 tokenに絞り、上限に達した要約は8192 tokenへ増やして再実行せず、原文確認が必要な output_overlong として終了します。あわせて要約JSONの骨格をllama-serverのJSON schemaで強制し、形式修復には失敗理由ごとの固定指示だけを追加します。
@@ -209,7 +209,7 @@
 
 - 追加操作は不要です。今後の意味解析から適用されます。すでに保存済みの0件の成果物も、次に参照されるときに同じ経路で1回だけ作り直しへ回ります。
 
-- 追加操作は不要です。今後の意味解析から適用されます。指示文（例と主体のルール）の変更は指紋の入力なので、既存の結果は一度だけ順次作り直しになります。候補そのものは指紋に入らないため、構造化抽出の作り直しで意味解析が連鎖して作り直しになることはありません。作り直しの量は意味解析の事実候補を持つ約10,500件の投稿で、上限1,000件/日なら事実の段階だけで約11日、要約と監査も同じ枠で後に続きます。大半はすでに要レビューで再処理の対象なので、この作り直しは損失ではなく回復です。監査の基準は変わっていません。
+- 追加操作は不要です。更新後に実行する意味解析から適用されます。指示文は成果物の処理指紋に入りますが、job の再投入を決める source_generation と execution_generation には入りません。そのためこの変更だけでは完了済み job は自動再投入されず、既存結果の一斉作り直しや追加推論も起きません。保留中・未処理の job、本文やスレッド入力の変更、明示的な再実行、別の解釈世代変更で再び走る場合は、保存済み結果を再利用せず新しい指示文で作り直します。候補の内容は処理指紋・入力世代・候補指紋に入らないため、構造化抽出の作り直しで意味解析は連鎖しません。semantic_scaffold.py は候補指紋の対象です。承認済み（fact_source=canonical）の環境では承認更新まで意味解析が止まり、shadow では保存済み結果と品質確認の合格記録を現行として再利用しません。
 
 - 追加操作は不要です。意味解析の候補指紋が変わります。fact_source=canonical（承認済み）の環境では承認を更新するまで意味解析が止まります。fact_source=shadow では保存済みの結果と品質確認の合格記録が現行として再利用されなくなります。
 
@@ -265,7 +265,7 @@
 
 #### 更新の適用中に台帳の索引を先に作り、常駐処理の再開後に書き込みが止まらないようにした
 
-- post-merge の段の順序は services → ledger_prepare → restart → postcheck になりました。ledger_prepare 段は postcheck と同じ stat ゲート（存在・zero-byte でないこと・live 互換）を通してからwrite-mode で開き、失敗時は postcheck の失敗と同じ既存の復旧経路で中断し、サービスを再開しません。段は journal に記録され、所要時間（秒）も applying に残ります。本番の初回は約39秒の見込みです（2.3GB の複製での実測。idx_artifacts_extract_probe の構築）。
+- post-merge の段の順序は services → ledger_prepare → restart → postcheck になりました。ledger_prepare 段は、台帳が存在する場合だけ postcheck と同じ stat ゲート（zero-byte でないこと・live 互換）を通してから write-mode で開き、失敗時は postcheck の失敗と同じ既存の復旧経路で中断し、サービスを再開しません。台帳がまだ無い新規導入や合成環境では、作る索引がないため何もせずファイルも作りません。台帳が無いことを失敗とするかは postcheck の判定に委ねます。段は journal に記録され、所要時間（秒）も applying に残ります。本番の初回は約39秒の見込みです（2.3GB の複製での実測。idx_artifacts_extract_probe の構築）。
 - 中断後の再開では post-merge 子が最初から再実行されますが、スキーマ初期化は CREATE INDEX IF NOT EXISTS のため二重に走っても無害です。合成テストで、段の順序（open が restart より前）・ゲート不一致や open 失敗で restart に進まないこと・再実行の冪等性を固定しています。
 - write-mode の Ledger open は snapshot_readonly ゲートの関数単位 whitelist に、postcheck と同じ仕組みで登録しています。
 - 根拠: #898
@@ -518,18 +518,21 @@
 - 閾値50字の根拠（本番の件数）: semantic_facts 成果物のうち入力50字以上で事実候補が0件になる割合は、クラウド（anthropic）が50〜150字で1%、150字以上で0%でした。50字未満ではクラウドでも27%あり、短い入力の0件は正当な結果です。
 - 背景: 12/3夕方のクラウド停止後、意味解析の全段階がローカルへ移行し、semantic facts の0件率は5%から27%へ上昇していました。0件のまま確定した事実候補は、要約生成が『報告すべき事実がない』として空の要約を返し、修復の1回を消費したうえで確認不能として要レビューになる連鎖の起点でした。
 - 作り直しは1回までです。同じモデルに同じ入力を何度投げても同じ空が返りやすいためで、再抽出でも0件なら empty_final=true の印を成果物に付けて確定します。印の有無は成果物のmetaから件数を集計でき、2回目で事実候補が出た割合も観測できます。
-- 既存の defer/reprocess の経路だけを使い、新しい永続状態は追加していません。fingerprint の入力は変えていません。新着優先と日中の枠の配分も変えていません。
+- 既存の defer/reprocess の経路だけを使い、新しい永続状態は追加していません。初回の0件は対象単位の保留として defer し、job 全体の試行回数（6回）を消費しません。drain の記録には fact_empty_retry_pending として残ります。fingerprint の入力は変えていません。新着優先と日中の枠の配分も変えていません。
 - 監査の基準は変えていません。事実候補が最終的に空の入力でも、要約は従来どおり生成され、空の要約は従来どおり確認不能として扱われます。変わるのは、作り直しが残っている間に要約生成と修復を消費しないことです。
-- 根拠: mcs/semantic/semantic_fact_stages.py、tests/semantic/test_empty_facts_retry.py
+- 根拠: mcs/semantic/semantic_fact_stages.py、mcs/semantic/semantic_job_assessment.py、mcs/llm/cloud_backlog_codes.py、tests/semantic/test_empty_facts_retry.py
 
 #### 意味解析の事実候補の抽出に、構造化抽出の結果を候補として渡すように
 
 - 背景: 抽出層の構造化抽出はローカルでもクラウド並みの件数（同一入力で平均7.2対7.8件）を出せていますが、意味解析の事実候補の段階は例の無い指示文と抽象的な分類のために、ローカルでは0件や半減が多発していました（0件率はクラウド4%に対しローカル13〜27%）。同じ長さ帯で比べてもこの差は残り、過負荷や出力の途中切れでは説明できません。
 - 候補には証拠の引用を含めず、証拠は意味解析の側で本文から取り直します（従来どおり完全一致の検査があります）。候補は最大12件に制限します。主体（本人か家族か）と否定か肯定かは候補から写さず原文から判断するよう指示文に明記しています。本人以外が主体の候補の行は、候補の段階で落とします（家族の薬が本人の事実に紛れ込むのを防ぐためです）。
-- 候補は抽出の実行時にだけ、その時点の最新を引きます。候補の内容は指紋にも入力世代にも入らず、実際に使った候補のハッシュは結果の由来記録（producer_evidence）に残るだけです。そのため構造化抽出が作り直されても意味解析は連鎖して作り直しにならず、抽出を待つ意味解析が先に走った投稿が二度走ることもありません。
+- 候補は抽出の実行時にだけ、その時点の最新を引きます。候補の内容は指紋にも入力世代にも入らず、実際に使った候補のハッシュは結果の由来記録（facts 成果物の provider_provenance.extract_scaffold）に残るだけです。そのため構造化抽出が作り直されても意味解析は連鎖して作り直しにならず、抽出を待つ意味解析が先に走った投稿が二度走ることもありません。
+- 指示文の例は、対象本文と同じ3連の山かっこではなく「例の本文」と【例の本文】…【例の本文終わり】で区切ります。例の本文を実際の投稿本文と取り違える危険を下げ、テストの模擬が最初の3連の山かっこを本文として読んでも対象本文だけを読むようにしました。
+- 候補の提示方法を変える変更が過去の承認へ紛れないよう、semantic_scaffold.py は semantic_candidate._MODULES に登録しています。一方、送信ゲート内部の目印（実行時 object）は解釈の契約ではないため候補指紋の入力から外し、候補の封印が内部実装の形で失敗しないようにしました。
+- 再処理の確認: _FACT_PROMPT を変えると thread_bundle の source_fingerprint は変わりますが、ledger._semantic_source_generation と runtime.execution_generation は変わらず、完了済み job に対する _reprocess_reasons は空になります。そのため prompt 変更だけでは再投入されません。
 - 指示文の例のひとつ（家族の薬）では、本人以外の服用を medication_event として drug_ref 付きで出さない形に直しました。v1 の事実の形には主体の欄がなく、この形だと薬の経過などで本人の薬として扱われるおそれがあったためです。本人以外の服用は observation として主体を文に明記します。
 - 効果の測定: 完全合成の入力30件で新旧の指示文を比べる評価スクリプト（mcs/semantic/eval/semantic_facts_prompt_eval.py）を用意しました。ローカルの生成枠を使うため、実行は夜間に1回だけ行います。
-- 根拠: mcs/semantic/semantic_scaffold.py、mcs/semantic/semantic_extraction.py、mcs/semantic/semantic_llm.py、mcs/semantic/eval/semantic_facts_prompt_eval.py、tests/semantic/test_scaffold_injection.py、tests/semantic/test_fact_prompt_examples.py、tests/semantic/test_empty_chunk_reuse_probe.py
+- 根拠: mcs/semantic/semantic_scaffold.py、mcs/semantic/semantic_extraction.py、mcs/semantic/semantic_llm.py、mcs/semantic/eval/semantic_facts_prompt_eval.py、mcs/semantic/semantic_fact_stages.py、tests/semantic/test_scaffold_injection.py、tests/semantic/test_fact_prompt_examples.py、tests/semantic/test_empty_chunk_reuse_probe.py、mcs/semantic/semantic_candidate.py、tests/semantic/test_split_source_contract.py
 
 #### 意味解析の患者単位の判定を1つの共有ロジックに統合
 
