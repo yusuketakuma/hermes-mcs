@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""A/B evaluation of the semantic fact-extraction prompt on fully synthetic
-inputs: the pre-#895 bare prompt against the few-shot + extraction-scaffold
+"""A/B evaluation of the semantic fact-extraction prompt on fully synthetic inputs.
+
+It compares the pre-#895 bare prompt against the few-shot + extraction-scaffold
 prompt (#895 c). Runs the real local model — execute once, at night, after
 explicit approval:  python3 semantic_facts_prompt_eval.py --out result.json
 

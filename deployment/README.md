@@ -36,7 +36,7 @@ repo との drift になる。
 
 ## サービスと復旧ツールの同期
 
-抽出workerは `mcs/extract/llm/extract_llm.py`、共通推論は `mcs/llm/` に配置する。plistとcatchupスクリプトを同時に更新し、適用時は通常の更新手順でサービスを再同期する。`mcs/ops/mcs_cli.py`・setup/update/recover の公開入口は維持する。構造変更だけで実機のplistや稼働workerは更新されない。詳細は[責務・依存・移植範囲](../docs/development/REPOSITORY_STRUCTURE.md)と[モジュールの責務](../docs/development/RESPONSIBILITY_SPLIT.md)を参照する。
+抽出workerは `mcs/extract/llm/extract_llm.py`、共通推論は `mcs/llm/` に配置する。plistとcatchupスクリプトを同時に更新し、適用時は通常の更新手順でサービスを再同期する。`mcs/ops/mcs_cli.py`・setup/update/recover の公開入口は維持する。構造変更だけで実機のplistや稼働workerは更新されない。詳細は[責務・依存・移植範囲](../docs/development/REPOSITORY_STRUCTURE.md)を参照する。
 
 復旧入口の`SUPPORT_FILES`が補助4ファイルのhashを固定する。導入先の`.prev`と対応する`runtime-<世代hash>`は一体で保持し、入口だけをコピー・巻戻ししない。同期の確認は入口hashだけで済ませず、記録済みの安全な復旧Pythonで`mcs_recover.py --help`が正常終了し、補助4ファイルの検証と読込みが完了することも確かめる。watchdogが読み込まれていることは別に確認する。
 

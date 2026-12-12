@@ -1,4 +1,6 @@
-"""Read-side projection from confirmed MCS links to the residents and facility places they mean, for immediate display only."""
+"""Read-side projection from confirmed MCS links to the residents and facility places they mean.
+
+The projection is for immediate display only."""
 from __future__ import annotations
 
 from homecare_absences import active_on

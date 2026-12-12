@@ -2495,7 +2495,6 @@
   },
   "document_contract": {
     "canonical": "docs/roadmap/v1.1.0-public-launch-plan.json",
-    "presentation": "docs/roadmap/v1.1.0-public-launch-plan.md",
     "status": "開発中。部分実装・対象検証済みの範囲と、未実装・契約判断・実機受入を区別する。",
     "external_references": "CSDC: 接頭辞のpathは別リポジトリの契約・責務。未作成の候補配置も含む。",
     "ownership_precedence": "現在のCSDC製品adapter/Keychain/provision/診断送信/遠隔支援の実装はcsdcタブだけ。shared_file_policyの初期担当候補は編集予約/現在所有/再開承認ではない。MCS本体・共有ファイルは正式台帳と現担当を照合する。"

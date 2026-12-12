@@ -9,7 +9,7 @@ decide when assist/enforce is safe:
     python3 semantic_observe.py --json     # one JSON line (appendable)
     python3 semantic_observe.py --days 14  # recent_drain window (default 14)
 
-Gates to watch (phase-j-record §7):
+Gates to watch:
 - current audit completion/PASS rate; historical outcomes are labelled separately
 - jev_requests_today vs daily_request_budget (read from config)
 - jev_effect: what Jev was asked per operation and what it answered over
