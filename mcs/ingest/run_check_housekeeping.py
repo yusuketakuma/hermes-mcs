@@ -4,6 +4,8 @@
 run_check が run lock を保持したまま、既存の local_backup / maintenance 処理へ
 対象パスと期限だけを渡す。
 """
+from time import monotonic
+
 import local_backup
 import maintenance
 
@@ -55,12 +57,13 @@ def housekeeping(result, *, db, deadline):
         result["errors"].append(f"db_maintenance: {e}")
     except Exception as e:
         result["errors"].append(f"db_maintenance: {type(e).__name__}")
-    try:
-        pruned = maintenance.prune_attachments(db)
-        if pruned:
-            result["attachments_pruned"] = pruned
-    except Exception as e:
-        result["errors"].append(f"prune: {type(e).__name__}")
+    if deadline is None or monotonic() < deadline:
+        try:
+            pruned = maintenance.prune_attachments(db)
+            if pruned:
+                result["attachments_pruned"] = pruned
+        except Exception as e:
+            result["errors"].append(f"prune: {type(e).__name__}")
     try:
         # every housekeeping pass, not only after a published daily copy:
         # a low disk skips that copy, and these old copies are what fills it

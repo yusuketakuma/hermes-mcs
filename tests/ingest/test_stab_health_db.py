@@ -316,6 +316,31 @@ def test_backup_followup_note_clears_staged_when_no_copy_remains():
     assert result == {"backup_skipped": "disk_low"}
 
 
+@pytest.mark.parametrize("present", [False, True, None])
+def test_finish_backup_validation_matches_the_staged_flag_to_the_copy(
+        tmp_path, monkeypatch, present):
+    db = _ledger(tmp_path)
+    try:
+        result = {"errors": [], "notify": {}, "backup_staged": True,
+                  "backup_skipped": "deadline"}
+
+        def failed_backup(_path, **kw):
+            raise maintenance.MaintenanceError("backup_verify_failed")
+        monkeypatch.setattr(run_check.local_backup, "daily_backup", failed_backup)
+        monkeypatch.setattr(run_check.local_backup, "ledger_staged_backup_present",
+                            lambda: present)
+        run_id = db.begin_run(None)
+
+        status = run_check._finish_backup_validation(db, result, run_id, "ok", None)
+
+        assert status == "partial"
+        assert ("backup_staged" in result) is (present is not False)
+        assert result["backup_skipped"] == "deadline"
+        assert result["errors"] == ["backup: backup_verify_failed"]
+    finally:
+        db.close()
+
+
 def test_finish_backup_validation_leaves_return_margin_without_run_overshoot(
         tmp_path, monkeypatch):
     """The post-finish copy/verify deadline is inside the run deadline, so a

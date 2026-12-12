@@ -214,6 +214,32 @@ def test_run_lock_lost_keeps_its_write_contract_when_the_record_fails(
         assert writes == [] and not os.path.exists(health_report.HEALTH_FILE)
 
 
+def test_housekeeping_does_not_start_attachment_prune_after_the_deadline(monkeypatch):
+    import recovery_postcheck
+    import run_check_housekeeping
+    import snapshots
+
+    monkeypatch.setattr(snapshots, "snapshot_work_deadline", lambda deadline, _db: deadline)
+    monkeypatch.setattr(run_check_housekeeping.local_backup, "daily_backup",
+                        lambda *_a, **_k: "skipped_deadline")
+    monkeypatch.setattr(run_check_housekeeping.local_backup, "daily_homecare_backup",
+                        lambda **_k: None)
+    monkeypatch.setattr(recovery_postcheck, "verify_pending", lambda: None)
+    monkeypatch.setattr(run_check_housekeeping.maintenance, "db_maintenance",
+                        lambda *_a, **_k: None)
+    monkeypatch.setattr(run_check_housekeeping.local_backup, "prune_operation_backups",
+                        lambda *_a, **_k: 0)
+    monkeypatch.setattr(run_check_housekeeping.maintenance, "prune_leftovers", lambda: 0)
+    calls = []
+    monkeypatch.setattr(run_check_housekeeping.maintenance, "prune_attachments",
+                        lambda db: calls.append(db) or 0)
+
+    run_check_housekeeping.housekeeping(
+        {"errors": []}, db="synthetic.db", deadline=time.monotonic() - 1.0)
+
+    assert calls == []
+
+
 # Regressions: attachment 401 on an expired session, and the self-probe
 # dropping a latest post in the same second as the stored watermark.
 def _states(db):

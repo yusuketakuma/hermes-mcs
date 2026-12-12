@@ -161,7 +161,8 @@ def test_a_deadline_abort_then_the_next_run_publishes_a_verified_backup(tmp_path
         con.executemany("INSERT INTO t VALUES(?)", [("x" * 2000,)] * 200)
     con.close()
     monkeypatch.setattr(local_backup, "BACKUP_STEP_PAGES", 1)
-    monkeypatch.setattr(local_backup, "backup_time_needed_s", lambda _p: 0)
+    monkeypatch.setattr(local_backup, "backup_copy_time_needed_s", lambda _p: 0.0,
+                        raising=False)
     monkeypatch.setattr(local_backup, "_valid", lambda p, d: os.path.exists(p))
     clock = iter([0.0])
     monkeypatch.setattr(local_backup, "monotonic", lambda: next(clock, 100.0))

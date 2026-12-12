@@ -61,7 +61,7 @@ BACKUP_COPY_FAILURE_MAX_AGE_S = 86400
 BACKUP_VERIFY_FAILURE_MAX_AGE_S = BACKUP_COPY_FAILURE_MAX_AGE_S
 BACKUP_STAGED_STALE_S = 86400
 BACKUP_STEP_PAGES = 256    # copy granularity the deadline is checked at
-BACKUP_CHECK_SLACK_S = 5.0  # overrun of the same-day check before a replacement
+BACKUP_CHECK_SLACK_S = 5.0  # return margin after the same-day check
 # Copies of the whole ledger a human-approved operation takes before it
 # writes. Its applied receipt names the copy; prune_operation_backups
 # deletes it this long after it was taken, never while no receipt names it.
@@ -392,6 +392,9 @@ def _ledger_staged_copy(db_path: str) -> tuple[str, str, os.stat_result] | None:
         if _verified_unchanged(os.path.join(BACKUP_DIR, f"ledger-{day}.db")):
             _unlink_family(path)
             return None
+    if time.time() - st.st_mtime > BACKUP_STAGED_STALE_S:
+        _unlink_family(path)
+        return None
     try:
         source_mtime = os.path.getmtime(db_path)
     except OSError:
@@ -535,9 +538,9 @@ def _daily_copy(db_path: str, prefix: str, valid, deadline: float | None):
     # budgets its replacement separately, and ledger copies can stay staged
     verify_budget = (backup_verify_time_needed_s if prefix == "ledger"
                      else _oneshot_verify_time_needed_s)
-    check_by = None if deadline is None \
-        else deadline - verify_budget(db_path) - BACKUP_CHECK_SLACK_S
-    if _revalidate_copy(dest, valid, check_by):
+    check_by = None if deadline is None else deadline - BACKUP_CHECK_SLACK_S
+    if (deadline is None or check_by - monotonic() >= verify_budget(db_path)) \
+            and _revalidate_copy(dest, valid, check_by):
         return None
     if prefix == "ledger":
         if deadline is not None and (
@@ -603,6 +606,28 @@ def marker_matches(path: str, st: os.stat_result | None = None) -> bool:
     """True when the marker covers this static file and the current checks."""
     sig = _stat_sig(path, st)
     return sig is not None and _read_ok_marker(path) == sig
+
+
+def ledger_staged_backup_present() -> bool | None:
+    """Whether a completed staged ledger copy exists; None when a bounded scan cannot tell."""
+    stop = monotonic() + LOCAL_STATUS_SCAN_S
+    try:
+        with os.scandir(BACKUP_DIR) as entries:
+            for n, entry in enumerate(entries):
+                if n >= LOCAL_STATUS_SCAN_MAX or monotonic() > stop:
+                    return None
+                if _LEDGER_STAGED_RE.fullmatch(entry.name) is None:
+                    continue
+                try:
+                    if stat.S_ISREG(entry.stat(follow_symlinks=False).st_mode):
+                        return True
+                except FileNotFoundError:
+                    continue
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return None
+    return False
 
 
 def local_backup_status(*, now: float) -> dict:

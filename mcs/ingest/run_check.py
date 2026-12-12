@@ -795,6 +795,8 @@ def _finish_backup_validation(ledger, result, run_id, status: str, deadline: flo
         _note_backup_followup(result, skipped)
     if error is None:
         return status
+    if local_backup.ledger_staged_backup_present() is False:
+        result.pop("backup_staged", None)
     result["errors"].append(error)
     try:
         ledger.finish_run(run_id, "partial", "; ".join(result["errors"][:8]))
