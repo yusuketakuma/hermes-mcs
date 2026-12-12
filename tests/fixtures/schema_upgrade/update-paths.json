@@ -8,7 +8,7 @@
   "schema": "ledger.SCHEMA_VERSION"
  },
  "provenance": {
-  "record": "docs/dev-records/release-1.0.12-20261004.md:70-75",
+  "record": "docs/releases/v1.0.12/ACCEPTANCE_1.0.12.md:20,30",
   "reported_count": 26,
   "original_runner": "upgrade_routes.py",
   "original_log": "upgrade-routes-2.log",

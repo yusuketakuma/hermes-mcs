@@ -69,7 +69,7 @@ class BridgeError(RuntimeError):
         self.code = code
 
 
-# m3-autoupdate-design.md §6: every prerequisite must be explicitly measured.
+# Every prerequisite must be explicitly measured.
 # The evaluator never guesses — a missing or non-True measurement is a blocker.
 _ELIGIBILITY_PREREQUISITES = (
     'profile_measured',               # 実機profileが実測済み

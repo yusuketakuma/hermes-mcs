@@ -60,7 +60,7 @@ rollupの `patient_context` は `memo` と `chat` を別々に持つ。チャッ
 
 完全合成の複数行、長文、否定、家族、相異記載、編集・削除・別患者・壊れたJSON、一意引用、canonical優先度、旧schema、ページング、サマリー更新を確認する。実履歴の参照はローカルsnapshotの読取りと集計だけで行い、原文・患者名をfixture・文書・外部へ移さない。合成テストや引用一致は、実LLMの抽出精度・網羅性や実APIの全項目取得の検証ではない。
 
-利用方法は [USER_GUIDE](../guides/USER_GUIDE.md)、全体レビューと未修正事項は [レビュー記録](../dev-records/review-1.0.16-20261007.md) を参照。
+利用方法は [USER_GUIDE](../guides/USER_GUIDE.md) を参照。
 
 ## 服薬管理の報告の集約と参照
 
