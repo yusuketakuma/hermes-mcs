@@ -395,8 +395,10 @@ def write(db, op, body, *, registry, allowed, mcs_patients, route_settings=None,
     actor = body.get("actor")
     if op == "meeting.create":
         import homecare_meetings as meetings
+        values = dict(body.get("values") or {})
+        patient = body.get("patient") or values.pop("patient", None) or values.pop("patient_id", None)
         with transaction(db):
-            created = meetings.create_tx(db, registry, _id(body.get("patient")), body.get("values"), actor=actor)
+            created = meetings.create_tx(db, registry, _id(patient), values, actor=actor)
         return {"record": created}
     if op == "meeting.update":
         import homecare_meetings as meetings

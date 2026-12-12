@@ -1462,6 +1462,83 @@ function absenceBatch(batch, box, reload) {
   item.append(line, plan);
   return item;
 }
+function meetingFormSpec() {
+  const kinds = Object.fromEntries(Object.entries(hc.meta.meeting_kinds || {}));
+  return MEETING_FIELDS.map(([key, label, type, option]) => {
+    if (key === "kind") return [key, label, "select", kinds];
+    if (key === "meeting_reason") return [key, label, "select", {"": "—", ...MEETING_REASON_LABELS}];
+    if (key === "attendance") return [key, label, "select", {"": "未定", ...MEETING_ATTENDANCE_LABELS}];
+    return [key, label, type, option];
+  });
+}
+
+async function patientMeetings(box, patientId, reload, current) {
+  const data = await api("hc/meetings", {patient: patientId}).catch(() => null);
+  if (!current()) return;
+  if (!data) {box.replaceChildren(el("p", "会議の記録を読み込めませんでした。", "state-note")); return;}
+  const kinds = hc.meta.meeting_kinds || {};
+  const rows = [];
+  for (const meeting of data.items) {
+    const entry = el("div", null, "hc-absence"), row = el("div", null, "hc-inline"), note = el("div");
+    row.append(el("span", `${kinds[meeting.kind] || meeting.kind}`),
+               el("span", `${dayLabel(meeting.meeting_date)}${meeting.start_time ? ` ${meeting.start_time}` : ""}${meeting.end_time ? `〜${meeting.end_time}` : ""}`, "hc-quiet"));
+    if (meeting.place) row.append(el("span", meeting.place, "hc-quiet"));
+    if (meeting.attendance) row.append(el("span", MEETING_ATTENDANCE_LABELS[meeting.attendance] || meeting.attendance, "hc-quiet"));
+    if (meeting.meeting_reason) row.append(el("span", MEETING_REASON_LABELS[meeting.meeting_reason] || meeting.meeting_reason, "hc-quiet"));
+    const bits = [];
+    if (meeting.discharge_planned_on) bits.push(`退院の予定日: ${dayLabel(meeting.discharge_planned_on)}`);
+    if (meeting.first_visit_pref_date) bits.push(`最初の訪問の希望: ${dayLabel(meeting.first_visit_pref_date)}`);
+    if (meeting.medication_handover) bits.push(`薬の管理の申し送り: ${meeting.medication_handover}`);
+    if (meeting.next_steps) bits.push(`次にすること: ${meeting.next_steps}`);
+    if (meeting.decided_note) bits.push(`決まったこと: ${meeting.decided_note}`);
+    if (meeting.conveyed_note) bits.push(`伝えたこと: ${meeting.conveyed_note}`);
+    if (meeting.careplan_received_on) bits.push(`ケアプラン: ${dayLabel(meeting.careplan_received_on)}`);
+    if (meeting.note) bits.push(meeting.note);
+    if (bits.length) row.append(el("div", bits.join("。"), "hc-quiet"));
+    const actions = el("span", null, "hc-actions");
+    if (meeting.discharge_planned_on) {
+      const transfer = el("button", "退院の予定日を入院の終了日に移す", "text-button"); transfer.type = "button";
+      transfer.onclick = async () => {
+        if (!confirm(`${dayLabel(meeting.discharge_planned_on)}を、開いている入院の期間の終了日にします。よろしいですか？`)) return;
+        try {
+          await hcPost("meeting.transfer-discharge", {id: meeting.meeting_id, expected_version: meeting.version});
+          note.replaceChildren(el("p", "入院の期間に移しました。", "hc-note"));
+          await refreshAfterWrite(reload);
+        } catch (error) {note.replaceChildren(el("p", error.message, "state-note"));}
+      };
+      actions.append(transfer);
+    }
+    if (meeting.first_visit_pref_date) {
+      const make = el("button", "最初の訪問を予定する", "text-button"); make.type = "button";
+      const picker = el("span");
+      make.onclick = () => {
+        picker.replaceChildren();
+        const kindSelect = el("select");
+        for (const [code, label] of Object.entries(hc.meta.visit_kinds || {})) {const node = el("option", label); node.value = code; kindSelect.append(node);}
+        const staffSelect = el("select");
+        for (const person of hc.staff.filter(s => s.active)) {const node = el("option", person.name); node.value = String(person.staff_id); staffSelect.append(node);}
+        const go = el("button", "この内容で予定する", "btn"); go.type = "button";
+        go.onclick = async () => {
+          try {
+            await hcPost("meeting.transfer-first-visit", {id: meeting.meeting_id, expected_version: meeting.version,
+              values: {kind: kindSelect.value, staff_id: parseInt(staffSelect.value, 10)}});
+            note.replaceChildren(el("p", "最初の訪問を予定しました。", "hc-note"));
+            picker.replaceChildren();
+            await refreshAfterWrite(reload);
+          } catch (error) {note.replaceChildren(el("p", error.message, "state-note"));}
+        };
+        picker.append(" ", kindSelect, " ", staffSelect, " ", go);
+      };
+      actions.append(make, picker);
+    }
+    row.append(actions);
+    entry.append(row, note);
+    rows.push(entry);
+  }
+  if (!rows.length) rows.push(el("p", "会議の記録はまだありません。", "state-note"));
+  box.replaceChildren(...rows);
+}
+
 async function patientAbsences(box, patientId, reload, current) {
   const data = await api("hc/patient", {patient: patientId}).catch(() => null);
   if (!current()) return;
@@ -1539,6 +1616,8 @@ function registerView(patientId, data, current) {
   let reloadVisits = null;
   const absences = registerSection("入院・休止", (box, reload) => patientAbsences(box, patientId, async () => {await reload(); await reloadVisits?.();}, current),
     {label: "＋ 入院・休止を登録する", form: added => absenceForm(patientId, added)});
+  const meetings = registerSection("会議", (box, reload) => patientMeetings(box, patientId, reload, current),
+    {label: "＋ 会議を登録する", form: added => recordForm("meeting", meetingFormSpec(), null, added, {fixed: {patient: patientId}})});
   const visits = registerSection("訪問", (box, reload) => {reloadVisits = withList(reload); return patientVisits(box, patientId, reloadVisits, current);},
     {label: "＋ 訪問を予定する", form: added => recordForm("visit", visitForm(), null, withList(added), {fixed: {patient_id: patientId}})});
   const seriesSec = registerSection("繰り返しの訪問", (box, reload) => patientSeries(box, patientId, async () => {await reload(); await reloadVisits?.();}, current),
@@ -1566,7 +1645,7 @@ function registerView(patientId, data, current) {
     allergyBody.replaceChildren(allergySection(patientId, fresh.patient.allergies || {items: [], none: {}}, drawAllergies));
   };
   allergyBody.append(allergySection(patientId, data.patient.allergies || {items: [], none: {}}, drawAllergies));
-  const sections = [basic, keypersonBody, conditionBody, allergyBody, card("ケアチーム（この事業所の担当）", [teamBody], {wide: true}), absences, visits, seriesSec, ...parts, card("MCS の患者", [linkBody], {wide: true})];
+  const sections = [basic, keypersonBody, conditionBody, allergyBody, card("ケアチーム（この事業所の担当）", [teamBody], {wide: true}), absences, meetings, visits, seriesSec, ...parts, card("MCS の患者", [linkBody], {wide: true})];
   const jumps = el("nav", null, "hc-jumps"); jumps.setAttribute("aria-label", "台帳の節");
   for (const section of sections) {
     const go = el("button", section.querySelector("h3").textContent.replace(/（.*）$/, ""), "chip"); go.type = "button";
