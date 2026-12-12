@@ -12,6 +12,7 @@ def people(view, allowed, hc, *, query=""):
     if not isinstance(query, str) or len(query) > 200:
         raise ValueError("bad_query")
     rooms = local_chat_view.patient_names(view, allowed)
+    rooms_by_id = {row["project_id"]: row for row in rooms}
     links = homecare_links.current_rows(hc)
     by_patient = {row["patient_id"]: row for row in links}
     patients = [dict(row) for row in hc.execute(
@@ -21,13 +22,14 @@ def people(view, allowed, hc, *, query=""):
     for patient in patients:
         link = by_patient.get(patient["patient_id"])
         project_id = link["project_id"] if link is not None else None
-        room = next((row for row in rooms if row["project_id"] == project_id), None)
-        if project_id is not None and room is not None:
+        room = rooms_by_id.get(project_id) if project_id is not None else None
+        if room is not None:
             used_projects.add(project_id)
+        # a link to a room outside the scope says only that one exists, never which room or how
         rows.append({"key": f"hc:{patient['patient_id']}", "patient_id": patient["patient_id"],
                      "project_id": project_id if room is not None else None,
-                     "linked_project_id": project_id,
-                     "link_kind": link["kind"] if link is not None else None,
+                     "linked_project_id": project_id if room is not None else None,
+                     "link_kind": link["kind"] if room is not None else None,
                      "name": patient["name"], "kana": patient["kana"], "status": patient["status"],
                      "ledger": True, "mcs": room is not None,
                      "mcs_state": "in_scope" if room is not None else ("out_of_scope" if project_id is not None else "missing"),
