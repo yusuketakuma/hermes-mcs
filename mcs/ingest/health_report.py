@@ -1249,14 +1249,27 @@ def build_health(db, result: dict, status: str,
     skipped = result.get("backup_skipped")
     disk_low = attachment_disk_low(free_mb) or skipped == "disk_low"
     # M7: a backup skipped for lack of time is news only once the newest
-    # daily copy is older than a day — one late tick is not an incident
+    # daily copy is older than a day — one late tick is not an incident.
+    # A completed staged copy is verification in progress, not a skip; the
+    # ordinary overdue threshold below bounds how long it may wait.
+    staged_pending = (result.get("backup_staged") is True
+                      or backup["local"].get("staged") is True)
     age = local_backup.newest_backup_age_s() if skipped == "deadline" else 0
-    backup_deferred = skipped == "deadline" and (age is None or age > 86400)
+    backup_deferred = (skipped == "deadline" and not staged_pending
+                       and (age is None or age > 86400))
     # whatever the cause (repeated failures, ticks never reaching housekeeping),
-    # a newest daily copy past the overdue age is news; no copy yet is not
+    # a newest daily copy past the overdue age is news. A missing copy gets one
+    # continuous episode before absence alone is an incident, so a fresh install
+    # does not warn before its first backup opportunity.
     local_age = backup["local"].get("newest_age_s")
-    backup_local_overdue = (not backup_deferred and finite_number(local_age)
-                            and local_age > local_backup.BACKUP_OVERDUE_S)
+    missing_since = carried_since("backup_local_missing_since",
+                                  backup["local"].get("state") == "missing", now)
+    stall_marks["backup_local_missing_since"] = missing_since
+    missing_overdue = (missing_since is not None
+                       and now - missing_since > local_backup.BACKUP_OVERDUE_S)
+    backup_local_overdue = (not backup_deferred and (
+        (finite_number(local_age) and local_age > local_backup.BACKUP_OVERDUE_S)
+        or missing_overdue))
     heartbeat = _heartbeat_evidence(result.get("heartbeat"))
     heartbeat_bad = heartbeat is not None and heartbeat["state"] == "failed"
     overall = _overall(status, real_errors=real_errors, collection_ok=coll["collection"] == "ok",
