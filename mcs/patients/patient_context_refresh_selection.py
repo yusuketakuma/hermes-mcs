@@ -181,10 +181,10 @@ _WAIT_COUNTER_KEYS = (
 )
 # Patients of the other worker role, and patients passed over while their unit waits for a
 # context child or are paced after a paid-history conflict, do not use the pass's candidate budget, up to this many.
-_ROLE_SKIP_LIMIT = 64
+_ROLE_SKIP_LIMIT = context_schedule.ROLE_SKIP_LIMIT
 # Waiting patients dominate a backlog pass. The scan may look past enough of them
 # to reach a progressable patient, while the read deadline remains the hard stop.
-_CANDIDATE_LIMIT = 64
+_CANDIDATE_LIMIT = context_schedule.CANDIDATE_LIMIT
 _SCAN_COUNTER_KEYS = _WAIT_COUNTER_KEYS + ('skip_patient_invalid',)
 _DENIAL_KEYS = ('generation_reason', 'unverified_records')
 _GENERATION_UNVERIFIED = 'patient_context_generation_unverified'
@@ -414,7 +414,7 @@ def _reserve_candidate(sel, reader, candidate_budget):
         bookmark, pid = plan['next'], plan['project_id']
         if pid is not None and pid in sel.seen:
             spent += 1
-            if spent >= candidate_budget:
+            if spent >= candidate_budget or patient_context_refresh_state.time.monotonic() >= yield_after:
                 sel.persist(bookmark)
                 return None, spent
             continue

@@ -678,6 +678,7 @@ def _many_other_role(runtime, cfg, monkeypatch, others):
 def test_other_role_patients_do_not_use_the_candidate_budget(runtime, real_cloud, monkeypatch, others):
     ledger, clock, _ = runtime
     cfg, _ = real_cloud
+    monkeypatch.setattr(refresh_selection, '_CANDIDATE_LIMIT', 8)
     _many_other_role(runtime, cfg, monkeypatch, others)
     first = refresh.run_due(ledger, cfg, deadline=clock.mono + 600, admit=lambda: True, role='cloud')
     if others == 10:
@@ -997,6 +998,7 @@ def test_only_a_takeover_selects_again_after_a_child_wait(runtime, monkeypatch, 
 @pytest.mark.parametrize('lanes', ['none'], indirect=True)
 def test_passed_over_patients_do_not_use_the_candidate_budget(lanes, monkeypatch):
     """More waiting patients than the pass's 8 candidates: one pass still reaches the fresh one."""
+    monkeypatch.setattr(refresh_selection, '_CANDIDATE_LIMIT', 8)
     fresh, _ = _stuck_patients(lanes, monkeypatch, 12)
     waits = lanes.ledger.__dict__.setdefault(refresh._CHILD_WAIT, {})
     waits.update({pid: lanes.clock.mono + 3600 for pid in range(1, fresh)})

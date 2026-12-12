@@ -629,12 +629,12 @@ def test_a_full_rotation_with_nothing_due_backs_off(runtime, monkeypatch):
 
 
 def test_a_partial_slice_with_nothing_due_does_not_back_off(runtime, monkeypatch):
-    monkeypatch.setattr(refresh_selection, '_CANDIDATE_LIMIT', 8)
     """Nine patients, 8 candidate slots, none due: unvisited patients may be due, so the next slice is not delayed.
 
     The fair turn re-yields already-checked patients within one pass, so 2 of the 8
     candidate slots are spent on repeats and 6 patients are scanned."""
     import cloud_backlog_codes
+    monkeypatch.setattr(refresh_selection, '_CANDIDATE_LIMIT', 8)
     led, _, _ = runtime
     posted_at = '2026-09-19T00:00:00+09:00'
     for pid in range(1, 10):
@@ -670,3 +670,42 @@ def test_extraction_waiting_patients_do_not_hide_a_progressable_patient(runtime,
     result = step(runtime)
     assert result['status'] == 'progressed', result
     assert result['wait_no_eligible_sources'] == 20
+
+
+@pytest.mark.parametrize('blocked', [set(range(1, 7)), set(), {1, 3, 5}])
+def test_waiting_prefix_reaches_seventh_patient_in_one_pass(runtime, monkeypatch, blocked):
+    led, _, calls = runtime
+    for pid in range(1, 8):
+        seed(led, mid=pid, pid=pid, proof=pid not in blocked)
+    original = patient_context_refresh_readiness._pending
+
+    def pending(db, pid, cfg, **kwargs):
+        snapshot, progress, due = original(db, pid, cfg, **kwargs)
+        if pid < 7:
+            snapshot['unfinished'] = True
+            due = dict.fromkeys(due, False)
+        return snapshot, progress, due
+
+    monkeypatch.setattr(patient_context_refresh_readiness, '_pending', pending)
+    result = step(runtime)
+    assert result['status'] == 'progressed', result
+    assert document(led, patient_context_refresh_state.PROGRESS, pid=7)['last_attempt_unit'] == 1
+    assert result['wait_no_eligible_sources'] == len(blocked)
+    assert result['wait_no_due_lane'] == 6 - len(blocked)
+    assert len(calls) == 1
+
+
+def test_default_scan_budget_resumes_after_repeated_fair_turns(runtime):
+    import cloud_backlog_codes
+    led, _, calls = runtime
+    for pid in range(1, 50):
+        seed(led, mid=pid, pid=pid, proof=pid == 49)
+    # Activity and ID order coincide. Sixteen of the 64 turns revisit patients.
+    first = step(runtime)
+    assert not calls and not first['covered'] and not first['scan_interrupts']
+    record = cloud_backlog_codes._context_pass_observation(first)
+    assert record['scanned'] == record['wait_no_eligible_sources'] == 48
+    assert global_state(led)['patient_scan']['fair_after'] == 16
+    second = step(runtime)
+    assert second['status'] == 'progressed' and second['scanned'] == 1
+    assert document(led, patient_context_refresh_state.PROGRESS, pid=49)['last_attempt_unit'] == 1

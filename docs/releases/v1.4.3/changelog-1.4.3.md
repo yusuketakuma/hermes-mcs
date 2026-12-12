@@ -145,6 +145,9 @@
 - **更新中止の後処理が二重に走らないように修正**
   更新を中止するときの後処理で、状態保存などに失敗しても常駐処理の再起動を1回だけに抑えます。二重の再起動で常駐処理が長く止まることを防ぎます。
 
+- **抽出待ちの患者が続いても、同じ周回で次の処理対象を探せるように修正**
+  患者コンテキストの作成時に、抽出待ちや処理時刻前の患者が続くと、処理できる患者まで先送りされていました。1回の探索を再訪を含めて最大8候補から64候補に広げ、処理できる患者が見つかればそこで探索を終えます。
+
 ### 更新時の注意
 
 - 追加操作は不要です。中央の契約（sdc.telemetry.operations.v1）はこれらの状態名をもともと受け付けるため、中央側の変更もありません。
@@ -218,6 +221,8 @@
 - 既定のfact_source=legacyでは追加操作は不要です。既存の要約は再生成されません。fact_source=shadowまたはcanonicalの環境では候補指紋が変わります。canonicalでは承認を更新するまで意味解析が止まります。shadowでは保存済みの結果と品質確認の合格記録が現行として再利用されないため、新しい候補で再確認してください。出力過長になった対象は従来どおり監査で要確認になり、自動公開されません。
 
 - Hermes gatewayとworker、standaloneの常駐処理の再起動で適用され、朝の合流・単独の日次サマリーの抑止・静かな朝の省略は更新直後から既定で有効です。日次サマリー内の重複項目を省略しない場合はdaily_digest.compact_with_periodic=false、静かな朝も送る場合はdaily_digest.skip_when_quiet=false、朝スロットへ要対応を載せない場合はperiodic_summary.morning_brief=false、日次サマリーと朝ブリーフの両方を送る場合はperiodic_summary.morning_brief_suppress_digest=falseを設定してください。
+
+- fact_source=legacy では追加操作は不要です。患者選択と集計処理の変更により意味解析の候補指紋が変わります。fact_source=canonical では承認を更新するまで意味解析が止まります。fact_source=shadow では保存済みの結果と品質確認の合格記録が現行として再利用されないため、新しい候補で再確認してください。
 
 ### 技術詳細
 
@@ -480,6 +485,12 @@
 - Jev 割当による省略記録は別入力の古い失敗では止めません。
 - 空の意味解析の監査は現行入力・現行方針に結び付き無効化されていない行だけを既読証拠に使います。
 - 根拠: mcs/patients/patient_context_quality_receipts.py、mcs/patients/patient_context_quality_controller.py、mcs/semantic/semantic_job_audit.py
+
+#### 抽出待ちの患者が続いても、同じ周回で次の処理対象を探せるように修正
+
+- 活動順と公平巡回の比率（3対1）、時間制限、保留・品質条件、推論予算は維持します。
+- 同じ周回で再訪した患者の走査位置をまとめて保存し、拡大した探索範囲に合わせて走査数と待機理由の記録上限を更新します。
+- 根拠: mcs/patients/patient_context_refresh_selection.py、mcs/patients/patient_context_schedule.py、mcs/llm/cloud_backlog_codes.py、tests/patients/test_context_scan_integration.py
 
 #### 患者コンテキストの活動順走査で保管済み患者が現行患者を待たせる問題を修正
 
