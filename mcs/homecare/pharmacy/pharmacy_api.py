@@ -110,8 +110,6 @@ def read(db, route, params, *, registry=None):
         return {"revisions": care_plans.revisions(db, int(params.get("id") or 0))}
     if route == "care-plan-review":
         # 見直しの横並びの読取り（#795）: 前の版・処方の違い・前の版の後に入った訪問の記録。書込みはしない。
-        import pharmacy_copy as copying
-        import pharmacy_prescriptions as prescriptions
         import pharmacy_records_reports as records_reports
         plan_id = int(params.get("id") or 0)
         base = None
