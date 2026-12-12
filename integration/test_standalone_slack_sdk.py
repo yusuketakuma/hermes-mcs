@@ -76,7 +76,8 @@ class Wire:
             yield payload
 
         return Reply(SimpleNamespace(status=200, headers={}, content_type=content_type,
-                                     content=SimpleNamespace(iter_chunked=chunks)))
+                                     content=SimpleNamespace(iter_chunked=chunks),
+                                     raise_for_status=lambda: None))
 
     async def close(self):
         self.closed = True
