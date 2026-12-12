@@ -60,6 +60,19 @@ PHARMACY_SCHEMA = {
     "pharmacy.report.footer_note": {
         "label": "報告書に出す事業所の固定文言", "type": "str", "default": "",
     },
+    "pharmacy.filing.filed": {
+        "label": "訪問薬剤管理の届出済み", "type": "bool", "default": False,
+        "description": "届出の書類そのものは保存しない。事実だけを記録する",
+    },
+    "pharmacy.filing.filed_on": {
+        "label": "届出の年月日", "type": "str", "default": "",
+    },
+    "pharmacy.filing.destination": {
+        "label": "届出先", "type": "str", "default": "",
+    },
+    "pharmacy.filing.reviewed_on": {
+        "label": "届出の変更・更新を確かめた日", "type": "str", "default": "",
+    },
     "pharmacy.delivery.default_confirmation_required": {
         "label": "配達の受領確認を必須にする", "type": "bool", "default": True, "clinical": True,
     },

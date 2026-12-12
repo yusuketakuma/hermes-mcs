@@ -26,6 +26,19 @@ def schedule_checks(db, registry, start, end):
 
 
 def read(db, route, params, *, registry=None):
+    if route == "requirements":
+        import pharmacy_requirements as requirements
+        office = None
+        if params.get("office_lat") and params.get("office_lon"):
+            office = (float(params["office_lat"]), float(params["office_lon"]))
+        return {"requirements": requirements.check(db, registry, _id(params.get("patient")),
+                                                   params.get("month") or "", office=office)}
+    if route == "building-candidates":
+        import pharmacy_requirements as requirements
+        return {"candidates": requirements.building_candidates(db, _id(params.get("patient")))}
+    if route == "filing":
+        import pharmacy_requirements as requirements
+        return {"filing": requirements.filing_state(db, registry)}
     if route == "visit-counts":
         import pharmacy_module  # deferred: the module declaration imports this api
         return {"counts": counting.month_counts(db, pharmacy_module.MODULE, _id(params.get("patient")),
@@ -131,6 +144,13 @@ def read(db, route, params, *, registry=None):
 
 
 def write(db, op, body, *, actor, registry=None):
+    if op == "building.confirm":
+        import pharmacy_requirements as requirements
+        with transaction(db):
+            requirements.confirm_building_tx(db, _id(body.get("patient_a")), _id(body.get("patient_b")),
+                                             body.get("same_building"), body.get("note"), actor=actor,
+                                             expected_version=body.get("expected_version"))
+        return {"done": True}
     if op == "visit-record.create":
         import pharmacy_records_reports as records_reports
         with transaction(db):
