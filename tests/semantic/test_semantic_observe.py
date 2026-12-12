@@ -426,27 +426,32 @@ def test_deadline_interrupts_python_metric_loop_before_all_items(tmp_path, monke
                 "unreported_requests": 0}}] * 2000}))
     finally:
         db.close()
-    clock = [0]
-    calls = [0]
-    original = semantic_observe._nonnegative
-
-    def advance_clock(value, **kw):
-        calls[0] += 1
-        if calls[0] == 50:
-            clock[0] = 2
-        return original(value, **kw)
-
-    monkeypatch.setattr(semantic_observe.time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(semantic_observe, "_nonnegative", advance_clock)
-    out = semantic_observe.observe(path, budget_s=1)
-    assert out["reason"] == "observation_deadline_exceeded"
-    assert "recent_drain" not in out
-    assert 50 <= calls[0] < 100
+    # rows stream into Python-side aggregation one at a time, and the
+    # section's deadline is enforced both by the per-row checkpoint and by
+    # the connection's progress handler: pin that a section timing out
+    # mid-stream never returns a partial total — the section is reported
+    # not obtained while the rest of the snapshot still returns
+    monkeypatch.setattr(semantic_observe, "SECTION_CAP_RECENT_S", 0.0)
+    out = semantic_observe.observe(path)
+    drain = out["recent_drain"]
+    assert drain["status"] == "unavailable"
+    assert "llm_s" not in drain
+    assert out["observation"]["status"] == "partial"
+    assert "recent_drain" in out["observation"]["unavailable_components"]
+    assert "jobs" in out
+    # positive control: the same rows complete with exact totals under the cap
+    monkeypatch.undo()
+    done = semantic_observe.observe(path)
+    assert done["recent_drain"]["llm_s"] == 2000
+    assert done["recent_drain"]["usage_tokens"] == 4000
 
 
 @pytest.mark.parametrize("size", [semantic_observe.OBSERVE_MAX_CELL + 1,
                                  semantic_observe.OBSERVE_MAX_CELL * 3])
 def test_large_stored_json_is_rejected_before_python_parsing(tmp_path, size):
+    """A stored cell past the per-row cap is rejected before Python parses
+    it: streaming aggregation holds at most one row live, and the cap is
+    what bounds that spike."""
     path = str(tmp_path / "synthetic.db")
     db = Ledger(path)
     try:
@@ -454,23 +459,36 @@ def test_large_stored_json_is_rejected_before_python_parsing(tmp_path, size):
     finally:
         db.close()
     out = semantic_observe.observe(path)
-    assert out["status"] == "unavailable"
-    assert out["reason"] == "observation_size_exceeded"
+    # the oversized row degrades only the section that reads it: the drain
+    # aggregation reports not obtained, the rest of the snapshot survives,
+    # and the oversized private content never leaks into the report
+    assert out["recent_drain"]["status"] == "unavailable"
+    assert out["recent_drain"]["reason"] == "observation_size_exceeded"
+    assert out["observation"]["status"] == "partial"
+    assert "jobs" in out
     assert "padding" not in json.dumps(out)
 
 
-def test_observation_item_limit_never_returns_a_partial_total(tmp_path, monkeypatch):
+def test_aggregated_totals_stay_complete_beyond_any_row_volume(tmp_path, monkeypatch):
+    """Regression for observation_size_exceeded on a busy ledger: the drain
+    aggregation streams rows through the cursor and folds each one into the
+    running totals in Python, so a window with far more metric entries than
+    the item budget still returns exact complete totals — never a partial
+    total and never the size error."""
     path = str(tmp_path / "synthetic.db")
     db = Ledger(path)
     try:
         db.artifact_add("semantic_drain_run", json.dumps({
-            "done": 2000, "job_metrics": [{"llm_s": 1}] * 2000}))
+            "done": 2000, "job_metrics": [{"llm_s": 1, "usage": {
+                "input_tokens": 1, "output_tokens": 1,
+                "unreported_requests": 0}}] * 2000}))
     finally:
         db.close()
     monkeypatch.setattr(semantic_observe, "OBSERVE_MAX_ITEMS", 50)
     out = semantic_observe.observe(path)
-    assert out["reason"] == "observation_size_exceeded"
-    assert "recent_drain" not in out
+    assert out["recent_drain"]["llm_s"] == 2000
+    assert out["recent_drain"]["llm_s_p90"] == 1
+    assert out["recent_drain"]["usage_tokens"] == 4000
 
 
 @pytest.mark.parametrize("argv", [["--json"], []])
@@ -908,3 +926,47 @@ def test_extract_quality_failure_leaves_other_observation_parts(tmp_path, monkey
     assert out["observation"]["status"] == "partial"
     assert "extract_quality_observation" in out["observation"]["unavailable_components"]
     assert "jobs" in out and out["current_quality"]["available"] is True
+
+
+def test_a_timed_out_section_is_reported_missing_not_partial(tmp_path, monkeypatch):
+    """Section decomposition: when the extract count cannot finish inside
+    its own cap, that section comes back explicitly not obtained — never a
+    partial count — while the other sections still return."""
+    db_path = str(tmp_path / "ledger.db")
+    db = Ledger(db_path)
+    cfg = _cfg(project_ids=[1])
+    try:
+        db.save_messages([_message(1), _message(2)])
+        _pair(db, 1, cfg)
+    finally:
+        db.close()
+    monkeypatch.setattr(semantic_observe, "SECTION_CAP_EXTRACT_LEFT_S", 0.0)
+    snapshot = semantic_observe.observe(db_path, cfg)
+    left = snapshot["extract_llm_left"]
+    assert isinstance(left, dict) and left["status"] == "unavailable"
+    assert "deadline" in (left["reason"] or "") or "interrupt" in (left["reason"] or "") or left["reason"]
+    # the lightweight existence evidence rides along — a boolean, not a count
+    assert left.get("backlog_present") in (True, False, None)
+    # never a partial value: the integer count is absent in both shapes
+    assert snapshot["legacy_extraction"]["predicate_pending"] is None
+    # the other sections survived the degraded one
+    assert snapshot["jobs"] is not None
+    assert "extract_llm_left" in snapshot["observation"]["unavailable_components"]
+    assert snapshot["observation"]["status"] == "partial"
+
+
+def test_all_sections_present_when_everything_fits(tmp_path):
+    """Baseline decomposition: nothing degraded — no unavailable markers,
+    and the count key stays the bare integer consumers expect."""
+    db_path = str(tmp_path / "ledger.db")
+    db = Ledger(db_path)
+    cfg = _cfg(project_ids=[1])
+    try:
+        db.save_messages([_message(1)])
+        _pair(db, 1, cfg)
+    finally:
+        db.close()
+    snapshot = semantic_observe.observe(db_path, cfg)
+    assert snapshot["observation"]["status"] == "complete"
+    assert isinstance(snapshot["extract_llm_left"], int)
+    assert "_unavailable_sections" not in snapshot

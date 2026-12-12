@@ -583,6 +583,7 @@ def _llm_call(prompt: str, deadline: float | None = None,
             # record endpoint evidence and fail like a sent body timeout
             _CALL_NOTES.transport = "expired" if expired else "transport"
             _CALL_NOTES.transport_at = time.monotonic()
+            _CALL_NOTES.congested = 1 if probe_err.get("congested") else None
             _note_probe_only()
             return None
         if pkind == "unreachable" or pstatus == 503:
@@ -630,6 +631,9 @@ def _llm_call(prompt: str, deadline: float | None = None,
         or response is None and err_out.get("kind") == "protocol"
         else None)
     _CALL_NOTES.transport_at = time.monotonic()
+    # /slots-observed contention beside the failure, never inferred: only
+    # the transport's own evidence makes a timeout congestion-caused
+    _CALL_NOTES.congested = 1 if err_out.get("congested") else None
     if _CALL_NOTES.transport == "expired":
         _integrity_note(response, kind, probe, downgrades, err_out)
         probe_unaccounted = 0

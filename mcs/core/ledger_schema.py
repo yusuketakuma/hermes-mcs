@@ -184,6 +184,22 @@ def _initialize(db, *, schema_version: int) -> bool:
             ON artifacts(kind, message_id);
           CREATE INDEX IF NOT EXISTS idx_artifacts_kind_created
             ON artifacts(kind, created_at);
+          CREATE INDEX IF NOT EXISTS idx_artifacts_extract_recent
+            ON artifacts(kind, artifact_id) WHERE kind='extract_llm';
+          CREATE INDEX IF NOT EXISTS idx_artifacts_extract_probe
+            ON artifacts(message_id,
+              json_extract(CASE WHEN json_valid(meta) THEN meta END,'$.extract_version'),
+              json_extract(CASE WHEN json_valid(meta) THEN meta END,'$.hash'),
+              COALESCE(json_extract(CASE WHEN json_valid(meta) THEN meta END,'$.error'),0),
+              COALESCE(json_extract(CASE WHEN json_valid(meta) THEN meta END,'$.invalidated'),0),
+              json_type(CASE WHEN json_valid(meta) THEN meta END,'$.inference_engine_version'),
+              json_extract(CASE WHEN json_valid(meta) THEN meta END,'$.inference_engine_version'),
+              json_valid(meta),
+              json_valid(content),
+              json_type(CASE WHEN json_valid(content) THEN content END),
+              json_type(CASE WHEN json_valid(meta) THEN meta END),
+              project_id, kind)
+            WHERE kind='extract_llm';
           CREATE INDEX IF NOT EXISTS idx_artifacts_project
             ON artifacts(project_id);
           CREATE INDEX IF NOT EXISTS idx_fetch_jobs_pending_due

@@ -411,6 +411,43 @@ def _legacy_provider_migration_guard(state, *, recovery_fds=None, expected_mode=
         raise update_migrations.MigrationError("provider_update_evidence_unverified") from error
 
 
+def _ledger_prepare_write_open() -> None:
+    """First write-mode open of the ledger while every writer is still
+    quiesced. The schema initialize inside it builds any additive indexes
+    the new version carries; if that first open instead happened in
+    postcheck — after the restart — the build would hold the write lock
+    against the freshly restarted drainers for its whole duration (#898).
+    The stat gates are the same as postcheck's, and every failure aborts
+    the apply on the existing post-merge failure path before any service
+    restart. Re-running after an interruption is harmless: the schema
+    initialize uses IF NOT EXISTS throughout. A missing ledger has no
+    indexes to build; postcheck owns whether that absence is a failure."""
+    from update_execution import _live_ledger_compatible
+    from update_lifecycle_context import LEDGER
+    errors = []
+    try:
+        stat_result = os.stat(LEDGER)
+    except FileNotFoundError:
+        return
+    except OSError:
+        errors.append("ledger_missing")
+    else:
+        # same adoption rule as postcheck: a zero-byte file is what a
+        # failed creation leaves behind and must never be opened write-mode
+        if not os.path.isfile(LEDGER) or stat_result.st_size == 0:
+            errors.append("ledger_invalid")
+        elif not _live_ledger_compatible(LEDGER):
+            errors.append("ledger_invalid")
+    if errors:
+        raise UpdateError("ledger_prepare_failed: " + ",".join(errors))
+    try:
+        import ledger as ledger_module
+        prepared = ledger_module.Ledger(LEDGER)
+        prepared.db.close()
+    except Exception as error:
+        raise UpdateError("ledger_prepare_failed: ledger_open_failed") from error
+
+
 def _post_merge(state: dict, *, native_provider_migration: bool = False,
                 legacy_provider_migration: bool = False) -> int:
     """Post-merge stages, run as a NEW-code subprocess while the parent
@@ -465,6 +502,10 @@ def _post_merge(state: dict, *, native_provider_migration: bool = False,
     _prepare_run_log(promote=True)
     _services_reconcile()
     journal(state, "services")
+    prepare_started = time.monotonic()
+    _ledger_prepare_write_open()
+    applying["ledger_prepare_s"] = round(time.monotonic() - prepare_started, 3)
+    journal(state, "ledger_prepare")
     problems = restart_agents()
     if problems:
         raise UpdateError("restart_failed: " + ",".join(problems))
