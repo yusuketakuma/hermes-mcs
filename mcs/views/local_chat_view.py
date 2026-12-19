@@ -41,6 +41,23 @@ def require_project(project, allowed):
         raise ValueError("project_not_allowed")
 
 
+# A chats row's unit kind, from its room's MCS type: a facility room is shared, a patient's room is not.
+_UNIT_KINDS = {"group": "shared", "medical": "patient", "patient": "patient"}
+
+
+def unit_kind(row):
+    """``shared``, ``patient`` or None (no type column, a NULL type or any other value) for a ``patients`` row."""
+    return _UNIT_KINDS.get((row or {}).get("project_type"))
+
+
+def _channel(view, allowed, project):
+    """One patient channel as a column reads it: its rooms in unit order and the ``patients`` rows they came
+    from. The same single read and pairing as ``patient_channels.view_projects``."""
+    rows = patient_channels.rooms(view.db, allowed, project=project)
+    projects = patient_channels.pairs(rows, separate=getattr(view, "separate_projects", ())).get(project, (project,))
+    return projects, rows
+
+
 # A collector reason code as stored; anything else is not shown verbatim.
 _REASON_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 # The patient-list item shape: these columns plus identity, freshness and open-signal counts.
@@ -930,8 +947,10 @@ def panel(view, allowed, project, section, *, page=0, role="", message_id=None, 
     if (section == "meds") != (message_id is not None) or since is not None and section not in CONTEXT_PANELS:
         raise ValueError("bad_arguments")
     cfg, now = load_config(), view.meta["generated_at"]
-    projects = patient_channels.view_projects(view, allowed, project)
+    projects, rows = _channel(view, allowed, project)
     extra = {}
+    if section == "changes":
+        extra["unit_kind"] = unit_kind(next((row for row in rows if row["project_id"] == projects[0]), None))
     if section == "meds":
         project = patient_channels.message_project(view.db, projects, project, message_id)
         projects = (project,)
@@ -1582,9 +1601,10 @@ def chats(view, allowed, *, project=None, cursor=None, replies_cursor=None):
     room set and generation as the first page)."""
     if cursor is not None and replies_cursor is not None:
         raise ValueError("bad_arguments")
+    rooms, column = None, {}
     if project is not None:
         require_project(project, allowed)
-        projects = patient_channels.view_projects(view, allowed, project)
+        projects, rooms = _channel(view, allowed, project)
     elif allowed is not None:
         projects = sorted(allowed)
     else:
@@ -1600,9 +1620,14 @@ def chats(view, allowed, *, project=None, cursor=None, replies_cursor=None):
             " AND project_id IN (" + ",".join("?" for _ in projects) + ")",
             (project, *projects))}
         projects = [pid for pid in projects if pid not in excluded]
+    if project is not None:
+        # The column names the rooms it reads; empty only when every room was closed to it. A room the
+        # snapshot's patients do not list is read as before and said apart from a closed one.
+        column = {"project_ids": list(projects),
+                  "column_state": "unknown_room" if not rooms else "ok" if projects else "no_access"}
     if not projects:
         return {"snapshot": view.meta, "items": [], "next_cursor": None, "replies": [], "replies_truncated": False,
-                "replies_next_cursor": None}
+                "replies_next_cursor": None, **column}
     rows, next_cursor = [], None
     if replies_cursor is None:
         page = view._messages("timeline", projects[0], CHATS_LIMIT, cursor, None, None, None, None,
@@ -1619,15 +1644,24 @@ def chats(view, allowed, *, project=None, cursor=None, replies_cursor=None):
     both = rows + reply_rows
     # One read of the page's per-post details for every room on it, not one per room.
     reads = _PageReads(view, both)
-    ids = sorted({row["project_id"] for row in both})
-    names = {row["project_id"]: row["patient_name"] for row in view.db.execute(
-        f"SELECT project_id,patient_name FROM patients WHERE project_id IN ({','.join('?' * len(ids))})",
-        ids)} if ids else {}
+    # Names, units and kinds come from the rooms read once: the column's own rooms, or for the feed the
+    # scope's rooms paired once per page, so a feed row's unit is the first room of its own column.
+    if project is not None:
+        units = dict.fromkeys(projects, (projects[0],))
+    elif both:
+        rooms = patient_channels.rooms(view.db, allowed)
+        units = patient_channels.pairs(rooms, separate=getattr(view, "separate_projects", ()))
+    else:
+        rooms, units = [], {}
+    by_room = {row["project_id"]: row for row in rooms or ()}
 
     def build(row):
         pid = row["project_id"]
         message = _message(view, row, reads)
-        message["patient_name"] = names.get(pid)
+        room = by_room.get(pid)
+        message["patient_name"] = room and room["patient_name"]
+        message["unit_id"] = units.get(pid, (pid,))[0]
+        message["unit_kind"] = unit_kind(room)
         if project is not None and len(projects) > 1:
             message["room_kind"] = patient_channels.ROOM_TYPES[projects.index(pid)]
         return message
@@ -1639,26 +1673,27 @@ def chats(view, allowed, *, project=None, cursor=None, replies_cursor=None):
         message["reply_card"] = excerpts.get((row["project_id"], row["parent_id"]))
     return {"snapshot": view.meta, "items": messages, "next_cursor": next_cursor,
             "replies": replies, "replies_truncated": replies_next_cursor is not None,
-            "replies_next_cursor": replies_next_cursor}
+            "replies_next_cursor": replies_next_cursor, **column}
 
 
 def _reply_parent_excerpts(db, reply_rows):
     """One quoted line of context for a feed reply card: the root's author, time, opening text and
     ``body_state``. A deleted root keeps its state but never quotes its retained text; a root the
     collection never stored has no card (the reply's ``parent_available`` is false)."""
-    pairs = {}
-    for row in reply_rows:
-        if row.get("parent_id") is not None:
-            pairs.setdefault(row["project_id"], set()).add(row["parent_id"])
+    # (room, root) of each reply; one read for every room on the page, bound back to each reply's own room.
+    pairs = {(row["project_id"], row["parent_id"]) for row in reply_rows if row.get("parent_id") is not None}
+    if not pairs:
+        return {}
+    projects, ids = sorted({pid for pid, _ in pairs}), sorted({mid for _, mid in pairs})
     excerpts = {}
-    for pid, ids in pairs.items():
-        marks = ",".join("?" * len(ids))
-        for r in db.execute(
-                f"SELECT message_id,sender_name,posted_at,posted_at_ts,substr(COALESCE(body_text,''),1,120),body_state"
-                f" FROM messages WHERE project_id=? AND message_id IN ({marks})", [pid, *sorted(ids)]):
-            excerpts[(pid, r[0])] = {
-                "parent_id": r[0], "sender_name": r[1], "posted_at": r[2], "posted_at_ts": r[3],
-                "snippet": None if r[5] == "deleted" else r[4], "body_state": r[5]}
+    for r in db.execute(
+            "SELECT project_id,message_id,sender_name,posted_at,posted_at_ts,substr(COALESCE(body_text,''),1,120),"
+            f"body_state FROM messages WHERE project_id IN ({','.join('?' * len(projects))}) "
+            f"AND message_id IN ({','.join('?' * len(ids))})", [*projects, *ids]):
+        if (r[0], r[1]) in pairs:
+            excerpts[(r[0], r[1])] = {
+                "parent_id": r[1], "sender_name": r[2], "posted_at": r[3], "posted_at_ts": r[4],
+                "snippet": None if r[6] == "deleted" else r[5], "body_state": r[6]}
     return excerpts
 
 

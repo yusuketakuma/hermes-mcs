@@ -92,7 +92,7 @@ class ChatPageReadsTest(unittest.TestCase):
         self.assertTrue(result["replies"])
         for row in rows:
             single = chat.read(self.view, None, "evidence", row["project_id"], message_id=row["message_id"])["message"]
-            shown = {key: value for key, value in row.items() if key not in ("patient_name", "reply_card", "room_kind")}
+            shown = {key: value for key, value in row.items() if key not in ("patient_name", "unit_id", "unit_kind", "reply_card", "room_kind")}
             self.assertEqual(shown, {key: value for key, value in single.items() if key != "room_kind"})
 
     def test_a_scoped_feed_excludes_archived_rooms_while_a_direct_column_keeps_their_history(self):
@@ -302,6 +302,32 @@ def _feed_layout(root, rooms, per_room, attachments):
     return ledger.publish_snapshot(str(path), str(root / "snapshots"))
 
 
+def _reply_layout(root, rooms, per_room):
+    """A published synthetic feed of ``rooms`` x ``per_room`` root posts, each answered once; every other root
+    carries a current summary (a canonical projection), as a summarized page does."""
+    path = root / "feed.db"
+    with closing(ledger.Ledger(str(path))) as store:
+        with store.db as db:
+            db.executemany("INSERT INTO patients(project_id,patient_name,project_type) VALUES(?,'合成 試験','medical')",
+                           [(pid,) for pid in range(1, rooms + 1)])
+            roots = [(pid * 1000 + n, pid, None) for pid in range(1, rooms + 1) for n in range(per_room)]
+            replies = [(mid + 500, pid, mid) for mid, pid, _ in roots]
+            db.executemany("INSERT INTO messages(message_id,project_id,parent_id,sender_id,sender_name,posted_at_ts,"
+                           "body_text,body_state,content_hash) VALUES(?,?,?,7,'合成 職員',?,'合成 記録','full',"
+                           "printf('%064x',?))", [(mid, pid, parent, NOW + mid, mid) for mid, pid, parent in roots + replies])
+            for mid, pid, _ in roots[::2]:
+                store.artifact_add_tx("canonical_projection", json.dumps({"summary": "合成の要約"}), project_id=pid,
+                                      message_id=mid, meta={"hash": f"{mid:064x}", "projection_version": PROJECTION_VERSION,
+                                                            VERSION_KEY: CURRENT_VERSION})
+    return ledger.publish_snapshot(str(path), str(root / "snapshots"))
+
+
+# Statements of one patient column's read on ``_feed_layout(root, 1, 50, False)`` (S-1). The red-confirmation
+# run (Actions 50504546969) measured 440 before the unit contract; the contract takes the patient names from
+# the room rows the column already reads, so one statement fewer.
+COLUMN_READ_STATEMENTS = 439
+
+
 class ChatFeedReadsTest(unittest.TestCase):
     """#1064 F7: the same 50 posts in one room or in 50 rooms cost the same reads and the same rows."""
 
@@ -328,9 +354,55 @@ class ChatFeedReadsTest(unittest.TestCase):
                     for row in result["items"]:
                         single = chat.read(view, None, "evidence", row["project_id"],
                                            message_id=row["message_id"])["message"]
-                        self.assertEqual({key: value for key, value in row.items() if key != "patient_name"}, single)
+                        self.assertEqual({key: value for key, value in row.items()
+                                          if key not in ("patient_name", "unit_id", "unit_kind")}, single)
         for attachments in (False, True):
             one_room, many_rooms = measured[1, attachments], measured[50, attachments]
             # Per-room reads would add tens of statements per room (2008 against 436 before batching).
             self.assertLessEqual(many_rooms[0], one_room[0] + 10, measured)
             self.assertLess(abs(many_rooms[1] - one_room[1]), one_room[1] * 0.05, measured)
+
+    def test_feed_and_reply_pages_with_summaries_and_replies_do_not_grow_with_rooms(self):
+        """S-3 (#1064): with replies, summarized posts, a patient's column and the second reply page, one room
+        and fifty rooms cost the same reads."""
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        measured = {}
+        for rooms, per_room in ((1, 50), (50, 1)):
+            root = Path(tmp) / f"replies-{rooms}"
+            root.mkdir()
+            view = mcs_view.View(_reply_layout(root, rooms, per_room))
+            self.addCleanup(view.close)
+
+            def count(**kwargs):
+                statements = []
+                view.db.set_trace_callback(statements.append)
+                try:
+                    return chat.chats(view, None, **kwargs), len(statements)
+                finally:
+                    view.db.set_trace_callback(None)
+            first, measured[rooms, "feed"] = count()
+            self.assertEqual(len(first["items"]), 50)
+            self.assertEqual(len(first["replies"]), chat.CHATS_REPLIES_LIMIT)
+            self.assertTrue(first["replies_next_cursor"])
+            more, measured[rooms, "reply_page"] = count(replies_cursor=first["replies_next_cursor"])
+            self.assertEqual(len(more["replies"]), 50 - chat.CHATS_REPLIES_LIMIT)
+            column, measured[rooms, "column"] = count(project=1)
+            self.assertEqual({row["project_id"] for row in [*column["items"], *column["replies"]]}, {1})
+        # Before the reply cards' parents were read in one statement, fifty rooms cost 1016 vs 987 (feed) and
+        # 215 vs 196 (second reply page) statements (Actions 50504546969).
+        for part in ("feed", "reply_page"):
+            self.assertLessEqual(measured[50, part], measured[1, part] + 10, measured)
+
+    def test_a_column_read_adds_no_statement_for_the_unit_contract(self):
+        """S-1: the column names its rooms and units from the rooms it already reads: no statement is added."""
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        view = mcs_view.View(_feed_layout(root, 1, 50, False))
+        self.addCleanup(view.close)
+        statements = []
+        view.db.set_trace_callback(statements.append)
+        try:
+            result = chat.chats(view, None, project=1)
+        finally:
+            view.db.set_trace_callback(None)
+        self.assertEqual(len(result["items"]), 50)
+        self.assertEqual(len(statements), COLUMN_READ_STATEMENTS, statements)

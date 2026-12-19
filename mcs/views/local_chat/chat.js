@@ -1285,6 +1285,15 @@ function chatForgetState(reason) {
   closeChatCompare();
   syncChatSaved();
   chatWorkspace.notice = null;
+  if (everything) {
+    // Nothing stays maximized on, or selected to, a column the new scope excludes: the
+    // selection falls to the first allowed patient column, else the feed.
+    if (!chatKeyInScope(chatWorkspace.activeKey)) {
+      chatWorkspace.activeKey = chatWorkspace.columns.find(key => key !== "feed" && chatKeyInScope(key)) || "feed";
+      chatWorkspace.columns.forEach(k => chatColumnState.get(k)?.el?.classList.toggle("chat-col-active", k === chatWorkspace.activeKey));
+    }
+    syncChatMobileVisibility();
+  }
   if (everything && hc.mode === "chats") {
     for (const key of chatWorkspace.columns) {
       const cs = chatColumn(key);
@@ -1292,6 +1301,10 @@ function chatForgetState(reason) {
       if (cs.feed || scopeAllowsProject(cs.project)) chatEnsureRead(cs);
     }
   }
+}
+function chatKeyInScope(key) {
+  const cs = chatColumnState.get(key);
+  return !cs || cs.feed || scopeAllowsProject(cs.project);
 }
 // Compare the held state's scope and generation with the screen's; forget on a change.
 // Called where those change (scope bar, operator select, a new snapshot) and on entry.
@@ -2182,7 +2195,8 @@ function syncChatMobileVisibility() {
   const mobile = mobileColumns();
   const deck = $("timeline");
   // A maximized column that closed or left the scope leaves nothing maximized.
-  if (chatWorkspace.maximized && !chatWorkspace.columns.includes(chatWorkspace.maximized)) {
+  if (chatWorkspace.maximized && (!chatWorkspace.columns.includes(chatWorkspace.maximized) ||
+      !chatKeyInScope(chatWorkspace.maximized))) {
     chatWorkspace.maximized = null;
     chatWorkspace.restore = null;
   }
@@ -2371,7 +2385,11 @@ function syncChatRows() {
     syncChatColumnHead(cs);
     // A column read while its rooms were unknown just learns them. A column whose known
     // rooms changed (linked, separated) holds rows of the old set: it drops them and reads again.
-    const rooms = chatRoomSig(cs);
+    let rooms = chatRoomSig(cs);
+    // Its own row unlisted (a later page, another search): another room of the known set
+    // listing apart from this column's room is enough to know the set split.
+    if (!rooms && cs.rooms.includes(",") && cs.rooms.split(",").map(Number).some(id => id !== cs.project &&
+        chatPatientRow(id) && !channelIds(chatPatientRow(id)).includes(cs.project))) rooms = String(cs.project);
     if (!rooms) continue;
     if (cs.rooms && cs.rooms !== rooms && (cs.loaded || cs.loading || cs.queued)) {
       chatCancelRead(cs);

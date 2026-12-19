@@ -403,6 +403,52 @@ def test_chats_access_record_names_rooms_shown_only_by_replies(tmp_path):
     assert chat.read_subject("chats", "", only) == (None, [2], False)
 
 
+def test_chats_access_record_does_not_depend_on_the_column_contract(snapshot):
+    # S-1: a column names the rooms it read, but the access record still names the rooms the answer showed.
+    page = chat.response(snapshot, None, "chats", "project=1")
+    assert (page["project_ids"], page["column_state"]) == ([1], "ok")
+    bare = {key: value for key, value in page.items() if key not in ("project_ids", "column_state")}
+    assert chat.read_subject("chats", "project=1", page) == chat.read_subject("chats", "project=1", bare) == (None, [1], False)
+    assert all(row["unit_id"] == 1 for row in page["items"] + page["replies"])
+    empty = chat.response(snapshot, None, "chats", "project=999")
+    assert empty["column_state"] == "unknown_room"
+    assert chat.read_subject("chats", "project=999", empty) == (None, [], False)
+
+
+def test_chats_reply_page_is_refused_when_the_read_record_fails(tmp_path):
+    # S-4 (#1065): a reply page of the feed is answered only after its read is recorded. When the access log
+    # cannot be written, the handler answers 503 with a fixed code and no patient text.
+    import access_log
+    posts = [(1, 1, None, FEED_TS - 10_000, "full")] + [(1000 + n, 1, 1, FEED_TS + n, "full") for n in range(31)]
+    snapshot = _feed_snapshot(tmp_path / "feed", posts)
+    first = chat.response(snapshot, None, "chats", "")
+    assert first["replies_next_cursor"]
+    query = "replies_cursor=" + first["replies_next_cursor"]
+    writable = tmp_path / "data"
+    writable.mkdir()
+    blocked = tmp_path / "blocked"
+    blocked.write_text("not a directory")
+
+    def ask(log_dir):
+        obj, sent = handler("/synthetic-capability/api/chats?" + query)
+        obj.server = SimpleNamespace(snapshot=snapshot, allowed=None, homecare=None, read_only=False,
+                                     tailnet_host="synthetic.invalid", access_log_dir=log_dir)
+        obj.user, obj.login, obj.device_policy = {"staff_id": 7}, "nurse@example.invalid", None
+        obj._mcs("chats", query)
+        status, body = sent[-1][:2]
+        return status, body.decode()
+
+    status, body = ask(writable)
+    assert status == 200
+    assert [row["message_id"] for row in json.loads(body)["replies"]] == [1000]
+    views = [entry for entry in access_log.read(writable) if entry.get("op") == "view" and entry.get("kind") == "chats"]
+    assert len(views) == 1
+    status, body = ask(blocked)
+    assert status == 503
+    assert json.loads(body) == {"error": "access_log_unavailable"}
+    assert "合成本文" not in body
+
+
 @pytest.mark.parametrize("count,same_time", [(0, False), (1, False), (29, False), (30, False), (31, False),
                                              (51, False), (51, True)])
 def test_chats_reply_pages_reach_every_reply_once_in_order(tmp_path, count, same_time):
@@ -966,10 +1012,12 @@ def test_browser_dom_contracts():
     if node is None:
         pytest.skip("Node is optional; browser DOM contract checks require it")
     for names in (tuple(name for name in _SCRIPT_ORDER if not name.startswith("pharmacy")), _SCRIPT_ORDER):
-        subprocess.run([node, str(Path(__file__).with_name("local_chat_dom_checks.js")),
-                        *(str(chat.ASSETS / name) for name in names)],
-                       check=True, capture_output=True, text=True,
-                       env={**os.environ, "MCS_LOCAL_CHAT_VOCABULARY": json.dumps(local_chat_vocabulary.payload())})
+        run = subprocess.run([node, str(Path(__file__).with_name("local_chat_dom_checks.js")),
+                              *(str(chat.ASSETS / name) for name in names)],
+                             capture_output=True, text=True,
+                             env={**os.environ, "MCS_LOCAL_CHAT_VOCABULARY": json.dumps(local_chat_vocabulary.payload())})
+        # The failing checks name themselves on stderr; the report carries them.
+        assert run.returncode == 0, run.stderr[-20000:] or run.stdout[-2000:]
 
 
 def test_patient_header_context_is_scoped_grounded_and_readonly(snapshot):

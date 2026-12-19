@@ -1,8 +1,10 @@
 """A synthetic paired MCS chart across pages, messages, the register, context and scope boundaries."""
 
 from contextlib import closing
+import dataclasses
 import json
 from pathlib import Path
+import shutil
 import sqlite3
 import tempfile
 from types import SimpleNamespace
@@ -15,6 +17,7 @@ import followup_items
 import homecare_catalog
 import homecare_links
 import homecare_mcs_import
+import homecare_modules
 import homecare_records
 import homecare_store
 import homecare_visits
@@ -553,6 +556,120 @@ class PatientChannelsTest(unittest.TestCase):
                 self.assertEqual(shown(column), shown(detail))
                 self.assertEqual(shown(column), expected)
 
+    def test_chats_response_names_the_room_set_and_unit(self):
+        """S-1: a column names the rooms it read and every chats row names its unit, under nine channel
+        conditions. The feed's unit of a room is always the first room its own column reads, so the
+        screen never has to guess a patient from the side list."""
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        path = root / "ledger.db"
+        # (room, name, room type, chart, fetch state): a pair, a facility room, a pair with a forbidden
+        # room, three rooms on one chart and a room of no known type.
+        layout = [(11, "合成 あお", "medical", 71, "complete"), (22, "合成 あお", "patient", 71, "complete"),
+                  (44, "合成 施設", "group", None, "complete"),
+                  (55, "合成 しま", "medical", 75, "complete"), (66, "合成 しま", "patient", 75, "forbidden"),
+                  (77, "合成 みつ", "medical", 77, "complete"), (78, "合成 みつ", "patient", 77, "complete"),
+                  (79, "合成 みつ", "medical", 77, "complete"), (88, "合成 なし", None, None, "complete")]
+        kinds = {11: "patient", 22: "patient", 44: "shared", 55: "patient", 66: "patient",
+                 77: "patient", 78: "patient", 79: "patient", 88: None}
+        with closing(ledger.Ledger(str(path))) as store:
+            with store.db as db:
+                db.executemany("""INSERT INTO patients(project_id,patient_name,project_type,karte_id,fetch_state)
+                                  VALUES(?,?,?,?,?)""", layout)
+                posts = [(pid * 10, pid, None) for pid, *_ in layout] + [(221, 22, 220), (441, 44, 440)]
+                db.executemany("""INSERT INTO messages(message_id,project_id,parent_id,sender_name,profession,
+                                  posted_at_ts,body_text,body_state,content_hash,reply_count)
+                                  VALUES(?,?,?,'合成 職員','合成職種',?,?,'full',?,0)""",
+                               [(mid, pid, parent, DAY + mid, f"合成記録 {mid}", f"{mid:064x}") for mid, pid, parent in posts])
+                db.execute("UPDATE messages SET first_seen=posted_at_ts,updated_seen=posted_at_ts")
+        snapshot = ledger.publish_snapshot(str(path), str(root / "snapshots"))
+        with closing(mcs_view.View(snapshot)) as view:
+            rooms = patient_channels.rooms(view.db, None)
+        registry = homecare_catalog.registry(["pharmacy"])
+
+        def care(kind):
+            care_path = root / f"care-{kind}.db"
+            if kind == "old":
+                # A care ledger from before the channel table: only the staff's links (patient_mcs_links).
+                folder = root / "migrations-0041"
+                folder.mkdir(exist_ok=True)
+                for source in sorted(homecare_modules.CORE.migrations.glob("00*.sql"))[:41]:
+                    shutil.copy(source, folder / source.name)
+                with closing(homecare_store.connect(care_path, [dataclasses.replace(homecare_modules.CORE, migrations=folder)])) as db:
+                    staff = homecare_records.create(db, "staff", {"name": "合成 職員"}, actor=None, registry=registry)["staff_id"]
+                    patient = homecare_records.create(db, "patient", {"name": "合成 あお", "phone": "000"},
+                                                      actor=staff, registry=registry)["patient_id"]
+                    db.execute("INSERT INTO patient_mcs_links(patient_id,project_id,action,reason,actor_staff_id,at) "
+                               "VALUES(?,11,'link','',?,1)", (patient, staff))
+                    db.commit()
+                return care_path
+            with closing(homecare_store.connect(care_path, registry.modules)) as db:
+                if kind == "explicit":
+                    # Staff linked the chart's two rooms to two different patients: an explicit separation.
+                    staff = homecare_records.create(db, "staff", {"name": "合成 職員"}, actor=None, registry=registry)["staff_id"]
+                    first, second = (homecare_records.create(db, "patient", {"name": name, "phone": "000"}, actor=staff,
+                                                             registry=registry)["patient_id"] for name in ("合成 あお", "合成 あか"))
+                    homecare_links.link(db, first, 11, actor=staff)
+                    homecare_links.link(db, second, 22, actor=staff)
+                homecare_mcs_import.sync(db, rooms, registry=registry, generation="synthetic")
+                if kind == "held":
+                    db.execute("UPDATE mcs_patient_channels SET hold_reason='ambiguous' WHERE project_id=22")
+                if kind == "discrepancy":
+                    db.execute("UPDATE mcs_patient_channels SET karte_id=99 WHERE project_id IN (11,22)")
+                db.commit()
+            return care_path
+
+        # (condition, launch scope, care ledger, the column each room opens as)
+        conditions = [("merged", None, "merged", {11: [11, 22], 22: [11, 22]}),
+                      ("held", None, "held", {11: [11], 22: [22]}),
+                      ("discrepancy", None, "discrepancy", {11: [11]}),
+                      ("one_room_allowed", {11, 44, 88}, "merged", {11: [11]}),
+                      ("explicit_separation", None, "explicit", {11: [11], 22: [22]}),
+                      ("facility_shared", None, "merged", {44: [44]}),
+                      ("one_room_forbidden", None, "merged", {55: [55], 66: []}),
+                      ("three_rooms_one_chart", None, "merged", {77: [77], 78: [78], 79: [79]}),
+                      ("old_ledger", None, "old", {11: [11], 22: [22]})]
+        ledgers = {}
+        for condition, allowed, ledger_kind, columns in conditions:
+            with self.subTest(condition=condition):
+                if ledger_kind not in ledgers:
+                    ledgers[ledger_kind] = care(ledger_kind)
+
+                def read(query, route="chats"):
+                    return server.response(snapshot, allowed, route, query, homecare_path=ledgers[ledger_kind])
+                for project, ids in columns.items():
+                    column = read(f"project={project}")
+                    self.assertEqual(column["project_ids"], ids, (condition, project))
+                    for row in [*column["items"], *column["replies"]]:
+                        self.assertEqual((row["unit_id"], row["unit_kind"]), (ids[0], kinds[row["project_id"]]),
+                                         (condition, project, row["message_id"]))
+                feed = read("")
+                rows = [*feed["items"], *feed["replies"]]
+                self.assertTrue(feed["replies"], condition)
+                self.assertNotIn("project_ids", feed, "the feed names no room set")
+                for row in rows:
+                    # The feed's unit of a room is the first room of that room's own column.
+                    column = read(f"project={row['project_id']}")
+                    self.assertEqual(row["unit_id"], column["project_ids"][0], (condition, row["project_id"]))
+                    self.assertEqual(row["unit_kind"], kinds[row["project_id"]], (condition, row["project_id"]))
+                if allowed is not None:
+                    # Out of scope stays out: never a column, never a unit.
+                    shown = {row["unit_id"] for row in rows} | {pid for project in columns for pid in read(f"project={project}")["project_ids"]}
+                    self.assertLessEqual(shown, allowed, condition)
+                    with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+                        read("project=22")
+                # The changes panel names its unit by the same rule.
+                for project, ids in columns.items():
+                    if ids:
+                        panel = read(f"project={project}&section=changes", route="panel")
+                        self.assertEqual(panel["unit_kind"], kinds[ids[0]], (condition, project))
+        # A room of no known type names no kind, in its column, the feed and the panel.
+        column = server.response(snapshot, None, "chats", "project=88")
+        self.assertEqual((column["project_ids"], column["items"][0]["unit_id"], column["items"][0]["unit_kind"]), ([88], 88, None))
+        self.assertIsNone(server.response(snapshot, None, "panel", "project=88&section=changes")["unit_kind"])
+        self.assertIsNone(chat.unit_kind({"project_id": 88}), "a snapshot without the type column names no kind")
+        self.assertEqual([chat.unit_kind({"project_type": kind}) for kind in ("group", "medical", "patient", "other", None)],
+                         ["shared", "patient", "patient", None, None])
+
     def test_chats_never_reads_forbidden_rooms(self):
         """Forbidden rooms stay out of scoped feeds, columns and reply lanes (Major review)."""
         tmp = self.enterContext(tempfile.TemporaryDirectory())
@@ -584,12 +701,25 @@ class PatientChannelsTest(unittest.TestCase):
         direct = server.response(snapshot, None, "chats", "project=22")
         self.assertEqual(direct["items"], [])
         self.assertEqual(direct["replies"], [])
+        # S-2: the column says why it is empty instead of looking like a room without posts.
+        self.assertEqual((direct["project_ids"], direct["column_state"]), ([], "no_access"))
         # Revocation is not only the state spelling: the source's reason closes both feed and column too.
         for pid in (44, 55):
             direct = server.response(snapshot, None, "chats", f"project={pid}")
             self.assertEqual(direct["items"], [])
+            self.assertEqual((direct["project_ids"], direct["column_state"]), ([], "no_access"))
             feed = server.response(snapshot, {11, pid, 33}, "chats", "")
             self.assertNotIn(pid, {row["project_id"] for row in feed["items"]})
+        # A room the snapshot does not know is told apart from a closed one; the open room says so too.
+        missing = server.response(snapshot, None, "chats", "project=999")
+        self.assertEqual((missing["items"], missing["replies"], missing["project_ids"], missing["column_state"]),
+                         ([], [], [999], "unknown_room"))
+        opened = server.response(snapshot, None, "chats", "project=11")
+        self.assertEqual((opened["project_ids"], opened["column_state"]), ([11], "ok"))
+        # Outside the scope stays a refusal that names nothing, known room or not.
+        for pid in (22, 999):
+            with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+                server.response(snapshot, {11}, "chats", f"project={pid}")
 
     def test_requests_keep_source_room_and_scope(self):
         first = self.view.read("requests", project=11, channel_projects=(11, 22), limit=1)
