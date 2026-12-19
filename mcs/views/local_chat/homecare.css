@@ -295,7 +295,7 @@
 .hc-quiet { margin: 4px 0; font-size: var(--fs-sm); color: var(--muted); }
 .hc-note { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-sm); color: var(--ink-2); }
 .hc-page .empty.state-note { color: var(--warn-ink); }
-.hc-phone-only { display: none; }
+.hc-phone-only, .rx-mobile-note { display: none; }
 .hc-start { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 24px 4px; }
 .hc-start .hc-quiet { flex-basis: 100%; margin: 0; }
 .card h4 { margin: 10px 0 4px; font-size: var(--fs-xs); font-weight: 550; color: var(--muted); }
@@ -1525,6 +1525,8 @@ button.visit-card:hover { background: var(--bg-soft); border-color: var(--line-s
 /* ---------- Phones ---------- */
 @media (max-width: 699px) {
   .hc-phone-only { display: inline-block; }
+  .rx-create-entry { display: none; }
+  .rx-mobile-note { display: block; }
   .hc-form, .hc-group-fields { grid-template-columns: 1fr; }
   .hc-inline input:where(:not([type="checkbox"], [type="radio"])) { flex: 1 1 10rem; width: auto; }
   .hc-inline select { flex: 1 1 40%; }

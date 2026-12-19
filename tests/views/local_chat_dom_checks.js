@@ -7401,6 +7401,77 @@ async function checkPrescriptionCopyShortcut() {
   }
 }
 
+async function checkRxMobileGate() {
+  // New prescriptions are registered from a wide screen. The entries carry .rx-create-entry so the phone CSS
+  // hides them, the explanation carries .rx-mobile-note so only phones show it, and the heavy draft form is
+  // not built at all while the screen is narrow. Reading and correction stay available either way.
+  const run = code => vm.runInContext(code, sandbox);
+  if (run("typeof rxHistory") !== "function" || run("typeof rxEntry") !== "function") return;
+  const prior = {api: sandbox.api, matchMedia: sandbox.matchMedia, Event: sandbox.Event};
+  const model = run("hc"), modelBefore = {enabled: model.enabled, actor: model.actor, csrf: model.csrf,
+    staff: model.staff, meta: model.meta, scope: model.scope, patient: model.patient,
+    patientIdentity: model.patientIdentity, patients: model.patients, people: model.people};
+  try {
+    Object.assign(model, {enabled: true, actor: 1, csrf: "synthetic", staff: [], scope: "all",
+      patient: 1, patientIdentity: {patient_id: 1, name: "合成 患者"}, patients: [], people: [],
+      meta: {qualifications: {}, roles: {}, visit_kinds: {}}});
+    sandbox.Event = class {constructor(type, options = {}) {this.type = type; this.bubbles = Boolean(options.bubbles);}};
+    const rx = {prescription_id: 7, patient_id: 1, version: 3, issued_on: "2026-11-20",
+      institution: "合成医院", department: "内科", prescription_kind: "regular", entry_method: "manual",
+      lines: [{drug_name: "合成薬A", dose: "1錠", usage: "朝食後", days: 14, started_on: "2026-11-21", ended_on: "2026-12-04",
+        line_kind: "regular"}]};
+    sandbox.api = async kind => {
+      if (kind === "hc/pharmacy/prescriptions") return {items: [rx], previous: [rx], more: false};
+      if (kind === "hc/pharmacy/sources") return {items: [], patient_items: [], candidates: []};
+      throw new Error(kind);
+    };
+
+    // Wide or no media query: the create entries exist and carry the gate class for phones to hide.
+    delete sandbox.matchMedia;
+    const section = run("rxHistory")(1, () => true, () => {});
+    await settle();
+    const adder = find(section, node => node.tagName === "button" && node.textContent.includes("処方を登録する"));
+    assert.ok(adder, "the register button exists on a wide screen");
+    assert.ok(adder.className.split(" ").includes("rx-create-entry"), "the register button carries the phone gate class");
+    const note = find(section, node => (node.className || "").split(" ").includes("rx-mobile-note"));
+    assert.ok(note, "the explanation is in the tree, hidden by CSS except on phones");
+    assert.match(note.textContent, /画面の広い端末で行えます/);
+    assert.match(note.textContent, /参照と訂正はこの画面で行えます/);
+    const strip = section.querySelector(".rx-previous");
+    assert.ok(strip.className.split(" ").includes("rx-create-entry"), "the copy shortcut strip carries the gate class");
+
+    // The draft tab of a record: on a narrow screen the heavy form is never built; wide screens get the form.
+    const entry = run("rxEntry")(rx, async () => {});
+    entry.open = true;
+    entry.ontoggle();
+    const draftTab = find(entry, node => node.tagName === "button" && node.textContent === "下書き");
+    assert.ok(draftTab, "the draft tab exists either way");
+    sandbox.matchMedia = () => ({matches: true, addEventListener() {}});
+    await draftTab.onclick();
+    await settle();
+    const narrowPanel = entry.querySelector(".rx-panel");
+    assert.match(content(narrowPanel), /画面の広い端末で行えます/);
+    assert.ok(!find(narrowPanel, node => (node.className || "").split(" ").includes("rx-draft")), "the draft form is not built on a narrow screen");
+    assert.ok(!find(narrowPanel, node => node.tagName === "form"), "no creation form reaches the narrow screen");
+
+    const wide = run("rxEntry")(rx, async () => {});
+    wide.open = true;
+    wide.ontoggle();
+    delete sandbox.matchMedia;
+    const wideTab = find(wide, node => node.tagName === "button" && node.textContent === "下書き");
+    await wideTab.onclick();
+    await settle();
+    assert.ok(find(wide.querySelector(".rx-panel"), node => (node.className || "").split(" ").includes("rx-draft")), "a wide screen builds the draft form");
+
+    // Reading and correction panels stay offered on the narrow screen: the gate never touches them.
+    const panels = findAll(entry, node => node.tagName === "button").map(node => node.textContent);
+    for (const label of ["内容", "編集", "写す", "取り消す"]) assert.ok(panels.includes(label), `${label} stays offered`);
+  } finally {
+    Object.assign(sandbox, prior);
+    Object.assign(model, modelBefore);
+  }
+}
+
 async function checkPatientEditComparison() {
   const run = code => vm.runInContext(code, sandbox);
 
@@ -13109,7 +13180,7 @@ async function main() {await checkDeviceGuide(); await checkStaffSecurityScreens
   await checkChatColumnWidth(); await checkBulkLinkReview(); await checkRouteStaffRace(); await checkDayScheduleAndOutput(); await checkHistoryPages(); await checkPatientVisitReview(); checkPatientLabels(); await checkVisitMove(); await checkFacilityRounds(); await checkFacilityBoard(); checkSettingsHistory();
   await checkWriteDestinations(); await checkResidentExpiry(); await checkFirstSnapshotProbe(); await checkResidentRenewal(); await checkSharedWorkstation(); await checkSignOutRecovery(); await checkConnectionBand();
   await checkLocalStampControls(); await checkLocalStampSend(); await checkFeedbackConfirmNamesItsNotification(); await checkRequestCreate(); await checkRequestUpdateAndReceipt(); await checkRequestListFollowsPatient();
-  await checkRegisterReads(); await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkPrescriptionEntry(); await checkPrescriptionCopyShortcut(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkTodayCountFromList(); await checkLoopAdoptionCard(); await checkCooperationScreens(); await checkPharmacyOfficeScreen(); await checkPharmacyExpectationAndCandidates();
+  await checkRegisterReads(); await checkBulkLinkConfirmOnce(); await checkHomecareCreateOutcomeUnknown(); await checkPatientEditComparison(); await checkPrescriptionReads(); await checkPrescriptionEntry(); await checkPrescriptionCopyShortcut(); await checkRxMobileGate(); await checkOpenMcsMissingKeepsTarget(); await checkDirectPatientTargets(); await checkNotificationLinks(); await checkSummaryScreen(); await checkPatientScope(); await checkTodayScreen(); await checkTodayCountFromList(); await checkLoopAdoptionCard(); await checkCooperationScreens(); await checkPharmacyOfficeScreen(); await checkPharmacyExpectationAndCandidates();
   await checkGroupLinkScreens();
   await checkMcsProfessionals();
   await checkStaleSnapshotBand();

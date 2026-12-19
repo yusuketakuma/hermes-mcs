@@ -1,5 +1,10 @@
 "use strict";
 // Only the server may format a copy, and only after its output event has been stored.
+// New prescriptions are registered from a wide screen: a full prescription is multi-line entry where a mistake
+// reaches the patient. Narrow screens keep reading and correction. Lightweight entries hide by CSS, which reacts
+// to rotation live; a heavy draft form is not built at all while the screen is narrow.
+const rxNarrowScreen = () => globalThis.matchMedia?.("(max-width: 699px)")?.matches;
+const RX_MOBILE_NOTE = "新しい処方の登録は、画面の広い端末で行えます。処方の参照と訂正はこの画面で行えます。";
 function rxTable(lines) {
   // One 服用期間 column holds both dates, so the headings match the cells.
   const labels = [...RX_LINE.slice(0, 4).map(([, label]) => label.replace("（必須）", "")), "服用期間", "区分"];
@@ -377,7 +382,8 @@ function rxEntry(rx, reload) {
     if (!rx.voided_at) panels.set("candidates", ["訪問候補", () => rxVisitCandidates(rx)]);
     if (!rx.voided_at) panels.set("edit", ["編集", () => rxForm(rx.patient_id, rx, reload)]);
     panels.set("copy", ["写す", () => rxCopyButtons(rx, reload)]);
-    panels.set("draft", [rx.void_kind === "wrong_patient" ? "患者を選び直す" : "下書き", () => rxDraftFrom(rx, reload)]);
+    panels.set("draft", [rx.void_kind === "wrong_patient" ? "患者を選び直す" : "下書き",
+      () => rxNarrowScreen() ? el("p", "この処方から作る登録は、画面の広い端末で行えます。", "hc-quiet") : rxDraftFrom(rx, reload)]);
     if (rx.voided_at) panels.set("restore", ["取消しを戻す", () => rxRestore(rx, reload)]);
     else panels.set("void", ["取り消す", () => rxVoidForm(rx, reload)]);
     recordTasks(content, `処方ID ${rx.prescription_id}`, "rx", panels, "read", reload);
@@ -444,8 +450,9 @@ function rxHistory(patientId, current, refreshBrief, readPart = api) {
       const data = await fetchPage(0);
       if (!current() || preserveEditors(box, reload, "処方")) return;
       const list = el("div", null, "rx-history");
+      list.append(el("p", RX_MOBILE_NOTE, "rx-mobile-note hc-quiet"));
       if (data.previous?.length) {
-        list.append(el("div", null, "rx-previous", el("h4", "前回の処方から作る"),
+        list.append(el("div", null, "rx-previous rx-create-entry", el("h4", "前回の処方から作る"),
           data.previous.map(rx => rxDraftFrom(rx, reload, true))));
       }
       if (!data.items.length) list.append(el("p", "処方の記録はまだありません。", "hc-quiet"));
@@ -456,5 +463,5 @@ function rxHistory(patientId, current, refreshBrief, readPart = api) {
       if (!initial && box.querySelector(".rx-history")) throw error;
       box.replaceChildren(readProblem("処方の記録を読み込めませんでした。", error, reload));
     }
-  }, {label: "＋ 処方を登録する", form: added => rxForm(patientId, null, added)});
+  }, {label: "＋ 処方を登録する", cls: "rx-create-entry", form: added => rxForm(patientId, null, added)});
 }

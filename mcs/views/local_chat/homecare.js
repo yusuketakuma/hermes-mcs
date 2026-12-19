@@ -311,7 +311,11 @@ function registerSection(title, fill, add = null) {
   let addForm = null;
   const reload = () => {if (!preserveEditors(body, reload, title)) return fill(body, reload, false);};
   const added = async () => {await reload(); addForm.close();};
-  if (add) addForm = adder(add.label, () => add.form(added));
+  if (add) {
+    addForm = adder(add.label, () => add.form(added));
+    // A section can mark its create entries (e.g. to keep new registration off narrow screens).
+    if (add.cls) {addForm.button.className += " " + add.cls; addForm.area.className += " " + add.cls;}
+  }
   fill(body, reload, true);
   return card(title, addForm ? [addForm.area, body] : [body], {wide: true, actions: addForm ? [addForm.button] : []});
 }
